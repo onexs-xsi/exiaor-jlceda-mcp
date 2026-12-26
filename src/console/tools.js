@@ -640,6 +640,8 @@
 
   window.operationLabel = kindLabel;
   window.renderTools = (root, ui, initial = {}) => {
+    // One manually picked start, local to this toolbox. Never persist a pin ID.
+    const endpoints={start:null};
     const host = el('section', 'toolspace');
     const startedConnected = root.isConnected;
     root.replaceChildren(host);
@@ -830,10 +832,14 @@
         const origin=binding?.origin;
         function checkOrigin(data) {
           if(!origin)return;
+          if(writing && origin.connection && (!origin.plan||!sameValues(origin.plan,data)))
+            throw new Error('计划号或写入请求已改变，请从接线清单重新预检。');
           if(writing)data=data.request;
           if(!object(data?.change))throw new Error('来源对象已丢失，请重新读取。');
           const keys=['project','project_id','window_id','page_id','pcb_id','expected_revision'];
-          const selected=c=>c.edit?.items?.map?.(p=>[p?.id,p?.parent_id,p?.key,p?.from]);
+          if(origin.connection && !window.connections?.matches(origin.connection,data))
+            throw new Error('引脚、网名、折点或保存选项与接线清单不同，请修改清单后重新预检。');
+          const selected=c=>c.edit?.items?.map?.(p=>[p?.id,p?.parent_id,p?.key,p?.from,p?.shape]);
           const fixed=c=>[c.id,c.current_part,c.component_id,c.net,c.edit?.id,c.edit?.kind,
             c.edit?.component_id,c.edit?.pin_id,c.edit?.wire_id,selected(c)];
           if(!sameValues(origin.context,moduleContext()) ||
@@ -986,6 +992,26 @@
             }, 'tool-link'));
           }
         }
+        if (['schematic.export','schematic.report','pcb.export','file.export'].includes(id) &&
+            typeof ui.pickOutput === 'function' && active.some(f=>f.key==='output' && f.keys.length===1)) {
+          panel.append(action('选择输出文件','file',async ()=>{
+            if (busy || !valid()) return;
+            try {
+              const original=readArgs();
+              const ext=window.exportChoices.extension(id, original.format);
+              if (!ext) throw new Error('请先选择导出格式，再指定新的输出文件。');
+              const path=await ui.pickOutput(ext);
+              if (!valid() || busy || !path || typeof path!=='string') return;
+              if (!sameValues(original,readArgs())) return ui.notify('参数已改变，请重新选择输出文件。');
+              if (!path.toLowerCase().endsWith('.'+ext)) throw new Error('文件名需以 .'+ext+' 结尾。');
+              if (path===original.output) return;
+              replace({...original,output:path},structured);
+              invalidate();
+              dirty=true;
+              ui.notify('已填入路径，尚未写入。请确认使用新文件。');
+            } catch(e) { if (valid()) message.textContent=errorText(e); }
+          },'tool-link'));
+        }
         const drc = ['pcb.drc', 'schematic.drc'].includes(id);
         const run = action(reviewing?'确认切换并核对':savingPages?'核对并保存关联页':writing ? '核对并写入' : drc ? '执行检查' : '执行读取', 'play', execute, writing ? 'tool-write' : 'primary');
         const runHint = el('span', 'muted', reviewing?'本步切换标签，不会保存图纸。':writing ? '写入前将展示完整参数并请求确认。' : '仅在点击执行时调用工具。');
@@ -1070,6 +1096,24 @@
           replace(args, false);
           message.textContent = errorText(e);
         }
+        if(id==='schematic.connections'){
+          panel.append(el('p','muted','只读 · 每条手填唯一网名与走向。from、to 各含器件 ID、局部引脚 ID 和原样编号。'+
+            '位置单位 10 mil。completed_ids 仅登记已核实、从第 0 条连续完成的导线。'));
+          if(binding?.pins)panel.append(el('p','muted','来源图页修订 '+binding.pins.revision.slice(0,12)+'… · 请补齐 net 后再预检。'));
+        }
+        if(origin?.connection){
+          panel.append(el('p','muted','第 '+origin.connection.index+' 项 · 索引从 0 开始 · '+
+            origin.args.change.edit.net+'。请核对两端号码与折点。本步不保存，写入后请核对导线 ID 并重新预检整组。'));
+          if(!writing)panel.append(button('返回接线清单',()=>{
+            if(!valid()||busy)return;
+            const list=window.connections.original(origin.connection);
+            if(!list||!sameValues(origin.context,moduleContext())){
+              message.textContent='活动工程或图页已改变，请先核对原目标。';
+              return;
+            }
+            openList({id:'schematic.connections'},list);
+          },'tool-link'));
+        }
         if (origin && !writing) panel.append(el('p','muted','从查询结果带入 · '+(args.page_id??args.pcb_id)+
           ' · 修订 '+args.expected_revision.slice(0,12)+'…。请核对图元和拟改参数，手动执行预览。'+
           (kind==='replace_part'?' 换件需另填目标器件和料号，必须手选保存整页，将一并保存此页的其他待保存修改。':
@@ -1084,6 +1128,9 @@
             data = readArgs();
             validateArgs(active, data);
             checkOrigin(data);
+            if(binding?.pins && (!sameValues(moduleContext(),binding.pins.scope) ||
+               ['project','project_id','page_id','window_id'].some(k=>data[k]!==binding.pins.args[k])))
+              throw new Error('引脚所在工程、窗口或图页已变化。请回到图页重新选取。');
             checkTree(data);
             checkPages(data);
             if (step) checkStep(step, binding.context, data);
@@ -1096,6 +1143,7 @@
           const payload = { id, args: step?.args ?? data };
           const treeContext=id==='project.structure_preview'?moduleContext():null;
           const context = id === 'schematic.module' ? moduleContext() : null;
+          const wiringContext = id==='schematic.connections'?moduleContext():null;
           const padContext=id==='pcb.route_pads'?moduleContext():null;
           const listContext = ['pcb.route','pcb.placement'].includes(id) ? moduleContext() : null;
           const choiceContext = id === 'file.connections' ? () => ({path:ui.context().path || ''}) :
@@ -1103,9 +1151,13 @@
           const selected=(reviewing || savingPages)?pageContext():null;
           let offered=null, reviewedPlan=null;
           const choices = ['parts.search','parts.inspect','parts.libraries','parts.assets','parts.asset','parts.instance','parts.compare','file.connections','schematic.page','pcb.inspect','editor.tabs','editor.windows','editor.selection','editor.save_scope'].includes(id) ? {
-            args:data, context:choiceContext(),
+            args:data, context:choiceContext(),endpoints,
             current:() => valid() && !busy && sameValues(readArgs(false),data) ? choiceContext() : null,
             open:next => {
+              if(id==='schematic.page' && next.id==='schematic.connections'){
+                return detail(next.id,'',next.args,undefined,{pins:{revision:next.pin_revision,
+                  scope:choiceContext(),args:next.args}});
+              }
               if (['schematic.page','pcb.inspect'].includes(id) && ['schematic.preview','pcb.preview'].includes(next.id)) {
                 const origin={context:choiceContext(),args:parse(pretty(next.args))};
                 return detail(next.id,next.kind,next.args,undefined,{origin});
@@ -1217,6 +1269,11 @@
             copyResult.title = '复制完整结果，可能包含本机路径、工程内容和计划标识。';
             actions.append(copyResult);
             if (exact !== undefined) return;
+            if (id==='editor.save_scope' && summary.parentNode===output) {
+              window.exportChoices?.attach(summary,ui,data,response,choices.current,(next,args)=>{
+                if(valid() && !busy) detail(next,'',args);
+              });
+            }
             if (id==='editor.save_scope' && response?.review_request && !offered)
               output.prepend(el('p','muted','无法一致核对窗口、原理图、标签和关联页序。请刷新桌面工程并重新检查保存范围。'));
             if (reviewing) {
@@ -1235,6 +1292,28 @@
               return;
             }
             if(id==='board.capture_schematic') window.boardCompare?.remember(response,data);
+            if (wiringContext) {
+              const request=()=>{
+                if(!sameValues(wiringContext,moduleContext()) || !sameValues(readArgs(false),data) ||
+                  binding?.pins && response?.revision!==binding.pins.revision)return null;
+                return window.connections?.target(data,response,data,wiringContext);
+              };
+              if(request()){
+                const open=button('带入第一条待处理接线',()=>{
+                  if(!valid() || busy || open.parentNode!==actions)return;
+                  try{
+                    const draft=request();
+                    if(!draft)throw new Error('清单、目标或修订已变化，请重新预检。');
+                    const origin={context:wiringContext,args:parse(pretty(draft.args)),connection:draft};
+                    detail(draft.id,draft.kind,draft.args,undefined,{origin});
+                  }catch(e){message.textContent=errorText(e);}
+                },'primary');
+                actions.append(open);
+              }else if(response?.state==='ready'){
+                output.prepend(el('p','muted','参数、目标、读取修订或本步证据无法与清单一致核对，请重读并预检。'));
+              }
+              return;
+            }
             if (padContext) {
               const toRoute=()=>window.pcbSteps?.padRouteTarget(id,response,data,readArgs(),moduleContext());
               if (window.pcbSteps?.padRouteTarget(id,response,data,data,padContext)) {
@@ -1291,6 +1370,24 @@
               return;
             }
             if (writing) offerLookup(response);
+            if (writing && origin?.connection) {
+              const resumeList=()=>sameValues(origin.context,moduleContext()) && sameValues(readArgs(false),data) &&
+                window.connections.resume(origin.plan,payload.args,response);
+              if(!resumeList()){
+                output.prepend(el('p','muted','未能将导线回执与本步计划和当前目标核对一致。请查看回执并检查图页，勿重复写入。'));
+                return;
+              }
+              const resume=button('带回接线清单',()=>{
+                if(!valid()||busy||resume.parentNode!==actions)return;
+                try{
+                  const next=resumeList();
+                  if(!next)throw new Error('目标或参数已变化，请核对图页和回执。');
+                  openList({id:'schematic.connections'},next);
+                }catch(e){message.textContent=errorText(e);}
+              },'primary');
+              actions.append(resume);
+              return;
+            }
             if (context && !writing) {
               if (response?.complete === true) return;
               const next = window.moduleFlow?.moduleTarget(data, response, data);
@@ -1309,6 +1406,11 @@
               actions.append(take);
               return;
             }
+            const plan=!writing && origin?.connection && window.connections?.bind(origin.connection,response);
+            if(!writing && origin?.connection && !plan){
+              output.prepend(el('p','muted','预览的目标、修订、计划或引脚路径与预检不符，请返回接线清单重新预检。'));
+              return;
+            }
             const transfer = current => previewTarget(id, writing, response, data, current, Date.now() / 1000);
             if (transfer(data)) {
               if (id === 'pcb.preview') {
@@ -1322,7 +1424,10 @@
                   checkOrigin(reviewed);
                   const next = transfer(reviewed);
                   if (!next) throw new Error('计划已过期或参数已变更，请重新预览。');
-                  if (treeContext) {
+                  if (origin?.connection) {
+                    if(next.id!=='schematic.apply'||!sameValues(plan,next.args))throw new Error('计划已变化，请重新预览。');
+                    detail(next.id,kind,next.args,undefined,{origin:{...origin,plan}});
+                  } else if (treeContext) {
                     if(!sameValues(treeContext,moduleContext())) throw new Error('当前工程或活动图纸已变化，请重新预览。');
                     detail(next.id,next.args.request.kind,next.args,undefined,undefined,{preview:response,submitted:data,context:treeContext});
                   } else if (flow) {
@@ -1419,6 +1524,9 @@
       } catch (e) {
         if (!valid()) return;
         area.replaceChildren(el('div', 'panel empty', errorText(e),
+          binding?.origin?.connection && !binding.origin.plan && sameValues(binding.origin.context,moduleContext()) ?
+            button('返回接线清单',()=>openList({id:'schematic.connections'},window.connections.original(binding.origin.connection))) :
+          binding?.origin ? button('返回工具列表',()=>list(true)) :
           binding?.pages ? button('重新检查保存范围',()=>detail('editor.save_scope')) :
           binding?.flow || binding?.step?.workflow ? button('返回清单',()=>openList(binding.flow??binding.step.workflow)) :
           binding ? button('返回原模板', () => openTemplate(binding.step.template)) :

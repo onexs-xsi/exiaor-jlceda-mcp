@@ -10,7 +10,7 @@
 |---|---|
 | 核实同名窗口、切换图纸、查询选区、查看原生画布、保存与重开 | [桌面窗口与图面](docs/desktop.md) |
 | 在同一终端进程中顺序查找、调用和检查结果 | [连续请求和大结果写出](docs/terminal-batch.md) |
-| 按脚号接线、带线移动、批改图形、标注和位号、重复放置 | [原理图操作](docs/schematic-workflows.md) |
+| 按脚号接线、预检多根导线、带线移动、绘制圆弧、批改文字和位号 | [原理图操作](docs/schematic-workflows.md) |
 | 由实例追溯库对象、按规格选型、对照料号和用量 | [器件和用料报告](docs/parts-and-report.md) |
 | 从焊盘和网表查到指定路径、摆件和覆铜 | [桌面 PCB 操作](docs/pcb-workflows.md) |
 | 不运行桌面客户端，处理一份目录工程 | [独立文件渠道](#独立读取-eprj3-目录工程) |
@@ -28,12 +28,14 @@
 | 页面 | 可以做什么 |
 |---|---|
 | 工作概览 | 检查本机运行状态，按完整工程名读取已打开的桌面工程，回到本次会话用过的工具 |
-| 桌面工程 | 选择同名窗口，核对工程 UUID、打开的标签和图纸目录，切换后刷新当前目标 |
+| 桌面工程 | 选择同名窗口，核对工程 UUID、打开的标签和图纸目录。从活动文档进入读取、保存与导出 |
 | 图面查看 | 查询活动文档的原生画面或几何视图，按网络、图层和位号筛选几何并准备定位 |
 | 文件工程 | 选择本机 `.eprj3` 入口或输入目录路径，查看文档和物料。也可用“构建示例”预览新工程 |
 | 工具目录 | 搜索工具，按需查看参数，用表单或 JSON 编辑。读取结果和预览计划只在点击执行后生成 |
 | 操作记录 | 按工程查询保存在本机的变更记录，核对指定操作的状态或取消仍可取消的计划 |
 | 客户端接入 | 复制当前可执行文件的 stdio 配置，并检查本机程序能否启动一个独立的 MCP 会话 |
+
+在「桌面工程」中选择「保存与导出」并执行读取，可以查看当前文档的保存范围。选择图纸、物料或网表格式，核对可能受影响的标签，再点「填写导出表单」。在表单中选择新的输出文件，最后核对参数并确认写出。文件工程可在工具目录直接使用 `file.export`，只读取选择的工程目录。
 
 自检通过表示当前程序能通过标准输入输出连接自己的 `serve` 子进程。请在目标客户端中单独核对配置和连接。中控台不会自动修改客户端配置。最近工具只保留在各自会话中。
 
@@ -466,7 +468,7 @@ $target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
 | `pins` | 需要 `component_id`，取自器件行的 `id`。返回引脚号、名、位置与禁连标记，可按引脚 `id` 筛选 |
 | `wires` | 导线原语和宿主原始坐标数组，按 `id` 或 `net` 筛选 |
 | `nets` | 当前页导线上非空的网络名和对应导线对象数，可按 `net` 筛选。不能据此判断引脚连通性 |
-| `graphics` | 矩形、圆和多边形的 ID、几何及矩形绑定页，可按 `id` 筛选 |
+| `graphics` | 矩形、圆、多边形及三点圆弧的 ID、几何及矩形绑定页，可按 `id` 筛选 |
 | `texts` / `selection` | 文本对象或当前选中的原语 ID，可按 `id` 筛选 |
 | `annotations` / `no_connect` / `net_markers` | 属性标注、引脚禁连及网络标记，详见[按对象读取](docs/schematic-workflows.md) |
 | `bbox` / `placement` | 查询对象范围与当前页的摆放信息，留意覆盖情况 |
@@ -780,7 +782,7 @@ CSV 按原字节保存，可能采用 UTF‑16LE 和制表符。导入表格软�
 - `rename_wire` 给出 `id` 和新 `net`，`remove_wire` 只需 `id`。两者都处理整条独立导线，包括其全部线段。预览列出接触的引脚。核对时允许段序和端点方向变化。对相交、含连接端口或无法核实几何的对象会拒绝操作。
 - `add_net_flag`、`remove_net_flag` 在单页原理图中按导线 ID 和明确网名增删电源或地标志。只支持可独立核对的空闲端点及原生标志。请核对[标志样式与位置限制](docs/schematic-workflows.md)。
 - `add_net_port` 需要 `net`、`direction`（`IN`、`OUT` 或 `BI`）、`x`、`y`。位置须是同名导线的唯一空闲端点。回读核对网络、位置、类型、旋转及镜像。方向按请求交给编辑器，未单独核验方向。删除端口用 `remove_net_port` 和该端口 `id`。
-- 矩形 `add_rectangle` 传入左上角 `x`、`y` 和正数 `width`、`height`。圆 `add_circle` 传入圆心 `x`、`y` 和正数 `radius`。`add_polygon` 的 `points` 为 3～64 个图形顶点。可用 `remove_rectangle`、`remove_circle`、`remove_polygon` 配合精确 `id` 删除图形，绑定图页的矩形除外。
+- 矩形 `add_rectangle` 传入左上角 `x`、`y` 和正数 `width`、`height`。圆 `add_circle` 传入圆心 `x`、`y` 和正数 `radius`。`add_polygon` 的 `points` 为 3～64 个图形顶点。三点圆弧使用 `add_graphics` 或 `update_graphics` 中的 `shape:"arc"`。可用 `remove_rectangle`、`remove_circle`、`remove_arc`、`remove_polygon` 配合精确 `id` 删除对应类型的图形，绑定图页的矩形除外。
 - 查看结果时，导线用 `schematic.page` 的 `wires`，端口用 `components`，图形用 `graphics`。另用 `schematic.audit` 查看接触，用 `schematic.netlist` 确认原生网络。
 
 按明确器件与脚号连接可选 `connect_pins`。带线移动器件、延长或重走导线、移动网络端口、整网更名、禁连标记、成组图形、批量位号与属性标注的请求示例见[原理图操作](docs/schematic-workflows.md)。成组请求可能只完成一部分。请核对已确认步骤和实际文档。

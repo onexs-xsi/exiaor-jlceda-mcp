@@ -65,6 +65,8 @@
 .toolspace .tool-field { display: grid; grid-template-columns: minmax(0,1fr); gap: 6px; margin: 15px 0; }
 .toolspace .tool-field .label { font-weight: 600; color: var(--ink); font-size: .84rem; letter-spacing: normal; text-transform: none; }
 .toolspace .tool-field .label .mono { margin-left: 8px; font-size: .75rem; font-weight: 400; }
+.toolspace .tool-field .export-ack:not([hidden]) { display: flex; align-items: flex-start; gap: 7px; font-size: .86rem; }
+.toolspace .export-ack input[type="checkbox"] { width: auto; flex: none; margin: .24em 0 0; }
 .toolspace .tool-field .asterisk { color: var(--danger); }
 .toolspace .tool-field :is(input,select,textarea), .toolspace textarea { box-sizing: border-box; min-width: 0; width: 100%; }
 .toolspace .tool-hint { font-size: .76rem; line-height: 1.5; }

@@ -300,7 +300,7 @@
         }
         tools.append(button("查看图面","",()=>ui.go("map",{read:true}),"diagram"));
         tools.append(button("选中对象","",()=>ui.go("tools",{id:"editor.selection",args:{...projectArgs,document_id:active.id}}),"search"));
-        tools.append(button("保存范围","",()=>ui.go("tools",{id:"editor.save_scope",args:{...projectArgs,document_id:active.id}}),"file"));
+        tools.append(button("保存与导出","",()=>ui.go("tools",{id:"editor.save_scope",args:{...projectArgs,document_id:active.id}}),"file"));
         activeBox.append(text,tools);
       }
       function structureActions({active,items,editor}) {

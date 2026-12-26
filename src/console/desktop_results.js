@@ -168,6 +168,35 @@
       m.facts=[['记录状态',show(v.recorded_state)],['原窗口一致',show(v.window_matches)],['标签一致',show(v.tab_matches)]];
       m.subject+=' · '+show(v.document.name);
       m.warnings.push('内容比较无法判定操作是否执行或独立落盘。本次没有重试、恢复或改写回执。');
+      if(v.replacement_evidence!=null){
+        const r=v.replacement_evidence;
+        const terms={matches_target:'当前观察符合换件目标',matches_before:'当前观察与换件前一致',
+          other:'现场另有差异',unknown:'证据不足'};
+        const reason={identity_ambiguous:'有多个候选实例',identity_missing:'无法确定实例身份',
+          designator_unresolved:'位号归属不唯一',id_conflict:'图元标识冲突',source_unavailable:'源记录不可用',
+          observation_unavailable:'现场读取失败',observation_changed:'观察期间图页变化',instance_unavailable:'实例信息不足'};
+        if(v.operation!=='replace_part'||!own(terms,r.relation))return null;
+        if(r.reason!=null){
+          if(r.relation!=='unknown'||!own(reason,r.reason))return null;
+          m.warnings.push('换件暂无法核实 · '+reason[r.reason]);
+        }else{
+          const bool=x=>typeof x==='boolean',maybe=x=>x===null||bool(x);
+          if(!text(r.primitive_id)||!own(terms,r.part_relation)||r.part_relation==='unknown'||
+             ![r.original_device_matches,r.placement_matches,r.pins_match].every(bool)||
+             ![r.recorded_id_matches,r.target_fields_match,r.contacts_match,r.routes_match].every(maybe)||
+             !count(r.pin_count)||r.contact_count!==null&&!count(r.contact_count)||
+             r.system_device_id_verified!==false)return null;
+          if(['matches_target','matches_before'].includes(r.relation)&&
+             (r.part_relation!==r.relation||![r.placement_matches,r.pins_match,r.contacts_match,r.routes_match].every(Boolean)||
+              (r.relation==='matches_target'?(r.original_device_matches || r.target_fields_match!==true ||
+                r.recorded_id_matches===false):!r.original_device_matches)))return null;
+          m.facts.push(['换件对照',terms[r.relation]],['观察实例',show(r.primitive_id)],
+            ['回执标识一致',show(r.recorded_id_matches)],['目标属性一致',show(r.target_fields_match)],
+            ['位置与朝向一致',show(r.placement_matches)],['引脚一致',show(r.pins_match)+' · '+r.pin_count],
+            ['接线一致',show(r.contacts_match)+' · '+show(r.contact_count)],['完整路径一致',show(r.routes_match)]);
+          m.notes.push('现场料号 · '+terms[r.part_relation]+'。器件库身份未独立验证，请另查器件属性、网表及 PCB 关联。');
+        }
+      }
       if(v.item_evidence) {
         const group=v.item_evidence, terms={matches_target:'与目标一致',matches_before:'与操作前一致',other:'其他值',unknown:'无法确认'};
         if(!Array.isArray(group.items) || group.items.length>128 ||

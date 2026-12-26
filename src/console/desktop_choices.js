@@ -57,6 +57,32 @@
     return points;
   }
 
+  function graphic(view,row) {
+    const integer=x=>Number.isInteger(x) && x>=-2147483648 && x<=2147483647;
+    const pair=p=>Array.isArray(p)&&p.length===2&&p.every(integer);
+    if(!clean(row.id)||row.locked===true||row.unlocked===false)return null;
+    if(view==='texts' && [row.x,row.y].every(integer)&&[0,90,180,270].includes(row.rotation)&&
+       text(row.text)&&[...row.text].length<=512){
+      const item={shape:'text',x:row.x,y:row.y,rotation:row.rotation,text:row.text};
+      if(row.font_size!=null){
+        if(!integer(row.font_size)||row.font_size<1||row.font_size>1024)return null;
+        item.font_size=row.font_size;
+      }
+      for(const k of ['bold','italic','underline']){
+        if(row[k]==null)continue;
+        if(typeof row[k]!=='boolean')return null;
+        item[k]=row[k];
+      }
+      return item;
+    }
+    if(view==='graphics' && row.type==='arc' && [row.start,row.reference,row.end].every(pair)){
+      const [a,b,c]=[row.start,row.reference,row.end].map(p=>p.map(n=>BigInt(n)));
+      if((a[0]-b[0])*(c[1]-b[1])===(a[1]-b[1])*(c[0]-b[0]))return null;
+      return {shape:'arc',start:[...row.start],reference:[...row.reference],end:[...row.end]};
+    }
+    return null;
+  }
+
   // Bind a draft to the exact rows the operator filled on this result page.
   function numbering(rows,values) {
     if(!Array.isArray(rows)||!Array.isArray(values)||rows.length!==values.length)return null;
@@ -103,7 +129,6 @@
     if(id==='editor.save_scope') {
       if(index===null && v.active?.kind==='page' && v.active.id===args.document_id && v.can_confirm_export_scope===true &&
           hash(v.scope_id) && v.applied===false && (!context.page_id || context.page_id===args.document_id) && !context.pcb_id) {
-        const scoped={...target,page_id:args.document_id,schematic_id:v.active.schematic_id,confirmed_scope:v.scope_id};
         const r=v.review_request;
         if(object(r) && r.project===e.project && r.project_id===e.project_id && r.window_id===e.window_id &&
            r.scope_id===v.scope_id && r.document_id===args.document_id && Array.isArray(r.page_ids) &&
@@ -112,8 +137,6 @@
            r.page_ids.length===v.related_documents?.length && v.related_documents.every(t=>t?.kind==='page' &&
                t.schematic_id===v.active.schematic_id && r.page_ids.includes(t.id)))
           link('逐页核对','editor.review_pages',r);
-        link('带入导出范围','schematic.export',scoped);
-        link('准备核查报告','schematic.report',{...scoped,format:'html'});
       }
       return items;
     }
@@ -155,6 +178,14 @@
     const observed=args.include_revision===true && hash(v.revision);
     const boundRevision=observed?{expected_revision:v.revision}:null;
     if(index===null){
+      if(v.view==='summary' && v.total===1 && v.offset===0 && v.items.length===1 && object(v.items[0])){
+        // Summary contains no primitive identifiers. Bind a fresh typed read
+        // only, without carrying a previous ID, range, network or offset.
+        const views=page?{components:'器件与引脚',wires:'导线',nets:'网名',texts:'文字',graphics:'图形'}:
+          {components:'器件',tracks:'走线',vias:'过孔',pads:'焊盘',nets:'网络'};
+        for(const [view,title] of Object.entries(views))link(title+'清单',id,{...scope,view,include_revision:true});
+        return items;
+      }
       if(!observed && v.view!=='summary' && v.items.length)
         link('带修订重读',id,{...args,...scope,include_revision:true});
       if(page && v.view==='components' && observed && v.items.some(visiblePart) &&
@@ -190,6 +221,13 @@
       };
       if (['components','wires','texts','graphics','placement','bbox','net_markers'].includes(v.view) && text(row.id))locate(row.id);
       const edit=(title,edit)=>preview(title,{kind:'drawing',edit});
+      const item=graphic(v.view,row);
+      if(item){
+        const type=item.shape==='arc'?'圆弧':'文字';
+        edit('调整'+type,{kind:'update_graphics',items:[{id:row.id,...item}]});
+        edit('复制为新'+type,{kind:'add_graphics',items:[item]});
+        if(item.shape==='arc')edit('预览删除圆弧',{kind:'remove_arc',id:row.id});
+      }
       if (['components','wires','graphics','texts'].includes(v.view) && text(row.id))
         link('查范围','schematic.page',{...a,view:'bbox',id:row.id});
       if ((v.view==='components' && row.type==='part' || v.view==='wires') && text(row.id))
@@ -266,6 +304,8 @@
   function attach(host,id,v,index,bridge) {
     if(typeof bridge?.current!=='function'||typeof bridge.open!=='function')return false;
     const links=choices(id,bridge.args,v,index,bridge.context);
+    if(id==='schematic.page'&&links.length&&['pins','no_connect'].includes(v.view))
+      window.connections?.attach(host,v,index,bridge);
     if (!links.length)return false;
     const node=(name,cls,label)=>{
       const el=document.createElement(name);el.className=cls;

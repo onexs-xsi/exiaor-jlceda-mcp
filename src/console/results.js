@@ -153,8 +153,12 @@
         r => [cell(r.designator ?? r.component_id, label('引脚', r.number)), cell(r.name, label('禁连', r.no_connect)), location(r)]],
       wires: ['图页导线', ['网络', '导线标识'], ['id'], r => [cell(r.net), cell(r.id)]],
       nets: ['导线网名', ['网络', '导线数'], ['net', 'wires'], r => [cell(r.net), cell(r.wires)]],
-      texts: ['图页文字', ['文字', '坐标 / 角度', '标识'], ['id', 'text'], r => [cell(r.text), location(r), cell(r.id)]],
-      graphics: ['图页图形', ['类型', '坐标 / 角度', '标识'], ['id', 'type'], r => [cell(r.type), location(r), cell(r.id)]],
+      texts: ['图页文字', ['内容','坐标 / 角度','文字样式','标识'], ['id','text'],
+        r=>[cell(r.text),location(r),cell(label('字号',r.font_size)||'字号未知',label('加粗',r.bold),
+          label('斜体',r.italic),label('下划线',r.underline)),cell(r.id)]],
+      graphics: ['图页图形', ['类型','位置 / 角度','标识'], ['id','type'], r=>[
+        cell(r.type==='arc'?'三点圆弧':r.type),r.type==='arc'?cell('起点 '+show(position(r.start)),
+          '弧上点 '+show(position(r.reference)),'终点 '+show(position(r.end))):location(r),cell(r.id)]],
       selection: ['已选对象', ['原语标识'], ['id'], r => [cell(r.id)]]
     });
   }
@@ -319,6 +323,7 @@
     if (id === 'pcb.drc') return globalThis.drcResult?.(id, v) ?? null;
     if (id === 'schematic.drc') return globalThis.schematicDrcResult?.(id, v) ?? null;
     if (id === 'schematic.audit') return globalThis.schematicAuditResult?.(id, v) ?? null;
+    if (id==='schematic.connections') return globalThis.connections?.result(submitted,v)??null;
     if (id === 'schematic.module') return globalThis.moduleResult?.(id, v) ?? null;
     if (!text(id) || !has(formatters, id) || !object(v) || v.issue || v.error || v.ok === false || has(v, 'state')
         || !Array.isArray(v.items) || v.items.length > 500 || !v.items.every(object)) return null;

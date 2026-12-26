@@ -116,3 +116,42 @@ test('selection IDs first open typed, read-only forms; editing uses the next obs
     assert.equal(edit({...result,...drift}),undefined);
   assert.equal(edit(result,context),undefined);
 });
+
+test('文字和圆弧保留读到的几何、显式样式和目标修订；新图形没有原 ID',()=>{
+  const rows=[
+    ['texts',{id:'t',x:-15,y:30,text:'铭牌',rotation:90,font_size:32,bold:false,italic:true,underline:null},
+      {shape:'text',x:-15,y:30,text:'铭牌',rotation:90,font_size:32,bold:false,italic:true}],
+    ['graphics',{id:'a',type:'arc',start:[0,0],reference:[5,7],end:[10,0],rotation:45},
+      {shape:'arc',start:[0,0],reference:[5,7],end:[10,0]}]
+  ];
+  for(const [view,row,item] of rows){
+    const v=schematic(view,[row]);
+    const ed=load(v);
+    for(const kind of ['update_graphics','add_graphics']){
+      const next=candidate(ed,kind);
+      assert.equal(next.id,'schematic.preview');
+      assert.equal(next.args.save,false);
+      assert.equal(next.args.expected_revision,revision);
+      assert.deepEqual(next.args.change.edit,{kind,items:[kind==='add_graphics'?item:{id:row.id,...item}]});
+    }
+    assert.equal(candidate(load(v,{include_revision:false}),'update_graphics'),undefined);
+    assert.equal(candidate(load(v,{id:'wrong'}),'update_graphics'),undefined);
+    assert.equal(candidate(load(v,{},0,{...context,page_id:'other'}),'update_graphics'),undefined);
+    v.items[0].locked=true;
+    assert.equal(candidate(load(v),'update_graphics'),undefined);
+  }
+});
+
+test('含混样式和退化圆弧保留原始结果，不带出畸形预览',()=>{
+  const label={id:'t',x:1,y:1,rotation:0,text:'ref'};
+  for(const invalid of [{font_size:0},{font_size:1025},{font_size:1.5},{bold:1},{italic:'true'},{underline:{}},{rotation:35}]){
+    assert.equal(candidate(load(schematic('texts',[{...label,...invalid}])),'update_graphics'),undefined);
+  }
+  const item=candidate(load(schematic('texts',[{...label,font_size:1,bold:null,italic:null,underline:false}])),'update_graphics');
+  assert.equal(item.args.change.edit.items[0].underline,false);
+  assert.equal(Object.hasOwn(item.args.change.edit.items[0],'bold'),false);
+  for(const bad of [null,[5],[1,2,3],[0,0],[3,3],[2,3.5]]){
+    const row={id:'a',type:'arc',start:[0,0],reference:bad,end:[10,10]};
+    assert.equal(candidate(load(schematic('graphics',[row])),'add_graphics'),undefined);
+  }
+});

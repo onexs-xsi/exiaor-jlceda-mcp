@@ -108,11 +108,15 @@
   };
   window.consoleBusy=()=>notify('本机仍有操作在执行，请等结果返回后再关闭。');
   window.consoleClosing=()=>{ $('#shell').inert=true; notify('正在等待本机读取结束，随后自动关闭。'); };
-  const pickFile=()=>new Promise((resolve,reject)=>{
+  const pickPath=message=>new Promise((resolve,reject)=>{
     if (fileAnswer || !window.ipc) return resolve('');
     fileAnswer={resolve,reject};
-    try { window.ipc.postMessage('pick-file'); } catch(e) {fileAnswer=null;reject(e);}
+    try { window.ipc.postMessage(message); } catch(e) {fileAnswer=null;reject(e);}
   });
+  const pickFile=()=>pickPath('pick-file');
+  const pickOutput=ext=>['csv','xlsx','png','svg','pdf','json','html','zip','asc'].includes(ext)
+    ? pickPath('pick-output:'+ext)
+    : Promise.reject(error('invalid_extension','请选择支持的输出文件格式。'));
   window.receiveFile=result=>{
     const answer=fileAnswer; fileAnswer=null;
     if (answer) {
@@ -198,7 +202,7 @@
                   tools:window.renderTools,records:window.renderRecords}[id];
     render(page,ui,initial);
   }
-  const ui={call,preflight,icon,notify,confirm,go,pickFile,context,connect,disconnect,syncDirectory,invalidateDirectory,setFile,documents:()=>Array.isArray(documents?.items)?documents:null};
+  const ui={call,preflight,icon,notify,confirm,go,pickFile,pickOutput,context,connect,disconnect,syncDirectory,invalidateDirectory,setFile,documents:()=>Array.isArray(documents?.items)?documents:null};
   function mount() {
     for (const [id,title,name,group] of nav) {
       if (group) $('nav').append(element('div','nav-group',group));

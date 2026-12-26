@@ -77,6 +77,7 @@ fn markup() -> String {
         include_str!("console/drc_results.js"),
         include_str!("console/module_results.js"),
         include_str!("console/module_flow.js"),
+        include_str!("console/connections.js"),
         include_str!("console/pcb_steps.js"),
         include_str!("console/schematic_audit.js"),
         include_str!("console/schematic_drc.js"),
@@ -93,6 +94,7 @@ fn markup() -> String {
         include_str!("console/desktop_results.js"),
         include_str!("console/desktop_choices.js"),
         include_str!("console/save_pages.js"),
+        include_str!("console/export_choices.js"),
         include_str!("console/results.js"),
         include_str!("console/outcomes.js"),
         include_str!("console/tools.js"),
@@ -149,7 +151,7 @@ fn window_icon() -> Option<Icon> {
 enum EventMessage {
     Request(String),
     Response(Value),
-    Pick,
+    Pick(Option<String>),
 }
 
 // Never interpolate user data into executable JavaScript. Parse a quoted JSON
@@ -204,7 +206,9 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
         .with_ipc_handler(move |req| {
             let raw = req.into_body();
             let msg = if raw == "pick-file" {
-                EventMessage::Pick
+                EventMessage::Pick(None)
+            } else if let Some(ext) = raw.strip_prefix("pick-output:") {
+                EventMessage::Pick(Some(ext.to_owned()))
             } else {
                 EventMessage::Request(raw)
             };
@@ -239,9 +243,9 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
                     let _ = web.evaluate_script("window.consoleClosing()");
                 }
             }
-            Event::UserEvent(EventMessage::Pick | EventMessage::Request(_)) if closing => {}
-            Event::UserEvent(EventMessage::Pick) => {
-                let result = picker::choose(window.hwnd());
+            Event::UserEvent(EventMessage::Pick(_) | EventMessage::Request(_)) if closing => {}
+            Event::UserEvent(EventMessage::Pick(output)) => {
+                let result = picker::choose(window.hwnd(), output.as_deref());
                 let _ = web.evaluate_script(&deliver("receiveFile", &result));
             }
             Event::UserEvent(EventMessage::Request(raw)) => match queue.submit(&raw) {
