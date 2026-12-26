@@ -1,5 +1,6 @@
 //! Export one native PCB artifact to a new local file and verify the bytes read back.
 mod csv;
+mod pads;
 use std::{
     collections::{BTreeMap, HashSet},
     path::PathBuf,
@@ -22,6 +23,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../editor/source_guard.js"),
     "\n",
+    include_str!("../editor/pcb_netlist.js"),
+    "\n",
     include_str!("../editor/pcb_export.js")
 );
 const MAX_BYTES: usize = 10 * 1024 * 1024;
@@ -37,6 +40,8 @@ enum Format {
     PickPlaceCsv,
     /// Native Gerber ZIP. Request mm, X/Y 4:5 and plated/non-plated drills. Publish only when recognized artwork declares the requested units and precision and recognized drills declare mm. Drill coordinate format and layer-stack completeness are unverified.
     GerberZip,
+    /// Active PCB native PADS declarations as a new .asc file. Preserve the first returned string in UTF-8, including any native BOM, line endings and header encoding declaration. Compare a second native read between stable PCB source observations. Does not save the board.
+    PadsNetlistAsc,
 }
 
 impl Format {
@@ -45,6 +50,7 @@ impl Format {
             Self::ViewportPng => "png",
             Self::BomCsv | Self::PickPlaceCsv => "csv",
             Self::GerberZip => "zip",
+            Self::PadsNetlistAsc => "asc",
         }
     }
     fn validate(&self, bytes: &[u8], content: &Value) -> Option<Value> {
@@ -62,9 +68,10 @@ impl Format {
                 r["rendered_geometry_compared"] = json!(false);
                 Some(r)
             }
-            Self::BomCsv => csv::validate(bytes, false),
+            Self::BomCsv => bom_csv(bytes),
             Self::PickPlaceCsv => csv::validate(bytes, true),
             Self::GerberZip => gerber_zip(bytes, content),
+            Self::PadsNetlistAsc => pads::validate(bytes, content),
         }
     }
 }
@@ -74,11 +81,11 @@ impl Format {
 pub struct Export {
     /// Exact name of the project in a visible desktop window.
     project: String,
-    /// Exact project UUID from project.documents.
-    project_id: String,
     /// Optional window_id from editor.windows for this project name.
     #[schemars(length(min = 64, max = 64), regex(pattern = "^[a-f0-9]{64}$"))]
     window_id: Option<String>,
+    /// Exact project UUID from project.documents.
+    project_id: String,
     /// Exact active PCB UUID from project.documents. A different tab is never activated.
     pcb_id: String,
     format: Format,
@@ -101,9 +108,9 @@ impl Action for Export {
         }
         let resolved = destination(&self.output, self.format.extension())?;
         let target = Target {
+            window_id: self.window_id,
             project: self.project,
             project_id: Some(self.project_id),
-            window_id: self.window_id,
         };
         let (info, data) = editor::query(
             &target,
@@ -136,6 +143,22 @@ impl Action for Export {
                 "invalid_file" => Problem {
                     code: "unexpected_format",
                     message: "Native file content could not be validated with the supported bounded decoder. No file was published.",
+                },
+                "pcb_netlist_format" => Problem {
+                    code: "pcb_netlist_format",
+                    message: "The active editor returned unsupported or incomplete PADS text. No .asc file was published.",
+                },
+                "pads_export_size" => Problem {
+                    code: "pads_export_size",
+                    message: "Native PADS text, its parsed declaration count, or its UTF-8 output exceeded the bounded export capacity.",
+                },
+                "pads_export_changed" => Problem {
+                    code: "pads_export_changed",
+                    message: "Two native PADS observations differed after normalizing declaration text and the native export clock. No file was published.",
+                },
+                "pads_export_unavailable" => Problem {
+                    code: "pads_export_unavailable",
+                    message: "The active editor could not read or fingerprint its native PADS text.",
                 },
                 "gerber_settings_mismatch" => Problem {
                     code: "gerber_settings_mismatch",
@@ -181,18 +204,29 @@ impl Action for Export {
             code:"unexpected_format",
             message:"The native bytes did not match the requested file format. No output was published.",
         })?;
+        let is_pads = matches!(self.format, Format::PadsNetlistAsc);
+        if is_pads
+            && data["source_stability"]["active_tab_id"]
+                .as_str()
+                .is_none_or(|v| v.trim().is_empty())
+        {
+            return Err(editor::CHANGED);
+        }
         if resolved != destination(&self.output, self.format.extension())? {
             return Err(outputs::INVALID_PATH);
         }
         let hash = outputs::publish(&resolved, &bytes)?;
-        Ok(
-            json!({"editor":info,"pcb":data["pcb"],"format":self.format,"output":self.output,
-            "bytes":bytes.len(),"sha256":hash,"readback_verified":true,"source_stability":data["source_stability"],"format_check":format_check}),
-        )
+        let mut receipt = json!({"editor":info,"pcb":data["pcb"],"format":self.format,"output":self.output,
+            "bytes":bytes.len(),"sha256":hash,"readback_verified":true,"source_stability":data["source_stability"],"format_check":format_check});
+        if is_pads {
+            receipt["saved"] = json!(false);
+            receipt["captured_at_unix_ms"] = receipt["format_check"]["captured_at_unix_ms"].clone();
+        }
+        Ok(receipt)
     }
 }
 
-fn crc32(bytes: &[u8]) -> u32 {
+pub(crate) fn crc32(bytes: &[u8]) -> u32 {
     const TABLE: [u32; 256] = {
         let mut table = [0u32; 256];
         let mut i = 0;
@@ -212,6 +246,10 @@ fn crc32(bytes: &[u8]) -> u32 {
         (crc >> 8) ^ TABLE[((crc ^ u32::from(*b)) & 255) as usize]
     })
 }
+pub(crate) fn bom_csv(bytes: &[u8]) -> Option<Value> {
+    csv::validate(bytes, false)
+}
+
 pub(crate) fn png_size(bytes: &[u8]) -> Option<Value> {
     let mut chunks = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n")?;
     let mut size = None;

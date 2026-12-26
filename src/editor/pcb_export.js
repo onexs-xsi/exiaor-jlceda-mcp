@@ -3,41 +3,50 @@ return readPcb(async () => {
         if (!(await sameTab())) return null;
         const raw=await eda.sys_FileManager.getDocumentSource();
         if (typeof raw!=="string" || !raw) return null;
-        const guard=guardSource(raw,pcb.uuid,"PCB");
-        return {guard,body:raw.slice(raw.indexOf("\n")+1)};
+        try{
+            const guard=guardSource(raw,pcb.uuid,"PCB");
+            return {guard,body:raw.slice(raw.indexOf("\n")+1)};
+        }catch{return null;}
     };
     const before=await snapshot();
     if (!before || !(await sameTab())) return {issue:"pcb_changed"};
     const started=new Date().toISOString();
-    const files = eda.pcb_ManufactureData;
-    let blob;
+    let blob,bytes,content=null;
     switch (q.format) {
     case "viewport_png":
         blob = await eda.dmt_EditorControl.getCurrentRenderedAreaImage(first.tabId);
         break;
     case "bom_csv":
-        blob = await files.getBomFile("materials", "csv");
+        blob = await eda.pcb_ManufactureData.getBomFile("materials", "csv");
         break;
     case "pick_place_csv":
-        blob = await files.getPickAndPlaceFile("placement", "csv", "mm");
+        blob = await eda.pcb_ManufactureData.getPickAndPlaceFile("placement", "csv", "mm");
         break;
     case "gerber_zip":
-        blob = await files.getGerberFile("fabrication", false, "mm", {integerNumber:4, decimalNumber:5},
+        blob = await eda.pcb_ManufactureData.getGerberFile("fabrication", false, "mm", {integerNumber:4, decimalNumber:5},
             {metallicDrillingInformation:true, nonMetallicDrillingInformation:true,
                 drillTable:false, flyingProbeTestingFile:false});
         break;
+    case "pads_netlist_asc": {
+        const capture=await capturePadsExport(q.max_bytes,sameTab);
+        if(capture.issue)return capture;
+        ({bytes,content}=capture);
+        break;
+    }
     default:
         return {issue:"unknown_format"};
     }
-    if (!blob || !Number.isSafeInteger(blob.size) || blob.size < 1) return {issue:"no_file"};
-    if (blob.size > q.max_bytes) return {issue:"too_large"};
-    const bytes = new Uint8Array(await blob.arrayBuffer());
-    if (blob.size !== bytes.length) return {issue:"invalid_file"};
+    if(!bytes){
+        if (!blob || !Number.isSafeInteger(blob.size) || blob.size < 1) return {issue:"no_file"};
+        if (blob.size > q.max_bytes) return {issue:"too_large"};
+        bytes = new Uint8Array(await blob.arrayBuffer());
+        if (blob.size !== bytes.length) return {issue:"invalid_file"};
+    }
     const after=await snapshot();
     if (!after || after.guard!==before.guard || after.body!==before.body) return {issue:"export_revision_changed"};
     const stability={body_equal:true,canonical_header_equal:true,body_utf16_units:before.body.length,
         started_at:started,finished_at:new Date().toISOString(),scope:"active PCB document; excludes volatile client, version and updateTime header fields"};
-    let content=null;
+    if(q.format==="pads_netlist_asc")stability.active_tab_id=first.tabId;
     if (q.format==="gerber_zip" || q.format==="viewport_png") {
         try {content=await inspectExportBytes(bytes,q.format);} catch {return {issue:"invalid_file"};}
         if (!content) return {issue:"invalid_file"};
@@ -48,6 +57,41 @@ return readPcb(async () => {
         binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
     return {size:bytes.length,source_stability:stability,content,encoded:btoa(binary)};
 });
+
+// Write the first returned string verbatim. Only the second comparison uses
+// the shared decoder's normalized representation, which omits the export clock.
+async function capturePadsExport(maxBytes,sameTab){
+    const stop=issue=>{throw Object.assign(new Error(),{padsIssue:issue});};
+    const read=async()=>{
+        if(!await sameTab())stop("pcb_changed");
+        const raw=await eda.pcb_Net.getNetlist("PADS"),capturedAt=Date.now();
+        if(!await sameTab())stop("pcb_changed");
+        if(typeof raw!=="string"||!raw.length)stop("no_file");
+        if(raw.length>maxBytes||raw.length>8*1024*1024)stop("pads_export_size");
+        // TextEncoder replaces an unpaired surrogate. Reject such input so the
+        // published UTF-8 preserves the native text, including any leading BOM.
+        if(/[\uD800-\uDFFF\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/u.test(raw))stop("pcb_netlist_format");
+        const p=parseBoardPads(raw,stop);
+        return {raw,capturedAt,identity:p.revision_input,counts:{signals:p.signals,
+            declared_terminals:p.terminals,opaque_terminals:p.opaque,empty_signals:p.empty,
+            part_section_present:p.partTable,recognized_part_rows:p.partRefs.length,opaque_part_rows:p.opaqueParts}};
+    };
+    try{
+        const first=await read();
+        const bytes=new TextEncoder().encode(first.raw);
+        if(bytes.length>maxBytes)stop("pads_export_size");
+        const repeated=await read();
+        if(first.identity!==repeated.identity)stop("pads_export_changed");
+        const digest=await globalThis.crypto.subtle.digest("SHA-256",bytes);
+        const sha256=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("");
+        return {bytes,content:{kind:"native_pads_string",encoding:"UTF-8",captured_at_unix_ms:first.capturedAt,
+            utf8_sha256:sha256,declarations_repeat_equal:true,embedded_pcb_id:null,...first.counts}};
+    }catch(error){
+        const issue=error?.padsIssue;
+        if(issue==="pcb_observation_size")return {issue:"pads_export_size"};
+        return {issue:issue??"pads_export_unavailable"};
+    }
+}
 
 // Bounded, read-only platform decoders. No extraction to disk.
 async function inspectExportBytes(bytes,format) {

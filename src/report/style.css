@@ -1,0 +1,57 @@
+:root {
+  color-scheme: light;
+  --ink: #183345;
+  --muted: #506776;
+  --line: #cbd9df;
+  --accent: #086559;
+  --warn: #8b430c;
+  background: #eef3f5;
+  color: var(--ink);
+  font: 15px/1.55 "Microsoft YaHei", "PingFang SC", sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+* { box-sizing: border-box }
+body { max-width: 1240px; margin: 0 auto; padding: clamp(14px,3vw,42px) }
+main { background: white; padding: clamp(16px,3vw,40px); border-top: 6px solid var(--accent) }
+h1,h2,p { margin: 0 }
+h1 { font-size: clamp(26px,4vw,36px); line-height: 1.25; letter-spacing: .02em }
+h2 { font-size: 19px; margin: 28px 0 6px; border-top: 1px solid var(--line); padding-top: 18px }
+h2 span { font-size: 14px; color: var(--accent); margin-right: 10px }
+p,small,dt,aside { color: var(--muted) }
+small { font-size: .91em; display: block; margin-top: 3px }
+header p { margin-top: 8px }
+header b { color: var(--accent) }
+header,td,dd,p,small { overflow-wrap: anywhere; white-space: pre-wrap; unicode-bidi: isolate }
+.stats { display: grid; grid-template-columns: repeat(auto-fit,minmax(120px,1fr)); gap: 10px; margin: 22px 0 }
+.stats div { background: #eff7f5; padding: 12px; border-radius: 5px }
+.stats dd { font-size: 26px; font-weight: bold; color: var(--accent) }
+dd { margin: 0 }
+.source { display: grid; grid-template-columns: max-content 1fr; gap: 4px 20px; font-size: 14px }
+.scroll { margin-top: 12px; overflow-x: auto }
+.scroll:focus-visible { outline: 2px solid var(--accent) }
+table { width: 100%; min-width: 670px; table-layout: fixed; border-collapse: collapse; font-size: 14px }
+thead { background: #e5eef1 }
+th,td { padding: 10px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top }
+th { font-weight: 600 }
+tbody tr:nth-child(even) { background: #f7fafb }
+.warn { color: var(--warn); font-weight: bold }
+.notice { padding: 10px 14px; border-left: 3px solid #b66a26; background: #fff8ec }
+aside { margin-top: 24px; font-size: 14px }
+ul { margin: 0; padding-left: 1.25em }
+li + li { margin-top: 5px }
+@page { size: A4 landscape; margin: 13mm }
+@media print {
+  :root,body,main { background: white; color: black; font-size: 10pt }
+  body,main { padding: 0; margin: 0; max-width: none; border: none }
+  h1 { font-size: 19pt }
+  h2 { font-size: 13pt; margin-top: 14pt; padding-top: 8pt }
+  h2,h2+p { break-after: avoid }
+  .stats { margin: 10pt 0; gap: 6pt }
+  .stats div { padding: 6pt; border: 1px solid var(--line) }
+  .stats dd { font-size: 15pt }
+  .scroll { overflow: visible }
+  table,.source,aside { min-width: 0; font-size: 9pt }
+  th,td { padding: 5pt }
+  thead { display: table-header-group }
+  tr,.source,.stats { break-inside: avoid }
+}

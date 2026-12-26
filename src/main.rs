@@ -19,6 +19,7 @@ mod paging;
 mod parts;
 mod pcb;
 mod project;
+mod report;
 mod review;
 mod schema;
 mod schematic;
