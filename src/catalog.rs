@@ -802,6 +802,23 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "coverage",
             ],
         ),
+        entry::<crate::eprj::compare_library::Compare>(
+            "file.compare_library",
+            Channel::File,
+            "Compare two explicit embedded DEVICE IDs in .eprj3 folders by trimmed terminal number. Show duplicate or uncertain matches, symbol pin fields (10 mil), footprint pads (mil), attributes and model declarations. No editor, model loading, placement or fit validation.",
+            "file eprj3 compare library devices footprint symbol pins pads differences models attributes 文件 器件库 内嵌器件 比较器件 对比封装 引脚 焊盘 端子编号 差异 3D 模型 属性 替换核对",
+            &[
+                "view",
+                "before",
+                "after",
+                "units",
+                "scope",
+                "total",
+                "offset",
+                "items",
+                "next_offset",
+            ],
+        ),
     ]
 });
 

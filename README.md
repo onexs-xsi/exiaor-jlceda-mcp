@@ -181,6 +181,17 @@ cargo run --locked -- schema schematic.preview --kind add_wire
 - `symbols`、`footprints` 列出文档与端子摘要。`pins` 和 `pads` 可按所属 `document_id`、编号 `number` 筛选。局部引脚坐标单位为 10 mil，焊盘坐标及名义尺寸单位为 mil，角度单位为度。
 - `attributes` 查看器件元数据和来源位置，`models` 查看显式的模型引用及变换字段。`nine_numbers` 仅表示读到九个有限数值。没有下载或加载模型，也没有核对装配位置。
 
+### 比较两个内嵌器件
+
+从两份目录工程的 `file.library` 中分别取得器件 UUID。使用 `eda_read` 调用 `file.compare_library`，也可以在同一目录中选择不同器件。
+
+```json
+{"id":"file.compare_library","args":{"path":"<before-directory>","device_id":"<before-device>","other_path":"<after-directory>","other_device_id":"<after-device>","view":"pads","number":"01"}}
+```
+
+- `numbers`、`pins`、`pads` 支持按编号筛选。只去掉首尾空白，保留前导零。跨符号单元一起计数，重复编号不强行配对。符号引脚以 10 mil 计，封装焊盘以 mil 计。坐标字段或方向无法对齐时查看 `unknown_fields`。
+- `attributes`、`models` 和 `issues` 查看属性、模型引用和数据缺口。模型九参数按文件字段比较，矩阵不展开。不会加载模型或核验板上朝向、实际网格及装配。选择字段相同也不能证明可直接替换。
+
 ### 核对图页中导线的端点和针号
 
 用 `eda_read` 调用 `file.connections`。传入已有目录或其入口文件的绝对路径。可指定 `document_id` 只查一页。每次返回所选页的汇总和一个视图的分页明细。

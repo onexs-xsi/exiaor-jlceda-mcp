@@ -1,0 +1,201 @@
+use super::*;
+use std::fs;
+use tempfile::TempDir;
+
+const DEVICE: &str = r#"{"type":"DOCHEAD"}||{"docType":"DEVICE","uuid":"part"}|
+{"type":"META","ticket":1}||{"attributes":{"Symbol":"sym","Footprint":"fp","Value":"4k7","3D Model":"mesh","3D Model Title":"A","3D Model Transform":"12,14,6,90,0,0,1,2,3"}}|"#;
+const SYMBOL: &str = r#"{"type":"DOCHEAD"}||{"docType":"SYMBOL","uuid":"sym"}|
+{"type":"META","ticket":1}||{"title":"unit"}|
+{"type":"PART","ticket":2,"id":"A"}||{}|
+{"type":"PIN","ticket":3,"id":"p"}||{"dotX":-15,"dotY":8,"rotation":0,"length":5,"partId":"A"}|
+{"type":"ATTR","ticket":4,"id":"a"}||{"parentId":"p","key":"Pin Number","value":" 01 "}|
+{"type":"ATTR","ticket":5,"id":"b"}||{"parentId":"p","key":"Pin Name","value":"IO"}|"#;
+const FP: &str = r#"{"type":"DOCHEAD"}||{"docType":"FOOTPRINT","uuid":"fp"}|
+{"type":"META","ticket":1}||{"title":"surface"}|
+{"type":"CANVAS","ticket":2}||{"unit":"mm"}|
+{"type":"PAD","ticket":3,"id":"pad"}||{"num":"01","centerX":10,"centerY":4,"padAngle":90,"layerId":1,"defaultPad":{"padType":"RECT","width":40,"height":12}}|"#;
+
+fn fixture(device: &str, symbol: &str, fp: &str) -> TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("fixture.eprj3"), r#"{"format":"folder"}"#).unwrap();
+    fs::create_dir_all(dir.path().join("sch/S")).unwrap();
+    fs::write(
+        dir.path().join("sch/S/A.esch2"),
+        format!("{device}\n{symbol}\n{fp}"),
+    )
+    .unwrap();
+    dir
+}
+fn original() -> TempDir {
+    fixture(DEVICE, SYMBOL, FP)
+}
+fn compare(a: &TempDir, b: &TempDir, args: Value) -> Outcome {
+    let mut request = json!({"path":a.path(),"other_path":b.path().join("fixture.eprj3"),"device_id":"part","other_device_id":"part"});
+    for (k, v) in args.as_object().unwrap() {
+        request[k] = v.clone();
+    }
+    serde_json::from_value::<Compare>(request).unwrap().read()
+}
+
+#[test]
+fn independent_ids_do_not_hide_pin_pad_or_attribute_changes() {
+    let a = original();
+    let b = fixture(
+        &DEVICE.replace("part", "new").replace("4k7", "10k"),
+        &SYMBOL
+            .replace(r#""p""#, r#""q""#)
+            .replace("-15", "-16")
+            .replace("IO", "IN"),
+        &FP.replace("40", "35").replace("pad\"", "land\""),
+    );
+    let pins = compare(&a, &b, json!({"view":"pins","other_device_id":"new"})).unwrap();
+    assert_eq!(pins["total"], 1);
+    assert_eq!(pins["items"][0]["number"], "01");
+    assert_eq!(pins["items"][0]["changed_fields"], json!(["x", "name"]));
+    assert_eq!(pins["units"]["pins"], "10 mil");
+    let pads = compare(&a, &b, json!({"view":"pads","other_device_id":"new"})).unwrap();
+    assert_eq!(pads["items"][0]["changed_fields"], json!(["width"]));
+    assert_eq!(pads["units"]["pads"], "mil");
+    let attrs = compare(&a, &b, json!({"view":"attributes","other_device_id":"new"})).unwrap();
+    assert_eq!(attrs["total"], 3);
+    assert_eq!(attrs["items"][2]["key"], "Value");
+    assert_eq!(attrs["items"][2]["status"], "changed");
+}
+
+#[test]
+fn zero_padded_numbers_do_not_merge_and_paging_is_stable() {
+    let a = original();
+    let b = fixture(DEVICE, SYMBOL, &FP.replace(r#""01""#, "1"));
+    let rows = compare(&a, &b, json!({"limit":1})).unwrap();
+    assert_eq!(rows["total"], 2);
+    assert_eq!(rows["next_offset"], 1);
+    assert_eq!(rows["items"][0]["before"]["status"], "one_each");
+    assert_eq!(rows["items"][0]["after"]["status"], "pin_only");
+    let row = compare(&a, &b, json!({"offset":1})).unwrap();
+    assert_eq!(row["items"][0]["after"]["status"], "pad_only");
+    let pad = compare(&a, &b, json!({"number":" 01 ","view":"pads"})).unwrap();
+    assert_eq!(pad["items"][0]["status"], "before_only");
+    assert_eq!(
+        compare(&a, &b, json!({"view":"models","number":"01"})).unwrap_err(),
+        INVALID
+    );
+}
+
+#[test]
+fn repeated_and_unavailable_numbers_are_never_paired_by_position() {
+    let extra = r#"{"type":"PART","ticket":6,"id":"B"}||{}|
+{"type":"PIN","ticket":7,"id":"q"}||{"partId":"B","dotX":1,"dotY":2}|
+{"type":"ATTR","ticket":8,"id":"n"}||{"parentId":"q","key":"NUMBER","value":"01"}|"#;
+    let a = original();
+    let duplicate = fixture(DEVICE, &format!("{SYMBOL}\n{extra}"), FP);
+    let pins = compare(&a, &duplicate, json!({"view":"pins"})).unwrap();
+    assert_eq!(pins["items"][0]["status"], "duplicate");
+    assert_eq!(pins["items"][0]["after_count"], 2);
+    assert!(pins["items"][0]["after"].is_null());
+    let conflict =
+        r#"{"type":"ATTR","ticket":7,"id":"extra"}||{"parentId":"p","key":"NUMBER","value":"7"}|"#;
+    let bad = fixture(DEVICE, &format!("{SYMBOL}\n{conflict}"), FP);
+    let pins = compare(&a, &bad, json!({"view":"pins"})).unwrap();
+    assert_eq!(pins["items"][0]["status"], "uncertain");
+    assert_eq!(pins["after"]["symbol"]["uncertain_numbers"], 1);
+    let issues = compare(&a, &bad, json!({"view":"issues"})).unwrap();
+    assert_eq!(issues["items"][0]["number_status"], "ambiguous");
+}
+
+#[test]
+fn deleted_missing_and_conflicted_links_do_not_suggest_terminal_removal() {
+    let a = original();
+    for (fp, status) in [
+        (String::new(), "missing_document"),
+        (
+            format!(
+                "{FP}\n{}",
+                r#"{"type":"DELETE_DOC","ticket":7}||{"isDelete":true}"#
+            ),
+            "deleted",
+        ),
+        (
+            format!(
+                "{FP}\n{}",
+                r#"{"type":"PAD","ticket":3,"id":"pad"}||{"num":"2"}"#
+            ),
+            "conflict",
+        ),
+    ] {
+        let b = fixture(DEVICE, SYMBOL, &fp);
+        let page = compare(&a, &b, json!({"view":"pads"})).unwrap();
+        assert_eq!(page["after"]["footprint"]["status"], status);
+        assert_eq!(page["items"][0]["status"], "uncertain");
+        assert!(page["items"][0]["after_count"].is_null());
+    }
+    let bad = compare(&a, &a, json!({"other_device_id":"sym"})).unwrap();
+    assert_eq!(bad["after"]["status"], "wrong_document_type");
+    assert!(bad["items"][0]["counts_changed"].is_null());
+}
+
+#[test]
+fn compatible_coordinate_fields_only_and_history_is_reduced_first() {
+    let a = original();
+    let revised = r#"{"type":"PIN","ticket":6,"id":"p"}||{"x":-15,"y":8,"yAxisDirection":"up","rotation":0,"length":5,"partId":"A"}|"#;
+    let b = fixture(DEVICE, &format!("{SYMBOL}\n{revised}"), FP);
+    let page = compare(&a, &b, json!({"view":"pins"})).unwrap();
+    assert_eq!(page["items"][0]["status"], "uncertain");
+    assert_eq!(page["items"][0]["after"]["frame"], "xy_up");
+    assert_eq!(
+        page["items"][0]["unknown_fields"],
+        json!(["x", "y", "rotation"])
+    );
+    let same = compare(&b, &b, json!({"view":"pins"})).unwrap();
+    assert_eq!(same["items"][0]["status"], "same_fields");
+    assert_eq!(same["items"][0]["after_count"], 1);
+}
+
+#[test]
+fn model_parameters_and_opaque_data_are_bounded_and_never_evaluated() {
+    let a = original();
+    let b = fixture(
+        &DEVICE
+            .replace("90,0,0,1", "45,0,0,5")
+            .replace("mesh", "solid"),
+        SYMBOL,
+        FP,
+    );
+    let page = compare(&a, &b, json!({"view":"models"})).unwrap();
+    assert_eq!(page["items"][0]["status"], "changed");
+    assert_eq!(
+        page["items"][2]["changed_parameters"],
+        json!(["rotZ", "offX"])
+    );
+    for (value, status) in [
+        ("v2:opaque", "unsupported_matrix"),
+        ("1,2,3", "invalid_transform"),
+        ("0,0,0,0,0,0,NaN,1,2", "invalid_transform"),
+    ] {
+        let other = fixture(
+            &DEVICE
+                .replace("12,14,6,90,0,0,1,2,3", value)
+                .replace("mesh", &"opaque".repeat(2000)),
+            SYMBOL,
+            FP,
+        );
+        let page = compare(&a, &other, json!({"view":"models"})).unwrap();
+        assert_eq!(page["items"][0]["after"]["status"], "value_omitted");
+        assert_eq!(page["items"][2]["after"]["status"], status);
+        assert_eq!(page["items"][2]["status"], "uncertain");
+        assert!(!page.to_string().contains("opaque"));
+    }
+}
+
+#[test]
+fn unmarked_pin_coordinates_are_not_labeled_as_explicitly_down() {
+    let original = SYMBOL.replace("dotX", "x").replace("dotY", "y");
+    let down = original.replace(r#""x":-15"#, r#""x":-15,"yAxisDirection":"down""#);
+    let a = fixture(DEVICE, &original, FP);
+    let b = fixture(DEVICE, &down, FP);
+    let page = compare(&a, &b, json!({"view":"pins"})).unwrap();
+    let pin = &page["items"][0];
+    assert_eq!(pin["before"]["frame"], "xy");
+    assert_eq!(pin["after"]["frame"], "xy_down");
+    assert_eq!(pin["status"], "uncertain");
+    assert_eq!(pin["unknown_fields"], json!(["x", "y", "rotation"]));
+}
