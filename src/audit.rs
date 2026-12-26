@@ -18,8 +18,14 @@ use crate::{
 const READ: &str = concat!(
     include_str!("editor/page.js"),
     "\n",
+    include_str!("editor/source_guard.js"),
+    "\n",
     include_str!("editor/audit.js")
 );
+const INCOMPLETE: Problem = Problem {
+    code: "audit_incomplete",
+    message: "Page source or primitive tables are incomplete, ambiguous or inconsistent. Check the active page and run the audit again. No geometric findings returned.",
+};
 const TOO_LARGE: Problem = Problem {
     code: "audit_size",
     message: "Page exceeds the geometry or contact limit. No partial audit returned.",
@@ -242,7 +248,11 @@ impl Audit {
         report: &mut Report,
     ) -> Result<Vec<Segment<'a>>, Problem> {
         let mut segments = Vec::new();
+        let mut ids = BTreeSet::new();
         for w in wires {
+            if !ids.insert(&w.id) {
+                return Err(INCOMPLETE);
+            }
             // Desktop .line is a flat sequence of independent endpoint pairs.
             // Connecting adjacent groups would invent segments on branched wires.
             if w.id.trim().is_empty() || w.line.is_empty() || !w.line.len().is_multiple_of(4) {
@@ -390,6 +400,22 @@ impl Audit {
         if count + pins.len() > MAX_FEATURES {
             return Err(TOO_LARGE);
         }
+        // A pin ID is local to its placement. Repeated rows within one part
+        // are not evidence that two physical pins share the same position.
+        let mut parts = BTreeSet::new();
+        let mut identities = BTreeSet::new();
+        for p in pins {
+            if p.id.trim().is_empty()
+                || p.component_id.trim().is_empty()
+                || !identities.insert((&p.component_id, &p.id))
+            {
+                return Err(INCOMPLETE);
+            }
+            parts.insert(&p.component_id);
+        }
+        if parts.len() != data.parts || data.wires.iter().any(|w| parts.contains(&w.id)) {
+            return Err(INCOMPLETE);
+        }
         let lines = self.segments(&data.wires, &mut report)?;
         let mut hit = vec![false; pins.len()];
         for axis in 0..2 {
@@ -430,11 +456,12 @@ impl Audit {
         let end = self.paging.offset as usize + report.items.len();
         Ok(json!({
             "page":data.page,"units":{"xy":"10 mil","grid":self.grid},
-            "source":"Active page sch_PrimitiveWire.line (independent x1,y1,x2,y2 groups, zero-based segment), net and part getAllPinsByPrimitiveId x/y, noConnected.",
+            "source":"Active page sch_PrimitiveWire.line (independent x1,y1,x2,y2 groups, zero-based segment), net and part getAllPinsByPrimitiveId x/y, noConnected. Component IDs, part placements, wire IDs and segments checked against a stable page source.",
             "limitations":[
                 "Exact coordinates only. Segment pairs include the same wire. No junction data, connectivity proof or DRC. Wire names may lag editor updates.",
                 "Only orthogonal nonzero segments participate in contacts. Pins without a wire can share a location. Missing noConnected is unknown.",
-                "Only part pins are inspected. Reads are not atomic. Grid uses origin (0,0) when supplied."
+                "Only part pins are inspected. Pin lists and automatic wire names come from getters, with no independent count of individual pins. Missing source identity attributes are not inferred.",
+                "Source comparisons exclude transient header client, updateTime and version. Reads are not atomic. Grid uses origin (0,0) when supplied."
             ],
             "summary":{"parts":data.parts,"pins":pins.len(),"wires":data.wires.len(),
                 "segments":count,"orthogonal":lines.len(),"counts":report.counts,"observations":report.observed},
@@ -450,10 +477,18 @@ impl Action for Audit {
         let (info, data) =
             editor::query(&self.target, READ, json!({"page_id":self.page_id})).await?;
         if let Some(issue) = data["issue"].as_str() {
-            return Err(if issue == "audit_size" {
-                TOO_LARGE
-            } else {
-                page_error(issue)
+            return Err(match issue {
+                "audit_size" => TOO_LARGE,
+                "audit_incomplete" => INCOMPLETE,
+                "audit_changed" => Problem {
+                    code: "audit_changed",
+                    message: "The schematic page source changed while collecting geometry. Run a fresh audit.",
+                },
+                "no_source" => Problem {
+                    code: "missing_source",
+                    message: "The native schematic page source is unavailable for checking the primitive tables.",
+                },
+                _ => page_error(issue),
             });
         }
         if self
@@ -463,7 +498,10 @@ impl Action for Audit {
         {
             return Err(editor::CHANGED);
         }
-        if !data["page"]["id"].is_string() {
+        if data["page"]["id"]
+            .as_str()
+            .is_none_or(|id| id.trim().is_empty())
+        {
             return Err(INVALID_REPLY);
         }
         let mut result = self.analyze(serde_json::from_value(data).map_err(|_| INVALID_REPLY)?)?;
@@ -484,7 +522,8 @@ mod tests {
     fn audit(wires: Value, pins: Value, filters: Value) -> Value {
         let q = request(filters);
         q.validate().unwrap();
-        let data = json!({"page":{"id":"page"},"parts":1,"wires":wires,"pins":pins});
+        let parts = usize::from(!pins.as_array().unwrap().is_empty());
+        let data = json!({"page":{"id":"page"},"parts":parts,"wires":wires,"pins":pins});
         q.analyze(serde_json::from_value(data).unwrap()).unwrap()
     }
 
@@ -493,6 +532,33 @@ mod tests {
     }
     fn pin(id: &str, x: f64, y: f64, nc: Option<bool>) -> Value {
         json!({"component_id":"part","id":id,"number":"1","x":x,"y":y,"no_connect":nc})
+    }
+
+    #[test]
+    fn incomplete_tables_never_generate_self_contacts_or_missing_wire_observations() {
+        let query = request(json!({}));
+        let check = |parts: usize, wires: Value, pins: Value| {
+            let data = json!({"page":{"id":"page"},"parts":parts,"wires":wires,"pins":pins});
+            query.analyze(serde_json::from_value(data).unwrap())
+        };
+        let w = wire("w", "N", &[0., 0., 10., 0., 10., 0., 10., 5.]);
+        let p = pin("1", 5., 0., Some(false));
+        assert_eq!(check(1, json!([w, w]), json!([p])).unwrap_err(), INCOMPLETE);
+        assert_eq!(check(1, json!([w]), json!([p, p])).unwrap_err(), INCOMPLETE);
+        assert_eq!(check(2, json!([w]), json!([p])).unwrap_err(), INCOMPLETE);
+        let mut other = p.clone();
+        other["component_id"] = json!("w");
+        assert_eq!(
+            check(1, json!([w]), json!([other])).unwrap_err(),
+            INCOMPLETE
+        );
+        other["component_id"] = json!("other");
+        let result = check(2, json!([w]), json!([p, other])).unwrap();
+        let counts = &result["summary"]["counts"];
+        assert_eq!(counts["coincident_pins"], 1);
+        assert_eq!(counts["pin_contact"], 2);
+        assert_eq!(counts["endpoint_contact"], 1);
+        assert!(counts["pin_without_wire"].is_null());
     }
 
     #[test]

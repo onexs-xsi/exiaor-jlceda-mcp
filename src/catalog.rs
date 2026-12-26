@@ -361,7 +361,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::audit::Audit>(
             "schematic.audit",
             Channel::Cli,
-            "Inspect active schematic wire geometry, part pins and wire names via CLI. Requires exact open project name. Optional integer grid in 10 mil units. Contacts use exact orthogonal segments, without junction or electrical inference. No edits.",
+            "Inspect wire segments and live part pins on the active schematic page via CLI. Requires the exact open project name. Cross-checks component and wire records against a stable source. Optional grid in 10 mil units. Summary covers the page, filters limit details. Exact orthogonal contacts only. No edits, junction or connectivity check.",
             "schematic geometry audit wire pins contacts orthogonal crossing overlap grid observation 原理图几何 导线交点 导线审查 重叠 交叉 连接点 禁连 悬空 栅格 网格",
             &[
                 "editor",
