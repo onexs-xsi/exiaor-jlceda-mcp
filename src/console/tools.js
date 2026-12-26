@@ -233,15 +233,25 @@
     return next;
   }
 
+  async function loadDefinition(ui, id, kind, base) {
+    if (!kind) {
+      const full = base || await ui.call('schema', { id });
+      return { full, info: full };
+    }
+    // A direct link needs one operation. Defer other branches until explicitly selected.
+    return { full: base, info: await ui.call('schema', { id, kind }) };
+  }
+
   function prepare(id, kind, full, info, seed, target) {
-    if (id !== info.id || id !== full.id || info.tool !== full.tool || info.channel !== full.channel
-        || (kind && info.kind !== kind) || !['eda_read', 'eda_write'].includes(info.tool)
+    if (id !== info.id || (!kind && !full)
+        || (full && (id !== full.id || info.tool !== full.tool || info.channel !== full.channel || full.kind))
+        || (kind || '') !== (info.kind || '') || !['eda_read', 'eda_write'].includes(info.tool)
         || !Object.hasOwn(channels, info.channel) || !object(info.inputSchema)) {
       throw new Error('工具参数与请求不一致，无法执行。');
     }
     const writing = info.tool === 'eda_write';
-    const { fields, kinds } = describe(full.inputSchema);
-    const active = kind ? describe(info.inputSchema).fields : fields;
+    const { fields: active, kinds: available } = describe(info.inputSchema);
+    const kinds = !kind ? available : full ? describe(full.inputSchema).kinds : [kind];
     if (id === 'schematic.preview') {
       const save = active.find(f => f.key === 'save' && f.keys.length === 1);
       if (save) {
@@ -349,7 +359,7 @@
   }
 
   if (typeof window === 'undefined' && typeof module !== 'undefined') {
-    module.exports = { parse, prepare, fillTarget, fileChoice, effect, validateArgs, sameValues, previewTarget, resultTarget, formValue, setPath };
+    module.exports = { parse, prepare, loadDefinition, fillTarget, fileChoice, effect, validateArgs, sameValues, previewTarget, resultTarget, formValue, setPath };
     return;
   }
 
@@ -532,9 +542,7 @@
       host.replaceChildren(back, area);
       const valid = () => current(rev);
       try {
-        const full = base || await ui.call('schema', { id });
-        if (!valid()) return;
-        const info = kind ? await ui.call('schema', { id, kind }) : full;
+        const { full, info } = await loadDefinition(ui, id, kind, base);
         if (!valid()) return;
         const { writing, kinds, active, args, contextKeys, planned } = prepare(id, kind, full, info, seed, ui.context());
         const heading = el('div', 'tool-heading', el('h2', '', title(id)), badge(info.tool),

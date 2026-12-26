@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
-  prepare, fillTarget, fileChoice, effect, previewTarget, resultTarget, validateArgs, parse, formValue, setPath, sameValues
+  prepare, loadDefinition, fillTarget, fileChoice, effect, previewTarget, resultTarget, validateArgs, parse, formValue, setPath, sameValues
 } = require('./tools.js');
 
 // Only schema fragments and synthetic values. No host, DOM, files or transport.
@@ -148,6 +148,32 @@ test('optional kind filters are not operations, required enum alternatives are',
   assert.deepEqual(start(pages).kinds, ['add_page', 'rename_page']);
   const focus = { ...pages, kind: 'add_page', inputSchema: obj({ kind: { oneOf: [kind.oneOf[0]] } }) };
   assert.deepEqual(prepare(pages.id, focus.kind, pages, focus, {}, {}).args, { kind: 'add_page' });
+});
+
+test('a direct operation fetches its branch only, with a full definition on demand', async () => {
+  const id = 'project.page_preview', kind = 'add_page';
+  const entry = info(id, 'cli', obj({ kind: { enum: [kind, 'rename_page'] } }));
+  const focus = { ...entry, kind, inputSchema: obj({ kind: { const: kind } }) };
+  const calls = [];
+  const ui = { async call(route, payload) {
+    assert.equal(route, 'schema');
+    calls.push(payload);
+    return payload.kind ? focus : entry;
+  }};
+  const direct = await loadDefinition(ui, id, kind);
+  assert.deepEqual(calls, [{ id, kind }]);
+  const first = prepare(id, kind, direct.full, direct.info, {}, {});
+  assert.deepEqual(first.args, { kind });
+  assert.deepEqual(first.kinds, [kind]);
+  const expanded = await loadDefinition(ui, id, '', direct.full);
+  assert.deepEqual(calls, [{ id, kind }, { id }]);
+  const next = await loadDefinition(ui, id, kind, expanded.full);
+  assert.deepEqual(prepare(id, kind, next.full, next.info, {}, {}).kinds, [kind, 'rename_page']);
+  assert.equal((await loadDefinition(ui, id, '', next.full)).info, entry);
+  assert.deepEqual(calls, [{ id, kind }, { id }, { id, kind }]);
+  assert.throws(() => prepare(id, '', focus, focus, {}, {}), /不一致/);
+  assert.throws(() => prepare(id, kind, undefined, entry, {}, {}), /不一致/);
+  assert.throws(() => prepare(id, 'rename_page', undefined, focus, {}, {}), /不一致/);
 });
 
 test('focused drawing preserves both discriminators and required nested fields', () => {
