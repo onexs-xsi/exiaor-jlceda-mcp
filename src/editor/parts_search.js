@@ -8,13 +8,13 @@ if (!Array.isArray(hits)) return {issue:"invalid_library_reply"};
 const candidates = hits.filter(x=>x.libraryUuid===library).map(x=>{
     const p=x.otherProperty??{};
     const spec=Object.fromEntries(q.attributes.map(key=>{
-        const value=Object.prototype.hasOwnProperty.call(p,key)?p[key]:null;
-        return [key,["string","number","boolean"].includes(typeof value) ? value : null];
+        const value=publicKey(key) && Object.hasOwn(p,key)?publicScalar(p[key]):null;
+        return [key,value];
     }));
-    return {device_id:x.uuid,name:x.name,part:p["Supplier Part"]??null,
-        manufacturer:p.Manufacturer??null, model:p["Manufacturer Part"]??null,
-        symbol:x.symbolName??null,footprint:x.footprintName??null,
-        description:x.description??null,spec};
+    return {device_id:x.uuid,name:label(x.name),part:label(p["Supplier Part"]),
+        manufacturer:label(p.Manufacturer),model:label(p["Manufacturer Part"]),
+        symbol:label(x.symbolName),footprint:label(x.footprintName),
+        description:label(x.description),spec};
 });
 const items = byCode ? candidates.filter(x=>q.codes.includes(x.part)) : candidates;
 const missing = q.codes.filter(id=>!items.some(x=>x.part===id));

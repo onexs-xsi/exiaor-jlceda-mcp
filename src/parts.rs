@@ -22,6 +22,21 @@ use crate::{
     terminals::summary,
 };
 
+const SEARCH: &str = concat!(
+    include_str!("editor/parts_fields.js"),
+    "\n",
+    include_str!("editor/parts_public.js"),
+    "\n",
+    include_str!("editor/parts_search.js")
+);
+const INSPECT: &str = concat!(
+    include_str!("editor/parts_fields.js"),
+    "\n",
+    include_str!("editor/parts_public.js"),
+    "\n",
+    include_str!("editor/parts_inspect.js")
+);
+
 #[derive(Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = search_modes)]
@@ -35,7 +50,8 @@ pub struct Search {
     #[serde(default)]
     #[schemars(length(max = 20))]
     codes: Vec<String>,
-    /// Up to 12 case-sensitive specification fields to compare. Missing values are null.
+    /// Up to 12 case-sensitive specification keys (1–128 characters, no surrounding spaces). Missing or omitted values are null.
+    /// Omit credential, datasheet, URL and 3D model keys from both attributes and filters.
     #[serde(default)]
     #[schemars(length(max = 12))]
     attributes: Vec<String>,
@@ -130,15 +146,24 @@ impl Search {
         }
         Ok(())
     }
+
+    fn projection(&self) -> Result<Vec<&str>, Problem> {
+        let keys = filters::columns(&self.attributes, &self.filters);
+        if keys.iter().any(|key| !compare::supported_key(key)) {
+            return Err(invalid(
+                "Use specification and filter keys of 1 to 128 characters without surrounding spaces. Omit credentials, URL, datasheet and 3D model fields.",
+            ));
+        }
+        Ok(keys)
+    }
 }
 impl Action for Search {
     async fn run(mut self) -> Outcome {
         self.validate()?;
         let criteria = filters::prepare(&self.filters)?;
         let mut input = json!(self);
-        input["attributes"] = json!(filters::columns(&self.attributes, &self.filters));
-        let (editor, mut data) =
-            editor::query(&self.target, include_str!("editor/parts_search.js"), input).await?;
+        input["attributes"] = json!(self.projection()?);
+        let (editor, mut data) = editor::query(&self.target, SEARCH, input).await?;
         check(&data)?;
         if !data["items"].is_array() || !data["missing"].is_array() {
             return Err(INVALID_REPLY);
@@ -157,14 +182,16 @@ impl Action for Search {
 #[derive(Default, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum View {
-    /// Counts, unnumbered terminals, duplicate numbers and unmatched numbers.
+    /// Counts and number comparison. Check device.symbol_geometry_status and
+    /// device.footprint_geometry_status for absent or conflicting geometry.
     #[default]
     Summary,
     /// Local symbol coordinates and pin lengths in 10 mil, rotation in degrees.
     Pins,
     /// Local footprint pad positions and sizes in mil, rotation in degrees.
     Pads,
-    /// Individual system library attribute key/value pairs.
+    /// Short scalar attributes only. Sensitive keys, model data and links are omitted.
+    /// device.datasheet can contain a restricted HTTPS reference. Its content is never fetched.
     Attributes,
 }
 
@@ -198,12 +225,7 @@ impl Action for Inspect {
                 "Supply a system device ID and a valid expected_part if specified.",
             ));
         }
-        let (editor, data) = editor::query(
-            &self.target,
-            include_str!("editor/parts_inspect.js"),
-            json!(self),
-        )
-        .await?;
+        let (editor, data) = editor::query(&self.target, INSPECT, json!(self)).await?;
         check(&data)?;
         if data["details"]["id"] != self.device_id {
             return Err(INVALID_REPLY);
@@ -242,6 +264,19 @@ mod tests {
         assert_eq!(detail["unnumbered_pads"], 1);
         assert!(summary(&json!({"pads":[]}))["number_comparison"].is_null());
     }
+    #[test]
+    fn search_rejects_private_attribute_and_filter_keys_before_contacting_the_library() {
+        for key in ["API_key", "Data Sheet", "3D Model Transform", "token", "URL"] {
+            for input in [
+                json!({"project":"p","query":"model","attributes":[key]}),
+                json!({"project":"p","codes":["C1"],"filters":[{"key":key,"op":"eq","value":"v"}]}),
+            ] {
+                let search: Search = serde_json::from_value(input).unwrap();
+                assert!(search.projection().is_err());
+            }
+        }
+    }
+
     #[test]
     fn lookup_requires_an_explicit_search_mode_and_distinct_codes() {
         for mut v in [

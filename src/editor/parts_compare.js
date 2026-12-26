@@ -3,25 +3,10 @@ const system=async()=>(await identify()).find(s=>s.role==="system")?.library_id;
 const library=await system();
 if(!library) return {issue:"system_library_unavailable"};
 
-// A library string is not a document fetch. Do not forward credentials,
-// local paths, query parameters, fragments or arbitrary inline content.
-const datasheet=value=>{
-    const missing={status:"not_reported",url:null,content_read:false};
-    const omitted={...missing,status:"omitted"};
-    if(value==null || value==="") return missing;
-    if(typeof value!=="string" || value.length>512 ||
-        !/^https:\/\/[a-z0-9.-]+\/[^\\\s?#\x00-\x1f\x7f]*$/i.test(value)) return omitted;
-    try {
-        const host=new URL(value).hostname;
-        if(!/(^|\.)(lcsc\.com|szlcsc\.com|lceda\.cn|easyeda\.com)$/i.test(host)) return omitted;
-        return {status:"declared_https",url:value,content_read:false};
-    }catch{return omitted;}
-};
 const specification=(attrs,key)=>{
     if(!attrs || !Object.hasOwn(attrs,key) || attrs[key]==null || attrs[key]==="")
         return {key,status:"not_reported",value:null};
-    const raw=attrs[key];
-    const value=typeof raw==="boolean" || Number.isFinite(raw)?raw:label(raw);
+    const value=publicScalar(attrs[key]);
     return {key,status:value==null?"omitted":"present",value};
 };
 const geometry=async(ref,pad,unit,multi)=>{

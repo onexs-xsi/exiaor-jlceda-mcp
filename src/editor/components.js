@@ -8,20 +8,32 @@ const inspectPart = async c => {
         if(item?.uuid!==c.device_id || item.libraryUuid!==library) return {issue:"device_missing"};
         if(item.property?.supplierId!==c.expected_part) return {issue:"device_changed"};
         const choices=item.subPartNames??[];
-        if(choices.length>1 && !c.sub_part || c.sub_part!=null && !choices.includes(c.sub_part))
+        if(!Array.isArray(choices) || choices.some(s=>typeof s!=="string") ||
+            choices.length>1 && !c.sub_part ||
+            c.sub_part!=null && choices.filter(s=>s===c.sub_part).length!==1)
             return {issue:"unknown_sub_part"};
-        const unit=c.sub_part??choices[0]??null;
+        const unit=c.sub_part??(choices[0]||null);
         const symbol=item.association?.symbol;
-        if(!symbol?.uuid || symbol.libraryUuid!==library) return {issue:"missing_symbol"};
         const fp=item.association?.footprint;
-        if(fp?.uuid && fp.libraryUuid!==library) return {issue:"missing_symbol"};
+        const reference=(ref,bare)=>typeof ref?.uuid==="string" && ref.uuid.trim() &&
+            ref.libraryUuid===library && (!bare || bare===ref.uuid);
+        if(!reference(symbol,item.association?.symbolUuid) ||
+            (fp?.uuid || item.association?.footprintUuid) && !reference(fp,item.association?.footprintUuid))
+            return {issue:"missing_symbol"};
         const [geometry,sym,footprint]=await Promise.all([
             eda.lib_Symbol.getGeometry(symbol.uuid,library,unit??undefined),
             eda.lib_Symbol.get(symbol.uuid,library),
             fp?.uuid?eda.lib_Footprint.get(fp.uuid,library):null
         ]);
-        if(!geometry?.pins?.length || !sym?.name || (fp?.uuid && !footprint?.name))
+        // Default-unit lookups may omit identity fields. Never accept a
+        // contradictory one, or infer which unit a multi-unit getter chose.
+        const matches=(row,ref)=>row && (row.uuid==null || row.uuid===ref.uuid) &&
+            (row.libraryUuid==null || row.libraryUuid===library);
+        if(!matches(geometry,symbol) || !Array.isArray(geometry.pins) || !geometry.pins.length ||
+            !matches(sym,symbol) || !sym.name || fp?.uuid && (!matches(footprint,fp) || !footprint.name))
             return {issue:"missing_symbol"};
+        if((choices.length>1 || unit && geometry.subPartName!=null && geometry.subPartName!=="") &&
+            geometry.subPartName!==unit) return {issue:"unknown_sub_part"};
         return {before:{device_id:item.uuid,library_id:library,name:item.name,
             part:item.property.supplierId,unit,symbol_id:symbol.uuid,
             symbol:sym.name,footprint:footprint?.name??null,manufacturer:item.property.manufacturer,

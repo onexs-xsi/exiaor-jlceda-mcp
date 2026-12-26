@@ -306,12 +306,13 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::review::Review>(
             "schematic.netlist",
             Channel::Cli,
-            "Read the active schematic's native JLCEDA netlist via CLI. Choose summary, components, pins, nets, BOM groups or review findings. May span pages and exclude parts disabled for PCB conversion. Findings are independent of DRC. No changes.",
+            "Read the active schematic's native JLCEDA netlist via CLI. Choose summary, components, pins, nets, BOM groups or review findings. pin_coverage distinguishes unknown names and missing pin lists from explicit empty nets. May span pages and exclude parts disabled for PCB conversion. Findings are independent of DRC. No changes.",
             "schematic native netlist bill materials pin connections designator bom findings 当前原理图 网表 物料清单 物料汇总 网络连接 引脚连接 位号审查 待核对",
             &[
                 "editor",
                 "page",
                 "netlist_version",
+                "pin_coverage",
                 "view",
                 "total",
                 "offset",
@@ -569,7 +570,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::parts::Inspect>(
             "parts.inspect",
             Channel::Cli,
-            "Inspect a system device by ID via CLI. May contact the system library. Compare selected symbol unit pin numbers to footprint pad numbers. Symbol units 10 mil, footprint mil. Missing geometry and unmatched numbers need review. No edits.",
+            "Inspect a system device by ID via CLI. May contact the system library. Compare selected symbol unit pin numbers to footprint pad numbers. Symbol units 10 mil, footprint mil. Check device geometry status and unmatched numbers. Only approved HTTPS datasheet references can appear, with no document fetch. No edits.",
             "library device compare inspect pins pads model datasheet symbol footprint attributes 系统库 系统器件库 器件详情 元件详情 器件资料 数据手册 符号引脚 封装焊盘 引脚映射 匹配核对 型号 规格参数",
             &[
                 "editor",

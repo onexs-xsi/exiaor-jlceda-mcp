@@ -99,3 +99,31 @@ test("source, active tab, geometry and identity drift do not yield a mixed resul
     i.eda.lib_Device.get=async()=>{i.tab.tabId="other";return i.device;};
     assert.equal((await i.read()).issue,"page_changed");
 });
+
+test("explicit library conflicts exclude only the affected project geometry",async()=>{
+    for(const field of ["symbol","footprint"]){
+        const f=fixture();
+        f[field].libraryUuid="origin";
+        const out=await f.read();
+        assert.equal(out.references[field].status,"identity_mismatch");
+        assert.equal(field==="symbol"?out.symbol_pins:out.pads,null);
+        assert.ok((field==="symbol"?out.pads:out.symbol_pins).length);
+        assert.equal(out.pins[0].number,"01");
+    }
+});
+
+test("a multi-unit device requires an exact unit, while a single unit may omit its echo",async()=>{
+    const f=fixture();
+    for(const unit of [null,"",undefined,"B"]){
+        f.symbol.subPartName=unit;
+        assert.equal((await f.read()).references.symbol.status,"unit_unresolved");
+    }
+    f.symbol.subPartName="A";
+    for(const units of [["B"],["B","C"],["A","A"]]){
+        f.device.subPartNames=units;
+        assert.equal((await f.read()).symbol_pins,null);
+    }
+    f.device.subPartNames=["A"];
+    delete f.symbol.subPartName;
+    assert.equal((await f.read()).symbol_pins[0].number,"01");
+});

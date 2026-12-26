@@ -33,7 +33,9 @@ enum Op {
 #[derive(Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Filter {
-    /// Exact case-sensitive system attribute key, not a result column alias. Up to 512 UTF-8 bytes.
+    /// Exact case-sensitive system attribute key, not a result column alias.
+    /// 1–128 characters, no surrounding spaces, credentials, URLs, datasheets or 3D model fields.
+    #[schemars(length(min = 1, max = 128))]
     key: String,
     op: Op,
     /// Nonblank text up to 512 UTF-8 bytes, or a labelled decimal, e.g. 4.7kΩ, 100nF, 1.8..3.3V, -40~85°C. Units: V, A, W, Ω, F, H, Hz, s, m with f/p/n/u/µ/μ/m/k/K/M/G prefixes, cm, mil, °, °C and %. No inferred tolerances. Both bounds inclusive.

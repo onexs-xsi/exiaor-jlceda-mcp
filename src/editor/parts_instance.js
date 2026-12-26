@@ -126,7 +126,8 @@ return readPage(async () => {
         }
         const geometry=(ref,item,key,kind)=>{
             if(!item) return null;
-            if(item.uuid!==ref.lookup_id) ref.status="identity_mismatch";
+            if(item.uuid!==ref.lookup_id || item.libraryUuid!=null && item.libraryUuid!==project_library_id)
+                ref.status="identity_mismatch";
             else if(!Array.isArray(item[key])) ref.status="invalid_geometry";
             else {
                 ref.status="present";
@@ -138,9 +139,11 @@ return readPage(async () => {
         let symbol_pins=geometry(symbol,sym,"pins","symbol");
         if(symbol_pins){
             // A missing unit argument can select the first unit on the host.
-            const multi=project_device?.symbol?.id===symbol.lookup_id && project_device.unit_count>1;
+            const units=project_device?.symbol?.id===symbol.lookup_id && Array.isArray(dev.subPartNames)?
+                dev.subPartNames:[];
             if((sym.subPartName!=null && sym.subPartName!=="" && sym.subPartName!==instance.unit) ||
-                (multi && (!instance.unit || sym.subPartName!==instance.unit))){
+                (units.length>1 && (!instance.unit || sym.subPartName!==instance.unit)) ||
+                (instance.unit && units.some(text) && units.filter(n=>n===instance.unit).length!==1)){
                 symbol.status="unit_unresolved";
                 symbol_pins=null;
             }

@@ -69,7 +69,8 @@ function fixture(count=2){
         }},
         lib_LibrariesList:{getSystemLibraryUuid:async()=>"system"},
         lib_Device:{get:async()=>device},
-        lib_Symbol:{get:async()=>({name:"resistor"}),getGeometry:async()=>({pins:[{pinNumber:"1"},{pinNumber:"2"}]})},
+        lib_Symbol:{get:async()=>({name:"resistor"}),getGeometry:async()=>({
+            uuid:"symbol",subPartName:"A",pins:[{pinNumber:"1"},{pinNumber:"2"}]})},
         lib_Footprint:{get:async()=>({name:"0603"})},
         sch_PrimitiveComponent:{getAll:async()=>rows,getAllPinsByPrimitiveId:async id=>pins.get(id)},
         sch_PrimitiveWire:{getAll:async()=>wires}
@@ -133,6 +134,9 @@ test("ambiguous units or pin numbers fail before the first placement",async()=>{
     h.parts[1].change.sub_part="A";
     h.wire.from.pin_number="01";
     assert.equal((await h.go()).issue,"module_pin");
+    h.wire.from.pin_number="1";
+    h.parts[1].change.sub_part="B";
+    assert.equal((await h.go()).issue,"unknown_sub_part");
 });
 
 test("terminals require exact native ID and coordinates, with no no-connect flag",async()=>{

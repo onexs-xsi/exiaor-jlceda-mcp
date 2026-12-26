@@ -14,12 +14,15 @@ function fixture() {
         subPartName:"B",supplierId:"C123",symbol:{name:"resistor"},footprint:{name:"0603"},
         manufacturer:"example",manufacturerId:"R1",x:10,y:20,rotation:90,mirror:false};
     const pins=[{pinNumber:"2"},{pinNumber:"1"}];
+    const geometry={uuid:"symbol",subPartName:"B",pins};
+    const symbol={...device.association.symbol,name:"resistor"};
+    const footprint={...device.association.footprint,name:"0603"};
     let writes=0;
     const api=load({
         lib_LibrariesList:{getSystemLibraryUuid:async()=>"system"},
         lib_Device:{get:async()=>device},
-        lib_Symbol:{get:async()=>({name:"resistor"}),getGeometry:async()=>({pins})},
-        lib_Footprint:{get:async()=>({name:"0603"})},
+        lib_Symbol:{get:async()=>symbol,getGeometry:async()=>geometry},
+        lib_Footprint:{get:async()=>footprint},
         sch_PrimitiveComponent:{
             create:async(...args)=>{
                 assert.deepEqual(args,[ref,10,20,"B",270,false]);
@@ -32,7 +35,7 @@ function fixture() {
     });
     const change={kind:"add_part",device_id:ref.uuid,expected_part:"C123",
         sub_part:"B",x:10,y:20,rotation:90,mirror:false};
-    return {...api,change,item,pins,device,writes:()=>writes};
+    return {...api,change,item,pins,device,geometry,symbol,footprint,writes:()=>writes};
 }
 
 test("only native creation consumes the inverse of the observed page rotation",async()=>{
@@ -96,6 +99,37 @@ test("catalog mismatches, missing geometry and ambiguous units fail before editi
     device.libraryUuid="foreign";
     assert.equal((await inspectPart(change)).issue,"device_missing");
     assert.equal(writes(),0);
+});
+
+test("a lookup for B cannot use another unit, object or library with the same pins",async()=>{
+    for(const mutate of [
+        f=>f.geometry.subPartName="A", f=>delete f.geometry.subPartName,
+        f=>f.geometry.subPartName=null, f=>f.device.subPartNames.push("B"),
+        f=>f.geometry.uuid="other", f=>f.geometry.libraryUuid="other",
+        f=>f.symbol.uuid="other", f=>f.symbol.libraryUuid="other",
+        f=>f.footprint.uuid="other", f=>f.footprint.libraryUuid="other",
+        f=>f.device.association.symbolUuid="other", f=>f.device.association.footprintUuid="other"
+    ]){
+        const f=fixture();
+        mutate(f);
+        const out=await f.inspectPart(f.change);
+        assert.ok(["unknown_sub_part","missing_symbol"].includes(out.issue));
+        assert.equal(out.before,undefined);
+        assert.equal(f.writes(),0);
+    }
+});
+
+test("the single default unit may lack returned metadata, but an explicit mismatch blocks placement",async()=>{
+    const f=fixture();
+    delete f.change.sub_part;
+    f.device.subPartNames=["B"];
+    delete f.geometry.uuid;
+    for(const unit of [undefined,null,"","B"]){
+        f.geometry.subPartName=unit;
+        assert.equal((await f.inspectPart(f.change)).before.unit,"B");
+    }
+    f.geometry.subPartName="A";
+    assert.equal((await f.inspectPart(f.change)).issue,"unknown_sub_part");
 });
 
 test("a partial custom attribute edit also works with a replacing host",async()=>{

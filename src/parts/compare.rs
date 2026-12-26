@@ -19,6 +19,8 @@ use super::{
 const SCRIPT: &str = concat!(
     include_str!("../editor/parts_fields.js"),
     "\n",
+    include_str!("../editor/parts_public.js"),
+    "\n",
     include_str!("../editor/parts_compare.js")
 );
 
@@ -104,7 +106,7 @@ impl Candidate {
     }
 }
 
-fn supported_key(key: &str) -> bool {
+pub(super) fn supported_key(key: &str) -> bool {
     if !text(key, 128) || key.trim() != key {
         return false;
     }

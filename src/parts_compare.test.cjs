@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const {readFileSync}=require('node:fs');
 const {join}=require('node:path');
 const Async=Object.getPrototypeOf(async()=>{}).constructor;
-const compare=new Async('eda','req',['parts_fields','parts_compare'].map(file=>
+const compare=new Async('eda','req',['parts_fields','parts_public','parts_compare'].map(file=>
     readFileSync(join(__dirname,'editor',file+'.js'),'utf8')).join('\n'));
 
 function fixture(){
