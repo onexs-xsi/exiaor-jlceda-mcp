@@ -42,6 +42,14 @@ const SCHEMATIC: &[Hint] = &[
     ("remove_circle", "删除圆 移除圆"),
     ("remove_polygon", "删除多边形 移除多边形"),
 ];
+const FILE_WIRES: &[Hint] = &[
+    (
+        "add_wire",
+        "文件接线 添加导线 新增导线 添加线段 连接引脚 画导线",
+    ),
+    ("rename_wire", "改网名 修改网络名 重命名导线 更改网络名"),
+    ("remove_wire", "移除导线 删除导线 删除线段 删除连线"),
+];
 const PAGE: &[Hint] = &[
     ("add_page", "添加图页 新增图页 新建图页 新建页面 添加页面"),
     ("rename_page", "重命名图页 重命名页面 修改图页名称 图页改名"),
@@ -50,6 +58,7 @@ const PAGE: &[Hint] = &[
 fn hints(id: &str) -> &'static [Hint] {
     match id {
         "schematic.preview" | "schematic.apply" => SCHEMATIC,
+        "file.wiring_preview" | "file.wiring" => FILE_WIRES,
         "project.page_preview" | "project.page_apply" => PAGE,
         _ => &[],
     }

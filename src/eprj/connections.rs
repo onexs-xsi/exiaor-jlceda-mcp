@@ -57,7 +57,7 @@ fn text(v: &Value) -> Option<&str> {
 
 type Attributes<'a> = BTreeMap<&'a str, BTreeMap<&'a str, Option<String>>>;
 
-struct Index<'a> {
+pub(super) struct Index<'a> {
     project: &'a Project,
     records: BTreeMap<&'a str, Vec<&'a Record>>,
     attrs: BTreeMap<&'a str, Attributes<'a>>,
@@ -66,7 +66,7 @@ struct Index<'a> {
 }
 
 impl<'a> Index<'a> {
-    fn build(project: &'a Project) -> Self {
+    pub(super) fn build(project: &'a Project) -> Self {
         let mut index = Self {
             project,
             records: BTreeMap::new(),
@@ -168,15 +168,15 @@ impl<'a> Index<'a> {
 }
 
 #[derive(Default)]
-struct Report {
+pub(super) struct Report {
     pages: usize,
     comparisons: usize,
     rows: usize,
-    nets: Vec<Value>,
-    pins: Vec<Value>,
-    segments: Vec<Value>,
-    contacts: Vec<Value>,
-    issues: Vec<Value>,
+    pub(super) nets: Vec<Value>,
+    pub(super) pins: Vec<Value>,
+    pub(super) segments: Vec<Value>,
+    pub(super) contacts: Vec<Value>,
+    pub(super) issues: Vec<Value>,
 }
 
 impl Report {
@@ -206,7 +206,7 @@ impl Report {
         self.contacts.push(row);
         Ok(())
     }
-    fn analyze(index: &Index, filter: &Option<String>) -> Result<Self, Problem> {
+    pub(super) fn analyze(index: &Index, filter: &Option<String>) -> Result<Self, Problem> {
         let mut result = Self::default();
         for d in index.project.log.docs.values().filter(|d| {
             d.doc_type == "SCH_PAGE" && d.deleted != Some(true) && matches(filter, &d.id)

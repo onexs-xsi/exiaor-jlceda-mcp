@@ -31,11 +31,11 @@ const MISMATCH: Problem = Problem {
     code: "file_target_mismatch",
     message: "No unique live unlocked record matches the requested page, ID, attribute and original value.",
 };
-const STALE: Problem = Problem {
+pub(super) const STALE: Problem = Problem {
     code: "stale_plan",
     message: "The request, paths, project fingerprint or preview time changed. Preview again.",
 };
-const VALIDITY: u64 = 600;
+pub(super) const VALIDITY: u64 = 600;
 
 #[derive(Serialize, Deserialize, schemars::JsonSchema, PartialEq)]
 #[serde(rename_all = "UPPERCASE")]
@@ -84,21 +84,21 @@ struct Plan {
     data: Value,
 }
 
-fn epoch() -> Result<u64, Problem> {
+pub(super) fn epoch() -> Result<u64, Problem> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .map_err(|_| STALE)
 }
 
-fn take_json(raw: &str) -> Result<(Value, &str), Problem> {
+pub(super) fn take_json(raw: &str) -> Result<(Value, &str), Problem> {
     let mut stream = serde_json::Deserializer::from_str(raw).into_iter::<Value>();
     let value = stream.next().and_then(Result::ok).ok_or(UNSUPPORTED)?;
     Ok((value, &raw[stream.byte_offset()..]))
 }
 
 // Replace a top-level JSON token while preserving unknown fields and number spellings.
-fn replace_member(raw: &str, key: &str, value: &Value) -> Result<String, Problem> {
+pub(super) fn replace_member(raw: &str, key: &str, value: &Value) -> Result<String, Problem> {
     let mut rest = raw.trim_start().strip_prefix('{').ok_or(UNSUPPORTED)?;
     let mut fields = BTreeSet::new();
     let mut range = None;

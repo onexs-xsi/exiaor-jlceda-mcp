@@ -187,6 +187,28 @@ cargo run --locked -- schema schematic.preview --kind add_wire
 - 写出追加新修订，保留历史和未知字段。源有未处理目录项、冲突或目标页分散在多份文件中时停止。目标已存在时拒绝覆盖。
 - 先创建目录，最后写入入口，再从磁盘复核文件及目标记录。整个目录的生成过程不是原子操作。发生中断或返回 `output_unverified` 时须保留现场，先核对目录再决定如何处理。可用 `file.diff` 对照两份工程。成功只表示文件复核通过。
 
+### 给现有目录工程接线
+
+先读取 `file.connections` 的 `pins` 和 `segments`，按图页确认端点、`wire_id` 和网络名。再用 `eda_read` 调用 `file.wiring_preview`，选择一个不存在的新目录。以下操作会在起点放置可见网名。坐标为 10 mil 的整数倍，Y 轴向上。
+
+```json
+{"id":"file.wiring_preview","args":{"path":"<absolute-project-dir>","output_dir":"<new-dir>","document_id":"<page-id>","change":{"kind":"add_wire","start":[80,180],"end":[200,180],"net":"INPUT_SIG"}}}
+```
+
+如需改名或删除，把 `change` 替换为以下一项。改名只改所选导线直接附属的 `NET` 属性，删除会追加该导线、线段和属性的删除记录。
+
+```json
+{"kind":"rename_wire","wire_id":"<wire-id>","old_net":"INPUT_SIG","new_net":"DATA_IN"}
+```
+
+```json
+{"kind":"remove_wire","wire_id":"<wire-id>","old_net":"DATA_IN"}
+```
+
+- 核对 `change` 的范围和 `connections` 的前后分组、受影响的引脚数和样本（最多 20 个）。确认后十分钟内用 `eda_write` 调用 `file.wiring`，原样传入 `request` 和 `plan_id`。
+- 只处理一个文件末尾的有效原理图页，每次一条直线段和一个直属网名。原有对象需未锁定且不在组内。目标线段交叉、端点落在线段内部、几何歧义、目标不符或工程有无法保留的文件时停止。
+- 副本保留历史，写入后从磁盘重读受影响页的连接。源工程不会被修改。写入失败可能留下不完整的新目录。端点核对无法证明跨页网络或原生电气结果。
+
 ### 创建最小原理图工程
 
 用 `eda_read` 调用 `file.create_preview`，得到预览、入口名、图页和原语标识。指定一个不存在的新绝对目录，最后一级名称用作工程名。方案名和图页标题用于文件名。

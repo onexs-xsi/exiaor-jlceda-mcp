@@ -652,6 +652,42 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "next_offset",
             ],
         ),
+        entry::<crate::eprj::wiring::Request>(
+            "file.wiring_preview",
+            Channel::File,
+            "Preview adding, renaming or removing one named straight wire in a local .eprj3 sheet. Needs an absolute source, new output directory, document ID and change. Coordinates in 10 mil. Reports endpoint and pin effects. No disk writes or EDA.",
+            "file eprj3 preview wire edit connection add rename remove 文件编辑 导线修改 连接预览 导线 网络名 线段",
+            &[
+                "plan_id",
+                "request",
+                "expires_unix",
+                "source_sha256",
+                "change",
+                "connections",
+                "units",
+                "scope",
+                "applied",
+            ],
+        ),
+        entry::<crate::eprj::wiring::Apply>(
+            "file.wiring",
+            Channel::File,
+            "Write a file.wiring_preview request and plan_id to a new project folder within ten minutes. Re-read geometry and pin changes from disk. Source unchanged. Failure can leave an incomplete output. No desktop or electrical verification.",
+            "file eprj3 write apply edit wire connection rename remove 文件接线写入 导线 副本 修改网络名 线段",
+            &[
+                "plan_id",
+                "output_dir",
+                "entry",
+                "source_sha256",
+                "output_sha256",
+                "change",
+                "connections",
+                "units",
+                "scope",
+                "applied",
+                "verified",
+            ],
+        ),
     ]
 });
 

@@ -9,6 +9,7 @@ pub mod review;
 mod source;
 #[cfg(test)]
 mod tests;
+pub mod wiring;
 
 use crate::{
     catalog::{Action, Outcome, Problem},
