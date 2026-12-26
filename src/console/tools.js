@@ -10,6 +10,7 @@
     'schematic.export': '导出原理图资料', 'schematic.preview': '预览原理图编辑',
     'schematic.apply': '应用原理图编辑', 'schematic.audit': '审查导线与引脚',
     'schematic.substitution': '核对器件替换', 'schematic.interfaces': '查看跨页接口',
+    'schematic.module': '逐步预览原理图模块',
     'operation.status': '查询计划状态', 'operation.history': '本机操作历史',
     'operation.cancel': '取消未执行计划', 'parts.search': '搜索系统器件',
     'parts.inspect': '查看系统器件详情', 'pcb.inspect': '读取当前 PCB',

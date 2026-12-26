@@ -1,5 +1,6 @@
 //! Bind preview and execution to a single live schematic tab and revision.
 mod drawing;
+pub(crate) mod module;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -449,7 +450,7 @@ pub(crate) const STALE: Problem = Problem {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Apply {
-    /// Exact request returned by schematic.preview, including the save choice.
+    /// Exact request from schematic.preview or the current schematic.module step, including save.
     request: Request,
     /// Single-use plan ID from this preview. Expires after ten minutes.
     plan_id: String,

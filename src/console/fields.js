@@ -26,11 +26,11 @@
 
   // 桌面目标、查询和导出。
   add([pageTools, boardTools, 'editor.info project.documents project.page_preview parts.search parts.inspect',
-    'schematic.preview schematic.export pcb.preview pcb.export'].join(' '), {
+    'schematic.module schematic.preview schematic.export pcb.preview pcb.export'].join(' '), {
     project: ['桌面工程名称', '填写用户已打开的可见窗口中的完整工程名。需要唯一匹配的窗口。'],
     project_id: ['桌面工程标识', '使用工程文档目录中的工程 UUID，名称与标识须指向同一工程。']
   });
-  add(pageTools + ' schematic.preview schematic.export project.page_preview', {
+  add(pageTools + ' schematic.module schematic.preview schematic.export project.page_preview', {
     page_id: ['当前图页标识', '填写桌面当前活动原理图页的 UUID，用于核对操作前的目标。']
   });
   add(boardTools + ' pcb.preview pcb.export', {
@@ -129,6 +129,14 @@
   });
 
   // 桌面编辑。同名动作须按所属工具及嵌套路径分别处理。
+  add('schematic.module', {
+    origin: ['模块原点', '当前图页上的绝对坐标 [x, y]，单位 10 mil。器件和拐点使用相对坐标。'],
+    parts: ['器件清单', '按放置顺序填写 alias、device_id、expected_part、at。别名和位置各自唯一。多单元器件须填写 sub_part。'],
+    wires: ['两脚连线', '用 from 和 to 指定 alias 与 pin_number。编号按字符串填写，保留前导零。via 为相对原点的直角拐点，最多 14 个。'],
+    placements: ['已放器件', '从首件开始依次填写 alias 和本页的 primitive_id。结果不明时先核实回执及图页。'],
+    wire_ids: ['已接导线', '全部器件核对后才可填写。按连线顺序提供图页上的导线原语 ID。'],
+    save: ['执行本步时保存图页', '本次仅读取。确认执行本步时将一并保存整个图页的待保存修改。']
+  });
   add('schematic.preview pcb.preview', {
     change: ['单项变更', '可先选定操作以展开字段，或按参数结构填写一项带 kind 的 JSON 对象。'],
     save: ['执行时保存整个文档', '预览不保存。执行时选择保存会一并保存文档中已有的待保存修改。']

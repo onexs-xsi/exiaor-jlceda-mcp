@@ -145,3 +145,14 @@ test('文件记录、导出格式及自定义器件的字段保留真实作用�
   assert.match(tip('file.library', 'number').hint, /pins.*pads.*前导零/);
   assert.equal(tip('file.library', 'record_type'), null);
 });
+
+test('模块使用相对偏移和图页对象，保存范围仅由下一步确认决定', () => {
+  const field = key => tip('schematic.module', key);
+  assert.match(field('origin').hint, /绝对坐标.*10 mil.*相对/);
+  assert.match(field('page_id').hint, /当前.*原理图页/);
+  assert.match(field('parts').hint, /device_id.*sub_part/);
+  assert.match(field('wires').hint, /pin_number.*前导零.*14/);
+  assert.match(field('placements').hint, /primitive_id.*回执/);
+  assert.match(field('wire_ids').hint, /顺序.*原语/);
+  assert.match(field('save').hint, /仅读取.*整个图页/);
+});

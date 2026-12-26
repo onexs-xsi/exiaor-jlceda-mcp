@@ -622,6 +622,38 @@ CSV 按原字节保存，可能采用 UTF‑16LE 和制表符。导入表格软�
 
 可预览 `add_text`（坐标单位 10 mil）、`replace_text`（给出文本原语的 `id` 和新 `text`）、`remove_text`（给出 `id`）及 `save_document`（要求 `save: true`）。保存作用于当前原生文档，也可能包含其他待保存的改动。预览绑定本次会话、项目、活动图页、标签、内容与操作参数。内容比较仅忽略每次读取都会变化的文档头客户端、更新时间和序列化版本字段。
 
+### 逐步预览原理图模块
+
+用 `eda_read` 直接调用 `schematic.module`。先在目标图页上核对原点和空位，用 `parts.search`、`parts.inspect` 查询系统库 ID、单元和引脚编号，替换示例中的占位符。系统库查询可能联网。模块预览一次至多给出一个可执行计划，不会自动修改图页。
+
+```json
+{
+  "id": "schematic.module",
+  "args": {
+    "project": "示例电源板",
+    "project_id": "<project-id>",
+    "page_id": "<active-page-id>",
+    "origin": [300,450],
+    "parts": [
+      {"alias":"left","device_id":"<system-device-id>","expected_part":"C25804","at":[0,0]},
+      {"alias":"right","device_id":"<system-device-id>","expected_part":"C25804","at":[100,0]}
+    ],
+    "wires": [
+      {"net":"LINK","from":{"alias":"left","pin_number":"2"},"to":{"alias":"right","pin_number":"1"}}
+    ],
+    "placements": [],
+    "wire_ids": [],
+    "save": false
+  }
+}
+```
+
+1. `origin` 是当前图页绝对坐标。器件 `at` 和导线 `via` 均为相对原点的整数偏移，单位 10 mil。器件别名与放置点均需唯一。多单元器件指定 `sub_part`。
+2. 查看 `step` 和完整的 `request`。确认后把本步的 `request` 与 `plan_id` 原样交给 `schematic.apply`，有效期十分钟。选用 `save:true` 会在本步同时保存该页全部待保存的修改。此操作没有整组撤销，后续失败不会回滚已完成的步骤。
+3. 逐项核对回执和图页。将已放器件按模板顺序写入 `placements`，例如 `[{"alias":"left","primitive_id":"<page-component-id>"}]`。再次调用模块预览。结果不明时先查 `operation.status` 与活动页，不要重放。
+4. 全部器件放好后，用实际引脚识别两端。核实示例中的引脚确实相向且能直连，必要时调整编号和拐点。每个引脚只用一次，按字符串保留前导零。每条独立路径最多 14 个直角拐点，不得与其他导线或第三个引脚接触。将逐条确认的导线原语 ID 按顺序放入 `wire_ids`，再次预览。
+5. `complete:true` 表示当前页可核对所有绑定对象，此时没有下一步计划。之前由谁执行、是否已保存、跨页同名网络的连接效果及规则检查须分别核实。器件中心不同仍可能有图形重叠。
+
 ### 放置和修改器件
 
 以下每一行都是一个独立的 `change` 示例。先用 `parts.search` 确认系统库的 `device_id` 和料号，多单元器件还须通过 `parts.inspect` 核对要放置的 `sub_part`。放置坐标单位为 10 mil，旋转角可取 0、90、180 或 270 度。

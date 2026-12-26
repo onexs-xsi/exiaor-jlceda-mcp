@@ -12,7 +12,7 @@ const entries = Array.from(registry.matchAll(/entry::<[^>]+>\(\s*"([^"]+)",\s*Ch
   ([, id, channel, summary]) => ({ id, channel, summary }));
 
 test('每个已注册动作都有独立中文简述', () => {
-  assert.equal(entries.length, 44);
+  assert.equal(entries.length, 45);
   assert.equal(entries.length, (registry.match(/entry::</g) || []).length);
   assert.equal(new Set(entries.map(e => e.id)).size, entries.length);
   for (const { id, summary } of entries) {
