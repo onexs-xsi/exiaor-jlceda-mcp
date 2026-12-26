@@ -746,8 +746,9 @@
               '按此次计划编号只读查询本机状态，不会再次派发。';
             actions.append(open);
           }
-          if (new TextEncoder().encode(JSON.stringify(payload)).length > 1024 * 1024) {
-            message.textContent = '请求超过 1 MiB，尚未发送。请缩小范围。';
+          const problem = ui.preflight(writing ? 'write' : 'read', payload);
+          if (problem) {
+            message.textContent = problem + '请求未派发。';
             return;
           }
           busy = true;

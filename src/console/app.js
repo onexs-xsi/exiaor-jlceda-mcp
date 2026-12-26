@@ -70,12 +70,21 @@
   let seq=0, fileAnswer=null;
   const error=(code,message)=>Object.assign(new Error(message),{code});
   const unsent=(code,message)=>Object.assign(error(code,message),{notSent:true});
+  function sizeError(op,request) {
+    // A preview returns normalized defaults and a plan ID in addition to user data.
+    const limit=op==='write'?1280:1024;
+    return new TextEncoder().encode(request).length>limit*1024 ?
+      '请求超过 '+(op==='write'?'1.25':'1')+' MiB，请缩小范围。':'';
+  }
+  function preflight(op,args) {
+    return sizeError(op,JSON.stringify({seq:seq+1,op,args,confirmed:op==='write'}));
+  }
   function call(op,args={},confirmed=false,withRaw=false) {
     return new Promise((resolve,reject)=>{
       if (!window.ipc) return reject(unsent('no_host','请从本机应用启动中控台。'));
       const id=++seq, request=JSON.stringify({seq:id,op,args,confirmed});
-      if (new TextEncoder().encode(request).length>1024*1024)
-        return reject(unsent('message_too_large','请求超过 1 MiB，请缩小范围。'));
+      const problem=sizeError(op,request);
+      if (problem) return reject(unsent('message_too_large',problem));
       pending.set(id,{resolve,reject,op,withRaw});
       try { window.ipc.postMessage(request); }
       catch { pending.delete(id); reject(unsent('bridge_unavailable','本机请求发送失败。')); }
@@ -178,7 +187,7 @@
                   tools:window.renderTools,records:window.renderRecords}[id];
     render(page,ui,initial);
   }
-  const ui={call,icon,notify,confirm,go,pickFile,context,connect,disconnect,syncDirectory,setFile,documents:()=>documents};
+  const ui={call,preflight,icon,notify,confirm,go,pickFile,context,connect,disconnect,syncDirectory,setFile,documents:()=>documents};
   function mount() {
     for (const [id,title,name,group] of nav) {
       if (group) $('nav').append(element('div','nav-group',group));

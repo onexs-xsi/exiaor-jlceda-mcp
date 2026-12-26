@@ -159,7 +159,7 @@ fn reject_bad_options_and_ambiguous_sources_before_execution() {
 }
 
 #[test]
-fn stdin_accepts_one_mib_and_rejects_malformed_or_larger_input() {
+fn stdin_rejects_malformed_input_and_enforces_separate_byte_limits() {
     let run = |bytes: &[u8]| {
         let error = invoke(&["write", "schematic.apply", "--stdin"], bytes, 2);
         assert_eq!(error["code"], "invalid_json");
@@ -180,7 +180,35 @@ fn stdin_accepts_one_mib_and_rejects_malformed_or_larger_input() {
     let args = ["read", "server.info", "--stdin"];
     assert_eq!(invoke(&args, &large, 0)["name"], env!("CARGO_PKG_NAME"));
     large.push(b' ');
+    assert_eq!(invoke(&args, &large, 2)["code"], "invalid_json");
+    large.resize(1280 * 1024, b' ');
+    assert_eq!(
+        invoke(&["write", "server.info", "--stdin"], &large, 1)["code"],
+        "wrong_tool"
+    );
+    large.push(b' ');
     run(&large);
+}
+
+#[test]
+fn a_full_size_preview_can_be_written_with_the_returned_defaults_and_plan_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut request = json!({
+        "output_dir":dir.path().join("generated"),"schematic":"Sample",
+        "pages":[{"title":"A","texts":[{"x":0,"y":0,"value":"中文"}]}, {"title":"B"}]
+    });
+    let padding = 1024 * 1024 - serde_json::to_vec(&request).unwrap().len();
+    request["pages"][0]["texts"][0]["value"] = json!(format!("中文{}", "x".repeat(padding)));
+    let input = serde_json::to_vec(&request).unwrap();
+    assert_eq!(input.len(), 1024 * 1024);
+    let plan = invoke(&["read", "file.create_preview", "--stdin"], &input, 0);
+    assert_eq!(plan["request"]["pages"][1]["wires"], json!([]));
+    let write =
+        serde_json::to_vec(&json!({"request":plan["request"], "plan_id":plan["plan_id"]})).unwrap();
+    assert!(write.len() > input.len());
+    let result = invoke(&["write", "file.create", "--stdin"], &write, 0);
+    assert_eq!(result["verified"], true);
+    assert_eq!(result["pages"], plan["pages"]);
 }
 
 #[test]

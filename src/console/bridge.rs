@@ -12,7 +12,6 @@ use crate::{
     mcp::Server,
 };
 
-const MAX_INPUT: usize = 1024 * 1024;
 // Correlation IDs must make the round trip through a JavaScript number.
 const MAX_SEQ: u64 = (1 << 53) - 1;
 const INVALID: Problem = Problem {
@@ -136,8 +135,9 @@ pub(super) async fn dispatch(server: &Server, raw: &str) -> Value {
         result["error"]["not_sent"] = json!(true);
         result
     };
-    if raw.len() > MAX_INPUT {
-        return reject("message_too_large", "Provide a message of up to 1 MiB.");
+    const TOO_LARGE: &str = "Use up to 1 MiB per message or 1.25 MiB for writes.";
+    if raw.len() > json_input::WRITE_LIMIT {
+        return reject("message_too_large", TOO_LARGE);
     }
     let Some(mut envelope) = json_input::parse(raw.as_bytes()) else {
         return reject(
@@ -145,6 +145,9 @@ pub(super) async fn dispatch(server: &Server, raw: &str) -> Value {
             "Use a JSON object with unique keys, valid Unicode strings and less nesting.",
         );
     };
+    if raw.len() > json_input::READ_LIMIT && envelope["op"] != "write" {
+        return reject("message_too_large", TOO_LARGE);
+    }
     // Reserve zero for an uncorrelatable message. Keep the caller's sequence
     // on all argument, capability and transport errors.
     let Some(seq) = envelope

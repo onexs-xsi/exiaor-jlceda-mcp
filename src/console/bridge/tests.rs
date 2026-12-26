@@ -189,7 +189,7 @@ async fn limits_apply_to_utf8_bytes_and_js_safe_integer_sequences() {
         assert_eq!(dispatch(&server, &raw).await["seq"], 0);
     }
     let mut raw = json!({"seq":MAX_SEQ,"op":"find","args":{"query":"中文"}}).to_string();
-    raw.push_str(&" ".repeat(MAX_INPUT - raw.len()));
+    raw.push_str(&" ".repeat(json_input::READ_LIMIT - raw.len()));
     assert_eq!(dispatch(&server, &raw).await["seq"], MAX_SEQ);
     raw.push(' ');
     let rejected = dispatch(&server, &raw).await;
@@ -198,7 +198,38 @@ async fn limits_apply_to_utf8_bytes_and_js_safe_integer_sequences() {
     assert_eq!(rejected["seq"], MAX_SEQ);
     let duplicate = format!(
         r#"{{"seq":1,"args":"{}","s\u0065q":2}}"#,
-        "x".repeat(MAX_INPUT)
+        "x".repeat(json_input::WRITE_LIMIT)
     );
     assert_eq!(dispatch(&server, &duplicate).await["seq"], 0);
+}
+
+#[tokio::test]
+async fn larger_write_messages_still_require_confirmation_and_unique_keys() {
+    let server = Server::default();
+    let mut raw =
+        json!({"seq":8,"op":"write","args":{"id":"server.info"},"confirmed":false}).to_string();
+    raw.push_str(&" ".repeat(json_input::WRITE_LIMIT - raw.len()));
+    assert_eq!(
+        dispatch(&server, &raw).await["error"]["code"],
+        "confirmation_required"
+    );
+    let mut duplicate = r#"{"seq":9,"op":"write","args":{"id":"server.info"},"confirmed":false,"conf\u0069rmed":true}"#.to_owned();
+    duplicate.push_str(&" ".repeat(json_input::READ_LIMIT));
+    let rejected = dispatch(&server, &duplicate).await;
+    assert_eq!(rejected["seq"], 9);
+    assert_eq!(rejected["error"]["code"], "invalid_json");
+    assert_eq!(rejected["error"]["not_sent"], true);
+
+    let mut confirmed =
+        json!({"seq":10,"op":"write","args":{"id":"server.info"},"confirmed":true}).to_string();
+    confirmed.push_str(&" ".repeat(json_input::WRITE_LIMIT - confirmed.len()));
+    assert_eq!(
+        dispatch(&server, &confirmed).await["error"]["code"],
+        "wrong_tool"
+    );
+    confirmed.push(' ');
+    let rejected = dispatch(&server, &confirmed).await;
+    assert_eq!(rejected["seq"], 10);
+    assert_eq!(rejected["error"]["code"], "message_too_large");
+    assert_eq!(rejected["error"]["not_sent"], true);
 }

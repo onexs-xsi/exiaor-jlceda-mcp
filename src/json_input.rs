@@ -6,6 +6,12 @@ use serde::{
 use serde_json::{Map, Value};
 use std::fmt;
 
+// Byte limits for a one-shot terminal input or the complete console message.
+// Writes must fit a preview's normalized request (including empty page lists)
+// plus its plan ID. The independent stdio MCP transport keeps its own framing.
+pub(crate) const READ_LIMIT: usize = 1024 * 1024;
+pub(crate) const WRITE_LIMIT: usize = 1280 * 1024;
+
 pub(crate) struct Unique(pub(crate) Value);
 
 impl<'de> Deserialize<'de> for Unique {

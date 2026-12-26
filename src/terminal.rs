@@ -16,9 +16,8 @@ const USAGE: Problem = Problem {
 };
 const INVALID_INPUT: Problem = Problem {
     code: "invalid_json",
-    message: "Provide one UTF-8 JSON object with unique keys via --stdin or --json (up to 1 MiB).",
+    message: "Provide one UTF-8 JSON object with unique keys via --stdin or --json (read: 1 MiB, write: 1.25 MiB).",
 };
-const MAX_INPUT: usize = 1024 * 1024;
 
 pub(crate) fn help() {
     println!(
@@ -35,7 +34,8 @@ schema    Show one input schema and its effects. Use --kind for one operation.
 read      Call an eda_read capability. Use {{}} for an empty argument object.
 write     Call an eda_write capability. May create files, edit or save a document.
 
-Pass one UTF-8 JSON object with unique keys (up to 1 MiB). --stdin reads through EOF.
+Pass one UTF-8 JSON object with unique keys (read: 1 MiB, write: 1.25 MiB).
+--stdin reads through EOF. Use compact JSON when returning a large preview plan.
 Prefer --stdin for private arguments. --json may appear in history and process lists.
 Results go to stdout as JSON. Errors go to stderr as JSON (1 tool, 2 usage)."
     );
@@ -67,13 +67,13 @@ fn search(query: &str, mut options: &[&str]) -> Result<Parameters<crate::mcp::Se
     parameters(request)
 }
 
-fn arguments(source: &[&str]) -> Result<Value, Problem> {
+fn arguments(source: &[&str], limit: usize) -> Result<Value, Problem> {
     let mut input = Vec::new();
     let bytes = match source {
         ["--stdin"] => {
             io::stdin()
                 .lock()
-                .take(MAX_INPUT as u64 + 1)
+                .take(limit as u64 + 1)
                 .read_to_end(&mut input)
                 .map_err(|_| INVALID_INPUT)?;
             input.as_slice()
@@ -81,7 +81,7 @@ fn arguments(source: &[&str]) -> Result<Value, Problem> {
         ["--json", object] => object.as_bytes(),
         _ => return Err(USAGE),
     };
-    if bytes.len() > MAX_INPUT {
+    if bytes.len() > limit {
         return Err(INVALID_INPUT);
     }
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
@@ -99,8 +99,14 @@ async fn dispatch(args: &[&str]) -> Result<CallToolResult, Problem> {
             server.eda_schema(parameters(json!({"id":id,"kind":kind}))?)
         }
         [command @ ("read" | "write"), id, source @ ..] => {
-            let request = parameters(json!({"id":id, "args":arguments(source)?}))?;
-            if *command == "read" {
+            let reading = *command == "read";
+            let limit = if reading {
+                json_input::READ_LIMIT
+            } else {
+                json_input::WRITE_LIMIT
+            };
+            let request = parameters(json!({"id":id, "args":arguments(source, limit)?}))?;
+            if reading {
                 server.eda_read(request).await
             } else {
                 server.eda_write(request).await
