@@ -1,5 +1,6 @@
 //! Private per-user operation records. Never overwrite an intent, result or backup.
 use std::{
+    cell::Cell,
     fs::{self, File, OpenOptions},
     path::{Path, PathBuf},
 };
@@ -9,9 +10,16 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    catalog::{Action, Outcome, Problem},
+    catalog::{Access, Action, Outcome, Problem},
+    edit::{check_expiry, epoch},
     outputs::{publish, sha256},
 };
+
+mod records;
+mod storage;
+pub use records::History;
+use records::status;
+use storage::{check, directory};
 
 const IO_ERROR: Problem = Problem {
     code: "state_error",
@@ -37,6 +45,7 @@ pub fn parse_plan(id: &str) -> Result<u64, Problem> {
     };
     let (epoch, hash) = id.split_once('-').ok_or(bad)?;
     if epoch.is_empty()
+        || (epoch.len() > 1 && epoch.starts_with('0'))
         || epoch.len() > 20
         || !epoch.bytes().all(|x| x.is_ascii_digit())
         || hash.len() != 64
@@ -62,25 +71,26 @@ fn root() -> Result<PathBuf, Problem> {
     Ok(base.join("operations"))
 }
 
-fn directory(path: &Path) -> Result<(), Problem> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(path).map_err(|_| IO_ERROR)?;
-    let meta = path.symlink_metadata().map_err(|_| IO_ERROR)?;
-    if meta.is_symlink() || !meta.is_dir() {
+// Lease::begin and operation.cancel share exactly one atomic claim. Neither
+// creates a record on preview, and a crash never frees a consumed plan ID.
+fn claim(path: &Path) -> Result<(), Problem> {
+    if !check(path.parent().ok_or(IO_ERROR)?, true)? {
         return Err(IO_ERROR);
     }
-    Ok(())
+    storage::builder().create(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            CONSUMED
+        } else {
+            IO_ERROR
+        }
+    })?;
+    check(path, true)?.then_some(()).ok_or(IO_ERROR)
 }
 
 pub struct Lease {
     _lock: File,
     path: PathBuf,
+    started: Cell<bool>,
 }
 
 impl Lease {
@@ -92,39 +102,45 @@ impl Lease {
         parse_plan(id)?;
         directory(base)?;
         let lock = base.join(format!("{}.lock", sha256(project.as_bytes())));
-        let file = OpenOptions::new()
+        check(&lock, false)?;
+        let mut options = OpenOptions::new();
+        storage::private_file(&mut options);
+        let file = options
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(lock)
+            .open(&lock)
             .map_err(|_| IO_ERROR)?;
+        storage::regular(&file)?;
         file.try_lock().map_err(|_| BUSY)?;
         let path = base.join(id);
-        if path.try_exists().map_err(|_| IO_ERROR)? {
+        if check(&path, true)? {
             return Err(CONSUMED);
         }
-        Ok(Self { _lock: file, path })
+        Ok(Self {
+            _lock: file,
+            path,
+            started: Cell::new(false),
+        })
     }
 
     pub fn begin(&self, source: &str, mut record: Value) -> Result<(), Problem> {
-        fs::create_dir(&self.path).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::AlreadyExists {
-                CONSUMED
-            } else {
-                IO_ERROR
-            }
-        })?;
+        claim(&self.path)?;
         let hash = publish(&self.path.join("before.txt"), source.as_bytes())?;
         record["backup_sha256"] = json!(hash);
         publish(
             &self.path.join("intent.json"),
             record.to_string().as_bytes(),
         )?;
+        self.started.set(true);
         Ok(())
     }
 
     pub fn finish(&self, receipt: &Value) -> Result<(), Problem> {
+        if !self.started.get() || !matches!(check(&self.path, true), Ok(true)) {
+            return Err(UNKNOWN);
+        }
         publish(
             &self.path.join("result.json"),
             receipt.to_string().as_bytes(),
@@ -137,45 +153,45 @@ impl Lease {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Status {
-    /// Exact plan ID supplied to the write request.
+    /// Exact plan ID supplied to a desktop edit or local cancellation.
+    /// Reads one local receipt. Checks the backup digest and original revision,
+    /// without opening the editor, restoring content or repeating the operation.
     plan_id: String,
 }
 
-fn status(base: &Path, id: &str) -> Outcome {
-    parse_plan(id)?;
-    let path = base.join(id);
-    if !path.try_exists().map_err(|_| IO_ERROR)? {
-        return Err(Problem {
-            code: "no_record",
-            message: "No local operation record for this plan ID. Check the server's state directory.",
-        });
-    }
-    let read = |name: &str| -> Result<Option<Value>, Problem> {
-        let file = path.join(name);
-        if !file.try_exists().map_err(|_| IO_ERROR)? {
-            return Ok(None);
-        }
-        let data = fs::read(file).map_err(|_| IO_ERROR)?;
-        serde_json::from_slice(&data)
-            .map(Some)
-            .map_err(|_| IO_ERROR)
-    };
-    let intent = read("intent.json")?;
-    let result = read("result.json")?;
-    let verified = intent
-        .as_ref()
-        .and_then(|i| i["backup_sha256"].as_str())
-        .is_some_and(|expected| {
-            fs::read(path.join("before.txt")).is_ok_and(|b| sha256(&b) == expected)
-        });
-    Ok(
-        json!({"plan_id":id,"record":path,"backup_verified":verified,"intent":intent,
-        "state":result.as_ref().and_then(|r|r["state"].as_str()).unwrap_or("pending_or_unknown"),"result":result}),
-    )
-}
 impl Action for Status {
     async fn run(self) -> Outcome {
         status(&root()?, &self.plan_id)
+    }
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Cancel {
+    /// Complete unexpired plan ID from a desktop CLI edit preview.
+    /// Anyone holding this exact ID can reserve it locally.
+    /// Previews have no registry. The ID alone cannot prove origin or project.
+    /// Applies only to this local state directory, never to file operations.
+    plan_id: String,
+}
+
+fn cancel(base: &Path, id: &str) -> Outcome {
+    check_expiry(id)?;
+    directory(base)?;
+    let path = base.join(id);
+    let when = epoch()?;
+    let expires = check_expiry(id)?;
+    claim(&path)?;
+    let result = json!({"plan_id":id,"state":"cancelled","time_unix":when,
+        "expires_unix":expires,"scope":"local_desktop_plan_id","project_verified":false});
+    publish(&path.join("cancel.json"), result.to_string().as_bytes()).map_err(|_| UNKNOWN)?;
+    Ok(result)
+}
+
+impl Action for Cancel {
+    const ACCESS: Access = Access::Write;
+    async fn run(self) -> Outcome {
+        cancel(&root()?, &self.plan_id)
     }
 }
 
@@ -200,12 +216,13 @@ mod tests {
             Lease::at(tmp.path(), "project", &key()),
             Err(BUSY)
         ));
-        lease.begin("original", json!({"save":true})).unwrap();
+        let (intent, result) = example(&key(), "project", 1);
+        lease.begin("original", intent).unwrap();
         assert_eq!(
             status(tmp.path(), &key()).unwrap()["state"],
             "pending_or_unknown"
         );
-        lease.finish(&json!({"state":"verified"})).unwrap();
+        lease.finish(&result).unwrap();
         drop(lease);
         assert!(matches!(
             Lease::at(tmp.path(), "project", &key()),
@@ -219,5 +236,223 @@ mod tests {
             status(tmp.path(), &key()).unwrap()["backup_verified"],
             false
         );
+    }
+
+    fn example(id: &str, project: &str, when: u64) -> (Value, Value) {
+        let rev = sha256(b"revision");
+        (
+            json!({"time_unix":when,"operation":"add_text","save":true,"revision":rev,
+            "project_id":project,"page_id":"p"}),
+            json!({"plan_id":id,"page_id":"p","operation":"add_text","state":"verified",
+            "before_revision":rev,"verified":true,"saved":true,"primitive_id":"t"}),
+        )
+    }
+
+    fn fresh() -> String {
+        format!("{}-{}", epoch().unwrap() + 300, "d".repeat(64))
+    }
+
+    #[test]
+    fn local_cancel_and_begin_contend_for_one_atomic_claim() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        let id = fresh();
+        let lease = Lease::at(base, "project", &id).unwrap();
+        assert_eq!(cancel(base, &id).unwrap()["state"], "cancelled");
+        let (intent, result) = example(&id, "project", 1);
+        assert_eq!(lease.begin("source", intent), Err(CONSUMED));
+        assert_eq!(lease.finish(&result), Err(UNKNOWN));
+        assert_eq!(cancel(base, &id), Err(CONSUMED));
+        let status = status(base, &id).unwrap();
+        assert_eq!(status["state"], "cancelled");
+        assert_eq!(status["result"]["project_verified"], false);
+        assert!(!base.join(&id).join("before.txt").exists());
+        assert!(cancel(base, &key()).is_err());
+        assert!(!base.join(key()).exists());
+        drop(lease);
+        assert!(matches!(Lease::at(base, "project", &id), Err(CONSUMED)));
+        let other = format!("{}-{}", epoch().unwrap() + 300, "e".repeat(64));
+        let started = Lease::at(base, "project", &other).unwrap();
+        started
+            .begin("synthetic", example(&other, "project", 2).0)
+            .unwrap();
+        assert_eq!(cancel(base, &other), Err(CONSUMED));
+    }
+
+    #[test]
+    fn simultaneous_abort_and_dispatch_cannot_both_win() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        let id = fresh();
+        let lease = Lease::at(base, "p", &id).unwrap();
+        let start = std::sync::Barrier::new(2);
+        let (intent, _) = example(&id, "p", epoch().unwrap());
+        let (written, cancelled) = std::thread::scope(|scope| {
+            let other = scope.spawn(|| {
+                start.wait();
+                cancel(base, &id)
+            });
+            start.wait();
+            (lease.begin("mock", intent), other.join().unwrap())
+        });
+        assert_ne!(written.is_ok(), cancelled.is_ok());
+        let dir = base.join(&id);
+        assert_eq!(dir.join("intent.json").is_file(), written.is_ok());
+        assert_eq!(dir.join("cancel.json").is_file(), cancelled.is_ok());
+        assert_eq!(dir.join("before.txt").is_file(), written.is_ok());
+        assert_eq!(written.err().or(cancelled.err()), Some(CONSUMED));
+    }
+
+    #[test]
+    fn history_is_project_scoped_paginated_and_excludes_private_contents() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        for (i, project) in [(1, "p"), (2, "P"), (3, "p"), (4, "p")] {
+            let id = format!("{i}-{}", "0".repeat(64));
+            let lease = Lease::at(base, project, &id).unwrap();
+            let (intent, mut result) = example(&id, project, i);
+            lease.begin("private body", intent).unwrap();
+            if i == 3 {
+                continue;
+            }
+            if i == 4 {
+                result["state"] = json!("rejected");
+                result["verified"] = json!(false);
+                result["saved"] = json!(false);
+            }
+            lease.finish(&result).unwrap();
+        }
+        cancel(base, &fresh()).unwrap();
+        let mut q: History = serde_json::from_value(json!({"project_id":"p","limit":2})).unwrap();
+        let first = q.read(base).unwrap();
+        assert_eq!(first["total"], 3);
+        assert_eq!(first["incomplete"], false);
+        assert_eq!(first["next_offset"], 2);
+        assert_eq!(first["items"][0]["state"], "rejected");
+        assert_eq!(first["items"][1]["state"], "pending_or_unknown");
+        assert!(!first.to_string().contains("private body"));
+        assert!(!first.to_string().contains("record"));
+        q.paging.offset = 2;
+        let last = q.read(base).unwrap();
+        assert_eq!(last["items"][0]["state"], "verified");
+        assert!(last["next_offset"].is_null());
+    }
+
+    #[test]
+    fn inconsistent_results_and_abandoned_claims_never_become_successes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        let id = key();
+        let lease = Lease::at(base, "p", &id).unwrap();
+        let (intent, mut result) = example(&id, "p", 1);
+        lease.begin("private", intent).unwrap();
+        result["plan_id"] = json!("unrelated");
+        lease.finish(&result).unwrap();
+        assert_eq!(status(base, &id).unwrap()["state"], "corrupt");
+        fs::write(base.join(&id).join("result.json"), "{").unwrap();
+        assert_eq!(status(base, &id).unwrap_err().code, "invalid_record");
+        let aborted = fresh();
+        claim(&base.join(&aborted)).unwrap();
+        assert_eq!(cancel(base, &aborted), Err(CONSUMED));
+        assert_eq!(
+            status(base, &aborted).unwrap()["state"],
+            "pending_or_unknown"
+        );
+        let q: History = serde_json::from_value(json!({"project_id":"p"})).unwrap();
+        let rows = q.read(base).unwrap();
+        assert_eq!(rows["incomplete"], true);
+        assert_eq!(rows["total"], 1);
+        assert_eq!(rows["items"][0]["state"], "corrupt");
+    }
+
+    #[test]
+    fn pcb_revision_check_and_page_creation_receipt_use_the_native_shapes() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        let id = key();
+        let source = r#"{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"board"}|
+private test body"#;
+        let rev = crate::edit::document_revision(source, "board", "PCB").unwrap();
+        let lease = Lease::at(base, "p", &id).unwrap();
+        lease
+            .begin(
+                source,
+                json!({"project_id":"p","pcb_id":"board","document_type":"pcb",
+            "revision":rev,"operation":"add_line","time_unix":1,"save":false}),
+            )
+            .unwrap();
+        lease.finish(&json!({"plan_id":id,"pcb_id":"board","state":"verified","verified":true,
+            "saved":false,"applied":true,"primitive_id":"line","operation":"add_line","before_revision":rev})).unwrap();
+        let record = status(base, &id).unwrap();
+        assert_eq!(record["state"], "verified");
+        assert_eq!(record["recovery"]["revision_matches"], true);
+        assert!(!record.to_string().contains("private test body"));
+        let path = base.join(&id).join("before.txt");
+        fs::write(&path, source.replace("board", "different")).unwrap();
+        let after = status(base, &id).unwrap();
+        assert_eq!(after["backup_verified"], false);
+        assert_eq!(after["recovery"]["backup"], "mismatch");
+        drop(lease);
+
+        let created = fresh();
+        let sheet = Lease::at(base, "p", &created).unwrap();
+        sheet
+            .begin(
+                "synthetic",
+                json!({"time_unix":2,"project_id":"p","save":false,
+            "operation":"add_page","schematic_id":"parent","page_id":"page","revision":rev,
+            "inventory_sha256":sha256(b"tree")}),
+            )
+            .unwrap();
+        sheet
+            .finish(
+                &json!({"plan_id":created,"operation":"add_page","page_id":"page",
+            "schematic_id":"parent","target_page_id":"new_page","verified":false,
+            "state":"partial","before_revision":rev,"name":"private name"}),
+            )
+            .unwrap();
+        let q: History = serde_json::from_value(json!({"project_id":"p"})).unwrap();
+        let rows = q.read(base).unwrap();
+        assert_eq!(rows["items"][0]["state"], "partial");
+        assert_eq!(rows["items"][0]["target_page_id"], "new_page");
+        assert_eq!(rows["items"][1]["pcb_id"], "board");
+        assert!(!rows.to_string().contains("private name"));
+        assert_eq!(status(base, &created).unwrap()["state"], "partial");
+    }
+
+    #[cfg(any(windows, unix))]
+    #[test]
+    fn redirected_ancestors_and_metadata_files_are_never_followed() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        let ordinary = base.join("plain");
+        let link = base.join("redirected");
+        fs::create_dir(&ordinary).unwrap();
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_dir(&ordinary, &link);
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(&ordinary, &link);
+        #[cfg(windows)]
+        if matches!(&made,Err(e) if e.raw_os_error()==Some(1314)) {
+            // Windows symlink creation can require a separate local privilege.
+            return;
+        }
+        made.unwrap();
+        assert!(matches!(
+            Lease::at(&link.join("state"), "p", &key()),
+            Err(IO_ERROR)
+        ));
+        assert_eq!(cancel(&link, &fresh()), Err(IO_ERROR));
+        assert_eq!(fs::read_dir(&ordinary).unwrap().count(), 0);
+        let record = base.join(key());
+        claim(&record).unwrap();
+        let external = ordinary.join("other");
+        fs::write(&external, "{}").unwrap();
+        let intent = record.join("intent.json");
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(&external, &intent).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&external, &intent).unwrap();
+        assert_eq!(status(base, &key()), Err(IO_ERROR));
     }
 }

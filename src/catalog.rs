@@ -236,7 +236,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::state::Status>(
             "operation.status",
             Channel::Local,
-            "Read one local operation record and verify its backup checksum using the plan ID. No editor access. Pending or unknown does not imply failure. Does not retry or restore.",
+            "Read a local CLI edit receipt or cancellation by plan ID. Check available backup and revision, see recovery advice. No editor access, retry or automatic restore.",
             "receipt backup operation status recovery 回执 记录 备份核验 操作状态 任务状态 恢复",
             &[
                 "plan_id",
@@ -245,6 +245,35 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "intent",
                 "state",
                 "result",
+                "recovery",
+            ],
+        ),
+        entry::<crate::state::History>(
+            "operation.history",
+            Channel::Local,
+            "Page through local CLI edit receipts for one exact project ID, newest first. Metadata only, no editor calls or backup reads. Cancellations without a project are available via operation.status only. Check incomplete before relying on counts.",
+            "local operation history recent task logs record recovery project receipt 本地历史 工程操作记录 项目执行历史 回执列表 任务进度 未完成",
+            &[
+                "project_id",
+                "total",
+                "offset",
+                "items",
+                "next_offset",
+                "incomplete",
+            ],
+        ),
+        entry::<crate::state::Cancel>(
+            "operation.cancel",
+            Channel::Local,
+            "Block one unexpired CLI edit plan ID before it starts by reserving its local receipt. Requires the exact ID. No verification of project or origin. Cannot stop an edit already started, undo changes, block a file action or affect another state directory.",
+            "operation cancel block task plan CLI edit local 取消操作 中止计划 取消任务 取消预览 撤销尚未执行",
+            &[
+                "plan_id",
+                "state",
+                "time_unix",
+                "expires_unix",
+                "scope",
+                "project_verified",
             ],
         ),
         entry::<crate::parts::Search>(

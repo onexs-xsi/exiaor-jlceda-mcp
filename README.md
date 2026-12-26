@@ -390,3 +390,17 @@ cargo run --locked -- schema schematic.page
 - 每次提交写入前留存回执。可通过 `eda_read` 调用 `operation.status`，传入 `{"plan_id":"<完整计划编号>"}` 查看执行记录及备份完整性。计划编号只能用一次。超时、`pending_or_unknown`、`unknown` 或保存失败时，先检查当前图纸和回执，避免重复修改。
 - Windows 默认记录目录为 `%LOCALAPPDATA%\exiaor-jlceda-mcp\operations`，可用 `EXIAOR_JLCEDA_STATE` 指定独立的绝对路径作为 `operations` 的父目录。多个客户端应共用同一目录。锁不阻止用户手工编辑或其他系统写入。
 - 备份 `before.txt` 是当前页的原生源码，可能包含私有设计，不是完整工程备份。记录保留在本机，未实现自动还原。请勿公开分享原始回执和备份文件。
+
+### 查找本机记录和中止尚未开始的计划
+
+以 `eda_read` 调用 `operation.history`，只传递目标工程 ID 和分页条件。按执行起始时间倒序列出本机状态目录内归属于此工程的操作。索引只检查备份文件是否存在，`incomplete` 为真时请核对记录目录。用 `operation.status` 查看单笔回执的备份校验和、目标文档及修订号比对、恢复建议。它只检查本机记录，不访问工程。未知、部分完成或校验不符时回到原文档查证，不能凭旧回执判断当前状态。
+
+```json
+{"id":"operation.history","args":{"project_id":"<project-id>","limit":5}}
+```
+
+在实际修改开始前，可用 `eda_write` 调用 `operation.cancel` 占用一个尚未过期的桌面计划编号。调用方须持有完整编号。预览没有本机登记，因此取消无法核验计划来源或工程，成功只表示在同一状态目录中阻止这个编号开始。按编号查 `operation.status` 可看到 `cancelled`，取消本身不计入工程历史。已开始的操作继续执行。其他编号、不同状态目录和文件渠道不受影响。
+
+```json
+{"id":"operation.cancel","args":{"plan_id":"<plan-id>"}}
+```
