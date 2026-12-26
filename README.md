@@ -212,6 +212,26 @@ cargo run --locked -- schema schematic.page
 
 `view` 可选 `summary`、`pins`、`pads` 或 `attributes`，支持 `offset` 和 `limit`。符号局部坐标单位为 10 mil，封装局部坐标为 mil。多单元符号先从 `device.sub_parts` 中选取 `sub_part`，比较仅针对选中单元。几何不可用时比较结果为空。编号差异需复核，编号一致也不能保证电气或机械兼容。
 
+## 当前 PCB 与规则检查
+
+在目标工程中激活 PCB 标签，从 `project.documents` 核对当前文档。用 `eda_read` 读取 PCB，按需指定 `project_id` 和 `pcb_id`。不自动切换文档或保存设计。
+
+```json
+{"id":"pcb.inspect","args":{"project":"示例电源板","view":"outline","limit":10}}
+```
+
+- `summary` 默认统计层、网络和各类图元。包含所有层的线段数，不能当作布线数量。API 坐标以数据原点为基准，`canvas_origin` 表示画布原点相对数据原点的偏移。
+- `layers` 读取原生层，`outline` 列出板框层 11 的线、圆弧和折线路径。另列板框图元的整体外接框。没有据此判断板框闭合或开槽。
+- `components` 查看位置、层面和封装。`pads` 默认包括封装内焊盘，提供 `component_id` 可限定到单个已放置封装。
+- `tracks` 和 `arcs` 只取铜层直线和圆弧。`nets`、`vias`、`texts` 读取网络名、过孔和文字。`copper` 返回铺铜区域定义，不重新铺铜或统计实际铜面积。位置单位为 mil，角度为度。
+- 按视图可用 `id`、`layer`、`net`、`designator` 等精确筛选。分页采用 `offset`、`limit`。参数适用范围以 `eda_schema` 为准。
+
+```json
+{"id":"pcb.drc","args":{"project":"示例电源板","mode":"run","limit":10}}
+```
+
+默认 `run` 启动宿主规则检查，刷新上次结果。翻页可使用 `last` 读取已有结果，核对 `checked_at`，旧结果可能早于当前修改。`reported_violations` 为原生报告数量，`total` 为可返回的明细行数。未运行、进行中或不完整的检查不能据此判为通过。
+
 ## 导出原生图面或资料
 
 使用 `eda_write` 指定当前工程名、工程 ID、活动原理图页 ID 和一个新文件的绝对路径。可先用 `project.documents` 核对 `editor.project_id` 和 `active.id`。示例中的两个 ID 和路径需要替换。

@@ -348,6 +348,43 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "next_offset",
             ],
         ),
+        entry::<crate::pcb::Inspect>(
+            "pcb.inspect",
+            Channel::Cli,
+            "Inspect the active PCB in an open project via CLI. Select layers, outline primitives, components, pads, tracks, arcs, nets, vias, copper regions or text. Coordinates in mil, angles in degrees. No tab change, edits or repour.",
+            "pcb active read layers outline board tracks arcs nets copper vias footprint pads components texts pcb读取 读取PCB 板框 层叠信息 元件摆放 封装焊盘 铜层 走线 过孔 铺铜 丝印 板层",
+            &[
+                "editor",
+                "pcb",
+                "view",
+                "geometry_unit",
+                "angle_unit",
+                "items",
+                "total",
+                "offset",
+                "next_offset",
+            ],
+        ),
+        entry::<crate::pcb::Drc>(
+            "pcb.drc",
+            Channel::Cli,
+            "Run native design checks on the active PCB via CLI, refreshing the editor result, or read the last check. Requires exact open project name. A missing or incomplete check cannot pass. Does not save or edit.",
+            "pcb drc rules violations design checks pcb检查 规则检查 设计规则 违规 检查结果 板级检查",
+            &[
+                "editor",
+                "pcb",
+                "mode",
+                "state",
+                "passed",
+                "failed_rules",
+                "reported_violations",
+                "checked_at",
+                "items",
+                "total",
+                "offset",
+                "next_offset",
+            ],
+        ),
     ]
 });
 
