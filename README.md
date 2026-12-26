@@ -141,6 +141,18 @@ cargo run --locked -- schema schematic.preview --kind add_wire
 
 以第一份为修改前，第二份为修改后。默认比较有效记录 JSON，同值的历史更新不计为内容差异。`documents` 看文档归属和位置，`profile` 看索引声明，`files` 看实际文件字节摘要，`conflicts` 查看任一侧仍有争议的键。不会换算单位或检查忽略的外部文件。
 
+### 查看目录工程中的 PCB
+
+用 `eda_read` 调用 `file.board`。指定 `path` 后，默认 `boards` 视图列出 PCB 文档。按 `document_id` 选定一个 PCB，同一工程的不同 PCB 分别统计同名网络。
+
+```json
+{"id":"file.board","args":{"path":"<absolute-project-dir>","document_id":"<pcb-document-id>","view":"tracks","layer_id":1,"net":"GND"}}
+```
+
+- `layers` 分列图层声明和物理层叠，`outlines` 区分板框声明、显式板框及板框层候选。坐标与长度用 mil，角度为逆时针度数，`thickness_raw` 的单位是 0.1 mm。
+- `components` 核对放置与引用。用 `nets`、`tracks`、`pads`、`vias` 和 `mappings` 追踪网名和明确的映射。`pads` 只统计板级焊盘，封装内部焊盘通过 `file.library` 查局部坐标。
+- `issues` 和 `unknown` 分别列出问题和未解释的记录。路径只给出有限长度的预览。不能用这些记录证明板框闭合、网络连通、间距合格或可制造。
+
 ### 查看内嵌器件库
 
 `file.library` 仅查看本机目录中的器件、符号和封装文档，接受与 `file.inspect` 相同的绝对路径。示例查指定封装上编号为 `01` 的焊盘。
