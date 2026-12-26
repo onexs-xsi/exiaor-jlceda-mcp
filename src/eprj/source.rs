@@ -79,7 +79,7 @@ fn safe_name(name: &str) -> bool {
     !name.contains([':', '\\', '/']) && !name.ends_with([' ', '.'])
 }
 
-fn check_target(path: &Path) -> Result<Metadata, Problem> {
+pub(super) fn check_target(path: &Path) -> Result<Metadata, Problem> {
     if !path.is_absolute() || path.file_name().is_none() {
         return Err(UNSAFE);
     }

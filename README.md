@@ -128,6 +128,30 @@ cargo run --locked -- schema schematic.page
 
 以第一份为修改前，第二份为修改后。默认比较有效记录 JSON，同值的历史更新不计为内容差异。`documents` 看文档归属和位置，`profile` 看索引声明，`files` 看实际文件字节摘要，`conflicts` 查看任一侧仍有争议的键。不会换算单位或检查忽略的外部文件。
 
+### 把文件变更写入新副本
+
+用 `eda_read` 调用 `file.preview`。这个入口只替换原理图页上现有、未锁定的 `TEXT` 或 `ATTR` 的字符串 `value`。先用 `file.records` 确认原语 ID、原值和属性键。
+
+```json
+{
+  "id": "file.preview",
+  "args": {
+    "path": "<absolute-path>/example.eprj3",
+    "output_dir": "<absolute-path>/edited",
+    "document_id": "<page-id>",
+    "record_type": "TEXT",
+    "record_id": "<text-id>",
+    "old_value": "输入",
+    "new_value": "电源输入"
+  }
+}
+```
+
+- 修改 `ATTR` 时还需准确给出 `attribute_key`。属性值可能影响网络、物料或器件引用。先核对 `change` 中的文件、行号、新旧值和父级。
+- 预览有效期十分钟。用 `eda_write` 调用 `file.apply`，将预览的 `request` 和 `plan_id` 原样作为 `args`。仅写入指定的新目录，不改动源工程。新目录的上级必须存在，新目录与源目录不能相互嵌套。
+- 写出追加新修订，保留历史和未知字段。源有未处理目录项、冲突或目标页分散在多份文件中时停止。目标已存在时拒绝覆盖。
+- 先创建目录，最后写入入口，再从磁盘复核文件及目标记录。整个目录的生成过程不是原子操作。发生中断或返回 `output_unverified` 时须保留现场，先核对目录再决定如何处理。可用 `file.diff` 对照两份工程。成功只表示文件复核通过。
+
 ## 工程目录与图页定位
 
 使用 `eda_find` 搜索「图页列表」。以下示例通过 `eda_read` 列出指定工程里的原理图页。

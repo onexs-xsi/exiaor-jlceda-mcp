@@ -385,6 +385,36 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "next_offset",
             ],
         ),
+        entry::<crate::eprj::edit::Request>(
+            "file.preview",
+            Channel::File,
+            "Preview an exact TEXT or ATTR string replacement in one .eprj3 schematic page. Specify the source, new output directory, page and record IDs, old/new values and ATTR key if applicable. No EDA or writes. Returns a ten-minute plan.",
+            "eprj3 file preview edit attribute text value replace copy revision 文件编辑 文件修改 文件预览 修改副本 文本替换 属性变更",
+            &[
+                "request",
+                "plan_id",
+                "expires_unix",
+                "source_sha256",
+                "change",
+                "applied",
+            ],
+        ),
+        entry::<crate::eprj::edit::Apply>(
+            "file.apply",
+            Channel::File,
+            "Write a new local .eprj3 directory from file.preview request and plan_id. Appends one revision and re-reads the copy. Existing paths are refused. An interrupted copy can be incomplete. No EDA or source edits.",
+            "eprj3 file apply edit copy output write verify 文件写入 文件复制 文件保存 输出副本 写出副本 文件执行",
+            &[
+                "plan_id",
+                "applied",
+                "verified",
+                "output_dir",
+                "entry",
+                "source_sha256",
+                "output_sha256",
+                "change",
+            ],
+        ),
     ]
 });
 

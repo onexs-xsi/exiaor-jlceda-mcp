@@ -156,7 +156,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Execute a known write capability with explicit arguments. May create local files, alter the active schematic or save pending edits. Check eda_schema for the exact effect and required target.",
+        description = "Execute a known write capability with explicit arguments. May create files or project folders, edit the active schematic or save pending edits. Check eda_schema for the exact effect and required target.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,

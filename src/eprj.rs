@@ -1,5 +1,6 @@
 //! Read-only inspection of a selected folder-format project.
 pub mod diff;
+pub mod edit;
 mod log;
 pub mod review;
 mod source;
