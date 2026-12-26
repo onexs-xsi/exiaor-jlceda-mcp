@@ -128,14 +128,14 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
             "editor.info",
             Channel::Cli,
             "Read JLCEDA Pro version, project name, ID and window mode via CLI. Requires an exact project name and one matching visible user window. No opening, editing or saving.",
-            "project name id uuid mode version current desktop window jlceda cli info 读取当前工程信息 读取当前项目信息 读取工程信息 读取当前EDA版本 编辑器版本 桌面 客户端 窗口 模式 工程名称 工程ID 嘉立创 立创EDA",
+            "project name id uuid projectid projectuuid mode version current desktop window jlceda cli info 读取当前工程信息 读取当前项目信息 读取工程信息 读取当前EDA版本 编辑器版本 桌面 客户端 窗口 模式 工程名称 工程ID 项目ID 工程UUID 嘉立创 立创EDA",
             &["editor_version", "project", "project_id", "mode"],
         ),
         entry::<project::Documents>(
             "project.documents",
             Channel::Cli,
             "List boards, schematics, pages and PCBs in one open JLCEDA Pro project via CLI. Requires its exact name. Counts and the active page or PCB (null if neither) ignore row filters. No tab changes.",
-            "documents tree list hierarchy board schematic pages pcb active tab cli current 工程目录 工程结构 图页列表 原理图列表 电路板 当前图页 活动文档",
+            "documents tree list hierarchy board schematic pages pageid pageuuid documentid pcb active tab cli current 工程目录 工程结构 工程文档 图页ID 页面ID 原理图页ID 文档ID 图页UUID 图页列表 原理图列表 电路板 当前图页 活动文档",
             &[
                 "editor",
                 "active",
@@ -150,7 +150,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
             "schematic.page",
             Channel::Cli,
             "Read the active JLCEDA schematic page via CLI. Choose summary, components, pins, wires, texts, graphics, nets from wires or selection. Exact project name required. Coordinates in 10 mil, rotation in degrees. Never switches tabs or saves.",
-            "schematic active page designator part components pins wires net nets text selection graphics 图形 矩形 圆 多边形 原理图内容 原理图摘要 器件列表 元件 引脚 管脚 导线 网络 文本 选中对象 位号 属性 当前页",
+            "schematic active page designator part components pins wires net nets text selection graphics 图形 矩形 圆 多边形 读取原理图 查看原理图 读取图页 原理图内容 原理图摘要 器件列表 元件 引脚 管脚 导线 网络 文本 选中对象 位号 属性 当前页",
             &[
                 "editor",
                 "page",
@@ -206,7 +206,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
             "schematic.preview",
             Channel::Cli,
             "Preview an edit to text, system parts, wires, net ports or graphics, or a save via CLI on the active schematic. Native replace_part requires save=true and can reset properties. Changes can affect connections. Requires exact project, project ID and page ID. Returns the current target, content revision and ten-minute plan ID. No edits, saves or disk writes.",
-            "schematic edit preview change text save revision 原理图操作预览 文字修改 文本新增 删除文字 计划 保存文档 指纹 器件放置 器件变换 旋转镜像 修改位号 删除器件 元件属性 add_part update_part replace_part remove_part placement 器件替换 换件 drawing wire connection pin net port rectangle polygon circle 导线连线 改网络名 网络端口 画图 圆 矩形 多边形",
+            "schematic edit preview change text save revision 原理图操作预览 原理图编辑 编辑原理图 修改原理图 文字修改 文本新增 删除文字 计划 保存文档 指纹 器件放置 器件变换 旋转镜像 修改位号 删除器件 元件属性 add_part update_part replace_part remove_part placement 器件替换 换件 drawing wire connection pin net port rectangle polygon circle 导线连线 改网络名 网络端口 画图 圆 矩形 多边形",
             &[
                 "editor",
                 "page",
@@ -223,7 +223,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
             "schematic.apply",
             Channel::Cli,
             "Apply a single ten-minute schematic.preview result via desktop CLI. Backs up the active page locally, then edits text, ordinary parts, wiring, ports or graphics, or saves. replace_part writes source asynchronously. save=true includes any pending document edits. Verifies the live page, not remote persistence. Never replay an unknown result.",
-            "schematic apply edit text save 原理图执行 应用变更 文字修改 文本新增 删除文字 保存文档 器件放置 器件变换 器件属性 删除器件 换件 器件替换 接线 导线 网络端口 图形 drawing wire port graphic",
+            "schematic apply edit text save 原理图执行 原理图编辑 编辑原理图 修改原理图 应用变更 文字修改 文本新增 删除文字 保存文档 器件放置 器件变换 器件属性 删除器件 换件 器件替换 接线 导线 网络端口 图形 drawing wire port graphic",
             &[
                 "plan_id",
                 "page_id",
@@ -243,7 +243,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
             "operation.status",
             Channel::Local,
             "Read a local CLI edit receipt or cancellation by plan ID. Check available backup and revision, see recovery advice. No editor access, retry or automatic restore.",
-            "receipt backup operation status recovery 回执 记录 备份核验 操作状态 任务状态 恢复",
+            "receipt backup operation status recovery 回执 记录 备份核验 计划状态 检查回执 操作状态 任务状态 恢复",
             &[
                 "plan_id",
                 "record",
@@ -258,7 +258,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
             "operation.history",
             Channel::Local,
             "Page through local CLI edit receipts for one exact project ID, newest first. Metadata only, no editor calls or backup reads. Cancellations without a project are available via operation.status only. Check incomplete before relying on counts.",
-            "local operation history recent task logs record recovery project receipt 本地历史 工程操作记录 项目执行历史 回执列表 任务进度 未完成",
+            "local operation history recent task logs record recovery project receipt 本地历史 操作历史 任务历史 工程操作记录 项目执行历史 回执列表 任务进度 未完成",
             &[
                 "project_id",
                 "total",
@@ -272,7 +272,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
             "operation.cancel",
             Channel::Local,
             "Block one unexpired CLI edit plan ID before it starts by reserving its local receipt. Requires the exact ID. No verification of project or origin. Cannot stop an edit already started, undo changes, block a file action or affect another state directory.",
-            "operation cancel block task plan CLI edit local 取消操作 中止计划 取消任务 取消预览 撤销尚未执行",
+            "operation cancel block task plan CLI edit local 取消操作 中止计划 取消计划 取消任务 取消预览 停止未执行计划",
             &[
                 "plan_id",
                 "state",
@@ -286,7 +286,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
             "parts.search",
             Channel::Cli,
             "Search the desktop system device library by keyword page or compare exact LCSC codes via CLI. Requires the open project name. May contact the library provider. Does not read personal libraries, edit or place parts.",
-            "library search query compare parts component device lcsc part number supplier model specifications materials 器件搜索 器件检索 元件选型 料号查询 物料比较 系统库 查找器件 封装搜索 立创商城 规格参数",
+            "library search query compare parts component device lcsc part number supplier model specifications materials 器件搜索 元件搜索 搜索器件 搜索元件 查询元件 查询器件 查找元件 查找料号 器件检索 元件选型 系统器件库 料号查询 物料比较 系统库 查找器件 封装搜索 立创商城 规格参数",
             &[
                 "editor",
                 "source",
@@ -301,7 +301,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
             "parts.inspect",
             Channel::Cli,
             "Inspect a system device by ID via CLI. Compare selected symbol unit pin numbers to footprint pad numbers. Symbol units 10 mil, footprint mil. Missing geometry and unmatched numbers need review. No edits.",
-            "library device compare inspect pins pads model datasheet symbol footprint attributes 器件详情 器件资料 数据手册 符号引脚 封装焊盘 引脚映射 匹配核对 型号 规格参数",
+            "library device compare inspect pins pads model datasheet symbol footprint attributes 系统库 系统器件库 器件详情 元件详情 器件资料 数据手册 符号引脚 封装焊盘 引脚映射 匹配核对 型号 规格参数",
             &[
                 "editor",
                 "device",
@@ -454,7 +454,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
             "file.create_preview",
             Channel::File,
             "Preview a new local .eprj3 folder with one schematic, named sheets, text and individual named wire segments. Supply a new absolute output_dir, schematic and pages. Coordinates in 10 mil. No EDA or writes.",
-            "file eprj3 create preview design schematic page sheet new wire text 创建文件工程 新建工程预览 生成原理图 多页 创建图页",
+            "file eprj3 create preview design schematic page sheet new wire text 创建文件工程 新建工程预览 创建工程预览 生成原理图 多页 创建图页",
             &[
                 "plan_id",
                 "expires_unix",
@@ -472,7 +472,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
             "file.create",
             Channel::File,
             "Create a new .eprj3 folder from file.create_preview request and plan_id. Re-read the files to check the schematic and sheets. Existing paths are refused. A failed write can leave an incomplete directory. No desktop validation.",
-            "file eprj3 create project write new sheet schematic 建立工程 创建文件工程 新建目录工程 写出工程",
+            "file eprj3 create project write new sheet schematic 建立工程 新建工程 创建工程 创建文件工程 新建目录工程 写出工程",
             &[
                 "plan_id",
                 "entry",
@@ -617,7 +617,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
             "schematic.interfaces",
             Channel::Cli,
             "Inspect loaded schematic pages for named markers, designator groups and aliases. Requires the active project name and ID and a page ID. Probe native source by part or exact sibling page without opening tabs. Names alone do not establish connectivity. No edits.",
-            "schematic interfaces pages markers netflag netport alias cross page component lookup source pin properties 跨页接口 跨图页 网络标志 端口 板内同名 位号冲突 分部 别名 归属页 源记录",
+            "schematic interfaces pages markers netflag netport alias cross page component lookup source pin properties 跨页接口 跨页连接 跨页网络 跨图页 网络标志 端口 板内同名 位号冲突 分部 别名 归属页 源记录",
             &[
                 "editor",
                 "page",
@@ -786,7 +786,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
             "file.export",
             Channel::File,
             "Export placed schematic components (materials_csv) or page-local endpoint evidence (connections_json) from a local .eprj3 folder. Choose the whole project or one live schematic page. Write a new file outside the source, recheck the snapshot and verify disk readback. No editor, purchasing eligibility or electrical validation.",
-            "file eprj3 schematic export materials csv components connections json bom wires nets 导出 文件 物料清单 明细 元件 位号 原理图 连接 端点 网络 导线",
+            "file eprj3 schematic export materials csv components connections json bom wires nets 文件导出 导出物料 导出连接 物料清单 明细 元件 位号 原理图 连接 端点 网络 导线",
             &[
                 "project",
                 "scope",
@@ -829,6 +829,16 @@ pub fn lookup(id: &str) -> Option<&'static Capability> {
 impl Capability {
     pub fn matches(&self, query: &str) -> bool {
         let words = self.keywords.to_lowercase();
+        // Treat "page ID" as one concept. An unrelated ID in another
+        // keyword must not make its namespace match "project ID".
+        let mut terms = query.split_whitespace();
+        if let (Some(noun), Some(suffix @ ("id" | "uuid")), None) =
+            (terms.next(), terms.next(), terms.next())
+        {
+            return words
+                .split_whitespace()
+                .any(|word| word.strip_suffix(suffix) == Some(noun));
+        }
         query
             .split_whitespace()
             .all(|part| self.id.contains(part) || words.contains(part))
@@ -839,6 +849,31 @@ impl Capability {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn frequent_queries_reach_the_intended_operation_without_suggesting_undo() {
+        for (query, expected) in [
+            ("读取原理图", "schematic.page"),
+            ("图页 ID", "project.documents"),
+            ("page ID", "project.documents"),
+            ("project ID", "editor.info"),
+            ("跨页连接", "schematic.interfaces"),
+            ("原理图 编辑", "schematic.preview"),
+            ("系统器件库", "parts.search"),
+            ("器件库", "parts.inspect"),
+            ("搜索元件", "parts.search"),
+            ("新建工程", "file.create"),
+            ("计划状态", "operation.status"),
+            ("操作历史", "operation.history"),
+            ("取消计划", "operation.cancel"),
+        ] {
+            assert!(
+                lookup(expected).unwrap().matches(&query.to_lowercase()),
+                "{query}"
+            );
+        }
+        assert!(!lookup("operation.cancel").unwrap().matches("撤销"));
+    }
+
     #[test]
     fn registry_has_unique_searchable_ids_with_closed_schemas() {
         let mut ids = std::collections::HashSet::new();

@@ -95,6 +95,8 @@ cargo run --locked -- schema schematic.preview --kind add_wire
 
 ### 只查询一个动作的参数
 
+`添加 导线` 可以分别找到桌面和文件工程的接线操作。`PCB add via` 可以找到过孔操作，`pcb.preview add via` 只聚焦该预览。单独搜索 `过孔` 会保留不同用途。`取消计划` 仅用于中止尚未开始的计划，无法撤销已完成的操作。
+
 例如，先用 `eda_find` 查 `{"query":"画导线","channel":"cli","access":"read"}`。当一项能力有多个操作且搜索词明确时，结果会包含该动作的 `kind`。把返回的 `id` 与 `kind` 一起交给 `eda_schema`。
 
 ```json

@@ -1,5 +1,5 @@
 //! Small bilingual search terms. The full argument schemas stay lazy.
-use super::Capability;
+use super::{Access, Capability, Channel};
 
 type Hint = (&'static str, &'static str);
 const SCHEMATIC: &[Hint] = &[
@@ -12,18 +12,24 @@ const SCHEMATIC: &[Hint] = &[
         "替换文字 修改文字 编辑文本 替换文本 修改文本",
     ),
     ("remove_text", "删除文字 删除文本 移除文本 移除文字"),
-    ("add_part", "添加器件 放置元件 放置器件 新增器件 器件放置"),
+    (
+        "add_part",
+        "添加器件 添加元件 放置元件 放置器件 新增器件 新增元件 器件放置 add_component place_part",
+    ),
     (
         "update_part",
         "移动器件 旋转器件 镜像器件 修改位号 修改元件属性 编辑器件",
     ),
-    ("replace_part", "替换器件 换件 器件替换 更换元件"),
+    (
+        "replace_part",
+        "替换器件 替换元件 换件 器件替换 更换元件 更换器件 replace_component",
+    ),
     ("remove_part", "移除器件 删除器件 删除元件"),
     ("drawing", "图形操作"),
     ("save_document", "保存图纸 保存图页 保存原理图 保存文档"),
     (
         "add_wire",
-        "接线 连线 画线 画导线 添加导线 连接引脚 新增导线 连接两个引脚",
+        "接线 连线 画线 画导线 绘制导线 添加导线 连接引脚 新增导线 连接两个引脚 draw_wire connect_pins",
     ),
     (
         "rename_wire",
@@ -45,7 +51,7 @@ const SCHEMATIC: &[Hint] = &[
 const FILE_WIRES: &[Hint] = &[
     (
         "add_wire",
-        "文件接线 添加导线 新增导线 添加线段 连接引脚 画导线",
+        "接线 添加导线 新增导线 添加线段 连接引脚 画导线 绘制导线 draw_wire connect_pins",
     ),
     ("rename_wire", "改网名 修改网络名 重命名导线 更改网络名"),
     ("remove_wire", "移除导线 删除导线 删除线段 删除连线"),
@@ -69,16 +75,19 @@ const PCB: &[Hint] = &[
     ),
     (
         "add_track",
-        "走线 添加走线 布线 新增走线 画走线 放置走线 铜线",
+        "添加走线 布线 新增走线 画走线 放置走线 添加铜线 add_trace draw_track",
     ),
-    ("add_via", "过孔 添加过孔 放置过孔 新增过孔 打孔"),
+    (
+        "add_via",
+        "添加过孔 放置过孔 新增过孔 打孔 打过孔 place_via",
+    ),
     (
         "add_pour_rect",
         "覆铜 铺铜 添加铺铜 添加覆铜 矩形覆铜 矩形铺铜",
     ),
     (
         "remove",
-        "删除走线 删除板框 删除丝印 删除安装孔 删除过孔 取消铺铜 删除覆铜 删除铺铜",
+        "删除走线 删除板框 删除丝印 删除安装孔 删除过孔 取消铺铜 删除覆铜 删除铺铜 remove_track remove_via remove_copper_pour",
     ),
 ];
 const PAGE: &[Hint] = &[
@@ -97,6 +106,25 @@ fn hints(id: &str) -> &'static [Hint] {
 }
 
 impl Capability {
+    // Only discard explicit qualifiers. A keyword can also name a different
+    // operation, e.g. "remove" or "add_wire". Keep such words in the phrase.
+    fn qualifier(&self, word: &str) -> bool {
+        if word == self.id || self.id.split('.').any(|name| name == word) {
+            return true;
+        }
+        match word {
+            "cli" | "桌面" => self.channel == Channel::Cli,
+            "文件" | "文件工程" | "目录工程" => self.channel == Channel::File,
+            "read" | "preview" | "预览" => self.access == Access::Read,
+            "write" | "apply" | "执行" | "写入" | "应用" => self.access == Access::Write,
+            "原理图" => {
+                self.id.starts_with("schematic.") || self.id.starts_with("project.page_")
+            }
+            "电路板" => self.id.starts_with("pcb."),
+            _ => false,
+        }
+    }
+
     /// Only return a hint when the query identifies an operation. Never
     /// expand the full list for an ID, a recent lookup or a generic noun.
     pub fn matching_kind(&self, query: &str) -> Option<&'static str> {
@@ -104,20 +132,32 @@ impl Capability {
         if choices.is_empty() || query.is_empty() {
             return None;
         }
-        let normalized = query.split_whitespace().collect::<Vec<_>>().join("_");
+        // "pcb.preview add via" and "原理图 画 导线" each contain one action.
+        // Match the whole phrase, so extra operations or unrelated words cannot
+        // silently narrow a caller's schema.
+        let mut action = String::new();
+        let lower = query.to_ascii_lowercase();
+        for word in lower.split_whitespace() {
+            if self.qualifier(word) {
+                continue;
+            }
+            if !action.is_empty() && word.is_ascii() {
+                action.push('_');
+            }
+            action.push_str(word);
+        }
+        let prefix = match self.id.split_once('.')?.0 {
+            "schematic" => "原理图",
+            "file" => "文件",
+            "pcb" => "pcb",
+            _ => "",
+        };
+        let unqualified = action.strip_prefix(prefix).filter(|s| !s.is_ascii());
         let mut hits = choices.iter().filter(|(kind, aliases)| {
-            if *kind == normalized {
-                return true;
-            }
-            let mut matched = false;
-            for word in query.split_whitespace() {
-                if word == *kind || aliases.split_whitespace().any(|a| word == a) {
-                    matched = true;
-                } else if !(self.id.contains(word) || self.keywords.contains(word)) {
-                    return false;
-                }
-            }
-            matched
+            *kind == action
+                || aliases
+                    .split_whitespace()
+                    .any(|a| a == action || Some(a) == unqualified)
         });
         let (kind, _) = hits.next()?;
         hits.next().is_none().then_some(*kind)
@@ -128,14 +168,101 @@ impl Capability {
 mod tests {
     use super::*;
     use crate::{catalog::CATALOG, schema};
+
+    fn focused(query: &str) -> Vec<(&'static str, &'static str)> {
+        let mut matches: Vec<_> = CATALOG
+            .iter()
+            .filter_map(|cap| cap.matching_kind(query).map(|kind| (cap.id, kind)))
+            .collect();
+        matches.sort_unstable();
+        matches
+    }
+
+    #[test]
+    fn spaced_phrases_keep_domain_and_access() {
+        for query in ["添加 导线", "画 导线", "draw wire", "add wire"] {
+            assert_eq!(
+                focused(query),
+                vec![
+                    ("file.wiring", "add_wire"),
+                    ("file.wiring_preview", "add_wire"),
+                    ("schematic.apply", "add_wire"),
+                    ("schematic.preview", "add_wire"),
+                ],
+                "{query}"
+            );
+        }
+        for query in [
+            "PCB add via",
+            "PCB 添加 过孔",
+            "PCB添加过孔",
+            "电路板 放置过孔",
+        ] {
+            assert_eq!(
+                focused(query),
+                vec![("pcb.apply", "add_via"), ("pcb.preview", "add_via")],
+                "{query}"
+            );
+        }
+        for (query, id, kind) in [
+            ("pcb.preview add via", "pcb.preview", "add_via"),
+            ("pcb 删除 过孔 预览", "pcb.preview", "remove"),
+            ("file.wiring add wire", "file.wiring", "add_wire"),
+            ("文件画导线 预览", "file.wiring_preview", "add_wire"),
+            ("文件 接线 写入", "file.wiring", "add_wire"),
+            ("cli 写入 添加 导线", "schematic.apply", "add_wire"),
+            ("原理图画导线 预览", "schematic.preview", "add_wire"),
+            (
+                "project.page_apply rename page",
+                "project.page_apply",
+                "rename_page",
+            ),
+            ("原理图 替换 元件 预览", "schematic.preview", "replace_part"),
+        ] {
+            assert_eq!(focused(query), vec![(id, kind)], "{query}");
+        }
+    }
+
+    #[test]
+    fn ambiguous_unrelated_or_conflicting_qualifiers_leave_the_schema_open() {
+        for query in [
+            "",
+            "pcb.preview",
+            "过孔",
+            "导线",
+            "走线",
+            "添加",
+            "添加导线 删除导线",
+            "add_part replace_part",
+            "remove add via",
+            "pcb add wire",
+            "file add via",
+            "schematic.page add wire",
+            "file.wiring_preview cli add_wire",
+            "pcb.preview apply add via",
+            "other PCB add via",
+            "画 导线 摘要",
+        ] {
+            assert!(focused(query).is_empty(), "{query}");
+        }
+    }
+
     #[test]
     fn every_action_is_searchable_and_focusable() {
         for cap in CATALOG.iter() {
+            for &(kind, aliases) in hints(cap.id) {
+                for phrase in aliases.split_whitespace() {
+                    let scoped = format!("{} {}", cap.id, phrase.replace('_', " "));
+                    assert_eq!(focused(&scoped), vec![(cap.id, kind)], "{scoped}");
+                }
+            }
             let mut expected: Vec<_> = hints(cap.id).iter().map(|(kind, _)| *kind).collect();
             expected.sort_unstable();
             assert_eq!(schema::variants(&cap.schema), expected, "{}", cap.id);
             for kind in expected {
                 assert_eq!(cap.matching_kind(kind), Some(kind), "{}", cap.id);
+                let scoped = format!("{} {}", cap.id, kind.replace('_', " "));
+                assert_eq!(focused(&scoped), vec![(cap.id, kind)], "{scoped}");
                 let view = schema::focus(&cap.schema, kind).unwrap();
                 assert!(schema::variants(&view).contains(&kind.to_owned()));
             }
