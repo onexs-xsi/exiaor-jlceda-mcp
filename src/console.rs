@@ -2,10 +2,12 @@
 //! Only this local WebView receives the private, in-process tool bridge.
 mod bridge;
 mod picker;
+mod queue;
 
-use std::{collections::VecDeque, io::IsTerminal, path::PathBuf, process::ExitCode, sync::mpsc};
+use std::{io::IsTerminal, path::PathBuf, process::ExitCode};
 
-use serde_json::{Value, json};
+use queue::{Queue, Workers};
+use serde_json::Value;
 use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
@@ -19,7 +21,7 @@ use windows_sys::Win32::{
 };
 use wry::{NewWindowResponse, WebContext, WebViewBuilder, WebViewBuilderExtWindows};
 
-use crate::{NAME, mcp::Server};
+use crate::NAME;
 
 pub fn standalone() -> bool {
     let mut processes = [0; 2];
@@ -199,24 +201,16 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
         })
         .build(&window)?;
     let replies = events.create_proxy();
-    let (tx, rx) = mpsc::sync_channel::<String>(12);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    let thread = std::thread::Builder::new()
-        .name("console-tools".into())
-        .spawn(move || {
-            let server = Server::default();
-            while let Ok(input) = rx.recv() {
-                let value = runtime.block_on(bridge::dispatch(&server, &input));
-                if replies.send_event(EventMessage::Response(value)).is_err() {
-                    break;
-                }
-            }
-        })?;
+    let workers =
+        Workers::start(move |reply| replies.send_event(EventMessage::Response(reply)).is_ok())?;
     window.set_visible(true);
     window.set_focus();
-    let mut pending = VecDeque::new();
+    let mut queue = Queue::default();
+    let pump = |queue: &mut Queue| {
+        for failure in queue.pump(|lane, request| workers.send(lane, request)) {
+            let _ = web.evaluate_script(&deliver("receiveMcp", &failure));
+        }
+    };
     let mut closing = false;
     events.run_return(|event, _, flow| {
         *flow = ControlFlow::Wait;
@@ -225,9 +219,9 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                if pending.is_empty() {
+                if queue.is_empty() {
                     *flow = ControlFlow::Exit;
-                } else if pending.contains(&true) {
+                } else if queue.has_write() {
                     let _ = web.evaluate_script("window.consoleBusy()");
                 } else {
                     closing = true;
@@ -239,42 +233,29 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
                 let result = picker::choose(window.hwnd());
                 let _ = web.evaluate_script(&deliver("receiveFile", &result));
             }
-            Event::UserEvent(EventMessage::Request(raw)) => {
-                // A single worker replies in FIFO order. Leave completed changes
-                // visible for review, even when the user has asked to close.
-                let message = serde_json::from_str::<Value>(&raw).ok();
-                let writing = message.as_ref().is_some_and(|v| v["op"] == "write");
-                match tx.try_send(raw) {
-                    Ok(()) => pending.push_back(writing),
-                    Err(mpsc::TrySendError::Full(raw) | mpsc::TrySendError::Disconnected(raw)) => {
-                        let seq = bridge::correlation(&raw);
-                        let value = json!({
-                            "seq": seq, "ok": false,
-                            "error": {
-                                "code": "busy",
-                                "not_sent": true,
-                                "message": "The local worker is not available. No call was started."
-                            }
-                        });
-                        let _ = web.evaluate_script(&deliver("receiveMcp", &value));
-                    }
+            Event::UserEvent(EventMessage::Request(raw)) => match queue.submit(&raw) {
+                Ok(()) => pump(&mut queue),
+                Err(failure) => {
+                    let _ = web.evaluate_script(&deliver("receiveMcp", &failure));
                 }
-            }
-            Event::UserEvent(EventMessage::Response(result)) => {
-                pending.pop_front();
-                if closing {
-                    if pending.is_empty() {
-                        *flow = ControlFlow::Exit;
-                    }
-                } else {
+            },
+            // Lanes may finish out of order. Only a worker reply retires
+            // its own running request, even on errors or during shutdown.
+            Event::UserEvent(EventMessage::Response(result))
+                if result["seq"].as_u64().is_some_and(|seq| queue.finish(seq)) =>
+            {
+                if !closing {
                     let _ = web.evaluate_script(&deliver("receiveMcp", &result));
+                }
+                pump(&mut queue);
+                if closing && queue.is_empty() {
+                    *flow = ControlFlow::Exit;
                 }
             }
             _ => (),
         }
     });
-    drop(tx);
-    thread.join().map_err(|_| "Console worker terminated")?;
+    workers.stop()?;
     Ok(())
 }
 
@@ -282,6 +263,7 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
 mod tests {
     use super::*;
     use base64::{Engine, engine::general_purpose::STANDARD};
+    use serde_json::json;
     use sha2::{Digest, Sha256};
 
     #[test]

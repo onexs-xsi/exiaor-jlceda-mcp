@@ -1,7 +1,11 @@
 mod audit;
 mod catalog;
+mod connection;
 #[cfg(all(windows, feature = "desktop"))]
 mod console;
+#[cfg(all(test, not(all(windows, feature = "desktop"))))]
+#[path = "console/queue.rs"]
+mod console_queue;
 mod edit;
 mod editor;
 mod eprj;
@@ -41,6 +45,25 @@ async fn main() -> ExitCode {
         [] if console::standalone() => return console::open(),
         [] | ["--help" | "-h"] => help(),
         ["--version" | "-V"] => println!("{NAME} {VERSION}"),
+        ["check"] => match connection::check().await {
+            Ok(value) => println!("{value}"),
+            Err(problem) => {
+                eprintln!(
+                    "{}",
+                    serde_json::json!({"code":problem.code,"message":problem.message})
+                );
+                return ExitCode::FAILURE;
+            }
+        },
+        ["check", ..] => {
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "code":"invalid_arguments","message":"The check command takes no arguments."
+                })
+            );
+            return ExitCode::from(2);
+        }
         ["inspect", "--project", project] => return inspect(project, None).await,
         ["inspect", "--project", project, "--project-id", id] => {
             return inspect(project, Some(id)).await;
@@ -85,9 +108,12 @@ fn help() {
 
 Usage:
   {NAME} [--help | --version]
+  {NAME} check
   {NAME} serve
   {NAME} inspect --project <name> [--project-id <id>]
 
+check     Start a local serve child and verify stdio, four tools, version and shutdown.
+          No EDA or external client required. Returns JSON on stdout or errors on stderr.
 serve     Run the MCP server over stdio.
 inspect   Read the editor version and project identity from a user-opened window.
           Match the exact project name. Optionally require a known project ID.

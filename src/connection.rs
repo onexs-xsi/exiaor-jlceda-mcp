@@ -8,7 +8,11 @@ use tokio::{
     time::timeout,
 };
 
-use super::{NAME, Outcome, Problem, VERSION, json_input};
+use crate::{
+    NAME, VERSION,
+    catalog::{Outcome, Problem},
+    json_input,
+};
 
 const PROTOCOL: &str = "2025-11-25";
 const LIMIT: Duration = Duration::from_secs(10);
@@ -61,7 +65,7 @@ impl Client {
                 "initialize",
                 json!({
                     "protocolVersion":PROTOCOL,"capabilities":{},
-                    "clientInfo":{"name":"console","version":VERSION}
+                    "clientInfo":{"name":"stdio-self-check","version":VERSION}
                 }),
             )
             .await?;
@@ -137,7 +141,7 @@ async fn probe(child: &mut Child) -> Outcome {
     Ok(json!({"protocol":PROTOCOL,"version":VERSION,"entries":names,"ping":true,"shutdown":true}))
 }
 
-pub(super) async fn check() -> Outcome {
+pub(crate) async fn check() -> Outcome {
     let mut command = Command::new(std::env::current_exe().map_err(|_| FAILED)?);
     #[cfg(windows)]
     command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW

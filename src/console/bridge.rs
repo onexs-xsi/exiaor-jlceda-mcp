@@ -1,19 +1,13 @@
 //! Local console messages use the same typed tools and recent list as one MCP session.
-mod connection;
-
+#[cfg(test)]
+use super::queue::correlation;
+use super::queue::{MAX_SEQ, Prepared};
 use rmcp::{handler::server::wrapper::Parameters, model::CallToolResult};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 
-use crate::{
-    NAME, VERSION,
-    catalog::{Outcome, Problem},
-    editor, json_input,
-    mcp::Server,
-};
+use crate::{NAME, VERSION, catalog::Problem, connection, editor, json_input, mcp::Server};
 
-// Correlation IDs must make the round trip through a JavaScript number.
-const MAX_SEQ: u64 = (1 << 53) - 1;
 const INVALID: Problem = Problem {
     code: "invalid_request",
     message: "Use a positive safe integer seq, a supported op and an args object.",
@@ -119,55 +113,16 @@ fn reply(seq: u64, result: Result<CallToolResult, Problem>) -> Value {
     failure(seq, "missing_result", "Check the outcome before retrying.")
 }
 
-// For rejected messages only. Serde checks the entire outer object, including
-// escaped duplicate seq keys. serde_json skips ignored values iteratively, so
-// deeply nested args or lone surrogate escapes need no Value tree here.
-pub(super) fn correlation(raw: &str) -> u64 {
-    #[derive(Deserialize)]
-    struct Receipt {
-        seq: u64,
-    }
-    // A derived struct can also deserialize from a positional array.
-    if !raw.trim_start().starts_with('{') {
-        return 0;
-    }
-    serde_json::from_str::<Receipt>(raw)
-        .ok()
-        .map(|r| r.seq)
-        .filter(|s| (1..=MAX_SEQ).contains(s))
-        .unwrap_or(0)
+pub(super) async fn dispatch_prepared(server: &Server, request: Prepared) -> Value {
+    reply(request.seq, invoke(server, request.envelope).await)
 }
 
-pub(super) async fn dispatch(server: &Server, raw: &str) -> Value {
-    let reject = |code: &str, message: &str| {
-        let mut result = failure(correlation(raw), code, message);
-        result["error"]["not_sent"] = json!(true);
-        result
-    };
-    const TOO_LARGE: &str = "Use up to 1 MiB per message or 2 MiB for writes.";
-    if raw.len() > json_input::WRITE_LIMIT {
-        return reject("message_too_large", TOO_LARGE);
+#[cfg(test)]
+async fn dispatch(server: &Server, raw: &str) -> Value {
+    match Prepared::parse(raw) {
+        Ok(request) => dispatch_prepared(server, request).await,
+        Err(rejection) => rejection,
     }
-    let Some(mut envelope) = json_input::parse(raw.as_bytes()) else {
-        return reject(
-            "invalid_json",
-            "Use a JSON object with unique keys, valid Unicode strings and less nesting.",
-        );
-    };
-    if raw.len() > json_input::READ_LIMIT && envelope["op"] != "write" {
-        return reject("message_too_large", TOO_LARGE);
-    }
-    // Reserve zero for an uncorrelatable message. Keep the caller's sequence
-    // on all argument, capability and transport errors.
-    let Some(seq) = envelope
-        .as_object_mut()
-        .and_then(|o| o.remove("seq"))
-        .and_then(|v| v.as_u64())
-        .filter(|s| (1..=MAX_SEQ).contains(s))
-    else {
-        return failure(0, INVALID.code, INVALID.message);
-    };
-    reply(seq, invoke(server, envelope).await)
 }
 
 #[cfg(test)]
