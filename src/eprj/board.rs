@@ -91,7 +91,7 @@ fn source(r: &Record) -> Value {
 }
 
 // Composite IDs are JSON array strings, distinct from the normal primitive IDs.
-fn key(r: &Record, size: usize) -> Option<Vec<Value>> {
+pub(super) fn key(r: &Record, size: usize) -> Option<Vec<Value>> {
     let text = r.header["id"].as_str().filter(|s| s.len() <= 2048)?;
     let parts: Vec<Value> = serde_json::from_str(text).ok()?;
     (parts.len() == size && parts[0] == kind(r)).then_some(parts)

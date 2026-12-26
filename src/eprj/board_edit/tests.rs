@@ -1,0 +1,318 @@
+use super::*;
+use std::fs;
+use tempfile::TempDir;
+
+const PCB: &str = "pcb/B.epcb2";
+const BOARD: &str = r#"{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"b","client":"test"}|
+{"type":"LAYER","id":"[\"LAYER\",1]","ticket":1}||{"layerType":"TOP","layerId":1,"use":1,"locked":0}|
+{"type":"LAYER","id":"[\"LAYER\",2]","ticket":2}||{"layerType":"BOTTOM","use":true,"locked":false}|
+{"type":"LAYER","id":"[\"LAYER\",3]","ticket":3}||{"layerType":"TOP_SILK","use":1,"locked":0}|
+{"type":"CANVAS","id":"CANVAS","ticket":4}||{"unit":"mm"}|
+{"type":"LINE","id":"track","ticket":5}||{"groupId":0,"locked":false,"layerId":1,"netName":"SIG","startX":8.0000,"startY":2,"endX":16,"endY":2,"width":6}|
+{"type":"VIA","id":"v","ticket":6}||{"groupId":0,"locked":0,"viaType":"NORMAL","centerX":16,"centerY":2,"netName":"SIG","holeDiameter":10.000,"viaDiameter":20}|
+{"type":"STRING","id":"mark","ticket":7}||{"groupId":0,"locked":false,"layerId":3,"x":6,"y":20,"fontSize":16,"fontFamily":"default","text":"REV A"}|
+{"type":"FUTURE","id":"other","ticket":8}||{"opaque":[0.40,"a||b"]}|
+{"type":"DOCHEAD"}||{"docType":"FOOTPRINT","uuid":"f","client":"test"}|
+{"type":"LINE","id":"track","ticket":9}||{"width":6}"#;
+const SCH: &str = r#"{"type":"DOCHEAD"}||{"docType":"SCH_PAGE","uuid":"s"}|
+{"type":"FUTURE","id":"x","ticket":16}||{"data":"||"}"#;
+
+fn fixture() -> (TempDir, Value) {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("input");
+    fs::create_dir_all(src.join("pcb")).unwrap();
+    fs::create_dir_all(src.join("sch/S")).unwrap();
+    fs::write(src.join("board.eprj3"), r#"{"format":"folder"}"#).unwrap();
+    fs::write(src.join(PCB), BOARD).unwrap();
+    fs::write(src.join("sch/S/A.esch2"), SCH).unwrap();
+    let req = json!({"path":src,"output_dir":dir.path().join("copy"),"document_id":"b","record_id":"track",
+        "change":{"kind":"line_width","layer_id":1,"net":"SIG","old_width_mil":6,"new_width_mil":8.25}});
+    (dir, req)
+}
+fn preview(req: &Value) -> Outcome {
+    serde_json::from_value::<Request>(req.clone())
+        .unwrap()
+        .preview()
+}
+fn apply(plan: &Value) -> Outcome {
+    serde_json::from_value::<Apply>(json!({"request":plan["request"],"plan_id":plan["plan_id"]}))
+        .unwrap()
+        .apply()
+}
+
+#[test]
+fn width_is_in_mil_and_only_one_board_line_changes_in_a_new_directory() {
+    let (dir, mut req) = fixture();
+    let input = dir.path().join("input");
+    req["path"] = json!(input.join("board.eprj3"));
+    let copy = dir.path().join("copy");
+    let plan = preview(&req).unwrap();
+    assert_eq!(plan["change"]["new_ticket"], 17);
+    assert_eq!(plan["change"]["before"]["width"], 6);
+    assert_eq!(plan["units"], "mil");
+    assert!(!copy.exists());
+    let out = apply(&plan).unwrap();
+    assert_eq!(out["verified"], true);
+    assert_ne!(out["source_sha256"], out["output_sha256"]);
+    assert_eq!(fs::read_to_string(input.join(PCB)).unwrap(), BOARD);
+    assert_eq!(fs::read_to_string(copy.join("sch/S/A.esch2")).unwrap(), SCH);
+    let raw = fs::read_to_string(copy.join(PCB)).unwrap();
+    assert!(raw.starts_with(BOARD));
+    assert!(raw.lines().last().unwrap().contains(r#""startX":8.0000"#));
+    let p = Project::read(&copy).unwrap();
+    let width = |id: &str| {
+        p.log
+            .effective()
+            .find(|r| r.document_id == id && r.header["id"] == "track")
+            .unwrap()
+            .data["width"]
+            .clone()
+    };
+    assert_eq!(width("f"), 6);
+    assert_eq!(width("b"), 8.25);
+    assert!(
+        p.log
+            .records
+            .iter()
+            .any(|r| r.header["id"] == "track" && r.status == Status::Superseded)
+    );
+    assert_eq!(apply(&plan).unwrap_err(), crate::outputs::EXISTS);
+}
+
+#[test]
+fn normal_via_changes_only_requested_diameters_and_preserves_numeric_spelling() {
+    let (dir, mut req) = fixture();
+    req["record_id"] = json!("v");
+    req["change"] = json!({"kind":"via_size","net":"SIG","old_diameter_mil":20,"old_hole_mil":10,"new_diameter_mil":24,"new_hole_mil":10});
+    let plan = preview(&req).unwrap();
+    apply(&plan).unwrap();
+    let raw = fs::read_to_string(dir.path().join("copy").join(PCB)).unwrap();
+    let last = raw.lines().last().unwrap();
+    assert!(last.contains(r#""holeDiameter":10.000"#));
+    assert!(last.contains(r#""viaDiameter":24"#));
+    req["output_dir"] = json!(dir.path().join("copy2"));
+    req["change"]["new_hole_mil"] = json!(24);
+    assert_eq!(preview(&req).unwrap_err(), INVALID);
+    req["change"]["new_hole_mil"] = json!(12);
+    let result = apply(&preview(&req).unwrap()).unwrap();
+    assert_eq!(
+        result["change"]["after"]["holeDiameter"].as_f64(),
+        Some(12.0)
+    );
+    assert_eq!(
+        result["change"]["after"]["viaDiameter"].as_f64(),
+        Some(24.0)
+    );
+    req["output_dir"] = json!(dir.path().join("copy3"));
+    for (old, new) in [
+        ("NORMAL", "BLIND"),
+        ("NORMAL", "SUTURE"),
+        (r#""viaType""#, r#""ruleName":"R","viaType""#),
+    ] {
+        fs::write(dir.path().join("input").join(PCB), BOARD.replace(old, new)).unwrap();
+        assert_eq!(preview(&req).unwrap_err(), SCOPE);
+    }
+}
+
+#[test]
+fn silk_text_escapes_delimiters_without_editing_embedded_objects() {
+    let (dir, mut req) = fixture();
+    req["record_id"] = json!("mark");
+    req["change"] =
+        json!({"kind":"silk_text","layer_id":3,"old_text":"REV A","new_text":"版本||\"B\""});
+    let output = apply(&preview(&req).unwrap()).unwrap();
+    assert_eq!(output["change"]["after"]["text"], "版本||\"B\"");
+    req["output_dir"] = json!(dir.path().join("copy2"));
+    fs::write(
+        dir.path().join("input").join(PCB),
+        BOARD.replace("default", "custom"),
+    )
+    .unwrap();
+    assert_eq!(preview(&req).unwrap_err(), SCOPE);
+    req["change"]["new_text"] = json!(" ");
+    assert_eq!(preview(&req).unwrap_err(), INVALID);
+}
+
+#[test]
+fn ambiguous_layers_locks_parentage_and_unrecognized_fields_block_preview() {
+    let (dir, req) = fixture();
+    let pcb = dir.path().join("input").join(PCB);
+    for (old, new) in [
+        (r#""locked":false"#, r#""locked":true"#),
+        (r#""groupId":0"#, r#""groupId":"g""#),
+        (r#""groupId":0"#, r#""groupId":0,"parentId":"component""#),
+        (r#""groupId":0"#, r#""groupId":0,"unit":"mm""#),
+        (r#""use":1,"locked":0"#, r#""use":1,"locked":1,"locked":0"#),
+        (r#""width":6"#, r#""width":3,"width":6"#),
+        (r#""endX":16"#, r#""endX":8"#),
+        (r#""opaque":["#, r#""parentId":"track","opaque":["#),
+    ] {
+        fs::write(&pcb, BOARD.replace(old, new)).unwrap();
+        assert_eq!(preview(&req).unwrap_err(), SCOPE);
+    }
+    for (old, new) in [
+        (r#""TOP""#, r#""TOP_SILK""#),
+        (r#""use":1"#, r#""use":0"#),
+        (r#""locked":0"#, r#""locked":1"#),
+        (r#""layerId":1,"use""#, r#""layerId":2,"use""#),
+    ] {
+        fs::write(&pcb, BOARD.replace(old, new)).unwrap();
+        assert_eq!(preview(&req).unwrap_err(), LAYER);
+    }
+    assert!(!dir.path().join("copy").exists());
+}
+
+#[test]
+fn normal_via_rejects_locked_inner_copper_and_ambiguous_layer_keys() {
+    let (dir, mut req) = fixture();
+    let pcb = dir.path().join("input").join(PCB);
+    req["record_id"] = json!("v");
+    req["change"] = json!({"kind":"via_size","net":"SIG","old_diameter_mil":20,"old_hole_mil":10,"new_diameter_mil":24,"new_hole_mil":10});
+    for layer in [
+        r#"{"type":"LAYER","id":"[\"LAYER\",15]","ticket":18}||{"layerType":"SIGNAL","use":1,"locked":1}|"#,
+        r#"{"type":"LAYER","id":"[\"LAYER\", 1]","ticket":18}||{"layerType":"TOP","use":1,"locked":0}|"#,
+    ] {
+        let raw = BOARD.replace(
+            r#"{"type":"CANVAS""#,
+            &format!("{layer}\n{}", r#"{"type":"CANVAS""#),
+        );
+        fs::write(&pcb, raw).unwrap();
+        assert_eq!(preview(&req).unwrap_err(), LAYER);
+    }
+    assert!(!dir.path().join("copy").exists());
+}
+
+#[test]
+fn exact_identity_conflicts_and_tombstones_block_changes() {
+    let (dir, req) = fixture();
+    let pcb = dir.path().join("input").join(PCB);
+    for (field, v) in [
+        ("old_width_mil", json!(5)),
+        ("net", json!("GND")),
+        ("layer_id", json!(2)),
+    ] {
+        let mut bad = req.clone();
+        bad["change"][field] = v;
+        assert_eq!(preview(&bad).unwrap_err(), MISMATCH);
+    }
+    let mut bad = req.clone();
+    bad["document_id"] = json!("f");
+    assert_eq!(preview(&bad).unwrap_err(), MISMATCH);
+    let header = r#"{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"b","client":"test"}|"#;
+    for (row, error) in [
+        (
+            r#"{"type":"LINE","id":"track","ticket":5}||{"width":12}"#,
+            SCOPE,
+        ),
+        (r#"{"type":"LINE","id":"track","ticket":6}||"#, MISMATCH),
+    ] {
+        fs::write(&pcb, format!("{BOARD}|\n{header}\n{row}")).unwrap();
+        assert_eq!(preview(&req).unwrap_err(), error);
+    }
+}
+
+#[test]
+fn stale_or_redirected_plans_do_not_publish() {
+    let (dir, req) = fixture();
+    let plan = preview(&req).unwrap();
+    let mut bad = plan.clone();
+    bad["request"]["change"]["new_width_mil"] = json!(10);
+    assert_eq!(apply(&bad).unwrap_err(), edit::STALE);
+    let mut bad = plan.clone();
+    bad["plan_id"] = json!(format!("1-{}", "b".repeat(64)));
+    assert_eq!(apply(&bad).unwrap_err(), edit::STALE);
+    let mut nested = req.clone();
+    nested["output_dir"] = json!(dir.path().join("input/new"));
+    assert!(preview(&nested).is_err());
+    fs::write(dir.path().join("input/sch/S/A.esch2"), format!("{SCH}\n")).unwrap();
+    assert_eq!(apply(&plan).unwrap_err(), edit::STALE);
+    fs::write(dir.path().join("input/extra.txt"), "unknown").unwrap();
+    assert_eq!(preview(&req).unwrap_err(), SCOPE);
+    assert!(!dir.path().join("copy").exists());
+}
+
+#[test]
+fn literal_silk_is_not_a_reference_but_unknown_and_link_fields_still_block() {
+    let (dir, mut req) = fixture();
+    let pcb = dir.path().join("input").join(PCB);
+    let raw = BOARD.replace("REV A", "track");
+    fs::write(&pcb, &raw).unwrap();
+    let result = apply(&preview(&req).unwrap()).unwrap();
+    assert_eq!(result["change"]["after"]["width"], 8.25);
+    let out = fs::read_to_string(dir.path().join("copy").join(PCB)).unwrap();
+    assert!(out.starts_with(&raw));
+    assert!(out.contains(r#""text":"track""#));
+    req["output_dir"] = json!(dir.path().join("other"));
+    for extra in [
+        raw.replace(r#""text":"track""#, r#""text":"track","parentId":"track""#),
+        raw.replace(r#""opaque":["#, r#""text":"track","opaque":["#),
+        raw.replace(r#""opaque":["#, r#""refs":["track"],"opaque":["#),
+        raw.replace(r#""id":"other""#, r#""id":"[\"FUTURE\",\"track\"]""#),
+        raw.replace(r#""locked":false"#, r#""locked":true"#),
+    ] {
+        fs::write(&pcb, extra).unwrap();
+        assert_eq!(preview(&req).unwrap_err(), SCOPE);
+    }
+    assert!(!dir.path().join("other").exists());
+}
+
+fn prefixed_id() -> String {
+    let component = r#"{"type":"COMPONENT","id":"u","ticket":11}||{"locked":true,"footprintPrimitives":true}|
+{"type":"ATTR","id":"ufp","ticket":12}||{"parentId":"u","key":"Footprint","value":"f"}|
+{"type":"PAD_NET","id":"[\"PAD_NET\",\"u\",\"7\",\"land\"]","ticket":13}||{"padNet":"SIG"}|"#;
+    let local = r#"{"type":"META","ticket":14}||{"name":"fixture"}|
+{"type":"PAD","id":"land","ticket":15}||{"num":"7","centerX":1,"centerY":0}|"#;
+    let prefix = r#"{"type":"DOCHEAD"}||{"docType":"FOOTPRINT""#;
+    let board = BOARD
+        .replacen(r#""id":"track""#, r#""id":"u7""#, 1)
+        .replace(prefix, &format!("{component}\n{prefix}"));
+    format!("{board}|\n{local}")
+}
+
+#[test]
+fn component_prefix_with_distinct_local_ids_does_not_block_an_independent_line() {
+    let (dir, mut req) = fixture();
+    req["record_id"] = json!("u7");
+    let raw = prefixed_id();
+    let pcb = dir.path().join("input").join(PCB);
+    fs::write(&pcb, &raw).unwrap();
+    let result = apply(&preview(&req).unwrap()).unwrap();
+    assert_eq!(result["change"]["record_id"], "u7");
+    assert_eq!(result["change"]["after"]["width"], 8.25);
+    assert_eq!(fs::read_to_string(pcb).unwrap(), raw);
+}
+
+#[test]
+fn actual_composite_ids_or_unresolved_component_ownership_block_revision() {
+    let (dir, mut req) = fixture();
+    req["record_id"] = json!("u7");
+    let raw = prefixed_id();
+    let pcb = dir.path().join("input").join(PCB);
+    let mapping = r#"{"type":"FOOTPRINT_NET","id":"[\"FOOTPRINT_NET\",\"u\",\"7\"]","ticket":16}||{"net":"SIG"}|"#;
+    let start = r#"{"type":"PAD_NET""#;
+    for linked in [
+        raw.replace(r#""id":"track""#, r#""id":"7""#),
+        raw.replace(r#"\"land\""#, r#"\"7\""#),
+        raw.replace(start, &format!("{mapping}\n{start}")),
+        raw.replace(
+            r#""opaque":["#,
+            r#""link":{"componentId":"u","primitiveId":"7"},"opaque":["#,
+        ),
+        raw.replace(r#""id":"other""#, r#""id":"[\"FUTURE\",\"u\",\"7\"]""#),
+    ] {
+        fs::write(&pcb, linked).unwrap();
+        assert_eq!(preview(&req).unwrap_err(), SCOPE);
+    }
+    for unclear in [
+        raw.replace(r#""value":"f""#, r#""value":"missing""#),
+        raw.replace(
+            r#""footprintPrimitives":true"#,
+            r#""footprintPrimitives":false"#,
+        ),
+        raw.replace(r#""key":"Footprint""#, r#""key":"Name""#),
+    ] {
+        fs::write(&pcb, unclear).unwrap();
+        assert_eq!(preview(&req).unwrap_err(), target::OWNERSHIP);
+    }
+    assert!(!dir.path().join("copy").exists());
+}

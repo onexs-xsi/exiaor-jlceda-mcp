@@ -819,6 +819,40 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "next_offset",
             ],
         ),
+        entry::<crate::eprj::board_edit::Request>(
+            "file.board_preview",
+            Channel::File,
+            "Preview one PCB record revision in a local .eprj3 folder: a straight trace width, normal via diameters (mil) or plain silkscreen text. Requires an exact PCB and standalone unlocked object with matching original values. Simulates a separate copy. No write, editor or DRC.",
+            "file local eprj3 pcb board preview wire trace track width via diameter hole silk label text 文件 PCB 板级修订 走线 线宽 普通过孔 孔径 丝印 文字 替换 修改 预览",
+            &[
+                "source_sha256",
+                "change",
+                "units",
+                "scope",
+                "request",
+                "plan_id",
+                "expires_unix",
+                "applied",
+            ],
+        ),
+        entry::<crate::eprj::board_edit::Apply>(
+            "file.board_apply",
+            Channel::File,
+            "Write an exact file.board_preview plan to a new local project directory. Append one PCB revision, reread the files, verify the record and recheck the input snapshot. Refuses existing outputs. An interrupted write may leave a partial directory. No editor, DRC or fabrication checks.",
+            "file local eprj3 pcb board apply write track width via diameter silk text 文件 PCB 板级修订 走线 线宽 过孔 孔径 丝印 修改 执行 副本 写入",
+            &[
+                "source_sha256",
+                "change",
+                "units",
+                "scope",
+                "applied",
+                "verified",
+                "plan_id",
+                "entry",
+                "output_dir",
+                "output_sha256",
+            ],
+        ),
     ]
 });
 

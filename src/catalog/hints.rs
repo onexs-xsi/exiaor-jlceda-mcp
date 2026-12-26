@@ -90,6 +90,20 @@ const PCB: &[Hint] = &[
         "删除走线 删除板框 删除丝印 删除安装孔 删除过孔 取消铺铜 删除覆铜 删除铺铜 remove_track remove_via remove_copper_pour",
     ),
 ];
+const FILE_BOARD: &[Hint] = &[
+    (
+        "line_width",
+        "修改线宽 调整线宽 修改走线宽度 修改铜线宽度 change_track_width change_line_width",
+    ),
+    (
+        "via_size",
+        "修改过孔 修改孔径 修改过孔孔径 设置过孔尺寸 调整过孔大小 change_via_size",
+    ),
+    (
+        "silk_text",
+        "修改丝印 更改丝印文字 修改丝印文字 替换丝印 修改丝印文本 replace_silkscreen_text",
+    ),
+];
 const PAGE: &[Hint] = &[
     ("add_page", "添加图页 新增图页 新建图页 新建页面 添加页面"),
     ("rename_page", "重命名图页 重命名页面 修改图页名称 图页改名"),
@@ -99,6 +113,7 @@ fn hints(id: &str) -> &'static [Hint] {
     match id {
         "schematic.preview" | "schematic.apply" => SCHEMATIC,
         "pcb.preview" | "pcb.apply" => PCB,
+        "file.board_preview" | "file.board_apply" => FILE_BOARD,
         "file.wiring_preview" | "file.wiring" => FILE_WIRES,
         "project.page_preview" | "project.page_apply" => PAGE,
         _ => &[],

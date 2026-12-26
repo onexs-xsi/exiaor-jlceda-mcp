@@ -155,6 +155,22 @@ cargo run --locked -- schema schematic.preview --kind add_wire
 - `components` 核对放置与引用。用 `nets`、`tracks`、`pads`、`vias` 和 `mappings` 追踪网名和明确的映射。`pads` 只统计板级焊盘，封装内部焊盘通过 `file.library` 查局部坐标。
 - `issues` 和 `unknown` 分别列出问题和未解释的记录。路径只给出有限长度的预览。不能用这些记录证明板框闭合、网络连通、间距合格或可制造。
 
+### 在新副本中修订 PCB 记录
+
+先用 `file.board` 定位 PCB 文档，用 `file.records` 核对图元 ID、类型和原值。文件渠道不会打开编辑器。将下例交给 `eda_read` 进行预览。
+
+```json
+{"id":"file.board_preview","args":{"path":"<absolute-project-dir>","output_dir":"<new-absolute-directory>","document_id":"<pcb-document-id>","record_id":"track1","change":{"kind":"line_width","layer_id":1,"net":"SIG","old_width_mil":6,"new_width_mil":8.25}}}
+```
+
+- `line_width` 处理指定信号铜层和网络的直线。尺寸为 mil，与画布显示单位无关。
+- `via_size` 修订指定网络的普通过孔。给出 `net`、`old_diameter_mil`、`old_hole_mil`、`new_diameter_mil` 和 `new_hole_mil`，外径必须大于孔径。
+- `silk_text` 需要 `layer_id`（顶层 3、底层 4）、`old_text` 和 `new_text`。仅支持内置字体的单行丝印文字。
+
+核对 `change.before` 和 `change.after` 后，在十分钟内将原样的 `request` 与 `plan_id` 交给 `eda_write` 的 `file.board_apply`。输出必须是源目录以外的新目录。一次只追加一条图元修订，保留历史，写完重新读取并检查源快照。中断可能留下不完整的目录。
+
+目标必须明确解锁、未分组且能证实独立归属。记录冲突、存在未识别文件、无法核实的图层和封装引用都会阻止修订。不重布线、不重铺铜，也不核验丝印渲染、净距、电气连接或制造结果。
+
 ### 导出目录工程的物料明细与连接资料
 
 用 `eda_write` 调用 `file.export`。选择 `project` 时按图页分别处理。选择 `page` 时必须用 `file.inspect` 中有效的原理图页 UUID 指定 `document_id`。路径为绝对路径，目标文件须位于源目录以外的现有目录中，不能覆盖已有文件。

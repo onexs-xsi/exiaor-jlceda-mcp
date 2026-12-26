@@ -1,5 +1,6 @@
 //! Local folder-format projects. No desktop editor is needed.
 pub mod board;
+pub mod board_edit;
 pub mod compare_library;
 pub mod connections;
 pub mod create;
