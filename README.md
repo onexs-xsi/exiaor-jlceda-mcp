@@ -156,6 +156,7 @@ cargo run --locked -- schema schematic.preview --kind add_wire
 ```
 
 - `file.inspect` 默认按文档列出来源、标题、有效记录数、冲突和删除状态。索引声明选 `view: "profile"`，已识别文件及其原始字节摘要选 `view: "files"`。索引声明和实际日志可分别核对。
+- 入口索引、记录头和正文中的 JSON 对象必须使用唯一字段名。发现重复字段会停止读取，避免误判文档身份、锁定状态和删除标记。
 - `file.records` 默认返回有效记录。相同文档、类型和 ID 保留最高 `ticket`，同票且客户端信息齐全时优先较小的 `client`。仍有不同内容则标记冲突。删除标记、冲突、过期记录和文档头可用 `history: true` 查询。可按 `record_id` 或 `parent_id` 精确筛选。数字和文本 ID 分开处理。
 - 超过 16 KiB 的记录数据默认只返回大小和紧凑 JSON 摘要。要查看完整内容，指定 `document_id`、`limit: 1` 和 `include_large_data: true`。用 `offset` 选择具体行。
 - 文件视图覆盖索引、`sch/<name>/` 下的 `.esch2`、`.ecfg`、`.evar`，以及 `pcb/*.epcb2` 和 `panel/*.epan2`。按 UTF-8 读取。需要单一入口，不跟随链接或 Windows 重解析点。限制为 8192 个扫描条目、合计 64 MiB 已识别文件和 25 万条日志。

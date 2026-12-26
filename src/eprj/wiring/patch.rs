@@ -2,7 +2,7 @@ use super::{
     Change, Problem, Project, Request, Serialize, TARGET, UNSUPPORTED, Value, connections::Report,
     edit, json, sha256,
 };
-use crate::eprj::log::Record;
+use crate::{eprj::log::Record, json_input::Unique};
 
 #[derive(Serialize)]
 pub(super) struct Patch {
@@ -39,15 +39,58 @@ fn unlocked(row: &Record) -> bool {
         && (data["groupId"].is_null() || data["groupId"] == "" || data["groupId"] == 0)
 }
 
-fn references(v: &Value, ids: &[&str]) -> bool {
+// Unrecognized maps may be keyed by primitive IDs, even inside arrays.
+fn mentions(v: &Value, ids: &[&str]) -> bool {
     match v {
         Value::String(s) => ids.contains(&s.as_str()),
-        Value::Array(a) => a.iter().any(|v| references(v, ids)),
+        Value::Array(a) => a.iter().any(|v| mentions(v, ids)),
         Value::Object(o) => o
             .iter()
-            .any(|(k, v)| ids.contains(&k.as_str()) || references(v, ids)),
+            .any(|(k, v)| ids.contains(&k.as_str()) || mentions(v, ids)),
         _ => false,
     }
+}
+
+fn references(row: &Record, ids: &[&str]) -> bool {
+    // Header field names and record types are structural. An opaque composite
+    // ID, on the other hand, can embed a reference to another primitive.
+    if let Some(id) = row.header["id"].as_str()
+        && id.trim_start().starts_with(['[', '{'])
+        && serde_json::from_str::<Unique>(id)
+            .ok()
+            .is_none_or(|value| mentions(&value.0, ids))
+    {
+        return true;
+    }
+    if row.header.as_object().is_none_or(|h| {
+        h.iter()
+            .any(|(key, value)| !matches!(key.as_str(), "type" | "ticket") && mentions(value, ids))
+    }) {
+        return true;
+    }
+    let kind = row.header["type"].as_str().unwrap_or_default();
+    let Some(fields) = row.data.as_object() else {
+        return mentions(&row.data, ids);
+    };
+    if !matches!(
+        kind,
+        "META" | "TEXT" | "ATTR" | "WIRE" | "LINE" | "COMPONENT"
+    ) {
+        return mentions(&row.data, ids);
+    }
+    fields.iter().any(|(key, value)| {
+        // Only exempt direct literal strings. Nested objects and attributes
+        // with unknown meanings still require conservative reference checks.
+        let literal = match (kind, key.as_str()) {
+            ("TEXT", "value" | "fontFamily") | ("META", "title" | "name") | ("ATTR", "key") => true,
+            ("ATTR", "value") => matches!(
+                row.data["key"].as_str(),
+                Some("NET" | "Designator" | "Name" | "Value")
+            ),
+            _ => false,
+        };
+        !(literal && value.is_string()) && mentions(value, ids)
+    })
 }
 
 fn revise(raw: &str, row: &Record, ticket: u64, value: Option<&str>) -> Result<String, Problem> {
@@ -220,7 +263,7 @@ impl Patch {
                         if r.line != wire.line
                             && r.line != line.line
                             && r.line != attr.line
-                            && (references(&r.data, &ids) || references(&r.header, &ids))
+                            && references(r, &ids)
                         {
                             return Err(UNSUPPORTED);
                         }

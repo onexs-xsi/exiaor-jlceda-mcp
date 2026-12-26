@@ -1,13 +1,13 @@
 //! Reduce the document log separately from its physical order and original bytes.
 use super::source::{LIMIT, Source};
-use crate::catalog::Problem;
+use crate::{catalog::Problem, json_input::Unique};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 const BAD_LINE: Problem = Problem {
     code: "invalid_project_record",
-    message: "Malformed or incomplete JSON log record. Check DOCHEAD, type, ID, ticket, separators and data.",
+    message: "Invalid project record. Require unique JSON object keys in header and data. Check DOCHEAD, type, ID, ticket and separators.",
 };
 const BAD_DOC: Problem = Problem {
     code: "invalid_project_document",
@@ -62,8 +62,8 @@ pub(super) struct Log {
 
 fn parse(line: &str, last: bool) -> Result<(Value, Value), Problem> {
     // Split after parsing the complete header, including any escaped quotes or pipes in its ID.
-    let mut stream = serde_json::Deserializer::from_str(line).into_iter::<Value>();
-    let header = stream.next().and_then(Result::ok).ok_or(BAD_LINE)?;
+    let mut stream = serde_json::Deserializer::from_str(line).into_iter::<Unique>();
+    let Unique(header) = stream.next().and_then(Result::ok).ok_or(BAD_LINE)?;
     let body = line[stream.byte_offset()..]
         .trim_start()
         .strip_prefix("||")
@@ -77,7 +77,9 @@ fn parse(line: &str, last: bool) -> Result<(Value, Value), Problem> {
     let data = if data.is_empty() {
         Value::String(String::new())
     } else {
-        serde_json::from_str(data).map_err(|_| BAD_LINE)?
+        serde_json::from_str::<Unique>(data)
+            .map_err(|_| BAD_LINE)?
+            .0
     };
     Ok((header, data))
 }

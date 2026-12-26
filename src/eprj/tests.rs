@@ -21,6 +21,21 @@ fn inspect(args: Value) -> Outcome {
     serde_json::from_value::<Inspect>(args).unwrap().read()
 }
 
+#[test]
+fn index_rejects_repeated_keys_before_resolving_declared_documents() {
+    let dir = project();
+    let file = dir.path().join("示例.eprj3");
+    for raw in [
+        r#"{"format":"other","format":"folder"}"#,
+        r#"{"format":"folder","profile":{"sheets":{"id":{},"\u0069d":{}}}}"#,
+        r#"{"format":"folder","other":[{"name":"a","name":"b"}]}"#,
+    ] {
+        fs::write(&file, raw).unwrap();
+        assert_eq!(inspect(json!({"path":file})).unwrap_err(), INDEX);
+        assert_eq!(fs::read_to_string(&file).unwrap(), raw);
+    }
+}
+
 fn records(args: Value) -> Outcome {
     serde_json::from_value::<Records>(args).unwrap().read()
 }
@@ -113,6 +128,55 @@ fn mixed_documents_escaped_delimiters_and_reference_filters() {
     assert_eq!(page["items"][0]["data"]["text"], "甲||乙|\"丙\n丁|");
     let offset = records(json!({"path":root,"record_type":"FUTURE","offset":1,"limit":1})).unwrap();
     assert_eq!(offset["items"][0]["data"]["text"], "2");
+}
+
+#[test]
+fn duplicate_keys_fail_before_document_identity_and_history_resolution() {
+    let dir = project();
+    let root = dir.path();
+    for bad in [
+        r#"{"type":"DOCHEAD"}||{"uuid":"q","uu\u0069d":"p","docType":"SCH_PAGE"}"#,
+        r#"{"type":"WIRE","type":"TEXT","ticket":2}||{}"#,
+        r#"{"type":"TEXT","id":"x","\u0069d":"y","ticket":2}||{}"#,
+        r#"{"type":"TEXT","ticket":3,"ticket":2}||{}"#,
+        r#"{"type":"DELETE_DOC","ticket":2}||{"isDelete":true,"isDelete":false}"#,
+        r#"{"type":"FUTURE","ticket":2,"meta":[{"x":0,"x":0}]}||null"#,
+        r#"{"type":"FUTURE","ticket":2}||[{"x":0,"\u0078":1}]"#,
+        r#"{"type":"TEXT","id":"t","ticket":1}||{"locked":true,"locked":false}|
+{"type":"TEXT","id":"t","ticket":2}|||"#,
+    ] {
+        write(root, "sch/s/p.esch2", format!("{HEAD}\n{bad}"));
+        let err = records(json!({"path":root})).unwrap_err();
+        assert_eq!(err.code, "invalid_project_record", "{bad}");
+        assert_eq!(
+            records(json!({"path":root,"history":true})).unwrap_err(),
+            err
+        );
+    }
+}
+
+#[test]
+fn arbitrary_json_bodies_keep_distinct_maps_nulls_and_record_boundaries() {
+    let dir = project();
+    let root = dir.path();
+    let rows = r#"{"type":"FUTURE","ticket":2,"id":"a||\"b","extra":[{"x":"|"},{"x":true}]} || [null,{"x":1},{"x":"||"}] |
+{"type":"FUTURE","ticket":3,"id":"b"}||null"#;
+    write(root, "sch/s/p.esch2", format!("{HEAD}\n{rows}"));
+    let page = records(json!({"path":root})).unwrap();
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["items"][0]["header"]["id"], "a||\"b");
+    assert_eq!(page["items"][0]["data"], json!([null,{"x":1},{"x":"||"}]));
+    assert_eq!(page["items"][1].get("data"), Some(&Value::Null));
+    for invalid in [
+        rows.replace("] |\n", "]\n"),
+        rows.replace("||null", "||null false"),
+    ] {
+        write(root, "sch/s/p.esch2", format!("{HEAD}\n{invalid}"));
+        assert_eq!(
+            records(json!({"path":root})).unwrap_err().code,
+            "invalid_project_record"
+        );
+    }
 }
 
 #[test]

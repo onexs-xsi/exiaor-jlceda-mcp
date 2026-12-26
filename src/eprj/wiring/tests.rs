@@ -124,6 +124,13 @@ fn rename_preserves_extra_tokens_and_deletion_checks_all_references() {
     for extra in [
         r#"{"type":"ATTR","ticket":11,"id":"other"}||{"parentId":"w","key":"Name","value":"A"}"#,
         r#"{"type":"FUTURE","ticket":12,"id":"other"}||{"references":["l"]}"#,
+        r#"{"type":"FUTURE","ticket":12,"id":"other"}||{"value":"w"}"#,
+        r#"{"type":"FUTURE","ticket":12,"id":"other"}||{"byId":{"a":true}}"#,
+        r#"{"type":"FUTURE","ticket":12,"id":"[\"owner\",\"w\"]"}||{}"#,
+        r#"{"type":"TEXT","ticket":12,"id":"other","extra":"w"}||{"value":"note"}"#,
+        r#"{"type":"TEXT","ticket":12,"id":"other"}||{"value":"w","parentId":"w"}"#,
+        r#"{"type":"TEXT","ticket":12,"id":"other"}||{"value":{"link":"l"}}"#,
+        r#"{"type":"ATTR","ticket":12,"id":"other"}||{"key":"FUTURE","value":"w"}"#,
         r#"{"type":"LINE","ticket":13,"id":"other"}||{"lineGroup":"w","startX":50,"startY":0,"endX":50,"endY":1}"#,
         r#"{"type":"ATTR","ticket":14,"id":"other"}||{"parentId":"w","key":"NET","value":"GND"}"#,
     ] {
@@ -133,6 +140,46 @@ fn rename_preserves_extra_tokens_and_deletion_checks_all_references() {
     fs::write(&page, format!("{HEAD}\n{}", WIRE.replace("false", "true"))).unwrap();
     assert_eq!(preview(&req).unwrap_err(), UNSUPPORTED);
     assert!(!dir.path().join("removed").exists());
+}
+
+#[test]
+fn duplicate_lock_fails_before_preview_or_publication() {
+    let (dir, mut req) = fixture(WIRE);
+    req["change"] = json!({"kind":"remove_wire","wire_id":"w","old_net":"GND"});
+    let plan = preview(&req).unwrap();
+    let page = dir.path().join("source").join(SHEET);
+    let bad = WIRE.replace(r#""locked":false"#, r#""locked":true,"l\u006fcked":false"#);
+    let raw = format!("{HEAD}\n{bad}");
+    fs::write(&page, &raw).unwrap();
+    assert_eq!(preview(&req).unwrap_err().code, "invalid_project_record");
+    assert_eq!(apply(&plan).unwrap_err().code, "invalid_project_record");
+    assert_eq!(fs::read_to_string(page).unwrap(), raw);
+    assert!(!dir.path().join("copy").exists());
+}
+
+#[test]
+fn removal_preserves_text_matching_ids_and_structural_keys() {
+    let wire = WIRE
+        .replace(r#""w""#, r#""id""#)
+        .replace(r#""l""#, r#""value""#)
+        .replace(r#""a""#, r#""type""#);
+    let text = r#"{"type":"TEXT","ticket":5,"id":"label"}||{"value":"id","x":10,"y":10}"#;
+    let rows = format!("{wire}|\n{text}");
+    let (dir, mut req) = fixture(&rows);
+    req["change"] = json!({"kind":"remove_wire","wire_id":"id","old_net":"GND"});
+    let result = apply(&preview(&req).unwrap()).unwrap();
+    assert_eq!(result["verified"], true);
+    let root = dir.path();
+    let raw = format!("{HEAD}\n{rows}");
+    assert_eq!(
+        fs::read_to_string(root.join("source").join(SHEET)).unwrap(),
+        raw
+    );
+    assert!(
+        fs::read_to_string(root.join("copy").join(SHEET))
+            .unwrap()
+            .starts_with(&raw)
+    );
 }
 
 #[test]

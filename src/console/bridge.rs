@@ -8,9 +8,8 @@ use serde_json::{Map, Value, json};
 use crate::{
     NAME, VERSION,
     catalog::{Outcome, Problem},
-    editor,
+    editor, json_input,
     mcp::Server,
-    terminal::input,
 };
 
 const MAX_INPUT: usize = 1024 * 1024;
@@ -116,7 +115,7 @@ pub(super) async fn dispatch(server: &Server, raw: &str) -> Value {
     if raw.len() > MAX_INPUT {
         return failure(0, "message_too_large", "Provide a message of up to 1 MiB.");
     }
-    let Some(mut envelope) = input::parse(raw.as_bytes()) else {
+    let Some(mut envelope) = json_input::parse(raw.as_bytes()) else {
         return failure(
             0,
             "invalid_json",

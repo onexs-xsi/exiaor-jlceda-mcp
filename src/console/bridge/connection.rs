@@ -8,7 +8,7 @@ use tokio::{
     time::timeout,
 };
 
-use super::{NAME, Outcome, Problem, VERSION, input};
+use super::{NAME, Outcome, Problem, VERSION, json_input};
 
 const PROTOCOL: &str = "2025-11-25";
 const LIMIT: Duration = Duration::from_secs(10);
@@ -42,7 +42,7 @@ impl Client {
             .read_until(b'\n', &mut line)
             .await
             .map_err(|_| FAILED)?;
-        let mut packet = input::parse(&line).ok_or(FAILED)?;
+        let mut packet = json_input::parse(&line).ok_or(FAILED)?;
         if !line.ends_with(b"\n")
             || packet["jsonrpc"] != "2.0"
             || packet["id"] != id

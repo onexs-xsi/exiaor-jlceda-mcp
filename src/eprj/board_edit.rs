@@ -101,32 +101,17 @@ struct Plan {
     header: Value,
 }
 
-// The JSON value reader retains the final occurrence of a key. Reject duplicate keys
-// on the owning headers and layer declarations before relying on any lock or identity.
-fn check_context(raw: &str, log: &Log, row: &Record) -> Result<(), Problem> {
-    let mut lines = raw.trim_start_matches('\u{feff}').lines().enumerate();
-    for context in log.records.iter().filter(|r| {
+// The shared log decoder already enforces unique keys on headers and data.
+// The board editor additionally requires explicit layer types in this document.
+fn check_context(log: &Log, row: &Record) -> Result<(), Problem> {
+    if log.records.iter().any(|r| {
         r.file == row.file
             && r.document_id == row.document_id
-            && (r.status == Status::Header
-                || r.status == Status::Effective && r.header["type"] == "LAYER")
+            && r.status == Status::Effective
+            && r.header["type"] == "LAYER"
+            && r.data.get("layerType").is_none()
     }) {
-        let (_, line) = lines.find(|(i, _)| i + 1 == context.line).ok_or(SCOPE)?;
-        let (_, rest) = edit::take_json(line).map_err(|_| SCOPE)?;
-        edit::replace_member(
-            &line[..line.len() - rest.len()],
-            "type",
-            &context.header["type"],
-        )
-        .map_err(|_| SCOPE)?;
-        let body = rest.trim_start().strip_prefix("||").ok_or(SCOPE)?.trim();
-        let body = body.strip_suffix('|').unwrap_or(body);
-        let key = if context.status == Status::Header {
-            "uuid"
-        } else {
-            "layerType"
-        };
-        edit::replace_member(body, key, &context.data[key]).map_err(|_| SCOPE)?;
+        return Err(SCOPE);
     }
     Ok(())
 }
@@ -233,7 +218,7 @@ impl Request {
             .iter_mut()
             .find(|s| s.file == row.file)
             .ok_or(SCOPE)?;
-        check_context(&file.raw, &project.log, row)?;
+        check_context(&project.log, row)?;
         append(&mut file.raw, head, row, ticket, &replacements)?;
         details["before"] = before;
         details["after"] = replacements;

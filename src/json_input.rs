@@ -1,5 +1,4 @@
-//! Decode terminal JSON without silently accepting two values for an argument.
-//! This operates on the raw terminal bytes, before they become a serde_json::Value.
+//! Decode raw JSON with unique keys, before a map can hide repeated fields.
 use serde::{
     Deserialize, Deserializer,
     de::{self, MapAccess, SeqAccess, Visitor},
@@ -7,7 +6,7 @@ use serde::{
 use serde_json::{Map, Value};
 use std::fmt;
 
-struct Unique(Value);
+pub(crate) struct Unique(pub(crate) Value);
 
 impl<'de> Deserialize<'de> for Unique {
     fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {

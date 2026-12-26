@@ -142,13 +142,18 @@ fn ambiguous_layers_locks_parentage_and_unrecognized_fields_block_preview() {
         (r#""groupId":0"#, r#""groupId":"g""#),
         (r#""groupId":0"#, r#""groupId":0,"parentId":"component""#),
         (r#""groupId":0"#, r#""groupId":0,"unit":"mm""#),
-        (r#""use":1,"locked":0"#, r#""use":1,"locked":1,"locked":0"#),
-        (r#""width":6"#, r#""width":3,"width":6"#),
         (r#""endX":16"#, r#""endX":8"#),
         (r#""opaque":["#, r#""parentId":"track","opaque":["#),
     ] {
         fs::write(&pcb, BOARD.replace(old, new)).unwrap();
         assert_eq!(preview(&req).unwrap_err(), SCOPE);
+    }
+    for (old, new) in [
+        (r#""use":1,"locked":0"#, r#""use":1,"locked":1,"locked":0"#),
+        (r#""width":6"#, r#""width":3,"width":6"#),
+    ] {
+        fs::write(&pcb, BOARD.replace(old, new)).unwrap();
+        assert_eq!(preview(&req).unwrap_err().code, "invalid_project_record");
     }
     for (old, new) in [
         (r#""TOP""#, r#""TOP_SILK""#),

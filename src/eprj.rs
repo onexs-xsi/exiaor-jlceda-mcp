@@ -45,8 +45,8 @@ struct Project {
 impl Project {
     fn read(path: &Path) -> Result<Self, Problem> {
         let source = Snapshot::read(path)?;
-        let index: Value = serde_json::from_str(source.files[0].raw.trim_start_matches('\u{feff}'))
-            .map_err(|_| INDEX)?;
+        let raw = source.files[0].raw.trim_start_matches('\u{feff}');
+        let index = crate::json_input::parse(raw.as_bytes()).ok_or(INDEX)?;
         if index["format"] != "folder" || index.get("profile").is_some_and(|p| !p.is_object()) {
             return Err(INDEX);
         }

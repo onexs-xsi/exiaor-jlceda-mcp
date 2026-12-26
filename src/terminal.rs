@@ -1,5 +1,4 @@
 //! One explicit tool invocation per process, without a stdio protocol session.
-pub(crate) mod input;
 use std::{
     io::{self, Read},
     process::ExitCode,
@@ -9,7 +8,7 @@ use rmcp::{handler::server::wrapper::Parameters, model::CallToolResult};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::{NAME, catalog::Problem, mcp::Server};
+use crate::{NAME, catalog::Problem, json_input, mcp::Server};
 
 const USAGE: Problem = Problem {
     code: "invalid_arguments",
@@ -86,7 +85,7 @@ fn arguments(source: &[&str]) -> Result<Value, Problem> {
         return Err(INVALID_INPUT);
     }
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-    input::parse(bytes).ok_or(INVALID_INPUT)
+    json_input::parse(bytes).ok_or(INVALID_INPUT)
 }
 
 async fn dispatch(args: &[&str]) -> Result<CallToolResult, Problem> {

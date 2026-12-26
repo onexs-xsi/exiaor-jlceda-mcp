@@ -7,6 +7,7 @@ mod editor;
 mod eprj;
 mod export;
 mod interfaces;
+mod json_input;
 mod mcp;
 mod outputs;
 mod paging;
