@@ -232,8 +232,8 @@ $projectName = Read-Host '输入已打开的完整工程名'
 {"id":"file.export","args":{"path":"<absolute-project-dir>","scope":"page","document_id":"<page-id>","format":"connections_json","output":"<absolute-output-dir>/connections.json"}}
 ```
 
-- CSV 为带 BOM 的 UTF-8 文本。每行是一个可识别的放置记录，含原文件、行号和各字段的来源。位号只取实例值。公式样式的单元格会加单引号。图框、标志也可能计入，不能据此确定采购数量或装配资格。
-- JSON 给出页内端点分组、线段、引脚、接触和疑点。原理图坐标以 10 mil 为单位，同名或交叉不直接合并。未推断跨页电气连接。
+- CSV 为带 BOM 的 UTF-8 文本。每行是一个可识别的放置记录，含原文件、行号和各字段的来源。位号只取实例值。对无法保留的图页标识、器件标识和源文件名，导出返回 `unsafe_csv_identity`。请检查物料字段状态与缺失、歧义和省略计数。公式样式的文本和原本以单引号开头的单元格都增加一个前导单引号，两类计数分别见 `coverage.formula_protected_cells` 和 `coverage.escaped_apostrophe_cells`。用 CSV 解析器读取文本后，若以单引号开头，移除且仅移除一个即可还原。还原值作为普通文本处理。图框、标志也可能计入，不能据此确定采购数量或装配资格。
+- JSON 给出页内端点分组、线段、引脚、接触和疑点。原理图坐标以 10 mil 为单位，同名或交叉不直接合并。未推断跨页电气连接。无法处理坐标轴的图页列为 `unsupported_sheet_axis` 并从几何分析中排除。空白且坐标可用的图页仍计入范围。若没有可处理的图页，返回 `page_unavailable`，不生成文件。
 - 查看 `selected_pages`、`omitted_pages` 和 `coverage.omitted_pages_by_reason` 确认范围。没有有效页时拒绝导出。写出前复核源快照，写出后读取文件并核对 SHA-256。单份上限为 32 MiB。
 
 ### 查看内嵌器件库

@@ -81,8 +81,21 @@ test("folder creations and edits confirm the receipt and new output, not a match
 test("local exports expose omitted pages, native CSVs distinguish requested and evidenced coordinate units",()=>{
   const output=drive+"\\out\\资料.csv", submitted={path:drive+"\\src",output,scope:"project",format:"materials_csv"};
   const local={output:"\\\\?\\"+output,scope:"project",document_id:null,format:"materials_csv",project:{entry:"示例.eprj3",sha256:digest},
-    bytes:12,sha256:digest,readback_verified:true,source_snapshot_rechecked:true,selected_pages:1,omitted_pages:2,coverage:{component_rows:0}};
-  show("file.export",local,submitted,["省略图页2","器件记录数0",output]);
+    bytes:12,sha256:digest,readback_verified:true,source_snapshot_rechecked:true,selected_pages:1,omitted_pages:2,coverage:{
+      component_rows:0,omitted_pages_by_reason:{profile_only:1,deleted:1},missing_or_unknown_designators:0,
+      unsupported_component_ids_omitted:0,ambiguous_component_ids:0,formula_protected_cells:0,escaped_apostrophe_cells:0}};
+  show("file.export",local,submitted,["省略图页2","器件记录数0","仅在索引中 1","已删除 1",output]);
+  show("file.export",{...local,omitted_pages:1},submitted,null);
+  show("file.export",{...local,coverage:{...local.coverage,ambiguous_component_ids:1}},submitted,null);
+  const sparse={...local,coverage:{...local.coverage,component_rows:3,missing_or_unknown_designators:2,
+    unsupported_component_ids_omitted:1,ambiguous_component_ids:2,formula_protected_cells:1,escaped_apostrophe_cells:2}};
+  const warning=show("file.export",sparse,submitted,["位号缺失或待核2","器件标识有歧义2","省略的器件记录1","前导单引号转义2","公式样式防护1","去掉一个"]);
+  assert.match(warning.children[0].className,/is-warn/);
+  const links={...submitted,format:"connections_json",output:drive+"\\out\\data.json"};
+  const data={...local,format:links.format,output:links.output,omitted_pages:1,
+    coverage:{groups:1,segments:1,pins:2,issues:3,contacts:2,omitted_pages_by_reason:{unsupported_sheet_axis:1}}};
+  show("file.export",data,links,["不支持的坐标轴 1","连接疑点3","接触观察2","需另行核对"]);
+  show("file.export",{...data,coverage:{...data.coverage,issues:null}},links,null);
   show("file.export",{...local,source_snapshot_rechecked:false},submitted,null);
   show("file.export",local,{...submitted,output:drive+"\\other.csv"},null);
   const request={...editor,pcb_id:"b",output,format:"pick_place_csv"};
@@ -136,6 +149,8 @@ test("error summaries follow the dispatched capability and actual Rust or bridge
   show("file.export",err("verify_failed"),local,["已发布，读回未通过"]);
   show("pcb.export",err("no_file"),pcb,["未生成导出文件"]);
   show("file.export",err("no_file"),local,null);
+  show("file.export",err("unsafe_csv_identity"),local,["物料明细未发布","图页、组件或源文件标识"]);
+  show("file.export",err("page_unavailable"),local,["导出文件未发布","没有可用"]);
   show("pcb.export",err("gerber_declarations_unknown"),pcb,["未发布"]);
   show("pcb.export",err("no_file"),{output:pcb.output},null);
   show("file.export",err("unknown_code"),local,null);

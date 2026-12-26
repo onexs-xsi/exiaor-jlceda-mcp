@@ -187,6 +187,35 @@
     return null;
   }
 
+  function fileCoverage(v,rows) {
+    const c=v.coverage, reasons=c.omitted_pages_by_reason;
+    const labels={deleted:'已删除',conflict_skipped:'记录冲突',profile_only:'仅在索引中',wrong_type:'类型不符',
+      unknown_document_state:'文档状态未知',unsupported_sheet_axis:'不支持的坐标轴'};
+    if (!obj(reasons) || !Object.entries(reasons).every(([k,n])=>Object.hasOwn(labels,k) && count(n)) ||
+        Object.values(reasons).reduce((sum,n)=>sum+n,0)!==v.omitted_pages ||
+        (v.scope==='page' && (v.selected_pages!==1 || v.omitted_pages!==0))) return null;
+    const omitted=Object.entries(reasons).filter(([,n])=>n).map(([k,n])=>labels[k]+' '+n);
+    if (omitted.length) rows.push(['省略原因',omitted.join('，')]);
+    if (v.format==='connections_json') {
+      if (![c.groups,c.segments,c.pins,c.issues,c.contacts].every(count)) return null;
+      rows.push(['线段',c.segments],['引脚',c.pins],['接触观察',c.contacts],['连接疑点',c.issues]);
+      return {warn:Boolean(v.omitted_pages || c.issues),
+        note:'连接组依据同一图页的导线端点。跨页连接及电气网表需另行核对。'};
+    }
+    if (reasons.unsupported_sheet_axis || ![c.component_rows,c.unsupported_component_ids_omitted,c.missing_or_unknown_designators,
+        c.ambiguous_component_ids,c.formula_protected_cells,c.escaped_apostrophe_cells].every(count) ||
+        c.missing_or_unknown_designators>c.component_rows || c.ambiguous_component_ids>c.component_rows) return null;
+    rows.push(['省略的器件记录',c.unsupported_component_ids_omitted],['位号缺失或待核',c.missing_or_unknown_designators],
+      ['器件标识有歧义',c.ambiguous_component_ids]);
+    let note='明细按已选图页的器件记录生成，装配变体和采购数量需另行核对。';
+    if (c.formula_protected_cells || c.escaped_apostrophe_cells) {
+      rows.push(['公式样式防护',c.formula_protected_cells],['前导单引号转义',c.escaped_apostrophe_cells]);
+      note+='使用 CSV 解析器读为文本后，若单元格以单引号开头，去掉一个即可还原。';
+    }
+    return {warn:Boolean(v.omitted_pages || c.unsupported_component_ids_omitted || c.missing_or_unknown_designators ||
+      c.ambiguous_component_ids),note};
+  }
+
   function exported(id,v,s) {
     if (!matching(v.format,s.format) || !Object.hasOwn(formatNames,v.format) ||
         !localPath(s.output) || !sameOutput(v.output,s.output) || !hash(v.sha256) || !count(v.bytes) || v.bytes===0) return null;
@@ -202,7 +231,10 @@
       if (!count(v.coverage[field])) return null;
       rows.push(['源工程入口',v.project.entry],['纳入图页',v.selected_pages],['省略图页',v.omitted_pages],
         [materials?'器件记录数':'图页内连接组',v.coverage[field]],['源快照 SHA-256',v.project.sha256]);
-      note=materials?'明细按已选图页的器件记录生成，装配变体和采购数量需另行核对。':'连接组依据同一图页的导线端点。跨页连接及电气网表需另行核对。';
+      const coverage=fileCoverage(v,rows);
+      if (!coverage) return null;
+      if (coverage.warn) tone='warn';
+      note=(coverage.warn?'有省略项或待核实内容，请查看覆盖范围。':'')+coverage.note;
     } else {
       const pcb=id==='pcb.export', target=pcb?v.pcb:v.page;
       if (!matching(v.editor?.project_id,s.project_id) || !matching(v.editor.project,s.project) ||
@@ -253,6 +285,10 @@
         '请核对当前文档与该计划的操作记录，保留已经发生的改动。','warn');
     if (e.code==='outcome_unknown' && native)
       return answer('写入结果不明确',rows,'请核对当前目标和原计划的操作记录，避免重复写入。','warn');
+    if (id==='file.export' && e.code==='page_unavailable')
+      return answer('导出文件未发布',rows,'没有可用于本次导出的图页。请核对文档、冲突状态及图页坐标轴。','warn');
+    if (id==='file.export' && e.code==='unsafe_csv_identity' && s.format==='materials_csv')
+      return answer('物料明细未发布',rows,'无法原样保留图页、组件或源文件标识，请核对原始记录。','warn');
     if (e.code==='no_file' && exporting && id!=='file.export')
       return answer('桌面编辑器未生成导出文件',rows,'本次调用未收到可发布的文件。','neutral');
     if (id==='pcb.export' && ['unexpected_format','export_revision_changed','gerber_settings_mismatch','gerber_unit_mismatch',

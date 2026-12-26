@@ -34,6 +34,7 @@ struct Csv<'a> {
     out: &'a mut Buffer,
     first: bool,
     protected: usize,
+    escaped_apostrophes: usize,
 }
 impl Csv<'_> {
     fn cell(&mut self, s: &str) -> Result<(), Problem> {
@@ -44,6 +45,10 @@ impl Csv<'_> {
         self.out.write_all(b"\"").map_err(|_| LIMIT)?;
         if guarded(s) {
             self.protected += 1;
+            self.out.write_all(b"'").map_err(|_| LIMIT)?;
+        } else if s.starts_with('\'') {
+            // Otherwise e.g. =A and '=A would have the same exported ID.
+            self.escaped_apostrophes += 1;
             self.out.write_all(b"'").map_err(|_| LIMIT)?;
         }
         for (i, piece) in s.split('"').enumerate() {
@@ -60,20 +65,20 @@ impl Csv<'_> {
     }
 }
 
+fn unsafe_text(s: &str) -> bool {
+    s.len() > 4096
+        || s.trim_start()
+            .get(..5)
+            .is_some_and(|p| p.eq_ignore_ascii_case("data:"))
+        || s.chars()
+            .any(|c| c.is_control() && !matches!(c, '\t' | '\r' | '\n'))
+}
+
 fn scalar(value: Option<&Value>) -> (Cow<'_, str>, Option<&'static str>) {
     match value {
         None => (Cow::Borrowed(""), None),
         Some(Value::Null) => (Cow::Borrowed(""), Some("null")),
-        Some(Value::String(s))
-            if s.len() > 4096
-                || s.trim_start()
-                    .get(..5)
-                    .is_some_and(|p| p.eq_ignore_ascii_case("data:"))
-                || s.chars()
-                    .any(|c| c.is_control() && !matches!(c, '\t' | '\r' | '\n')) =>
-        {
-            (Cow::Borrowed(""), Some("omitted_text"))
-        }
+        Some(Value::String(s)) if unsafe_text(s) => (Cow::Borrowed(""), Some("omitted_text")),
         Some(Value::String(s)) => (Cow::Borrowed(s), None),
         Some(v @ (Value::Number(_) | Value::Bool(_))) => (Cow::Owned(v.to_string()), None),
         Some(_) => (Cow::Borrowed(""), Some("omitted_structure")),
@@ -95,6 +100,7 @@ pub(super) fn write(
         out,
         first: true,
         protected: 0,
+        escaped_apostrophes: 0,
     };
     for name in [
         "project_snapshot_sha256",
@@ -115,6 +121,13 @@ pub(super) fn write(
     for (&(doc, id), &record) in &index.components {
         if !selected.pages.contains(doc) {
             continue;
+        }
+        // A material value can be omitted with its status, an identity cannot.
+        if [doc, id, record.file.as_str()].into_iter().any(unsafe_text) {
+            return Err(Problem {
+                code: "unsafe_csv_identity",
+                message: "A document ID, component ID or source filename would require omission. CSV identities cannot contain data URIs, text over 4096 UTF-8 bytes or controls other than tabs and newlines. No file was published.",
+            });
         }
         if index.ambiguous_parent((doc, id)) {
             ambiguous_components += 1;
@@ -167,7 +180,8 @@ pub(super) fn write(
         json!({"component_rows":rows,"missing_or_unknown_designators":missing_designators,"field_source_counts":states,
         "unsupported_component_ids_omitted":ignored_ids,"ambiguous_component_ids":ambiguous_components,
         "encoding":"UTF-8 with BOM","formula_protected_cells":csv.protected,
-        "formula_handling":"CSV doubles embedded quotes. Formula-like cells, including after leading whitespace, are prefixed with a literal apostrophe.",
+        "escaped_apostrophe_cells":csv.escaped_apostrophes,
+        "formula_handling":"CSV doubles embedded quotes. Formula-like cells, including after leading whitespace, and cells starting with an apostrophe receive one extra leading apostrophe. To recover text after CSV parsing, remove exactly one leading apostrophe if present.",
         "scope":"One row per effective text-ID COMPONENT on the selected conflict-free pages, including frames and flags. Direct fields override device attributes. IDs shared with a wire or bus leave direct attributes ambiguous.",
         "field_limit":"Designators require nonblank placement text up to 512 UTF-8 bytes, excluding controls and data URIs. Other material fields omit data URIs, text over 4096 UTF-8 bytes, controls except tabs and newlines, and structured values with a source status.",
         "excluded":["grouped purchasing quantities","assembly variants","BOM eligibility filtering","stock and catalog verification"]}),
@@ -197,6 +211,7 @@ mod tests {
             out: &mut output,
             first: true,
             protected: 0,
+            escaped_apostrophes: 0,
         };
         csv.cell("a,\"b\"\r\nc").unwrap();
         csv.cell("＝1").unwrap();

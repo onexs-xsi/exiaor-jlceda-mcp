@@ -827,7 +827,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::eprj::export::Export>(
             "file.export",
             Channel::File,
-            "Export placed schematic components (materials_csv) or page-local endpoint evidence (connections_json) from a local .eprj3 folder. Choose the whole project or one live schematic page. Write a new file outside the source, recheck the snapshot and verify disk readback. No editor, purchasing eligibility or electrical validation.",
+            "Export an .eprj3 project or one sheet to a new external file. materials_csv protects formula-like text and escapes leading apostrophes. connections_json excludes unsupported sheet axes. Check omitted pages and coverage. Rechecks source and disk output. No editor or electrical validation.",
             "file eprj3 schematic export materials csv components connections json bom wires nets 文件导出 导出物料 导出连接 物料清单 明细 元件 位号 原理图 连接 端点 网络 导线",
             &[
                 "project",

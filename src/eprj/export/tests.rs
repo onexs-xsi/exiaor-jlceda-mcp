@@ -337,3 +337,213 @@ fn direct_designators_require_text_and_conflicting_templates_never_look_absent()
     assert!(!csv.contains("\"42\""));
     assert!(!csv.contains("shared"));
 }
+
+#[test]
+fn unsupported_axes_skip_only_geometry_and_never_publish_a_fully_skipped_scope() {
+    let (temp, src) = corpus();
+    let data = src.join("sch/Sheets/data.esch2");
+    let second = [
+        head("p2", "SCH_PAGE"),
+        row("CANVAS", "c", json!({"yAxisDirection":"down"})),
+        row("COMPONENT", "placed", json!({})),
+        row("WIRE", "w1", json!({"dots":[[1,2,3,4]]})),
+    ]
+    .join("\n");
+    // The first page is genuinely empty, still eligible for geometric inspection.
+    fs::write(&data, format!("{}\n{second}", head("p1", "SCH_PAGE"))).unwrap();
+    let mixed = temp.path().join("mixed.json");
+    let result = export(&src, &mixed, "connections_json", "project", None).unwrap();
+    assert_eq!(result["selected_pages"], 1);
+    assert_eq!(result["omitted_pages"], 2); // also the profile-only page
+    assert_eq!(
+        result["coverage"]["omitted_pages_by_reason"]["unsupported_sheet_axis"],
+        1
+    );
+    let file: Value = serde_json::from_slice(&fs::read(&mixed).unwrap()).unwrap();
+    assert_eq!(file["coverage"], result["coverage"]);
+    assert_eq!(file["segments"], json!([]));
+    assert!(
+        file["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["document_id"] == "p2" && v["status"] == "unsupported_sheet_axis")
+    );
+    let out = temp.path().join("none.json");
+    fs::write(&data, second).unwrap();
+    for (scope, id) in [("page", Some("p2")), ("project", None)] {
+        assert_eq!(
+            export(&src, &out, "connections_json", scope, id)
+                .unwrap_err()
+                .code,
+            "page_unavailable"
+        );
+        assert!(!out.exists());
+    }
+    let csv = export(
+        &src,
+        &temp.path().join("all.csv"),
+        "materials_csv",
+        "page",
+        Some("p2"),
+    )
+    .unwrap();
+    assert_eq!(csv["coverage"]["component_rows"], 1);
+}
+
+#[test]
+fn csv_preserves_distinct_formula_and_apostrophe_ids_and_refuses_unsafe_identities() {
+    let (temp, src) = corpus();
+    let data = src.join("sch/Sheets/data.esch2");
+    let rows = [
+        head("p1", "SCH_PAGE"),
+        row("COMPONENT", "=X", json!({})),
+        row("COMPONENT", "'=X", json!({})),
+        row("COMPONENT", "''=X", json!({})),
+    ]
+    .join("\n");
+    fs::write(&data, &rows).unwrap();
+    let out = temp.path().join("distinct.csv");
+    let result = export(&src, &out, "materials_csv", "project", None).unwrap();
+    let csv = fs::read_to_string(out).unwrap();
+    for escaped in ["'=X", "''=X", "'''=X"] {
+        assert!(csv.contains(&format!("\"p1\",\"{escaped}\",")));
+    }
+    assert_eq!(result["coverage"]["formula_protected_cells"], 1);
+    assert_eq!(result["coverage"]["escaped_apostrophe_cells"], 2);
+    let rejected = temp.path().join("unsafe.csv");
+    for id in ["prefix\0hidden", " data:text/plain,abc", &"a".repeat(4097)] {
+        let bad = row("COMPONENT", id, json!({}));
+        fs::write(&data, format!("{rows}\n{bad}")).unwrap();
+        assert_eq!(
+            export(&src, &rejected, "materials_csv", "project", None)
+                .unwrap_err()
+                .code,
+            "unsafe_csv_identity"
+        );
+        assert!(!rejected.exists());
+    }
+}
+
+#[tokio::test]
+async fn shared_template_exports_each_placement_without_mixing_board_ids_or_sheet_coordinates() {
+    use crate::eprj::{board, create::design};
+    let temp = tempdir().unwrap();
+    let src = temp.path().join("shared");
+    let wire = json!({"start":[320,180],"end":[400,180],"net":"SIG"});
+    let args = json!({
+        "project":{"output_dir":src,"schematic":"S","pages":[
+            {"title":"A","wires":[wire]},{"title":"B","wires":[wire]}]},
+        "name":"pair","page":"A","designator":"J1","value":"first","x":260,"y":180,
+        "body_width":80,"body_height":40,"pin_length":20,
+        "additional_instances":[
+            {"page":"A","designator":"J2","value":"second","x":460,"y":180},
+            {"page":"B","designator":"J3","value":"third","x":260,"y":180}],
+        "terminals":[
+            {"number":"01","name":"IN","side":"left","pin_y":0,"pad_x":-50,"pad_y":0,"pad_width":32,"pad_height":45},
+            {"number":"02","name":"OUT","side":"right","pin_y":0,"pad_x":50,"pad_y":0,"pad_width":32,"pad_height":45}]
+    });
+    let plan = serde_json::from_value::<design::Request>(args)
+        .unwrap()
+        .run()
+        .await
+        .unwrap();
+    let design = serde_json::from_value::<design::Apply>(
+        json!({"request":plan["request"],"plan_id":plan["plan_id"]}),
+    )
+    .unwrap()
+    .run()
+    .await
+    .unwrap();
+    let id = design["component_id"].as_str().unwrap();
+    fs::create_dir_all(src.join("pcb")).unwrap();
+    for doc in ["left", "right"] {
+        let rows = [
+            head(doc, "PCB"),
+            row(
+                "COMPONENT",
+                id,
+                json!({"layerId":1,"x":3200,"y":1800,"angle":0}),
+            ),
+            row(
+                "ATTR",
+                "designation",
+                json!({"parentId":id,"key":"Designator","value":"J1"}),
+            ),
+            row(
+                "ATTR",
+                "value",
+                json!({"parentId":id,"key":"Value","value":format!("board-only-{doc}")}),
+            ),
+        ];
+        fs::write(src.join(format!("pcb/{doc}.epcb2")), rows.join("\n")).unwrap();
+    }
+    let unrelated = src.join("extra.bin");
+    fs::write(&unrelated, [1, 0, 255]).unwrap();
+    let snapshot = source::Snapshot::read(&src).unwrap();
+    let boards = serde_json::from_value::<board::Inspect>(json!({"path":src,"view":"components"}))
+        .unwrap()
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(boards["units"]["coordinates"], "mil");
+    assert_eq!(boards["total"], 2);
+    for doc in ["left", "right"] {
+        let part = boards["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["document_id"] == doc)
+            .unwrap();
+        assert_eq!(part["id"], id);
+        assert_eq!(part["designator"], "J1");
+        assert_eq!(part["value"], format!("board-only-{doc}"));
+        assert_eq!(part["x"], 3200);
+    }
+    let out = temp.path().join("items.csv");
+    let materials = export(&src, &out, "materials_csv", "project", None).unwrap();
+    assert_eq!(materials["coverage"]["component_rows"], 3);
+    let csv = fs::read_to_string(&out).unwrap();
+    assert!(!csv.contains("board-only"));
+    for (i, value) in ["first", "second", "third"].iter().enumerate() {
+        let instance = &design["instances"][i];
+        let key = format!("{},{},", instance["document_id"], instance["component_id"]);
+        let line = csv.lines().find(|s| s.contains(&key)).unwrap();
+        assert!(line.contains(&format!("{},\"component\"", instance["designator"])));
+        assert!(line.contains(&format!("\"{value}\",\"component\"")));
+    }
+
+    let json = temp.path().join("pins.json");
+    let result = export(&src, &json, "connections_json", "project", None).unwrap();
+    let bytes = fs::read(json).unwrap();
+    assert_eq!(result["sha256"], outputs::sha256(&bytes));
+    let file: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(file["units"]["coordinates"], "10 mil");
+    assert_eq!(file["coverage"]["pins"], 6);
+    let groups = file["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 2);
+    assert_ne!(groups[0]["document_id"], groups[1]["document_id"]);
+    assert!(
+        groups
+            .iter()
+            .all(|g| g["net"] == "SIG" && g["same_name_groups"] == 2)
+    );
+    for i in [0, 2] {
+        let instance = &design["instances"][i];
+        let pin = file["pins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["component_id"] == instance["component_id"] && p["number"] == "02")
+            .unwrap();
+        assert_eq!(pin["document_id"], instance["document_id"]);
+        assert_eq!(pin["local"], json!([60, 0]));
+        assert_eq!(pin["point"], json!([320, 180]));
+        assert_eq!(pin["net"], "SIG");
+    }
+    assert_eq!(file["project"]["sha256"], snapshot.sha256);
+    let after = source::Snapshot::read(&src).unwrap();
+    assert_eq!(after.sha256, snapshot.sha256);
+    assert_eq!(after.ignored, snapshot.ignored);
+    assert_eq!(fs::read(unrelated).unwrap(), [1, 0, 255]);
+}

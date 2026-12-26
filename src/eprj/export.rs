@@ -29,9 +29,9 @@ const CHANGED: Problem = Problem {
 #[derive(Clone, Copy, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum Format {
-    /// UTF-8 BOM CSV with one detail row per effective text-ID COMPONENT on selected pages, with individual attribute origins. Assembly variants and BOM eligibility are not evaluated.
+    /// UTF-8 BOM CSV with one detail row per effective text-ID COMPONENT on selected pages, with individual attribute origins. Unsafe identity fields prevent publication. Assembly variants and BOM eligibility are not evaluated.
     MaterialsCsv,
-    /// UTF-8 JSON containing selected sheets' geometric groups, segments, pins, contacts, issues and source locations. Crossings and shared net names do not join groups.
+    /// UTF-8 JSON containing selected sheets' geometric groups, segments, pins, contacts, issues and source locations. Sheets with unsupported axes are skipped. Crossings and shared net names do not join groups.
     ConnectionsJson,
 }
 #[derive(Clone, Copy, Deserialize, Serialize, schemars::JsonSchema)]
@@ -126,6 +126,32 @@ impl<'a> Selection<'a> {
         Ok(Self { pages, inventory })
     }
 
+    fn account_for_sheet_axes(&mut self, report: &connections::Report) -> Result<(), Problem> {
+        // Use the analyzer's whole-sheet skip. Individual pin or symbol issues
+        // do not disqualify the sheet, and an empty supported sheet is valid.
+        let skipped: BTreeSet<_> = report
+            .issues
+            .iter()
+            .filter(|issue| issue["reason"] == "unsupported_sheet_axis")
+            .filter_map(|issue| issue["document_id"].as_str())
+            .collect();
+        for row in &mut self.inventory {
+            if let Some(id) = row["document_id"].as_str()
+                && skipped.contains(id)
+                && self.pages.remove(id)
+            {
+                row["status"] = json!("unsupported_sheet_axis");
+            }
+        }
+        if self.pages.is_empty() {
+            return Err(Problem {
+                code: "page_unavailable",
+                message: "All otherwise eligible schematic pages have unsupported coordinate axes. No connections file was published.",
+            });
+        }
+        Ok(())
+    }
+
     fn coverage(&self, mut coverage: Value) -> Value {
         let mut counts = BTreeMap::from([
             ("deleted", 0usize),
@@ -175,7 +201,7 @@ impl Export {
         };
         let path = self.destination(root)?;
         let project = Project::read(&self.path)?;
-        let select = Selection::new(&project, &self)?;
+        let mut select = Selection::new(&project, &self)?;
         let identification = project.report(json!({}))["project"].clone();
         let mut bytes = Buffer::default();
         let coverage = match self.format {
@@ -187,8 +213,10 @@ impl Export {
                     &connections::Index::build(&project),
                     &self.document_id,
                 )?;
+                select.account_for_sheet_axes(&report)?;
                 let coverage = select.coverage(json!({"groups":report.nets.len(),"segments":report.segments.len(),"pins":report.pins.len(),
                     "contacts":report.contacts.len(),"issues":report.issues.len(),"basis":"Exact sheet-local wire endpoints. Group IDs and segment/pin indices are scoped to the document and source snapshot.",
+                    "coordinates":"Sheet positions and symbol-local pin coordinates use 10 mil units. Unmarked axes assume Y up. Unsupported sheet axes exclude that page from geometry. PCB and footprint offsets are not included.",
                     "excluded":["bus, global and hierarchical connectivity","implicit pins","variant evaluation","electrical or PCB netlist verification"],
                     "contact_evidence":"Crossings, interior touches, overlaps and name matches do not join groups."}));
                 #[derive(Serialize)]
