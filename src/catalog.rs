@@ -904,6 +904,9 @@ pub fn lookup(id: &str) -> Option<&'static Capability> {
 
 impl Capability {
     pub fn matches(&self, query: &str) -> bool {
+        if let Some(hit) = self.specific_match(query) {
+            return hit;
+        }
         let words = self.keywords.to_lowercase();
         // Treat "page ID" as one concept. An unrelated ID in another
         // keyword must not make its namespace match "project ID".

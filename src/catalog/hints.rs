@@ -14,7 +14,7 @@ const SCHEMATIC: &[Hint] = &[
     ("remove_text", "删除文字 删除文本 移除文本 移除文字"),
     (
         "add_part",
-        "添加器件 添加元件 放置元件 放置器件 新增器件 新增元件 器件放置 add_component place_part",
+        "添加器件 添加元件 放置元件 放置器件 新增器件 新增元件 器件放置 add_component place_component place_part place_device",
     ),
     (
         "update_part",
@@ -118,6 +118,58 @@ fn hints(id: &str) -> &'static [Hint] {
 }
 
 impl Capability {
+    pub(crate) fn operation_kinds(&self) -> Vec<&'static str> {
+        hints(self.id).iter().map(|&(kind, _)| kind).collect()
+    }
+
+    // A field copied from another result should lead to a useful next step.
+    // Keep ID pairs atomic; adding "id" to the keyword lists would also match
+    // unrelated fields. The caller folds case before matching.
+    pub(super) fn specific_match(&self, query: &str) -> Option<bool> {
+        let words = query.split_whitespace();
+        let contains = |want| words.clone().any(|w| w == want);
+        // "place" also occurs inside "replacement" and "placement" in risk
+        // reports. For an explicit placement verb, require the whole action.
+        if contains("place")
+            && words
+                .clone()
+                .any(|w| matches!(w, "component" | "device" | "part"))
+        {
+            return Some(self.matching_kind(query) == Some("add_part"));
+        }
+        if contains("new") && contains("project") {
+            return Some(
+                matches!(self.id, "file.create_preview" | "file.create")
+                    && words
+                        .clone()
+                        .all(|w| matches!(w, "new" | "project" | "create") || self.qualifier(w)),
+            );
+        }
+
+        let mut terms = words;
+        let pair = (terms.next()?, terms.next());
+        if terms.next().is_some() {
+            return None;
+        }
+        Some(match pair {
+            (
+                "plan_id" | "planid" | "计划id" | "计划编号" | "计划标识" | "查询计划" | "查询回执",
+                None,
+            )
+            | ("plan", Some("id" | "status"))
+            | ("计划", Some("id" | "状态")) => self.id == "operation.status",
+            ("project_id" | "project_uuid", None) => self.id == "editor.info",
+            (
+                "device_id" | "deviceid" | "device_uuid" | "deviceuuid" | "器件id" | "器件标识",
+                None,
+            )
+            | ("device" | "器件", Some("id" | "uuid")) => {
+                matches!(self.id, "parts.search" | "parts.inspect")
+            }
+            _ => return None,
+        })
+    }
+
     // Only discard explicit qualifiers. A keyword can also name a different
     // operation, e.g. "remove" or "add_wire". Keep such words in the phrase.
     fn qualifier(&self, word: &str) -> bool {
@@ -198,6 +250,78 @@ mod tests {
             .collect();
         matches.sort_unstable();
         matches
+    }
+
+    fn hits(query: &str) -> Vec<&'static str> {
+        let query = query.to_lowercase();
+        CATALOG
+            .iter()
+            .filter(|cap| cap.matches(&query))
+            .map(|cap| cap.id)
+            .collect()
+    }
+
+    #[test]
+    fn placement_excludes_the_replacement_risk_report() {
+        for q in [
+            "place component",
+            "place part",
+            "place device",
+            "PLACE   COMPONENT",
+        ] {
+            assert_eq!(hits(q), ["schematic.preview", "schematic.apply"], "{q}");
+        }
+        for q in [
+            "place component preview",
+            "cli read place device",
+            "schematic.preview place component",
+        ] {
+            assert_eq!(hits(q), ["schematic.preview"], "{q}");
+            assert_eq!(focused(q), [("schematic.preview", "add_part")], "{q}");
+        }
+        assert_eq!(hits("place component write"), ["schematic.apply"]);
+        assert!(hits("file place component").is_empty());
+        assert!(hits("replacement risk").contains(&"schematic.substitution"));
+    }
+
+    #[test]
+    fn a_new_project_is_discoverable_before_the_write() {
+        assert_eq!(hits("new project"), ["file.create_preview", "file.create"]);
+        for q in [
+            "new project preview",
+            "preview new project",
+            "read new project",
+            "file new project 预览",
+        ] {
+            assert_eq!(hits(q), ["file.create_preview"], "{q}");
+        }
+        assert_eq!(hits("new project write"), ["file.create"]);
+        assert!(hits("cli new project").is_empty());
+        assert!(hits("new project preview write").is_empty());
+    }
+
+    #[test]
+    fn exact_fields_do_not_match_an_unrelated_id_or_suggest_a_write() {
+        for q in [
+            "plan_id",
+            "plan ID",
+            "plan status",
+            "计划编号",
+            "计划 ID",
+            "查询回执",
+        ] {
+            assert_eq!(hits(q), ["operation.status"], "{q}");
+        }
+        for q in ["device_id", "device ID", "device UUID", "器件标识"] {
+            assert_eq!(hits(q), ["parts.search", "parts.inspect"], "{q}");
+        }
+        for q in ["project_id", "project_uuid", "project ID"] {
+            assert_eq!(hits(q), ["editor.info"], "{q}");
+        }
+        assert_eq!(hits("page ID"), ["project.documents"]);
+        assert!(hits("unknown_id").is_empty());
+        assert!(hits("footprint ID").is_empty());
+        assert!(hits("cancel plan").contains(&"operation.cancel"));
     }
 
     #[test]
@@ -326,7 +450,7 @@ mod tests {
                     assert_eq!(focused(&scoped), vec![(cap.id, kind)], "{scoped}");
                 }
             }
-            let mut expected: Vec<_> = hints(cap.id).iter().map(|(kind, _)| *kind).collect();
+            let mut expected = cap.operation_kinds();
             expected.sort_unstable();
             assert_eq!(schema::variants(&cap.schema), expected, "{}", cap.id);
             for kind in expected {

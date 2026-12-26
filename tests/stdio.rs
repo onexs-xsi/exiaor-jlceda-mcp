@@ -90,6 +90,16 @@ impl Client {
     }
 }
 
+fn correction<'a>(reply: &'a Value, code: &str) -> &'a str {
+    assert_eq!(reply["isError"], true);
+    let problem = &reply["structuredContent"];
+    assert_eq!(problem.as_object().unwrap().len(), 2);
+    assert_eq!(problem["code"], code);
+    // Clients may use either structuredContent or the text content.
+    assert!(!reply.to_string().contains("PRIVATE_INPUT"));
+    problem["message"].as_str().unwrap()
+}
+
 #[tokio::test]
 async fn stdio_discovery_and_read() {
     let mut c = Client::connect().await;
@@ -139,9 +149,12 @@ async fn discovery_requires_a_query_or_explicit_recent_filter() {
         .call("eda_find", json!({"query":"no-such-capability"}))
         .await;
     assert_eq!(missed["structuredContent"]["items"], json!([]));
-    let unknown = c.call("eda_schema", json!({"id":"missing"})).await;
-    assert_eq!(unknown["isError"], true);
-    assert_eq!(unknown["structuredContent"]["code"], "unknown_capability");
+    for tool in ["eda_schema", "eda_read", "eda_write"] {
+        let unknown = c.call(tool, json!({"id":"PRIVATE_INPUT"})).await;
+        let hint = correction(&unknown, "unknown_capability");
+        assert!(hint.contains(r#"eda_read {"id":"server.info"}"#));
+        assert!(hint.contains("eda_find"));
+    }
     c.close().await;
 }
 
@@ -398,12 +411,16 @@ async fn discovery_pages_are_stable_and_channel_filters_do_not_execute() {
 #[tokio::test]
 async fn execution_tools_do_not_accept_the_other_access_mode() {
     let mut c = Client::connect().await;
-    for (tool, id) in [
-        ("eda_read", "schematic.export"),
-        ("eda_write", "server.info"),
+    for (tool, id, expected) in [
+        ("eda_read", "schematic.export", "eda_write"),
+        ("eda_write", "server.info", "eda_read"),
     ] {
-        let denied = c.call(tool, json!({"id":id})).await;
-        assert_eq!(denied["structuredContent"]["code"], "wrong_tool");
+        let denied = c
+            .call(tool, json!({"id":id,"args":{"project":"PRIVATE_INPUT"}}))
+            .await;
+        let hint = correction(&denied, "wrong_tool");
+        assert!(hint.contains(expected));
+        assert!(!hint.contains(tool));
     }
     let writes = c
         .call("eda_find", json!({"query":"导出","access":"write"}))
@@ -418,6 +435,34 @@ async fn execution_tools_do_not_accept_the_other_access_mode() {
     assert_eq!(none["structuredContent"]["total"], 0);
     let recent = c.call("eda_find", json!({"recent":true})).await;
     assert_eq!(recent["structuredContent"]["total"], 0);
+    c.close().await;
+}
+
+#[tokio::test]
+async fn unknown_kind_lists_only_this_ids_operations_and_preserves_recent() {
+    let mut c = Client::connect().await;
+    let read = c.call("eda_read", json!({"id":"server.info"})).await;
+    assert_eq!(read["isError"], false);
+    let before = c.call("eda_find", json!({"recent":true})).await;
+    for id in ["project.page_preview", "project.page_apply"] {
+        let reply = c
+            .call("eda_schema", json!({"id":id,"kind":"PRIVATE_INPUT"}))
+            .await;
+        let hint = correction(&reply, "unknown_kind");
+        assert!(hint.contains("add_page") && hint.contains("rename_page"));
+        assert!(!hint.contains("add_wire") && !hint.contains("server.info"));
+    }
+    // A document filter inside args is not an operation selector.
+    let reply = c
+        .call(
+            "eda_schema",
+            json!({"id":"project.documents","kind":"page"}),
+        )
+        .await;
+    let hint = correction(&reply, "unknown_kind");
+    assert!(hint.contains("Omit kind"));
+    assert!(!hint.contains("add_page"));
+    assert_eq!(c.call("eda_find", json!({"recent":true})).await, before);
     c.close().await;
 }
 
@@ -464,7 +509,7 @@ async fn focus_one_drawing_without_relaxing_apply_or_polluting_history() {
     let missing = c
         .call("eda_schema", json!({"id":"schematic.apply","kind":"other"}))
         .await;
-    assert_eq!(missing["structuredContent"]["code"], "unknown_kind");
+    assert!(correction(&missing, "unknown_kind").contains("add_wire"));
     assert_eq!(
         c.call("eda_find", json!({"recent":true})).await["structuredContent"]["total"],
         0

@@ -84,7 +84,21 @@ fn failure(code: &str, message: &str) -> CallToolResult {
 fn unknown_id() -> CallToolResult {
     failure(
         "unknown_capability",
-        "Use eda_find with relevant keywords to find a supported ID.",
+        r#"Pass the exact ID in id, e.g. eda_read {"id":"server.info"}. Use eda_find to look up IDs."#,
+    )
+}
+
+fn unknown_kind(cap: &Capability) -> CallToolResult {
+    let kinds = cap.operation_kinds();
+    if kinds.is_empty() {
+        return failure(
+            "unknown_kind",
+            "This capability has no operation selector. Omit kind.",
+        );
+    }
+    failure(
+        "unknown_kind",
+        &format!("Omit kind or choose one of: {}.", kinds.join(", ")),
     )
 }
 
@@ -164,6 +178,7 @@ impl Server {
         info["inputSchema"] = if let Some(kind) = lookup_request.kind {
             let focused = match crate::schema::focus(&cap.schema, &kind) {
                 Ok(view) => view,
+                Err(e) if e.code == "unknown_kind" => return unknown_kind(cap),
                 Err(e) => return failure(e.code, e.message),
             };
             info["kind"] = json!(kind);
@@ -233,10 +248,13 @@ impl Server {
             return unknown_id();
         };
         if access != cap.access {
-            return failure(
-                "wrong_tool",
-                "Use the execution tool returned by eda_schema for this ID.",
-            );
+            let message = match cap.access {
+                Access::Read => "Not dispatched. This ID requires eda_read (terminal: read).",
+                Access::Write => {
+                    "Not dispatched. Confirm the target and effects before using eda_write (terminal: write)."
+                }
+            };
+            return failure("wrong_tool", message);
         }
         let args = Value::Object(read.args);
         let kind = operation(cap, &args);
