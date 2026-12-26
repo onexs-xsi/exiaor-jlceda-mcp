@@ -14,6 +14,9 @@
 .resultspace .rs-top span { color: var(--accent-dark); background: var(--tint); border-radius: 5px; padding: 3px 8px; font-size: .78rem; }
 .resultspace .rs-subject, .resultspace .rs-note { color: var(--muted); font-size: .8rem; margin-top: 7px; }
 .resultspace .rs-subject { unicode-bidi: plaintext; }
+.resultspace .rs-part-choices { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 10px; margin-top: 7px; }
+.resultspace .rs-part-choices .btn { margin: 0; padding-inline: 0; min-width: 0; max-width: 100%; }
+.resultspace .rs-part-choices select { max-width: 100%; }
 .resultspace .rs-warning { margin-top: 8px; padding: 7px 10px; border-left: 3px solid var(--danger); border-radius: 3px; color: var(--danger); background: var(--canvas); font-size: .81rem; }
 .resultspace .rs-facts { display: grid; grid-template-columns: repeat(auto-fit,minmax(105px,1fr)); margin: 12px 0; gap: 7px; }
 .resultspace .rs-facts > div { padding: 10px 12px; background: var(--canvas); border-radius: 8px; }

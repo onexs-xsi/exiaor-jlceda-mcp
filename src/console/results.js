@@ -338,8 +338,9 @@
   }
 
   // 仅对已收到的表格行分段展示，不发出请求。
+  const groupSize = 8;
   function page(rows, index) {
-    const size = 8;
+    const size = groupSize;
     const pages = Math.ceil(rows.length / size);
     const selected = Math.max(0, Math.min(index, pages - 1));
     return { selected, pages, rows: rows.slice(selected * size, (selected + 1) * size) };
@@ -356,7 +357,7 @@
     if (value != null) node.textContent = value;
     return node;
   }
-  function renderTable(root, m) {
+  function renderTable(root, m, onRow) {
     const grid = element('table');
     grid.setAttribute('aria-label', m.title);
     const header = grid.createTHead().insertRow();
@@ -377,12 +378,13 @@
       const slice = page(m.rows, n);
       index = slice.selected;
       body.replaceChildren();
-      for (const row of slice.rows) {
+      for (const [rowIndex, row] of slice.rows.entries()) {
         const tr = body.insertRow();
         row.forEach((lines, col) => {
           const td = tr.insertCell();
           td.dataset.column = m.headers[col];
           lines.forEach((part, i) => td.append(element(i ? 'small' : 'span', '', part)));
+          if (onRow && col === row.length - 1) onRow(td, index * groupSize + rowIndex);
         });
       }
       prev.disabled = index === 0;
@@ -399,7 +401,7 @@
     }
   }
 
-  window.renderResult = (root, action, value, ui) => {
+  window.renderResult = (root, action, value, ui, submitted, choices) => {
     try {
       const m = model(action, value);
       if (!m) return false;
@@ -419,7 +421,9 @@
       }
       for (const n of m.warnings) block.append(element('div', 'rs-warning', n));
       for (const n of m.notes) block.append(element('div', 'rs-note', n));
-      if (m.rows.length) renderTable(block, m);
+      const attach = (container, index) => window.partChoices?.attach(container, action, value, index, choices);
+      if (action === 'parts.inspect') attach(block, null);
+      if (m.rows.length) renderTable(block, m, action === 'parts.search' ? attach : null);
       root.replaceChildren(block);
       return true;
     } catch {

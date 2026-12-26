@@ -840,11 +840,17 @@
           }
           const payload = { id, args: step?.args ?? data };
           const context = id === 'schematic.module' ? moduleContext() : null;
+          const choices = (id === 'parts.search' || id === 'parts.inspect') ? {
+            args:data, context:moduleContext(),
+            current:() => valid() && !busy && sameValues(readArgs(false),data) ? moduleContext() : null,
+            open:next => detail(next.id,next.kind,next.args),
+            notify:ui.notify
+          } : null;
           function summarize(node, value) {
             // A display failure must not hide the actual response or change its dispatch state.
             try {
               return writing ? window.renderOutcome(node, id, value, data) :
-                window.renderResult(node, id, value, ui);
+                window.renderResult(node, id, value, ui, data, choices);
             } catch {
               return false;
             }
