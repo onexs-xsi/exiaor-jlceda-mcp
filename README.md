@@ -379,6 +379,17 @@ $projectName = Read-Host '输入已打开的完整工程名'
 - `instances` 按输入顺序列出首件及追加实例。顶层实例 ID、`terminals` 的 `page_x` 和 `page_y` 只对应首件。可在 `file.connections` 的 `pins` 视图按位号核对其他实例。示例中的 SIG 从 J1 的 02 脚接到 J2 的 01 脚，J3 在另一个图页。连接审查受几何比较和结果规模限制，大型工程可按图页查询。
 - 仅生成工程内的单单元符号和顶层贴片封装。逐件回读位置、旋转和镜像，不检查轮廓及文字遮挡。没有 PCB 摆放、模型或电气连通保证，未核验编辑器导入。不会写入个人库或系统库。
 
+### 运行双页接线示例
+
+在 Windows 的 PowerShell 7 中从源码仓库根目录运行以下示例。便携包内的脚本在程序旁边，命令中的脚本路径改成 `.\eprj-roundtrip.ps1` 即可。
+
+```powershell
+$target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
+.\examples\eprj-roundtrip.ps1 -OutputDir $target
+```
+
+提供尚不存在的本机绝对路径，父目录须存在。可用 `-Executable` 指定程序。脚本使用共享模板，逐件旋转和镜像，按图页核验六个引脚。三个独立目录 `design`、`wired` 和 `renamed` 分别保留原工程、加线副本和改名副本。最后导出 `parts.csv` 与 `connections.json` 并核对文件指纹。所有写入逐次确认，取消后不删除已有结果。仅在明确允许全部步骤时使用 `-ConfirmWrites`。
+
 ## 工程目录与图页定位
 
 使用 `eda_find` 搜索「图页列表」。以下示例通过 `eda_read` 列出指定工程里的原理图页。

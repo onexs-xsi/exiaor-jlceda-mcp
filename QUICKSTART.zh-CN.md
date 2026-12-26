@@ -1,12 +1,12 @@
 # Windows 便携包快速上手
 
-无需安装桌面 EDA 即可完成本机自检和单页工程示例。
+无需安装桌面 EDA 即可完成本机自检、单页示例和双页接线示例。
 
 ## 1. 解压并自检
 
 把整个压缩包解压到固定目录，保留随包声明。双击 `exiaor-jlceda-mcp.exe`，在「客户端接入」查看「本机自检」。可点「重新自检」复查。通过表示本机程序能启动自己的 `serve` 子进程，完成握手、列出四个入口、读取版本并正常退出。外部客户端和桌面 EDA 的连接请分别按下文核对。
 
-中控台需要 Microsoft Edge WebView2 运行时。如果双击没有打开界面，可在程序目录打开 **PowerShell 7**，运行以下命令。
+中控台需要 Microsoft Edge WebView2 运行时。如果双击没有打开界面，可在程序目录打开 **PowerShell 7**。用 `--version` 查看版本，用 `--help` 查看命令。下方的终端和文件示例都可以独立运行。需要查看中控台的启动提示时运行以下命令。
 
 ```powershell
 .\exiaor-jlceda-mcp.exe console
@@ -36,7 +36,12 @@ $draft = @{
   pages = @(@{ title = 'P1'; texts = @(@{ x = 20; y = 30; value = '你好' }) })
 }
 $plan = $draft | ConvertTo-Json -Depth 10 -Compress | & $exe read file.create_preview --stdin | ConvertFrom-Json
-if ($LASTEXITCODE -ne 0 -or !$plan.plan_id) { throw '预览失败，请先查看错误。' }
+if ($LASTEXITCODE -ne 0 -or !$plan.plan_id -or $plan.applied -ne $false -or
+    $plan.request.output_dir -cne $dest -or $plan.request.schematic -cne $draft.schematic -or
+    $plan.request.pages.Count -ne 1 -or $plan.request.pages[0].title -cne 'P1' -or
+    $plan.pages.Count -ne 1 -or !$plan.pages[0].document_id -or $plan.pages[0].title -cne 'P1') {
+  throw '预览与预期工程不符，请先核对目录和图页。'
+}
 $plan.request | ConvertTo-Json -Depth 10
 ```
 
@@ -45,15 +50,32 @@ $plan.request | ConvertTo-Json -Depth 10
 ```powershell
 $inputData = @{ request = $plan.request; plan_id = $plan.plan_id }
 $created = $inputData | ConvertTo-Json -Depth 10 -Compress | & $exe write file.create --stdin | ConvertFrom-Json
-if ($LASTEXITCODE -ne 0 -or !$created.verified) { throw '写出未核实，请检查目标目录。' }
+if ($LASTEXITCODE -ne 0 -or $created.verified -ne $true -or $created.applied -ne $true -or
+    $created.plan_id -cne $plan.plan_id -or $created.output_dir -cne $dest -or
+    $created.output_sha256 -cnotmatch '^[0-9a-f]{64}$' -or $created.entry -cne $plan.entry) {
+  throw '写出未核实，请保留目录并检查原结果，不要重复写入。'
+}
 $view = @{ path = $created.output_dir; view = 'documents'; doc_type = 'SCH_PAGE' }
 $check = $view | ConvertTo-Json -Compress | & $exe read file.inspect --stdin | ConvertFrom-Json
-if ($LASTEXITCODE -ne 0 -or !$check.project.sha256) { throw '回读失败，请核对工程入口。' }
-$check.project.sha256 -eq $created.output_sha256
+if ($LASTEXITCODE -ne 0 -or $check.project.sha256 -cne $created.output_sha256 -or
+    $check.project.entry -cne $created.entry -or $check.total -ne 1 -or $check.items.Count -ne 1 -or
+    $check.items[0].doc_type -cne 'SCH_PAGE' -or $check.items[0].id -cne $plan.pages[0].document_id -or
+    $check.items[0].title -cne 'P1') {
+  throw '回读的工程指纹或图页与写出结果不符。请保留目录并查明原因。'
+}
+$check.project.sha256 -ceq $created.output_sha256
 $check.items
 ```
 
 示例生成一张带文字的原理图页。摘要一致表示文件核验通过。如果希望保留这个示例，请将 `$dest` 指向长期保存的新目录再做预览。桌面导入和电气连通仍需另行验证。
+
+### 试运行双页接线和导出
+
+在解压目录的 PowerShell 7 窗口运行 `.\eprj-roundtrip.ps1 -OutputDir (Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N')))`。在源码仓库根目录则用 `.\examples\eprj-roundtrip.ps1`。脚本优先使用同目录程序，仓库中有多个构建时用 `-Executable` 指向要试用的程序。
+
+提供本机磁盘上尚不存在的绝对目录，上级目录需已存在。脚本会在新建演示目录、生成工程、加线、改名和两次导出前分别询问。取消后保留已完成的步骤。再次试用时请改用新目录。若已明确同意这六步，可加 `-ConfirmWrites` 跳过询问。
+
+最后检查 `renamed` 副本，接口页 J1.02 与 J2.01 应为 `SIG_MAIN`，扩展页 J3.02 仍为 `SIG`。物料表 `parts.csv` 和引脚连接记录 `connections.json` 位于示例目录中。
 
 ## 3. 接入支持 stdio 的 MCP 客户端
 
@@ -62,7 +84,7 @@ $check.items
 ```json
 {
   "mcpServers": {
-    "local-eda": {
+    "exiaor-jlceda-mcp": {
       "command": "<ABSOLUTE_EXE_PATH>",
       "args": ["serve"]
     }
@@ -70,7 +92,7 @@ $check.items
 }
 ```
 
-保存并重载服务。客户端自行管理进程，中控台可以关闭。手动运行 `serve` 会等待协议消息。首次在客户端中按需调用以下入口，已知参数时可直接读取。
+已有服务可沿用原别名，只更新对应的 `command` 并保留 `args` 中的 `serve`。在独立目录解压不同版本，等写入完成后再切换路径。保存并重载该服务，比较程序的 `--version` 和客户端的 `server.info`。要切回原版，可恢复原路径后再次重载，保留回执并重新查询参数。程序切换不会撤销已经写入的工程变更。客户端自行管理进程，中控台可以关闭。手动运行 `serve` 会等待协议消息。首次在客户端中按需调用以下入口，已知参数时可直接读取。
 
 | 入口 | 客户端工具参数 |
 |---|---|
