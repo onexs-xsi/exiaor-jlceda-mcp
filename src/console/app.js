@@ -372,6 +372,7 @@
         copy.append(element('b','','本次会话还没有调用工具'),element('p','','调用成功后，可以在这里重新打开工具。'));
         empty.append(stamp,copy);holder.append(empty);
       }
+      if(items.length) holder.append(element('p','tip','只记工具名称。再次打开时使用当前选择，不沿用原参数。'));
       for(const item of items){
         const row=button('',()=>go('tools',{id:item.id}),null,'recent-tool');
         row.append(glyph(item.channel==='file'?'file':item.channel==='cli'?'chip':'activity'),

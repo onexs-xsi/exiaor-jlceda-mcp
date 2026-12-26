@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
-  prepare, fillTarget, fileChoice, previewTarget, validateArgs, parse, formValue, setPath, sameValues
+  prepare, fillTarget, fileChoice, effect, previewTarget, validateArgs, parse, formValue, setPath, sameValues
 } = require('./tools.js');
 
 // Only schema fragments and synthetic values. No host, DOM, files or transport.
@@ -63,6 +63,17 @@ test('page and schematic IDs must belong to the same target before filling blank
   const aligned={page_id:'p1'};
   assert.equal(fillTarget(aligned, keys, target), 2);
   assert.deepEqual(aligned,target);
+});
+
+test('rule checks and active document changes describe the actual side effects', () => {
+  assert.match(effect('pcb.drc',{}), /刷新/);
+  assert.match(effect('pcb.drc',{mode:'last'}), /只读取/);
+  assert.match(effect('schematic.drc',{}), /不保存/);
+  const impact = (kind, net, save) => effect('pcb.apply', {request:{change:{kind,net},save}});
+  assert.match(impact('add_npth_pad', undefined, true), /未分配网络.*整份/);
+  assert.match(impact('add_via', '', false), /未分配网络.*不自动保存/);
+  assert.doesNotMatch(impact('add_track','GND',true), /未分配网络/);
+  assert.match(effect('schematic.apply',{request:{change:{kind:'replace_part'},save:true}}), /换件.*整份/);
 });
 
 test('optional kind filters are not operations, required enum alternatives are', () => {

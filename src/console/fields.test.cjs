@@ -79,3 +79,58 @@ test('plan IDs, whole-document saves and local cancellation have distinct meanin
   assert.match(tip('operation.cancel', 'plan_id').hint, /不能撤销.*文件写入/);
   assert.match(tip('operation.status', 'plan_id').hint, /本机回执/);
 });
+
+test('区分图页名称、活动图页标识与源数据视图的组件选择条件', () => {
+  assert.match(tip('project.documents', 'parent_id').hint, /图页.*原理图.*逻辑板/);
+  assert.match(tip('schematic.interfaces', 'page_id').hint, /当前.*UUID/);
+  assert.match(tip('schematic.interfaces', 'target_page').hint, /完整页名.*不填图页 UUID/);
+  assert.match(tip('schematic.interfaces', 'view').hint, /source_pins.*source_properties.*页名.*位号/);
+  assert.match(tip('schematic.interfaces', 'id').hint, /跨页重复.*二选一/);
+  assert.match(tip('schematic.interfaces', 'unique_id').hint, /aliases.*parts/);
+  assert.match(tip('schematic.substitution', 'id').hint, /已放置.*候选器件/);
+  assert.match(tip('schematic.substitution', 'pin_number').hint, /无编号.*空字符串/);
+  assert.match(tip('file.diff', 'path').hint, /第一份/);
+  assert.match(tip('file.diff', 'other_path').hint, /第二份/);
+  for (const path of ['source', 'target']) assert.equal(tip('schematic.interfaces', path), null);
+  assert.equal(tip('schematic.page', 'target_page'), null);
+});
+
+test('位号与网名的可用视图和数据来源随工具变化', () => {
+  assert.match(tip('file.review', 'designator').hint, /显式.*materials.*duplicates.*直属属性/);
+  assert.match(tip('file.review', 'net').hint, /nets.*NET.*不代表连通/);
+  assert.match(tip('file.connections', 'designator').hint, /只在 pins/);
+  assert.match(tip('file.connections', 'net').hint, /segments.*无歧义/);
+  assert.match(tip('file.board', 'net').hint, /mappings/);
+  assert.match(tip('schematic.netlist', 'net').hint, /pins.*原生网表/);
+  assert.match(tip('schematic.page', 'net').hint, /wires.*当前图页/);
+  assert.match(tip('schematic.interfaces', 'net').hint, /net_names.*markers/);
+  assert.match(tip('pcb.audit', 'net').hint, /任一侧.*被测孔/);
+  assert.match(tip('pcb.drc', 'mode').hint, /run.*last/);
+  assert.equal(tip('schematic.drc', 'mode'), null);
+  assert.equal(tip('file.records', 'net'), null);
+});
+
+test('区分网名改写范围、端口同名约束与仅核对原网名的 PCB 操作', () => {
+  assert.match(tip('schematic.apply', 'request.change.edit.net', 'rename_wire').hint, /整条.*分支/);
+  assert.match(tip('schematic.preview', 'change.edit.net', 'add_net_port').hint, /端点同名/);
+  assert.match(tip('file.wiring', 'request.change.new_net', 'rename_wire').hint, /不批量改名/);
+  assert.match(tip('file.wiring_preview', 'change.net', 'add_wire').hint, /512.*NET/);
+  assert.equal(tip('file.wiring_preview', 'change.net', 'remove_wire'), null);
+  assert.equal(tip('file.wiring_preview', 'change.new_net', 'add_wire'), null);
+  assert.match(tip('file.board_apply', 'request.change.net', 'via_size').hint, /netName.*不修改/);
+  assert.match(tip('file.board_preview', 'change.old_text', 'silk_text').hint, /STRING.*512/);
+  assert.equal(tip('file.board_preview', 'change.net', 'silk_text'), null);
+});
+
+test('文件记录、导出格式及自定义器件的字段保留真实作用域', () => {
+  assert.match(tip('file.inspect', 'document_id').hint, /索引.*files/);
+  assert.match(tip('file.records', 'record_type').hint, /DOCHEAD.*历史/);
+  assert.match(tip('file.records', 'parent_id').hint, /data\.parentId/);
+  assert.match(tip('file.diff', 'record_type').hint, /records.*conflicts/);
+  assert.match(tip('file.export', 'format').hint, /materials_csv.*connections_json/);
+  assert.match(tip('file.design', 'request.body_width').hint, /正偶数.*10 mil/);
+  assert.match(tip('file.design_preview', 'value').hint, /图页实例.*Value/);
+  assert.match(tip('file.compare_library', 'number').hint, /numbers.*前导零/);
+  assert.match(tip('file.library', 'number').hint, /pins.*pads.*前导零/);
+  assert.equal(tip('file.library', 'record_type'), null);
+});

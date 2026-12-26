@@ -85,6 +85,25 @@
   function badge(tool) {
     return tool === 'eda_write' ? el('span', 'tag is-write', '写入') : el('span', 'tag is-read', '读取');
   }
+  function effect(id, args) {
+    if (id === 'pcb.drc') {
+      return args?.mode === 'last' ? '只读取上次结果，可能早于当前设计。' :
+        '默认运行检查并刷新编辑器结果。选择 last 可查看上一次检查。';
+    }
+    if (id === 'schematic.drc') return '运行原生检查，不保存原理图。';
+    if (!['pcb.apply', 'schematic.apply'].includes(id)) return '';
+    const request = args?.request;
+    if (!request?.change) return '';
+    const change = request.change;
+    const note = [kindLabel(change.kind)];
+    if (id === 'pcb.apply' && (change.kind === 'add_npth_pad' ||
+        (['add_track', 'add_via'].includes(change.kind) && change.net === ''))) {
+      note.push('编辑器可能同时创建默认未分配网络。');
+    }
+    if (change.kind === 'replace_part') note.push('换件可能重置属性或影响连接。');
+    note.push(request.save ? '将保存整份当前文档，包含其他待保存修改。' : '本次修改保留在编辑器中，不自动保存。');
+    return note.join(' ');
+  }
   function errorText(error) {
     return (error.code ? error.code + ' · ' : '') + error.message;
   }
@@ -279,7 +298,7 @@
   }
 
   if (typeof window === 'undefined' && typeof module !== 'undefined') {
-    module.exports = { parse, prepare, fillTarget, fileChoice, validateArgs, sameValues, previewTarget, formValue, setPath };
+    module.exports = { parse, prepare, fillTarget, fileChoice, effect, validateArgs, sameValues, previewTarget, formValue, setPath };
     return;
   }
 
@@ -406,6 +425,9 @@
             if (start && !page.items.length) return update(0);
             body.replaceChildren();
             totals.textContent = (recent ? '本次会话 · ' : '') + '共 ' + page.total + ' 项';
+            if (recent && page.items.length) {
+              body.append(el('p', 'muted tool-recent-note', '只保留工具标识。重新打开时按当前选择填入目标，请核对后执行。'));
+            }
             if (!page.items.length) {
               const note = recent && !query && !channel && !access
                 ? '本次会话还没有成功调用的工具。' : '没有匹配的工具，请更换关键词或筛选条件。';
@@ -418,7 +440,7 @@
               item.append(el('span', 'tool-glyph', icon(cap.channel === 'cli' ? 'chip' : cap.channel === 'file' ? 'file' : 'tools')),
                 text,
                 el('span', 'muted tool-channel', channels[cap.channel]), badge(cap.tool), icon('chevron'));
-              item.title = cap.summary;
+              item.title = window.describeTool(cap.id) || cap.summary;
               body.append(item);
             }
             if (page.total > size) {
@@ -466,9 +488,11 @@
         const heading = el('div', 'tool-heading', el('h2', '', title(id)), badge(info.tool),
           el('span', 'muted', channels[info.channel]), el('span', 'mono', id));
         const source = el('details', 'tool-schema', el('summary', '', '参数结构与返回字段'),
+          el('p', 'muted', info.description),
           el('div', 'tool-tags', ...(info.returns || []).map(v => el('span', 'tag mono', v))),
           el('pre', 'mono', pretty(info.inputSchema)));
-        area.replaceChildren(el('div', 'panel tool-about', heading, el('p', 'muted', info.description), source));
+        const explanation = window.describeTool(id) || info.description;
+        area.replaceChildren(el('div', 'panel tool-about', heading, el('p', 'muted', explanation), source));
 
         const panel = el('div', 'panel tool-input');
         const result = el('div', 'panel tool-result');
@@ -545,12 +569,22 @@
             }, 'tool-link'));
           }
         }
-        const run = action(writing ? '核对并写入' : '执行读取', 'play', execute, writing ? 'tool-write' : 'primary');
+        const drc = ['pcb.drc', 'schematic.drc'].includes(id);
+        const run = action(writing ? '核对并写入' : drc ? '执行检查' : '执行读取', 'play', execute, writing ? 'tool-write' : 'primary');
+        const runHint = el('span', 'muted', writing ? '写入前将展示完整参数并请求确认。' : '仅在点击执行时调用工具。');
+        function updateHint() {
+          if (!drc) return;
+          let args;
+          try { args = readArgs(); } catch { runHint.textContent = '请检查参数后执行。'; return; }
+          runHint.textContent = effect(id, args);
+          if (id === 'pcb.drc') run.lastChild.textContent = args.mode === 'last' ? '读取上次结果' : '运行并刷新';
+        }
         panel.append(form, raw, message, el('div', 'tool-row',
-          el('span', 'muted', writing ? '写入前将展示完整参数并请求确认。' : '仅在点击执行时调用工具。'), run));
+          runHint, run));
         panel.addEventListener('input', e => {
           if (e.target !== raw && !form.contains(e.target)) return;
           invalidate();
+          updateHint();
           dirty = true;
           message.textContent = '';
         });
@@ -619,6 +653,7 @@
           message.textContent = errorText(e);
         }
         if (planned) message.textContent = '已带入请求与计划标识，请核对后手动执行。';
+        updateHint();
 
         async function execute() {
           if (busy || run.disabled || !valid()) return;
@@ -643,7 +678,7 @@
           let sent = false;
           try {
             if (writing) {
-              const description = channels[info.channel] + ' · ' + id + '\n' + info.description +
+              const description = [channels[info.channel] + ' · ' + id, effect(id, data), explanation].filter(Boolean).join('\n') +
                 '\n\n请核对本次操作、目标与完整参数。确认后立即提交一次写入请求。\n\n' + pretty(payload);
               const confirmed = await ui.confirm('确认写入 · ' + title(id), description);
               if (confirmed !== true || !valid()) return;
