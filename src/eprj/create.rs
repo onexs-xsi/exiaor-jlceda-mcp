@@ -301,6 +301,15 @@ impl Plan {
             "pages":self.pages,"units":"10 mil","scope":"Folder format only. No editor, assembly or electrical validation."})
     }
     fn verified(&self, request: &Request, p: &Project) -> bool {
+        self.verified_pages(request, p, 0, &BTreeMap::new())
+    }
+    fn verified_pages(
+        &self,
+        request: &Request,
+        p: &Project,
+        extra_documents: usize,
+        extra_records: &BTreeMap<&str, usize>,
+    ) -> bool {
         let profile: BTreeMap<_, _> = p
             .profile
             .iter()
@@ -308,7 +317,7 @@ impl Plan {
             .collect();
         let docs = &p.log.docs;
         if profile.len() != self.pages.len() + 2
-            || docs.len() != self.pages.len() + 1
+            || docs.len() != self.pages.len() + 1 + extra_documents
             || !profile.contains_key(self.board.as_str())
             || !profile
                 .get(self.schematic.as_str())
@@ -322,6 +331,7 @@ impl Plan {
         let records: BTreeMap<_, _> = p
             .log
             .effective()
+            .filter(|r| r.doc_type == "SCH_PAGE")
             .map(|r| {
                 (
                     (
@@ -344,7 +354,11 @@ impl Plan {
                     && d.title.as_ref() == Some(&page.title)
                     && d.parent_id.as_ref() == Some(&self.schematic)
                     && d.conflicts == 0
-                    && d.effective_records == 2 + page.texts.len() + 3 * page.wires.len()
+                    && d.deleted == Some(false)
+                    && d.effective_records
+                        == 2 + page.texts.len()
+                            + 3 * page.wires.len()
+                            + extra_records.get(doc_id).copied().unwrap_or(0)
             }) {
                 return false;
             }

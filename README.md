@@ -343,9 +343,16 @@ cargo run --locked -- schema schematic.preview --kind add_wire
 
 ```json
 {
-  "project":{"output_dir":"<new-directory>","schematic":"接口板","pages":[{"title":"接口页"}]},
+  "project":{"output_dir":"<new-directory>","schematic":"接口板","pages":[
+    {"title":"接口页","wires":[{"start":[320,180],"end":[400,180],"net":"SIG"}]},
+    {"title":"扩展页"}
+  ]},
   "page":"接口页","name":"信号对","designator":"J1","value":"TEST-A",
   "x":260,"y":180,"body_width":80,"body_height":40,"pin_length":20,
+  "additional_instances":[
+    {"page":"接口页","designator":"J2","value":"TEST-B","x":460,"y":180},
+    {"page":"扩展页","designator":"J3","value":"TEST-A","x":260,"y":180}
+  ],
   "terminals":[
     {"number":"01","name":"IN","side":"left","pin_y":0,"pad_x":-50,"pad_y":0,"pad_width":32,"pad_height":45},
     {"number":"02","name":"OUT","side":"right","pin_y":0,"pad_x":50,"pad_y":0,"pad_width":32,"pad_height":45}
@@ -356,7 +363,9 @@ cargo run --locked -- schema schematic.preview --kind add_wire
 - 符号中心 `x`、`y`、矩形宽高、引脚长度和相对中心的 `pin_y` 均用整数，单位为 10 mil。宽高为正偶数。引脚水平向外延伸，上下界内的同侧位置不能重复。
 - 封装以自身原点为基准，`pad_x`、`pad_y` 为焊盘中心，位置和大小均用整数 mil。顶层焊盘不能交叠或接触。端子数量为 1～1024，编号在此器件内唯一。同一条记录中的引脚和焊盘共用编号。
 - 核实返回的 `terminals`、引脚页内坐标和各项 ID 后，十分钟内把原样的 `request` 和 `plan_id` 交给 `eda_write` 调用 `file.design`。写出后从磁盘核对编号、几何及文档引用。用 `file.library` 和 `file.review` 复查。要在新副本中替换实例的值，可用 `value_attribute_id` 指定 `Value` 属性。
-- 仅生成工程内的单单元器件、符号、顶层贴片封装与一个图页实例。没有 PCB 摆放、模型或电气连通保证，未核验编辑器导入。不会写入个人库或系统库。
+- 上例创建一个共享器件模板，在两个图页中放置三个实例。每个实例可填独立的值，模板的默认值和位号前缀取自首件。只放一件时省略 `additional_instances`。位号全工程唯一，同页中心不能重合。引脚名和编号各不超过 512 个 UTF-8 字节。
+- `instances` 按输入顺序列出首件及追加实例。顶层实例 ID、`terminals` 的 `page_x` 和 `page_y` 只对应首件。可在 `file.connections` 的 `pins` 视图按位号核对其他实例。示例中的 SIG 从 J1 的 02 脚接到 J2 的 01 脚，J3 在另一个图页。连接审查受几何比较和结果规模限制，大型工程可按图页查询。
+- 仅生成工程内的单单元符号和顶层贴片封装。实例不旋转或镜像，不检查轮廓及文字遮挡。没有 PCB 摆放、模型或电气连通保证，未核验编辑器导入。不会写入个人库或系统库。
 
 ## 工程目录与图页定位
 

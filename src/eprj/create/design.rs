@@ -1,4 +1,5 @@
-//! One project-local rectangular symbol with a matching, unconnected top-side SMD footprint.
+//! A shared project-local rectangular symbol and top-side SMD footprint, placed on one or more pages.
+mod instances;
 #[cfg(test)]
 mod tests;
 use super::{
@@ -8,11 +9,12 @@ use super::{
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 const INVALID: Problem = Problem {
     code: "invalid_args",
-    message: "Use an existing page title, a name, a value and an ASCII letter-plus-digit designator up to 512 bytes. Supply positive even body dimensions, positive pin length and 1 to 1024 unique terminals with distinct side positions and separated pads.",
+    message: "Supply a name, positive even body dimensions, positive pin length and 1 to 1024 terminals with unique numbers, distinct side positions and separated pads. Pin numbers and names need 1 to 512 UTF-8 bytes. Each placement needs an existing page, a value, a unique ASCII letter-plus-digit designator up to 512 bytes and a distinct in-range center on its page.",
 };
 
 #[derive(
@@ -27,9 +29,9 @@ enum Side {
 #[derive(Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Terminal {
-    /// Unique number shared by this pin and its corresponding pad. Leading zeroes are significant.
+    /// Unique number shared by this pin and its corresponding pad, up to 512 UTF-8 bytes. Leading zeroes are significant.
     number: String,
-    /// Pin name.
+    /// Nonblank pin name, up to 512 UTF-8 bytes.
     name: String,
     /// Body side. Pins extend horizontally outward from the rectangle.
     side: Side,
@@ -50,13 +52,13 @@ struct Terminal {
 pub struct Request {
     /// Complete file.create_preview input for a new project.
     project: super::Request,
-    /// Exact title of the target page in project.pages.
+    /// Exact page title for the first instance in project.pages.
     page: String,
     /// Local device name, also used for the symbol and footprint titles.
     name: String,
-    /// Explicit designator of up to 512 bytes, with ASCII letters followed by ASCII digits.
+    /// First designator, ASCII letters then digits, up to 512 bytes. Its letters set the template prefix.
     designator: String,
-    /// Initial Value attribute on the device and its single placed instance.
+    /// Initial Value attribute on the shared device and its first instance.
     value: String,
     /// Symbol center X on the sheet in 10 mil.
     x: i32,
@@ -70,6 +72,9 @@ pub struct Request {
     pin_length: i32,
     /// 1 to 1024 uniquely numbered pin/pad pairs. Pads must not overlap or touch.
     terminals: Vec<Terminal>,
+    /// Further unrotated instances of this same device in input order. Distinct designators across all pages and distinct centers per page.
+    #[serde(default)]
+    additional_instances: Vec<instances::Instance>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -96,13 +101,11 @@ struct Pair {
 
 struct Design {
     base: Plan,
-    document_id: String,
     device: String,
     symbol: String,
     footprint: String,
     part: String,
-    component: String,
-    value_id: String,
+    instances: Vec<instances::Placed>,
     terminals: Vec<Pair>,
 }
 
@@ -117,16 +120,21 @@ fn intersect(a: &Terminal, b: &Terminal) -> bool {
         && overlap(a.pad_y, b.pad_y, a.pad_height, b.pad_height)
 }
 
+fn prefix(designator: &str) -> Result<&str, Problem> {
+    let letters = designator.trim_end_matches(|c: char| c.is_ascii_digit());
+    if designator.len() > MAX_LABEL_BYTES
+        || letters.is_empty()
+        || letters.len() == designator.len()
+        || !letters.bytes().all(|b| b.is_ascii_alphabetic())
+    {
+        return Err(INVALID);
+    }
+    Ok(letters)
+}
+
 impl Request {
     fn validate(&self) -> Result<&str, Problem> {
-        let prefix = self
-            .designator
-            .trim_end_matches(|c: char| c.is_ascii_digit());
-        if self.designator.len() > MAX_LABEL_BYTES
-            || prefix.is_empty()
-            || prefix.len() == self.designator.len()
-            || !prefix.bytes().all(|b| b.is_ascii_alphabetic())
-            || !valid(&self.name)
+        if !valid(&self.name)
             || !valid(&self.value)
             || [self.body_width, self.body_height]
                 .iter()
@@ -141,6 +149,8 @@ impl Request {
         for (n, t) in self.terminals.iter().enumerate() {
             if !valid(&t.number)
                 || !valid(&t.name)
+                || t.number.len() > MAX_LABEL_BYTES
+                || t.name.len() > MAX_LABEL_BYTES
                 || !numbers.insert(&t.number)
                 || !anchors.insert((t.side, t.pin_y))
                 || !(-self.body_height / 2 < t.pin_y && t.pin_y < self.body_height / 2)
@@ -151,25 +161,26 @@ impl Request {
                 return Err(INVALID);
             }
         }
-        Ok(prefix)
+        prefix(&self.designator)
     }
 
     fn prepare(&self, expires: u64) -> Result<Design, Problem> {
         let prefix = self.validate()?;
-        let mut base = self.project.prepare(expires)?;
+        // Each placement includes at least one full device name. Avoid generating IDs
+        // for requests that cannot fit even before accounting for the other fields.
+        let placements = 1 + self.additional_instances.len();
+        if self.name.len().saturating_mul(placements) > 64 * 1024 * 1024 {
+            return Err(crate::eprj::source::LIMIT);
+        }
+        let base = self.project.prepare(expires)?;
         let page = base
             .pages
             .iter()
             .find(|p| p.title == self.page)
             .ok_or(INVALID)?;
         let document_id = page.document_id.clone();
-        let z = page.text_ids.len() + page.wires.len() + 1;
         let file = format!("sch/{}/{}.esch2", self.project.schematic, self.page);
-        let original = base.files.get_mut(&file).ok_or(INVALID)?;
-        let mut sheet: Vec<String> = original
-            .lines()
-            .map(|s| s.trim_end_matches('|').to_owned())
-            .collect();
+        let original = base.files.get(&file).ok_or(INVALID)?;
         let mut used = BTreeSet::from([base.board.clone(), base.schematic.clone()]);
         for p in &base.pages {
             used.insert(p.document_id.clone());
@@ -182,19 +193,33 @@ impl Request {
                 ]);
             }
         }
+        // Keep the stable JSON tuple used for IDs. Process its common prefix once,
+        // even when a long device name is shared by thousands of primitives.
+        let id_prefix =
+            serde_json::to_vec(&("embedded", document_id, &self.name)).map_err(|_| INVALID)?;
+        let common = Sha256::new()
+            .chain_update(&id_prefix[..id_prefix.len() - 1])
+            .chain_update(b",");
         let mut id = |kind: &str, index: usize| {
-            let seed = json!(["embedded", document_id, self.name, kind, index]);
-            let key = sha256(seed.to_string().as_bytes())[..16].to_owned();
+            let suffix = serde_json::to_vec(&(kind, index)).map_err(|_| INVALID)?;
+            let bytes = common.clone().chain_update(&suffix[1..]).finalize();
+            let mut short = [0; 8];
+            short.copy_from_slice(&bytes[..8]);
+            let key = format!("{:016x}", u64::from_be_bytes(short));
             used.insert(key.clone()).then_some(key).ok_or(INVALID)
         };
         let device = id("device", 0)?;
         let symbol = id("symbol", 0)?;
         let footprint = id("footprint", 0)?;
         let part = format!("pid{}", id("part", 0)?);
-        let component = id("component", 0)?;
-        let value_id = id("value", 0)?;
         // This header was just generated by the project builder. Reuse its writer identity.
-        let (_, header) = sheet[0].split_once("||").ok_or(INVALID)?;
+        let (_, header) = original
+            .lines()
+            .next()
+            .ok_or(INVALID)?
+            .trim_end_matches('|')
+            .split_once("||")
+            .ok_or(INVALID)?;
         let header: Value = serde_json::from_str(header).map_err(|_| INVALID)?;
         let client = header["client"].as_str().ok_or(INVALID)?;
         let ms = (expires - TTL) * 1000;
@@ -318,90 +343,71 @@ impl Request {
             json!({"title":self.name,"source":"","tags":[],
             "attributes":{"Name":self.name,"Designator":pattern,"Value":self.value,"Footprint":footprint,"Symbol":symbol}}),
         );
-        let device_name = json!({"name":self.name,"uuid":device,"source":""}).to_string();
-        record(
-            &mut sheet,
-            "COMPONENT",
-            &component,
-            json!({"partId":part,"x":self.x,"y":self.y,"rotation":0,
-            "isMirror":false,"zIndex":z,"locked":false,"attrs":{"DeviceName":device_name,"Devices":"[]","Symbols":"[]","Footprints":"[]"}}),
-        );
-        let top = self.y.checked_add(h + 10).ok_or(INVALID)?;
-        let bottom = self.y.checked_sub(h + 10).ok_or(INVALID)?;
-        for (key, value, y) in [
-            ("Symbol", &symbol, None),
-            ("Device", &device, None),
-            ("Footprint", &footprint, None),
-            ("Name", &self.name, None),
-            ("Designator", &self.designator, Some(top)),
-            ("Value", &self.value, Some(bottom)),
-        ] {
-            let key_id = if key == "Value" {
-                value_id.clone()
-            } else {
-                id(key, 0)?
-            };
-            record(
-                &mut sheet,
-                "ATTR",
-                &key_id,
-                json!({"parentId":component,"key":key,"value":value,
-                "x":y.map(|_|self.x),"y":y,"rotation":0,"align":"CENTER_MIDDLE","fontSize":9,
-                "keyVisible":false,"valueVisible":y.is_some(),"locked":false,"zIndex":z}),
-            );
-        }
-        *original = [sym, fp, dev, sheet].concat().join("|\n");
-        if base
+        let count = base
             .files
             .iter()
             .filter(|(name, _)| name.contains('/'))
             .map(|(_, s)| s.lines().count())
             .sum::<usize>()
-            > 250_000
-        {
+            + sym.len()
+            + fp.len()
+            + dev.len();
+        if count + placements * instances::RECORDS > 250_000 {
             return Err(crate::eprj::source::LIMIT);
         }
-        edit::validate(&base.files)?;
-        let binding = json!(["file.design_preview", base.id, self, expires]);
-        base.id = format!("{expires}-{}", sha256(binding.to_string().as_bytes()));
-        Ok(Design {
+        let mut design = Design {
             base,
-            document_id,
             device,
             symbol,
             footprint,
             part,
-            component,
-            value_id,
+            instances: vec![],
             terminals,
-        })
+        };
+        design.place(self, id)?;
+        // Embed the shared library exactly once. Each SCH_PAGE remains the last document
+        // in its own file, with tickets counted from that page's header.
+        let original = design.base.files.get_mut(&file).ok_or(INVALID)?;
+        *original = format!("{}|\n{original}", [sym, fp, dev].concat().join("|\n"));
+        edit::validate(&design.base.files)?;
+        let binding = json!(["file.design_preview", design.base.id, self, expires]);
+        design.base.id = format!("{expires}-{}", sha256(binding.to_string().as_bytes()));
+        Ok(design)
     }
 }
 
 impl Design {
     fn summary(&self) -> Value {
         let mut result = self.base.summary();
-        result["document_id"] = json!(self.document_id);
+        let first = &self.instances[0];
+        result["document_id"] = json!(first.document_id);
         result["device_id"] = json!(self.device);
         result["symbol_id"] = json!(self.symbol);
         result["footprint_id"] = json!(self.footprint);
-        result["component_id"] = json!(self.component);
-        result["value_attribute_id"] = json!(self.value_id);
+        result["component_id"] = json!(first.component_id);
+        result["value_attribute_id"] = json!(first.value_attribute_id);
+        result["instances"] = json!(self.instances);
         result["terminals"] = json!(self.terminals);
         result["units"] = json!({"symbol":"10 mil","sheet":"10 mil","footprint":"mil"});
         result["scope"] = json!(
-            "Project-local single-part symbol and top SMD pads. No PCB placement, model, connectivity, assembly, layout or desktop validation."
+            "One shared project-local single-part symbol and top SMD footprint. Instances include the first placement. Terminal page coordinates refer to the first placement only. No PCB placement, model, connectivity, assembly, layout or desktop validation."
         );
         result
     }
 
     fn verified(&self, r: &Request, p: &Project) -> bool {
+        let mut extra = BTreeMap::new();
+        for instance in &self.instances {
+            *extra.entry(instance.document_id.as_str()).or_default() += instances::RECORDS;
+        }
+        if !self.base.verified_pages(&r.project, p, 3, &extra) {
+            return false;
+        }
         let docs = &p.log.docs;
         for (id, kind) in [
             (&self.device, "DEVICE"),
             (&self.symbol, "SYMBOL"),
             (&self.footprint, "FOOTPRINT"),
-            (&self.document_id, "SCH_PAGE"),
         ] {
             if !docs
                 .get(id)
@@ -417,8 +423,9 @@ impl Design {
             if row.header["type"] == "ATTR" {
                 if let (Some(parent), Some(key)) =
                     (row.data["parentId"].as_str(), row.data["key"].as_str())
+                    && attrs.insert((doc, parent, key), row).is_some()
                 {
-                    attrs.insert((doc, parent, key), &row.data["value"]);
+                    return false;
                 }
             } else if let (Some(kind), Some(id)) =
                 (row.header["type"].as_str(), row.header["id"].as_str())
@@ -429,7 +436,7 @@ impl Design {
         let has = |doc: &str, parent: &str, key: &str, value: &str| {
             attrs
                 .get(&(doc, parent, key))
-                .is_some_and(|v| v.as_str() == Some(value))
+                .is_some_and(|v| v.data["value"].as_str() == Some(value))
         };
         let data = |doc: &str, kind: &str, id: &str| {
             records
@@ -437,32 +444,49 @@ impl Design {
                 .copied()
                 .unwrap_or(&Value::Null)
         };
-        let instance = data(&self.document_id, "COMPONENT", &self.component);
         let library = &data(&self.device, "META", "META")["attributes"];
-        if instance["partId"] != self.part
-            || instance["x"] != r.x
-            || instance["y"] != r.y
-            || !data(&self.symbol, "PART", &self.part).is_object()
+        if !data(&self.symbol, "PART", &self.part).is_object()
             || library["Symbol"] != self.symbol
             || library["Footprint"] != self.footprint
+            || library["Name"] != r.name
             || library["Value"] != r.value
-            || !p.log.effective().any(|v| {
-                v.document_id == self.document_id
-                    && v.header["id"] == self.value_id
-                    && v.data["key"] == "Value"
-            })
+            || self.instances.len() != r.additional_instances.len() + 1
         {
             return false;
         }
-        for (key, value) in [
-            ("Device", &self.device),
-            ("Symbol", &self.symbol),
-            ("Footprint", &self.footprint),
-            ("Designator", &r.designator),
-            ("Value", &r.value),
-        ] {
-            if !has(&self.document_id, &self.component, key, value) {
+        let pages: BTreeMap<_, _> = self
+            .base
+            .pages
+            .iter()
+            .map(|p| (p.title.as_str(), p.document_id.as_str()))
+            .collect();
+        for (slot, input) in self.instances.iter().zip(r.placements()) {
+            let doc = slot.document_id.as_str();
+            let id = slot.component_id.as_str();
+            let instance = data(doc, "COMPONENT", id);
+            if pages.get(input.page.as_str()).copied() != Some(doc)
+                || instance["partId"] != self.part
+                || instance["x"] != input.x
+                || instance["y"] != input.y
+                || instance["rotation"] != 0
+                || instance["isMirror"] != false
+                || attrs
+                    .get(&(doc, id, "Value"))
+                    .is_none_or(|v| v.header["id"] != slot.value_attribute_id)
+            {
                 return false;
+            }
+            for (key, value) in [
+                ("Device", &self.device),
+                ("Symbol", &self.symbol),
+                ("Footprint", &self.footprint),
+                ("Name", &r.name),
+                ("Designator", &input.designator),
+                ("Value", &input.value),
+            ] {
+                if !has(doc, id, key, value) {
+                    return false;
+                }
             }
         }
         for (input, t) in r.terminals.iter().zip(&self.terminals) {
