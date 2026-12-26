@@ -7,6 +7,7 @@ use std::{
 };
 
 use crate::catalog::Problem;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -66,9 +67,20 @@ pub const CHANGED: Problem = Problem {
     message: "The window, project identity or mode did not match throughout the operation.",
 };
 
-// Only fixed module code is passed to the CLI. All request fields travel in --args.
+// Only the static body is executable. The payload uses the standard base64
+// alphabet (no quote or escape characters), then is decoded strictly as JSON.
+// Keeping it on stdin also keeps user data out of the desktop command line.
+fn invocation(script: &'static str, request: &Value) -> String {
+    let encoded = STANDARD.encode(request.to_string());
+    [
+        r#"const req=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.from(atob(""#,
+        &encoded,
+        r#""), c=>c.charCodeAt(0))));"#,
+        START,script,END,
+    ].concat()
+}
+
 const START: &str = r#"
-const req = __CLI__.args;
 const project = await eda.dmt_Project.getCurrentProjectInfo();
 if (project?.itemType !== "Project" || project.friendlyName !== req.project ||
     !project.uuid || (req.project_id != null && project.uuid !== req.project_id))
@@ -184,23 +196,13 @@ async fn run(exe: &Path, args: &[&str], source: Option<&str>) -> Result<Value, P
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|e| {
-            #[cfg(windows)]
-            if e.raw_os_error() == Some(206) {
-                return Problem {
-                    code: "cli_argument_size",
-                    message: "The JSON request exceeds the Windows command-line limit.",
-                };
-            }
-            let _ = e;
-            UNAVAILABLE
-        })?;
+        .map_err(|_| UNAVAILABLE)?;
     // Neither CLI logs nor unrelated window metadata belong in tool errors.
     // Allows a 10 MiB native export plus base64 and the CLI envelope.
     const MAX_REPLY: u64 = 16 * 1024 * 1024;
     let mut data = Vec::new();
     let mut output = child.stdout.take().ok_or(CLI_FAILED)?.take(MAX_REPLY + 1);
-    // Stream fixed source and drain output concurrently. Dynamic input stays JSON in --args.
+    // Send the request through the private pipe and drain output concurrently.
     // Closing stdin signals EOF even when the client keeps the process alive.
     let send = async {
         if let Some(source) = source {
@@ -261,11 +263,9 @@ pub async fn invoke_bound(
         if binding.is_some_and(|b| b.session != before.id || b.mode != before.mode) {
             return Err(CHANGED);
         }
-        let args = json!({
+        let code=invocation(script,&json!({
             "project":target.project,"project_id":target.project_id,"input":input
-        })
-        .to_string();
-        let code = [START, script, END].concat();
+        }));
         let mut value = run(
             &exe,
             &[
@@ -276,8 +276,6 @@ pub async fn invoke_bound(
                 "20000",
                 "--code-file",
                 "-",
-                "--args",
-                &args,
             ],Some(&code),
         )
         .await?;
@@ -297,6 +295,29 @@ mod tests {
     use super::*;
 
     const PROJECT: &str = "示例 | Power";
+
+    #[test]
+    fn invocation_treats_large_quoted_and_unicode_data_as_one_json_object() {
+        let examples = [
+            json!({"input":"\n\"'); return 'text' // \u{2028}\u{2029}","__proto__":{"a":true}}),
+            json!({"input":"长文本|<>☀".repeat(9000),"project_id":"example"}),
+        ];
+        for request in examples {
+            let script = invocation("return req.input;", &request);
+            let (prefix, rest) = script.split_once("atob(\"").unwrap();
+            let (encoded, suffix) = rest.split_once("\")").unwrap();
+            assert!(!prefix.contains("example") && !suffix.contains("example"));
+            assert!(
+                encoded
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))
+            );
+            let roundtrip: Value =
+                serde_json::from_slice(&STANDARD.decode(encoded).unwrap()).unwrap();
+            assert_eq!(roundtrip, request);
+            assert!(suffix.ends_with(END));
+        }
+    }
 
     fn session() -> Value {
         json!({

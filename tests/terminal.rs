@@ -172,3 +172,21 @@ fn operation_filter_keeps_the_action_and_required_fields() {
         "invalid_arguments"
     );
 }
+
+#[test]
+fn duplicate_keys_are_rejected_even_inside_nested_changes_or_arrays() {
+    for raw in [
+        r#"{"project":"private-value","project":"other"}"#,
+        r#"{"change":{"kind":"save_document","kind":"remove_text"}}"#,
+        r#"{"request":{"save":false,"\u0073ave":true}}"#,
+        r#"{"pins":[{"id":"a","id":"b"}]}"#,
+    ] {
+        for err in [
+            invoke(&["write", "schematic.apply", "--stdin"], raw.as_bytes(), 2),
+            invoke(&["write", "schematic.apply", "--json", raw], b"", 2),
+        ] {
+            assert_eq!(err["code"], "invalid_json");
+            assert!(!err.to_string().contains("private-value"));
+        }
+    }
+}

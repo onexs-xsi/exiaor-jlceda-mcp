@@ -1,4 +1,4 @@
-// Fixed host queries use data from --args. Never navigate to a different document.
+// Fixed host queries read the decoded request. Never navigate to a different document.
 const query = req.input;
 const active = () => eda.dmt_SelectControl.getCurrentDocumentInfo();
 const current = await active();

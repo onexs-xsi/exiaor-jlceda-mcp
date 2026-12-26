@@ -1,4 +1,5 @@
 //! One explicit tool invocation per process, without a stdio protocol session.
+mod input;
 use std::{
     io::{self, Read},
     process::ExitCode,
@@ -16,7 +17,7 @@ const USAGE: Problem = Problem {
 };
 const INVALID_INPUT: Problem = Problem {
     code: "invalid_json",
-    message: "Provide one UTF-8 JSON object via --stdin or --json (up to 1 MiB).",
+    message: "Provide one UTF-8 JSON object with unique keys via --stdin or --json (up to 1 MiB).",
 };
 const MAX_INPUT: usize = 1024 * 1024;
 
@@ -35,7 +36,7 @@ schema    Show one input schema and its effects. Use --kind for one operation.
 read      Call an eda_read capability. Use {{}} for an empty argument object.
 write     Call an eda_write capability. May create files, edit or save a document.
 
-Pass one UTF-8 JSON object (up to 1 MiB). --stdin reads through EOF.
+Pass one UTF-8 JSON object with unique keys (up to 1 MiB). --stdin reads through EOF.
 Prefer --stdin for private arguments. --json may appear in history and process lists.
 Results go to stdout as JSON. Errors go to stderr as JSON (1 tool, 2 usage)."
     );
@@ -85,11 +86,7 @@ fn arguments(source: &[&str]) -> Result<Value, Problem> {
         return Err(INVALID_INPUT);
     }
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-    let args: Value = serde_json::from_slice(bytes).map_err(|_| INVALID_INPUT)?;
-    if !args.is_object() {
-        return Err(INVALID_INPUT);
-    }
-    Ok(args)
+    input::parse(bytes).ok_or(INVALID_INPUT)
 }
 
 async fn dispatch(args: &[&str]) -> Result<CallToolResult, Problem> {
