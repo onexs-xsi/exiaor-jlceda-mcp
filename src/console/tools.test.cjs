@@ -8,6 +8,20 @@ const {
 
 // Only schema fragments and synthetic values. No host, DOM, files or transport.
 const target = { project: '示意图', project_id: 'p', page_id: 'sheet', pcb_id: 'board', path: 'source' };
+test('PCB DRC continuation pins the host observation and never refreshes', () => {
+  const { drcPage } = require('./tools.js');
+  const args={project:'Demo',limit:1};
+  const first={mode:'run',editor:{project:'Demo',project_id:'pr'},pcb:{id:'b'},batch_id:'a'.repeat(64),
+    source_stable:true,offset:0,next_offset:1,items:[{}],total:3};
+  const next=drcPage(args,first);
+  assert.deepEqual(next,{...args,mode:'last',project_id:'pr',pcb_id:'b',batch_id:first.batch_id,offset:1});
+  const cached={...first,mode:'last',offset:1,next_offset:2};
+  assert.deepEqual(drcPage(next,cached),{...next,offset:2});
+  for(const edit of [{mode:'run'},{offset:0},{source_stable:false},{next_offset:3},{batch_id:null},
+    {batch_id:'f'.repeat(64)},{pcb:{id:'other'}},{editor:{project:'Demo',project_id:'other'}}])
+    assert.equal(drcPage(next,{...cached,...edit}),null);
+  assert.deepEqual(args,{project:'Demo',limit:1});
+});
 const text = { type: 'string' };
 const obj = (properties, required = Object.keys(properties)) => ({ type: 'object', properties, required });
 const info = (id, channel, inputSchema, tool = 'eda_read') => ({ id, channel, inputSchema, tool });

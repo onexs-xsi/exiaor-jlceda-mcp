@@ -113,8 +113,8 @@
 
   function effect(id, args, before) {
     if (id === 'pcb.drc') {
-      return args?.mode === 'last' ? '只读取上次结果，可能早于当前设计。' :
-        '默认运行检查并刷新编辑器结果。选择 last 可查看上一次检查。';
+      return args?.mode === 'last' ? '只读取宿主缓存。原检查的板和修订无法确认，不能据此判定当前设计通过。' :
+        '运行并刷新原生结果。只在首页执行，续页请使用 last 和上次返回的批次标识。';
     }
     if (id === 'schematic.drc') return '运行原生检查，不保存原理图。';
     if (id === 'pcb.export' && args?.format === 'gerber_zip') {
@@ -377,6 +377,23 @@
     return value;
   }
 
+  // Every run refreshes the native cache. Continuing a check is a read of
+  // an exact observed batch, never another run with an increased offset.
+  function drcPage(args, result) {
+    const batch = result?.batch_id, board = result?.pcb?.id, project = result?.editor?.project_id;
+    if (!object(args) || !object(result) || result.source_stable !== true ||
+        typeof batch !== 'string' || !/^[a-f0-9]{64}$/.test(batch) ||
+        ![project, board, args.project].every(s => typeof s === 'string' && s.trim()) ||
+        result.editor.project !== args.project || (args.project_id != null && project !== args.project_id) ||
+        (args.pcb_id != null && board !== args.pcb_id) || (args.batch_id != null && batch !== args.batch_id) ||
+        !['run','last'].includes(result.mode) || (args.mode ?? 'run') !== result.mode ||
+        result.offset !== (args.offset ?? 0) || !Number.isSafeInteger(result.offset) || result.offset < 0 ||
+        !Array.isArray(result.items) || !result.items.length || !Number.isSafeInteger(result.next_offset) ||
+        result.next_offset !== result.offset + result.items.length ||
+        !Number.isSafeInteger(result.total) || result.next_offset >= result.total) return null;
+    return { ...args, project_id:project, pcb_id:board, mode:'last', batch_id:batch, offset:result.next_offset };
+  }
+
   // A receipt lookup uses the submitted plan, never a target from a different tab.
   function resultTarget(id, submitted, result, failed = false) {
     const plan = submitted?.plan_id;
@@ -415,7 +432,7 @@
   }
 
   if (typeof window === 'undefined' && typeof module !== 'undefined') {
-    module.exports = { parse, prepare, loadDefinition, fillTarget, fileChoice, effect, validateArgs, sameValues, previewTarget, resultTarget, formValue, setPath };
+    module.exports = { parse, prepare, loadDefinition, fillTarget, fileChoice, effect, validateArgs, sameValues, previewTarget, resultTarget, drcPage, formValue, setPath };
     return;
   }
 
@@ -863,15 +880,19 @@
               output.prepend(el('p', 'muted', '无法核对当前 PCB 预览或计划已过期，未带入写入参数。请核对原始结果后重新预览。'));
             }
             if (!writing && Number.isSafeInteger(response?.next_offset) && response.next_offset >= 0
+                && (id !== 'pcb.drc' || drcPage(data, response))
                 && active.some(f => f.keys.length === 1 && f.key === 'offset')) {
               actions.append(button('带入下一页', () => {
                 try {
                   const args = readArgs();
                   if (!sameValues(args, data)) throw new Error('参数已变更，请先重新读取。');
-                  replace({ ...data, offset: response.next_offset }, structured);
+                  const following = id === 'pcb.drc' ? drcPage(data, response) : { ...data, offset: response.next_offset };
+                  if (!following) throw new Error('无法核实规则检查批次，请重新读取首页。');
+                  replace(following, structured);
                   invalidate();
+                  updateHint();
                   dirty = true;
-                  ui.notify('已更新偏移量，请手动读取下一页。');
+                  ui.notify(id === 'pcb.drc' ? '已带入同一批次，请手动读取上次结果。' : '已更新偏移量，请手动读取下一页。');
                 } catch (e) { message.textContent = errorText(e); }
               }));
             }

@@ -83,14 +83,16 @@ test("footprint pads verify the exact owner and preserve hole dimensions", async
 });
 
 test("cached DRC avoids a fresh check and preserves the host total independently of the page", async () => {
-    const api = host({pcb_Drc:{getDrcResult:async () => ({state:"failed", totalCount:2,
+    const source = {getDocumentSource:async () => '{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"pcb"}|\n'};
+    const api = host({sys_FileManager:source, pcb_Drc:{getDrcResult:async () => ({state:"failed", totalCount:2,
         failedItems:0, checkedAt:49, violations:[{globalIndex:"one"}, {globalIndex:"two"}]})}});
-    const result = await drc(input({mode:"last", offset:1, limit:1}), "project", api);
+    const first = await drc(input({mode:"last", limit:1}), "project", api);
+    const result = await drc(input({mode:"last", offset:1, limit:1, batch_id:first.batch_id}), "project", api);
     assert.deepEqual(result.items, [{globalIndex:"two"}]);
     assert.equal(result.checked_at, 49);
     assert.equal(result.reported_violations, 2);
     assert.equal(result.total, 2);
-    const interrupted = host({pcb_Drc:{checkDetailed:async () => {throw {code:"INCOMPLETE_RESULT"};}}});
+    const interrupted = host({sys_FileManager:source, pcb_Drc:{checkDetailed:async () => {throw {code:"INCOMPLETE_RESULT"};}}});
     assert.equal((await drc(input({mode:"run"}), "project", interrupted)).issue, "incomplete_drc");
 });
 

@@ -125,6 +125,38 @@ fn check_page(data: &Value, pcb_id: Option<&str>, paging: &Paging) -> Result<(),
                 code: "incomplete_drc",
                 message: "The editor could not evaluate all PCB rules. A passing result is unavailable.",
             },
+            Some("drc_result_changed") => Problem {
+                code: "drc_result_changed",
+                message: "The refreshed check and its immediate native readback differed. Start a new check.",
+            },
+            Some("drc_source_changed") => Problem {
+                code: "drc_source_changed",
+                message: "The active PCB content changed during the check or readback.",
+            },
+            Some("drc_source_unavailable") => Problem {
+                code: "drc_source_unavailable",
+                message: "The native PCB source could not be matched to the active board.",
+            },
+            Some("drc_digest_unavailable") => Problem {
+                code: "drc_digest_unavailable",
+                message: "The desktop could not fingerprint the PCB and its DRC observation.",
+            },
+            Some("drc_batch_changed") => DRC_BATCH_CHANGED,
+            Some("drc_too_large") => Problem {
+                code: "drc_too_large",
+                message: "The native PCB source, DRC detail or requested page exceeds the bounded inspection capacity.",
+            },
+            Some("invalid_drc") => Problem {
+                code: "invalid_drc",
+                message: "The native DRC status, counts, timestamp or violation records are invalid.",
+            },
+            Some("drc_unavailable") => Problem {
+                code: "drc_unavailable",
+                message: "The desktop could not read the PCB source or DRC result.",
+            },
+            Some("invalid_drc_page") => invalid(
+                "Use run only on the first page. Continue using last and the preceding batch_id.",
+            ),
             _ => editor::INVALID_REPLY,
         });
     }
@@ -164,13 +196,13 @@ impl Action for Inspect {
     }
 }
 
-#[derive(Default, Deserialize, Serialize, schemars::JsonSchema)]
+#[derive(Default, Deserialize, Serialize, PartialEq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum DrcMode {
-    /// Run the editor's PCB rule check. This refreshes its last DRC result.
+    /// Refresh the editor's last DRC result and read it back. First page only.
     #[default]
     Run,
-    /// Read the editor's last result without rerunning checks. It may predate design changes.
+    /// Read the native cache. Its original target and freshness are unproven. passed is null.
     Last,
 }
 
@@ -183,38 +215,102 @@ pub struct Drc {
     pcb_id: Option<String>,
     #[serde(default)]
     mode: DrcMode,
+    /// Previous observation's batch_id. Required for offsets above zero. Continue using last, even after run.
+    batch_id: Option<String>,
     #[serde(flatten)]
     paging: Paging,
 }
 
 impl Drc {
+    fn check(&self) -> Result<(), Problem> {
+        self.paging.check()?;
+        if self.pcb_id.as_ref().is_some_and(|id| id.trim().is_empty()) {
+            return Err(invalid("Provide a nonblank pcb_id."));
+        }
+        if self.batch_id.as_deref().is_some_and(|id| !drc_digest(id)) {
+            return Err(invalid(
+                "Provide the exact 64-character lowercase hexadecimal DRC batch_id.",
+            ));
+        }
+        if self.mode == DrcMode::Run && (self.paging.offset != 0 || self.batch_id.is_some()) {
+            return Err(invalid(
+                "Run refreshes a check on its first page only. Use last with batch_id to continue.",
+            ));
+        }
+        if self.paging.offset > 0 && self.batch_id.is_none() {
+            return Err(invalid(
+                "A continuation requires the preceding DRC batch_id.",
+            ));
+        }
+        Ok(())
+    }
+
     fn result(&self, info: Info, mut data: Value) -> Outcome {
         check_page(&data, self.pcb_id.as_deref(), &self.paging)?;
         let failed = data["failed_rules"].as_u64().ok_or(editor::INVALID_REPLY)?;
         let reported = data["reported_violations"]
             .as_u64()
             .ok_or(editor::INVALID_REPLY)?;
-        if data["mode"] != json!(self.mode) {
+        let timestamp = data.get("checked_at").ok_or(editor::INVALID_REPLY)?;
+        if data["mode"] != json!(self.mode)
+            || data["source_stable"] != true
+            || !(timestamp.is_null() || timestamp.is_u64())
+        {
             return Err(editor::INVALID_REPLY);
         }
-        let passed = match data["state"].as_str() {
-            Some("passed") if failed == 0 && reported == 0 && data["total"] == 0 => Some(true),
-            Some("failed") if failed == 0 => Some(false),
-            Some("notChecked" | "checking" | "incomplete") => None,
+        let batch = data.get("batch_id").ok_or(editor::INVALID_REPLY)?;
+        let has_timestamp = timestamp.as_u64().is_some_and(|t| t > 0);
+        if (has_timestamp && !batch.as_str().is_some_and(drc_digest))
+            || (!has_timestamp && !batch.is_null())
+        {
+            return Err(editor::INVALID_REPLY);
+        }
+        if self
+            .batch_id
+            .as_deref()
+            .is_some_and(|expected| batch.as_str() != Some(expected))
+        {
+            return Err(DRC_BATCH_CHANGED);
+        }
+        let total = data["total"].as_u64().ok_or(editor::INVALID_REPLY)?;
+        let state = data["state"].as_str().ok_or(editor::INVALID_REPLY)?;
+        let fresh = self.mode == DrcMode::Run;
+        let passed = match state {
+            "passed" if fresh && failed == 0 && reported == 0 && total == 0 => Some(true),
+            "failed" if fresh && failed == 0 && reported > 0 && reported == total => Some(false),
+            "passed" | "failed" | "notChecked" | "checking" | "incomplete" => None,
             _ => return Err(editor::INVALID_REPLY),
         };
+        if !has_timestamp {
+            data["next_offset"] = Value::Null;
+        }
+        data["detail_count_matches"] = json!(reported == total);
+        data["result_scope"] = json!(if fresh {
+            "fresh_run"
+        } else {
+            "cached_unattributed"
+        });
         data["passed"] = json!(passed);
         data["editor"] = json!(info);
         Ok(data)
     }
 }
 
+const DRC_BATCH_CHANGED: Problem = Problem {
+    code: "drc_batch_changed",
+    message: "This observation does not match the supplied DRC batch_id. Read again from offset zero.",
+};
+
+fn drc_digest(id: &str) -> bool {
+    id.len() == 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
 impl Action for Drc {
     async fn run(self) -> Outcome {
-        self.paging.check()?;
-        if self.pcb_id.as_ref().is_some_and(|id| id.trim().is_empty()) {
-            return Err(invalid("Provide a nonblank pcb_id."));
-        }
+        self.check()?;
         let (info, data) = editor::query(&self.target, DRC, json!(self)).await?;
         self.result(info, data)
     }
@@ -281,13 +377,67 @@ mod tests {
     #[test]
     fn a_cached_or_partial_check_cannot_imply_a_clean_design() {
         let q: Drc = serde_json::from_value(json!({"project":"Demo","mode":"last"})).unwrap();
-        let mut data = json!({"mode":"last","state":"notChecked","pcb":{"id":"b"},"offset":0,"total":0,"items":[],"next_offset":null,"failed_rules":0,"reported_violations":0});
-        assert!(q.result(info(), data.clone()).unwrap()["passed"].is_null());
+        let mut data = json!({"mode":"last","state":"notChecked","pcb":{"id":"b"},"offset":0,"total":0,"items":[],"next_offset":null,"failed_rules":0,"reported_violations":0,
+            "checked_at":1,"batch_id":"a".repeat(64),"source_stable":true});
+        for state in ["passed", "failed", "incomplete", "notChecked", "checking"] {
+            data["state"] = json!(state);
+            let result = q.result(info(), data.clone()).unwrap();
+            assert!(result["passed"].is_null());
+            assert_eq!(result["result_scope"], "cached_unattributed");
+            assert_eq!(result["state"], state);
+        }
+        let q: Drc = serde_json::from_value(json!({"project":"Demo"})).unwrap();
+        data["mode"] = json!("run");
         data["state"] = json!("passed");
         assert_eq!(q.result(info(), data.clone()).unwrap()["passed"], true);
         data["failed_rules"] = json!(1);
-        assert!(q.result(info(), data.clone()).is_err());
-        data["state"] = json!("incomplete");
+        assert!(q.result(info(), data.clone()).unwrap()["passed"].is_null());
+        data["failed_rules"] = json!(0);
+        data["reported_violations"] = json!(1);
+        data["state"] = json!("failed");
+        let partial = q.result(info(), data.clone()).unwrap();
+        assert!(partial["passed"].is_null());
+        assert_eq!(partial["detail_count_matches"], false);
+        data["items"] = json!([{"globalIndex":"v"}]);
+        data["total"] = json!(1);
+        assert_eq!(q.result(info(), data.clone()).unwrap()["passed"], false);
+        data["state"] = json!("checking");
         assert!(q.result(info(), data).unwrap()["passed"].is_null());
+    }
+
+    #[test]
+    fn drc_pagination_requires_the_prior_observation_and_a_check_timestamp() {
+        let digest = "f".repeat(64);
+        for args in [
+            json!({"project":"Demo","offset":1}),
+            json!({"project":"Demo","batch_id":digest}),
+            json!({"project":"Demo","mode":"last","offset":1}),
+            json!({"project":"Demo","mode":"last","batch_id":"bad"}),
+        ] {
+            let q: Drc = serde_json::from_value(args).unwrap();
+            assert_eq!(q.check().unwrap_err().code, "invalid_args");
+        }
+        let q: Drc = serde_json::from_value(
+            json!({"project":"Demo","mode":"last","batch_id":digest,"offset":1,"limit":1}),
+        )
+        .unwrap();
+        q.check().unwrap();
+        let mut data = json!({"mode":"last","state":"failed","pcb":{"id":"b"},"offset":1,"total":2,"items":[{"globalIndex":"two"}],"next_offset":null,"failed_rules":0,"reported_violations":2,"checked_at":1,"batch_id":"e".repeat(64),"source_stable":true});
+        assert_eq!(
+            q.result(info(), data.clone()).unwrap_err().code,
+            "drc_batch_changed"
+        );
+        data["batch_id"] = json!(digest);
+        assert!(q.result(info(), data.clone()).is_ok());
+        let first: Drc =
+            serde_json::from_value(json!({"project":"Demo","mode":"last","limit":1})).unwrap();
+        data["offset"] = json!(0);
+        data["next_offset"] = json!(1);
+        data["checked_at"] = Value::Null;
+        data["batch_id"] = Value::Null;
+        let first_page = first.result(info(), data).unwrap();
+        assert_eq!(first_page["total"], 2);
+        assert!(first_page["batch_id"].is_null());
+        assert!(first_page["next_offset"].is_null());
     }
 }

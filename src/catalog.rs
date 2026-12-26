@@ -403,7 +403,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::pcb::Drc>(
             "pcb.drc",
             Channel::Cli,
-            "Run native design checks on the active PCB via CLI, refreshing the editor result, or read the last check. Requires exact open project name. A missing or incomplete check cannot pass. Does not save or edit.",
+            "Run a native check on the active PCB and verify the refreshed result, or read the host cache with last (passed=null, original target unknown). Continue with last, batch_id and next_offset. No PCB edits or save.",
             "pcb drc rules violations design checks pcb检查 规则检查 设计规则 违规 检查结果 板级检查",
             &[
                 "editor",
@@ -414,6 +414,10 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "failed_rules",
                 "reported_violations",
                 "checked_at",
+                "result_scope",
+                "source_stable",
+                "batch_id",
+                "detail_count_matches",
                 "items",
                 "total",
                 "offset",

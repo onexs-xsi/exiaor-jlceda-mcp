@@ -284,6 +284,7 @@
     if (id === 'file.design_preview') return designPreview(v);
     if (id === 'file.board') return globalThis.boardResult?.(id, v) ?? null;
     if (id === 'pcb.audit') return globalThis.auditResult?.(id, v) ?? null;
+    if (id === 'pcb.drc') return globalThis.drcResult?.(id, v) ?? null;
     if (!text(id) || !has(formatters, id) || !object(v) || v.issue || v.error || v.ok === false || has(v, 'state')
         || !Array.isArray(v.items) || v.items.length > 500 || !v.items.every(object)) return null;
     const m = { facts: [], notes: [], warnings: [], headers: [], rows: [], subject: '' };

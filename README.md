@@ -528,7 +528,11 @@ $projectName = Read-Host '输入已打开的完整工程名'
 {"id":"pcb.drc","args":{"project":"示例电源板","mode":"run","limit":10}}
 ```
 
-默认 `run` 启动宿主规则检查，刷新上次结果。翻页可使用 `last` 读取已有结果，核对 `checked_at`，旧结果可能早于当前修改。`reported_violations` 为原生报告数量，`total` 为可返回的明细行数。未运行、进行中或不完整的检查不能据此判为通过。
+默认 `run` 在首页启动规则检查，刷新宿主结果并立即复读。只有核对活动板、检查前后板源和两次结果后，`result_scope` 才是 `fresh_run`。未运行、进行中、未完成或计数矛盾时，`passed` 为空。`reported_violations` 是原生报告数量，`total` 是可读取明细的行数，`detail_count_matches` 表示两者是否一致。
+
+`last` 仅读取缓存，保留原生 `state` 和计数。缓存无法证明原检查属于当前板和修订，`result_scope` 为 `cached_unattributed`，`passed` 始终为空。需要当前结论时单独在首页运行 `run`。
+
+若返回 `next_offset`，保持工程和 PCB 不变，改用 `mode: "last"`，把上次的 `batch_id` 原样带回，将 `offset` 设为 `next_offset`。批次比对覆盖当前板源、检查时间、状态和全部有序明细。批次不同会拒绝续页，避免拼接两次检查。没有有效时间戳时只显示首页。批次相同也无法证明缓存的原始归属。
 
 ### 按几何核对走线和孔距
 
