@@ -140,6 +140,37 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "items",
             ],
         ),
+        read::<crate::review::Review>(
+            "schematic.netlist",
+            Channel::Cli,
+            "Read the active schematic's native JLCEDA netlist via CLI. Choose summary, components, pins, nets, BOM groups or review findings. May span pages. Findings are observations, not DRC errors. No changes.",
+            "schematic native netlist bill materials pin connections designator bom findings 当前原理图 网表 物料清单 物料汇总 网络连接 引脚连接 位号审查 待核对",
+            &[
+                "editor",
+                "page",
+                "netlist_version",
+                "view",
+                "total",
+                "offset",
+                "next_offset",
+                "items",
+            ],
+        ),
+        read::<crate::review::Drc>(
+            "schematic.drc",
+            Channel::Cli,
+            "Run native JLCEDA strict DRC on the active schematic via CLI. Returns the boolean gate and a page of top-level detail groups (total counts groups, not individual issues). No DRC panel, edits or saves.",
+            "schematic drc erc check 原理图检查 电气检查 设计规则检查 原生检查",
+            &[
+                "editor",
+                "page",
+                "passed",
+                "total",
+                "offset",
+                "next_offset",
+                "items",
+            ],
+        ),
     ]
 });
 

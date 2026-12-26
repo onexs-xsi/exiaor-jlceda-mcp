@@ -110,27 +110,31 @@ impl PageQuery {
     }
 }
 
+pub fn page_error(issue: &str) -> Problem {
+    match issue {
+        "no_active_page" => Problem {
+            code: "no_active_page",
+            message: "An active schematic page in the selected project is required.",
+        },
+        "page_changed" => Problem {
+            code: "page_changed",
+            message: "The active page or tab does not match. Check project.documents.",
+        },
+        "component_missing" => Problem {
+            code: "component_missing",
+            message: "No matching component on the active page.",
+        },
+        "no_pin_data" => Problem {
+            code: "no_pin_data",
+            message: "The editor did not provide pins for this object.",
+        },
+        _ => editor::INVALID_REPLY,
+    }
+}
+
 fn parse_response(info: editor::Info, mut data: Value) -> Outcome {
     if let Some(issue) = data.get("issue").and_then(Value::as_str) {
-        return Err(match issue {
-            "no_active_page" => Problem {
-                code: "no_active_page",
-                message: "An active schematic page in the selected project is required.",
-            },
-            "page_changed" => Problem {
-                code: "page_changed",
-                message: "The active page or tab does not match. Check project.documents.",
-            },
-            "component_missing" => Problem {
-                code: "component_missing",
-                message: "No matching component on the active page.",
-            },
-            "no_pin_data" => Problem {
-                code: "no_pin_data",
-                message: "The editor did not provide pins for this object.",
-            },
-            _ => editor::INVALID_REPLY,
-        });
+        return Err(page_error(issue));
     }
     if !data["page"]["id"].is_string() || !data["items"].is_array() || !data["total"].is_u64() {
         return Err(editor::INVALID_REPLY);

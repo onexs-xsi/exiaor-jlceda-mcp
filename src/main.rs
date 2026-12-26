@@ -1,7 +1,9 @@
 mod catalog;
 mod editor;
 mod mcp;
+mod paging;
 mod project;
+mod review;
 mod schematic;
 
 use std::process::ExitCode;
