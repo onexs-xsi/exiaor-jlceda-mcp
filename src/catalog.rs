@@ -28,6 +28,8 @@ pub enum Channel {
     Local,
     /// User-opened JLCEDA Pro window via the official CLI.
     Cli,
+    /// A selected local .eprj3 folder project. Independent of the editor.
+    File,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
@@ -270,6 +272,27 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "device",
                 "view",
                 "units",
+                "items",
+                "offset",
+                "total",
+                "next_offset",
+            ],
+        ),
+        entry::<crate::eprj::Inspect>(
+            "file.inspect",
+            Channel::File,
+            "Read a local folder-format .eprj3 project from an absolute index or directory path. Page through source documents, profile declarations or recognized files and their digests. Includes deleted document status. No EDA, edits or saves.",
+            "eprj3 folder inspect profile files documents boards schematics pages pcb blob library source resources path 文件工程 文件目录 项目目录 工程文件 文件指纹 文档列表 文件读取 工程索引 图页清单 资源列表 无环境",
+            &["project", "view", "items", "offset", "total", "next_offset"],
+        ),
+        entry::<crate::eprj::Records>(
+            "file.records",
+            Channel::File,
+            "Read effective JSON records in a local .eprj3 project. Select an absolute index or folder path. Filter by document, record type, ID or parent. Set history for physical rows including conflicts and deletions. No EDA or changes.",
+            "eprj3 history records primitives attribute log filter raw source component file 文件记录 读取原语 属性 源码 有效记录 删除记录 历史 冲突 元件 文件查询",
+            &[
+                "project",
+                "history",
                 "items",
                 "offset",
                 "total",

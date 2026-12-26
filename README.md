@@ -1,6 +1,6 @@
 # exiaor-jlceda-mcp
 
-通过本机 MCP 客户端和嘉立创 EDA 专业版自带的 CLI 核对工程、检查原理图、导出资料和执行预览过的变更。可独立使用命令行检查工程身份。
+通过本机 MCP 客户端和嘉立创 EDA 专业版自带的 CLI 核对工程、检查原理图、导出资料和执行预览过的变更。也可通过终端直接调用，在没有桌面环境时独立读取 `.eprj3` 目录工程。
 
 ## 构建与检查
 
@@ -84,11 +84,33 @@ cargo run --locked -- schema schematic.page
 - 查询本次连接成功用过的能力可调用 `eda_find`，参数为 `{"recent":true}`。结果按最近使用时间倒序排列，同一 ID 仅出现一次。
 - 参数定义按需生成并在进程内复用。最近使用记录仅缓存成功的能力 ID，不保留工程名、工程 ID、调用参数或返回内容。连接结束后清空。
 
-搜索支持用空格分隔多个关键词。可用 `channel` 将结果限定在本机服务（`local`）或桌面 EDA（`cli`）。可用 `access` 限定 `read` 或 `write`。每项包含调用入口 `tool`、渠道、ID 和摘要，完整参数只在查看具体能力时生成。默认返回 5 项，可设 `limit` 为 1 到 25。将非空的 `next_offset` 传给下次查询的 `offset` 可继续查看。过滤与分页也适用于最近使用列表。
+搜索支持用空格分隔多个关键词。可用 `channel` 将结果限定在本机服务（`local`）、桌面 EDA（`cli`）或目录工程（`file`）。可用 `access` 限定 `read` 或 `write`。每项包含调用入口 `tool`、渠道、ID 和摘要，完整参数只在查看具体能力时生成。默认返回 5 项，可设 `limit` 为 1 到 25。将非空的 `next_offset` 传给下次查询的 `offset` 可继续查看。过滤与分页也适用于最近使用列表。
 
 ```json
 {"query":"工程","channel":"cli","limit":1,"offset":0}
 ```
+
+## 独立读取 .eprj3 目录工程
+
+`file` 渠道可在未安装 EDA 的环境直接使用。指定目录工程的唯一 `.eprj3` 入口文件或其所在目录，使用本机绝对路径。不会连接桌面、打开工程窗口或修改源文件。桌面 CLI 的操作无需经过文件渠道。
+
+以下为两次独立的 `eda_read` 调用。可通过 `eda_find` 搜索「文件工程」并限定 `channel: "file"`。
+
+```json
+{"id":"file.inspect","args":{"path":"<absolute-path>/example.eprj3","view":"documents","doc_type":"SCH_PAGE"}}
+```
+
+```json
+{"id":"file.records","args":{"path":"<absolute-path>/example.eprj3","document_id":"<page-id>","record_type":"COMPONENT","limit":10}}
+```
+
+- `file.inspect` 默认按文档列出来源、标题、有效记录数、冲突和删除状态。索引声明选 `view: "profile"`，已识别文件及其原始字节摘要选 `view: "files"`。索引声明和实际日志可分别核对。
+- `file.records` 默认返回有效记录。相同文档、类型和 ID 保留最高 `ticket`，同票且客户端信息齐全时优先较小的 `client`。仍有不同内容则标记冲突。删除标记、冲突、过期记录和文档头可用 `history: true` 查询。可按 `record_id` 或 `parent_id` 精确筛选。数字和文本 ID 分开处理。
+- 超过 16 KiB 的记录数据默认只返回大小和紧凑 JSON 摘要。要查看完整内容，指定 `document_id`、`limit: 1` 和 `include_large_data: true`。用 `offset` 选择具体行。
+- 文件视图覆盖索引、`sch/<name>/` 下的 `.esch2`、`.ecfg`、`.evar`，以及 `pcb/*.epcb2` 和 `panel/*.epan2`。按 UTF-8 读取。需要单一入口，不跟随链接或 Windows 重解析点。限制为 8192 个扫描条目、合计 64 MiB 已识别文件和 25 万条日志。
+- `project.sha256` 汇总已识别文件的相对路径和摘要，未处理的目录项见 `ignored_entries`。翻页时指纹变化请重新查询。这里检查文件记录，未验证桌面端导入或电气正确性。
+
+格式依据 [EasyEDA 目录工程说明](https://github.com/easyeda/easyeda-eprj3-format) 和 [官方记录格式](https://github.com/easyeda/easyeda-api-skill/blob/main/format/index.md)。
 
 ## 工程目录与图页定位
 

@@ -1,6 +1,7 @@
 mod catalog;
 mod edit;
 mod editor;
+mod eprj;
 mod export;
 mod mcp;
 mod outputs;
