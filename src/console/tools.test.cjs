@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
-  prepare, fillTarget, previewTarget, validateArgs, parse, formValue, setPath, sameValues
+  prepare, fillTarget, fileChoice, previewTarget, validateArgs, parse, formValue, setPath, sameValues
 } = require('./tools.js');
 
 // Only schema fragments and synthetic values. No host, DOM, files or transport.
@@ -39,6 +39,30 @@ test('prefill is limited to declared top-level fields of the selected channel', 
   assert.equal(fillTarget(args, contextKeys, target, true), 1);
   assert.equal(args.page_id, 'sheet');
   assert.deepEqual(prepare(cli.id, '', cli, cli, {}, {}).args, {});
+});
+
+test('switching a file clears scoped input while preserving comparison and view settings', () => {
+  const previous = { path: 'first', other_path: 'second', view: 'materials', limit: 10,
+    offset: 20, document_id: 'd', record_id: 'p', output_dir: 'copy', change: { kind: 'line_width', line_id: 'l' } };
+  assert.equal(fileChoice(previous,'path','first'), previous);
+  assert.deepEqual(fileChoice(previous,'path','third'), {
+    path: 'third', other_path: 'second', view: 'materials', limit: 10
+  });
+  assert.deepEqual(fileChoice(previous,'other_path','third','line_width'), {
+    path: 'first', other_path: 'third', view: 'materials', limit: 10, change: {kind:'line_width'}
+  });
+  assert.equal(previous.change.line_id, 'l');
+});
+
+test('page and schematic IDs must belong to the same target before filling blanks', () => {
+  const keys=['project_id','page_id','schematic_id'];
+  const target={project_id:'verified',page_id:'p1',schematic_id:'s1'};
+  const data={page_id:'p2'};
+  assert.equal(fillTarget(data, keys, target), 0);
+  assert.deepEqual(data,{page_id:'p2'});
+  const aligned={page_id:'p1'};
+  assert.equal(fillTarget(aligned, keys, target), 2);
+  assert.deepEqual(aligned,target);
 });
 
 test('optional kind filters are not operations, required enum alternatives are', () => {

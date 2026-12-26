@@ -187,7 +187,8 @@
 
   function fillTarget(args, keys, target, blanks = false) {
     // 不把一个工程的页面或板号拼进另一个工程的初值。
-    if (['project', 'project_id'].some(k => keys.includes(k) && args[k] && target[k] !== args[k])) return 0;
+    if (['project', 'project_id', 'page_id', 'schematic_id', 'pcb_id'].some(
+      k => keys.includes(k) && args[k] && target[k] !== args[k])) return 0;
     let count = 0;
     for (const k of keys) {
       if (target[k] && (!Object.hasOwn(args, k) || (blanks && (args[k] == null || args[k] === '')))) {
@@ -196,6 +197,17 @@
       }
     }
     return count;
+  }
+
+  function fileChoice(data, key, path, kind) {
+    // File-local identifiers, paging, edit parameters and destinations cannot
+    // silently move to another project. Retain the other side of a comparison.
+    if (data[key] === path) return data;
+    const keep = new Set(['path', 'other_path', 'view', 'limit']);
+    const next = Object.fromEntries(Object.entries(data).filter(([k]) => keep.has(k)));
+    next[key] = path;
+    if (kind && data.change?.kind === kind) next.change = { kind };
+    return next;
   }
 
   function prepare(id, kind, full, info, seed, target) {
@@ -208,7 +220,7 @@
     const { fields, kinds } = describe(full.inputSchema);
     const active = kind ? describe(info.inputSchema).fields : fields;
     const args = object(seed) ? parse(pretty(seed)) : {};
-    const scopes = { cli: ['project', 'project_id', 'page_id', 'pcb_id'], local: ['project_id'], file: ['path'] };
+    const scopes = { cli: ['project', 'project_id', 'page_id', 'schematic_id', 'pcb_id'], local: ['project_id'], file: ['path'] };
     const contextKeys = scopes[info.channel].filter(k => active.some(f => f.keys.length === 1 && f.key === k));
     fillTarget(args, contextKeys, target);
     const planned = writing && object(args.request) && typeof args.plan_id === 'string';
@@ -267,7 +279,7 @@
   }
 
   if (typeof window === 'undefined' && typeof module !== 'undefined') {
-    module.exports = { parse, prepare, fillTarget, validateArgs, sameValues, previewTarget, formValue, setPath };
+    module.exports = { parse, prepare, fillTarget, fileChoice, validateArgs, sameValues, previewTarget, formValue, setPath };
     return;
   }
 
@@ -328,21 +340,23 @@
       b.prepend(icon(symbol));
       return b;
     }
-    async function copy(value) {
+    async function copy(value, output, valid) {
       try {
         await navigator.clipboard.writeText(value);
-        if (live()) ui.notify('已复制到剪贴板');
+        if (valid()) ui.notify('完整结果已复制到剪贴板。');
       } catch {
-        if (!live()) return;
+        // 切换工具、操作或结果后，不能在新视图中选中上一次请求的内容。
+        if (!valid()) return;
         const area = el('textarea', 'input mono tool-clipboard');
         area.readOnly = true;
         area.value = value;
-        area.setAttribute('aria-label', '手动复制内容');
-        host.append(area);
+        area.spellcheck = false;
+        area.setAttribute('aria-label', '手动复制完整结果');
+        output.prepend(area);
+        area.addEventListener('blur', () => area.remove(), { once: true });
         area.focus();
         area.select();
-        area.addEventListener('blur', () => area.remove());
-        ui.notify('剪贴板不可用，已选中内容，请手动复制。');
+        ui.notify('剪贴板不可用，请在文本框中按 Ctrl+A、Ctrl+C 复制完整结果。');
       }
     }
     function list(focus = false) {
@@ -461,6 +475,11 @@
         const output = el('div', 'tool-output', el('div', 'empty', '手动执行后，结果会显示在这里。'));
         output.setAttribute('aria-live', 'polite');
         const actions = el('div', 'tool-actions');
+        function invalidate() {
+          if (busy || (!actions.childElementCount && !output.querySelector('.tool-error'))) return;
+          actions.replaceChildren();
+          output.replaceChildren(el('div', 'empty', '参数已改变。请核对目标后重新执行。'));
+        }
         result.append(el('div', 'tool-row', el('h3', '', '执行结果'), actions), output);
         area.append(el('div', 'tool-columns', panel, result));
 
@@ -494,6 +513,7 @@
               const count = fillTarget(data, contextKeys, target, true);
               if (!count) return ui.notify('没有可填入的空项，请先核对当前目标。');
               replace(data, structured);
+              invalidate();
               dirty = true;
               ui.notify('已填入 ' + count + ' 项，请核对目标。');
             } catch (e) { message.textContent = errorText(e); }
@@ -510,9 +530,17 @@
                 if (!valid() || busy || typeof path !== 'string' || !path) return;
                 const data = readArgs();
                 if (pretty(data) !== original) return ui.notify('参数已改变，请重新选择文件。');
-                data[k] = path;
-                replace(data, structured);
+                if (data[k] === path) return;
+                const next = fileChoice(data, k, path, kind);
+                if (!sameValues(next, { ...data, [k]:path })) {
+                  const proceed = await ui.confirm('切换本次调用的工程文件',
+                    '将清空文档标识、筛选、分页偏移和变更参数。文件工程页的选择保持不变。');
+                  if (!proceed || !valid() || busy || pretty(readArgs()) !== original) return;
+                }
+                replace(next, structured);
+                invalidate();
                 dirty = true;
+                ui.notify('已更新本次调用的文件路径。请核对后执行。');
               } catch (e) { if (valid()) message.textContent = errorText(e); }
             }, 'tool-link'));
           }
@@ -522,6 +550,7 @@
           el('span', 'muted', writing ? '写入前将展示完整参数并请求确认。' : '仅在点击执行时调用工具。'), run));
         panel.addEventListener('input', e => {
           if (e.target !== raw && !form.contains(e.target)) return;
+          invalidate();
           dirty = true;
           message.textContent = '';
         });
@@ -592,7 +621,7 @@
         if (planned) message.textContent = '已带入请求与计划标识，请核对后手动执行。';
 
         async function execute() {
-          if (busy || !valid()) return;
+          if (busy || run.disabled || !valid()) return;
           let data;
           try {
             data = readArgs();
@@ -602,6 +631,10 @@
             return;
           }
           const payload = { id, args: data };
+          if (new TextEncoder().encode(JSON.stringify(payload)).length > 1024 * 1024) {
+            message.textContent = '请求超过 1 MiB，尚未发送。请缩小范围。';
+            return;
+          }
           busy = true;
           panel.inert = true;
           back.disabled = true;
@@ -622,18 +655,24 @@
             actions.replaceChildren();
             output.replaceChildren(el('div', 'empty', writing ? '已提交写入，正在等待结果…' : '正在读取…'));
             sent = true;
-            const response = await ui.call(writing ? 'write' : 'read', payload, writing);
+            const {value:response, exact} = await ui.call(writing ? 'write' : 'read', payload, writing, true);
             if (!valid()) return;
-            const content = pretty(response);
+            const content = exact ?? pretty(response);
             const rawResult = el('pre', 'mono', content);
             const summary = el('div');
-            if (!writing && window.renderResult(summary, id, response, ui)) {
+            if (exact !== undefined) {
+              output.replaceChildren(el('p', 'muted', '结果包含超出界面精确表示范围的整数。保留原始 JSON，停用概览和自动填参。'), rawResult);
+            } else if (!writing && window.renderResult(summary, id, response, ui)) {
               const original = el('details', 'tool-original', el('summary', '', '查看原始 JSON'), rawResult);
               output.replaceChildren(summary, original);
             } else {
               output.replaceChildren(rawResult);
             }
-            actions.append(action('复制结果', 'copy', () => copy(content)));
+            const copyResult = action('复制完整结果', 'copy', () =>
+              copy(content, output, () => valid() && !busy && copyResult.parentNode === actions));
+            copyResult.title = '复制完整结果，可能包含本机路径、工程内容和计划标识。';
+            actions.append(copyResult);
+            if (exact !== undefined) return;
             const transfer = current => previewTarget(id, writing, response, data, current, Date.now() / 1000);
             if (transfer(data)) {
               actions.append(button('带入写入参数', () => {
@@ -651,6 +690,7 @@
                   const args = readArgs();
                   if (!sameValues(args, data)) throw new Error('参数已变更，请先重新读取。');
                   replace({ ...data, offset: response.next_offset }, structured);
+                  invalidate();
                   dirty = true;
                   ui.notify('已更新偏移量，请手动读取下一页。');
                 } catch (e) { message.textContent = errorText(e); }
@@ -658,7 +698,9 @@
             }
           } catch (e) {
             if (valid()) {
+              if (e?.notSent) sent = false;
               output.replaceChildren(el('div', 'tool-error', errorText(e)));
+              if (e?.notSent) output.append(el('p', 'muted', '请求未派发。请检查后重试。'));
               if (writing && sent) output.append(el('p', 'muted', '请先核对目标的实际状态。结果不明时不要重复写入。'));
             }
           } finally {
@@ -669,6 +711,7 @@
             // 每次提交后锁住该页写入口，避免重复提交或盲目重试。
             if (writing && sent) {
               run.disabled = true;
+              for (const node of panel.querySelectorAll('input,select,textarea,button')) node.disabled = true;
               message.textContent = '本页已提交写入。请核对结果，如需新操作请从工具列表重新进入。';
             }
           }

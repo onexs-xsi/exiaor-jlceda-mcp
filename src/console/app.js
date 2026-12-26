@@ -69,23 +69,29 @@
   const pending=new Map();
   let seq=0, fileAnswer=null;
   const error=(code,message)=>Object.assign(new Error(message),{code});
-  function call(op,args={},confirmed=false) {
+  const unsent=(code,message)=>Object.assign(error(code,message),{notSent:true});
+  function call(op,args={},confirmed=false,withRaw=false) {
     return new Promise((resolve,reject)=>{
-      if (!window.ipc) return reject(error('no_host','请从本机应用启动中控台。'));
+      if (!window.ipc) return reject(unsent('no_host','请从本机应用启动中控台。'));
       const id=++seq, request=JSON.stringify({seq:id,op,args,confirmed});
       if (new TextEncoder().encode(request).length>1024*1024)
-        return reject(error('message_too_large','请求超过 1 MiB，请缩小范围。'));
-      pending.set(id,{resolve,reject,op});
+        return reject(unsent('message_too_large','请求超过 1 MiB，请缩小范围。'));
+      pending.set(id,{resolve,reject,op,withRaw});
       try { window.ipc.postMessage(request); }
-      catch (e) { pending.delete(id); reject(e); }
+      catch { pending.delete(id); reject(unsent('bridge_unavailable','本机请求发送失败。')); }
     });
   }
   window.receiveMcp=msg=>{
     const cb=pending.get(msg.seq);
     if (!cb) return;
     pending.delete(msg.seq);
-    if (msg.ok) cb.resolve(msg.data);
-    else cb.reject(error(msg.error.code,msg.error.message));
+    if (!msg.ok) {
+      const {code,message}=msg.error;
+      cb.reject(code==='busy'?unsent(code,'本机队列已满或暂不可用。'):error(code,message));
+    } else if (cb.withRaw) cb.resolve({value:msg.data,exact:msg.exact_json});
+    else if (msg.exact_json!==undefined) {
+      cb.reject(error('exact_result','结果含有超出界面精确表示范围的整数，请在工具目录查看完整结果。'));
+    } else cb.resolve(msg.data);
   };
   window.consoleBusy=()=>notify('本机仍有操作在执行，请等结果返回后再关闭。');
   window.consoleClosing=()=>{ $('#shell').inert=true; notify('正在等待本机读取结束，随后自动关闭。'); };
@@ -106,6 +112,7 @@
   const context=()=>({
     project:documents?.editor.project||'', project_id:documents?.editor.project_id||'',
     page_id:documents?.active?.kind==='page'?documents.active.id:'',
+    schematic_id:documents?.active?.kind==='page'?documents.active.parent_id:'',
     pcb_id:documents?.active?.kind==='pcb'?documents.active.id:'', path:selectedPath
   });
   function disconnect(){ ++requestId; documents=null; }
@@ -405,12 +412,24 @@
     status();
   }
   async function copyText(value,source) {
-    try {await navigator.clipboard.writeText(value);notify('配置已复制。');}
+    const current=()=>source.isConnected && source.textContent===value;
+    try {
+      await navigator.clipboard.writeText(value);
+      if (current()) notify('完整配置已复制。');
+    }
     catch {
-      const range=document.createRange();range.selectNodeContents(source);
-      const selection=getSelection();selection.removeAllRanges();selection.addRange(range);
-      if (document.execCommand('copy')) notify('配置已复制。');
-      else notify('已选中配置，请按 Ctrl+C 复制。');
+      if (!current()) return;
+      try {
+        const selection=window.getSelection();
+        const range=document.createRange();
+        range.selectNodeContents(source);
+        selection.removeAllRanges();selection.addRange(range);
+        if (selection.toString()===value) {
+          notify('剪贴板不可用，已选中完整配置，请按 Ctrl+C 复制。');
+          return;
+        }
+      } catch { /* 当前宿主可能同时禁用系统剪贴板和页面选区。 */ }
+      notify('剪贴板不可用，请手动选中上方完整配置后复制。');
     }
   }
   function showDetails(){
@@ -421,7 +440,8 @@
     if (info?.executable) {
       const config=JSON.stringify({mcpServers:{[info.name]:{command:info.executable,args:['serve']}}},null,2);
       const view=element('pre','',config);
-      items.append(view,button('复制配置',()=>copyText(config,view),'copy','btn primary'));
+      items.append(view,element('p','tip','配置含本机程序的完整路径，复制后请只粘贴到可信客户端。'),
+        button('复制完整配置',()=>copyText(config,view),'copy','btn primary'));
     }
     const steps=element('ol');
     for (const s of ['把可执行文件放在固定位置，使用最终路径。','保存客户端配置，重新加载对应的 MCP 服务。','在客户端调用 eda_read，输入 {"id":"server.info","args":{}}，核对版本。']) steps.append(element('li','',s));

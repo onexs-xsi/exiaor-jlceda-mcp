@@ -79,6 +79,20 @@ fn failure(seq: u64, code: &str, message: &str) -> Value {
     json!({"seq":seq,"ok":false,"error":{"code":code,"message":message}})
 }
 
+// JSON numbers become doubles in a WebView. Do not let an integer identifier
+// round to another record before it is displayed, copied or reused.
+fn needs_exact_text(value: &Value) -> bool {
+    match value {
+        Value::Number(n) => {
+            n.as_u64().is_some_and(|v| v > MAX_SEQ)
+                || n.as_i64().is_some_and(|v| v.unsigned_abs() > MAX_SEQ)
+        }
+        Value::Array(values) => values.iter().any(needs_exact_text),
+        Value::Object(fields) => fields.values().any(needs_exact_text),
+        _ => false,
+    }
+}
+
 fn reply(seq: u64, result: Result<CallToolResult, Problem>) -> Value {
     let result = match result {
         Ok(result) => result,
@@ -86,6 +100,9 @@ fn reply(seq: u64, result: Result<CallToolResult, Problem>) -> Value {
     };
     if let Some(value) = result.structured_content {
         if result.is_error != Some(true) {
+            if needs_exact_text(&value) {
+                return json!({"seq":seq,"ok":true,"exact_json":value.to_string()});
+            }
             return json!({"seq":seq,"ok":true,"data":value});
         }
         if let (Some(code), Some(message)) = (value["code"].as_str(), value["message"].as_str()) {

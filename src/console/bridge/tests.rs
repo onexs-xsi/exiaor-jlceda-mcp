@@ -1,5 +1,26 @@
 use super::*;
 
+#[test]
+fn unsafe_integer_identifiers_are_preserved_as_text_only() {
+    let safe = json!({"rows":[{"count":MAX_SEQ,"offset":-(MAX_SEQ as i64),"x":1.125}]});
+    let normal = reply(2, Ok(CallToolResult::structured(safe.clone())));
+    assert_eq!(normal["data"], safe);
+    assert!(normal.get("exact_json").is_none());
+    for n in [
+        json!(MAX_SEQ + 1),
+        json!(MAX_SEQ + 2),
+        json!(u64::MAX),
+        json!(i64::MIN),
+    ] {
+        let body = json!({"rows":[{"id":n}]});
+        let packet = reply(3, Ok(CallToolResult::structured(body.clone())));
+        assert_eq!(packet["ok"], true);
+        assert!(packet.get("data").is_none());
+        let raw = packet["exact_json"].as_str().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(raw).unwrap(), body);
+    }
+}
+
 #[tokio::test]
 async fn hello_reports_local_metadata_without_using_the_recent_list() {
     let server = Server::default();
