@@ -41,6 +41,7 @@ return readPcb(async () => {
     if (q.format==="gerber_zip" || q.format==="viewport_png") {
         try {content=await inspectExportBytes(bytes,q.format);} catch {return {issue:"invalid_file"};}
         if (!content) return {issue:"invalid_file"};
+        if (content.issue) return {issue:content.issue};
     }
     let binary = "";
     for (let i = 0; i < bytes.length; i += 8192)
@@ -94,8 +95,8 @@ async function inspectExportBytes(bytes,format) {
         }
         return {kind:"png_scanlines",inflated_bytes:size,filter_codes_verified:true};
     }
-    // ZIP record relationships are independently validated before publication. Here the
-    // all members must pass CRC. Manufacturing members also need a valid format.
+    // ZIP record relationships are independently validated before publication.
+    // Every member must pass CRC, including unrelated auxiliary files.
     let end=bytes.length-22;
     while (end>=Math.max(0,bytes.length-65557) && (u32(end)!==0x06054b50 || end+22+u16(end+20)!==bytes.length)) end--;
     if (end<Math.max(0,bytes.length-65557)) return null;
@@ -123,25 +124,87 @@ async function inspectExportBytes(bytes,format) {
         let crc=0xffffffff;
         for (const b of raw) crc=(crc>>>8)^table[(crc^b)&255];
         if (((~crc)>>>0)!==checksum) return null;
-        if (!match) {
-            entries.push({local_offset:local,crc32:checksum,uncompressed_bytes:size,kind:"auxiliary"});
-            continue;
+        const base={local_offset:local,crc32:checksum,uncompressed_bytes:size};
+        let kind=match ? (/^(?:drl|xln)$/i.test(match[1])?"drill":"gerber") : null;
+        if (!kind && !name.endsWith("/")) {
+            // A drill table can have a .txt suffix and artwork layer names vary.
+            // Promote an unfamiliar suffix only on a recognizable opening and terminator.
+            const prefix=decoder.decode(raw.subarray(0,160)).trimStart();
+            const tail=decoder.decode(raw.subarray(Math.max(0,raw.length-96))).trimEnd();
+            if (/^(?:G0?4\b|%(?:FS|MO|TF))/.test(prefix) && tail.endsWith("M02*")) kind="gerber";
+            if (/^M48[ \t]*[\r\n]/.test(prefix) && /(?:^|\n)M(?:30|00)$/.test(tail)) kind="drill";
         }
+        if (!kind) {entries.push({...base,kind:"auxiliary"});continue;}
         const text=decoder.decode(raw).trim();
         if (/[\x00-\x08\x0b\x0e-\x1f]/.test(text)) return null;
-        const drill=/\.(?:drl|xln)$/i.test(name);
-        let unit;
-        if (drill) {
-            if (!/^M48\s*$/m.test(text) || !/(?:^|\n)M(?:30|00)\s*$/.test(text)) return null;
-            unit=/^\s*(METRIC|INCH)(?:\s*[,\r\n]|\s*$)/mi.exec(text)?.[1]?.toLowerCase();
-            if (!unit) unit=/^M71\s*$/m.test(text)?"metric":/^M72\s*$/m.test(text)?"inch":null;
-        } else {
-            if (!/%FS[LT]?[AI]X\d{2}Y\d{2}\*%/.test(text) || !/M02\*\s*$/.test(text)) return null;
-            unit=/%MO(MM|IN)\*%/.exec(text)?.[1];
-        }
-        if (!unit) return null;
-        entries.push({local_offset:local,crc32:checksum,uncompressed_bytes:size,kind:drill?"drill":"gerber",
-            unit:["metric","MM"].includes(unit)?"mm":"inch"});
+        const observed=kind==="gerber"?readArtworkSettings(text):readDrillSettings(text);
+        if (!observed || observed.issue) return observed;
+        entries.push({...base,kind,identified_by:match?"extension_and_content":"content",...observed});
     }
-    return entries.some(e=>e.kind==="gerber")?{kind:"manufacturing_signatures",entries}:null;
+    if (!entries.some(e=>e.kind==="gerber")) return null;
+    const wrongUnit=entries.some(e=>e.kind!=="auxiliary" && e.unit!=="mm");
+    const wrongFormat=entries.some(e=>e.kind==="gerber" && e.coordinate_format!=="X45Y45");
+    if (wrongUnit && wrongFormat) return {issue:"gerber_settings_mismatch"};
+    if (wrongUnit) return {issue:"gerber_unit_mismatch"};
+    if (wrongFormat) return {issue:"gerber_precision_mismatch"};
+    return {kind:"manufacturing_signatures",entries};
+}
+
+function readArtworkSettings(text) {
+    if (!text.endsWith("M02*")) return null;
+    let unit=null,format=null,coordinateFormat=null,ended=false;
+    // Visit complete commands. Declaration-like text in a G04 comment, an
+    // aperture macro or an attribute is not evidence of units or precision.
+    for (let pos=0;pos<text.length;) {
+        if (/\s/.test(text[pos])) {pos++;continue;}
+        if (ended) return null;
+        if (text[pos]==="%") {
+            const end=text.indexOf("%",pos+1);
+            if (end<0) return null;
+            const block=text.slice(pos+1,end).trim();
+            if (!block.endsWith("*")) return null;
+            if (!block.startsWith("AM")) {
+                for (const item of block.matchAll(/([^*]+)\*/g)) {
+                    const cmd=item[1].trim();
+                    if (cmd.startsWith("MO")) {
+                        if (cmd!=="MOMM" && cmd!=="MOIN") return {issue:"gerber_declaration_invalid"};
+                        const declared=cmd==="MOMM"?"mm":"inch";
+                        if (unit && unit!==declared) return {issue:"gerber_declarations_conflict"};
+                        unit=declared;
+                    } else if (cmd.startsWith("FS")) {
+                        const m=/^FS[LT]?[AI](X\d{2}Y\d{2})$/.exec(cmd);
+                        if (!m) return {issue:"gerber_declaration_invalid"};
+                        if (format && format!==cmd) return {issue:"gerber_declarations_conflict"};
+                        format=cmd;coordinateFormat=m[1];
+                    }
+                }
+            }
+            pos=end+1;
+        } else {
+            const end=text.indexOf("*",pos);
+            if (end<0) return null;
+            const cmd=text.slice(pos,end).trim();
+            if (cmd==="M02") ended=true;
+            // Legacy unit switches can contradict an extended MO declaration.
+            if (cmd==="G70" || cmd==="G71") {
+                const declared=cmd==="G71"?"mm":"inch";
+                if (unit && unit!==declared) return {issue:"gerber_declarations_conflict"};
+                unit=declared;
+            }
+            pos=end+1;
+        }
+    }
+    if (!ended) return null;
+    return unit && coordinateFormat?{unit,coordinate_format:coordinateFormat}:{issue:"gerber_declarations_unknown"};
+}
+
+function readDrillSettings(text) {
+    if (!/^M48[ \t]*\r?$/m.test(text) || !/(?:^|\n)M(?:30|00)$/.test(text)) return null;
+    let unit=null;
+    for (const row of text.matchAll(/^[ \t]*(?:(METRIC|INCH)(?=[, \t\r\n]|$)|(M71|M72)[ \t]*\r?$)/gmi)) {
+        const declared=["METRIC","M71"].includes((row[1]??row[2]).toUpperCase())?"mm":"inch";
+        if (unit && unit!==declared) return {issue:"gerber_declarations_conflict"};
+        unit=declared;
+    }
+    return unit?{unit}:{issue:"gerber_declarations_unknown"};
 }

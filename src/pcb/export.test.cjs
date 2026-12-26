@@ -9,14 +9,24 @@ const run = new Async("eda","req","uuid",["pcb_guard.js","source_guard.js","pcb_
 const rawSource='{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"board","version":1}|\n{"type":"CANVAS"}||{}|\n';
 const gerber=Buffer.from("G04 sample*\n%FSLAX45Y45*%\n%MOMM*%\nM02*\n");
 function zip(payload=gerber,method=8,name="layer.gtl",size=payload.length) {
-    const member=Buffer.from(name),body=method===8?deflateRawSync(payload):payload;
-    const l=Buffer.alloc(30),c=Buffer.alloc(46),end=Buffer.alloc(22);
-    l.writeUInt32LE(0x04034b50);l[4]=20;l.writeUInt16LE(method,8);l.writeUInt32LE(crc32(payload),14);
-    l.writeUInt32LE(body.length,18);l.writeUInt32LE(size,22);l.writeUInt16LE(member.length,26);
-    c.writeUInt32LE(0x02014b50);c[4]=20;l.copy(c,6,4,26);c.writeUInt16LE(member.length,28);
-    end.writeUInt32LE(0x06054b50);end[8]=1;end[10]=1;end.writeUInt32LE(46+member.length,12);
-    end.writeUInt32LE(l.length+member.length+body.length,16);
-    return Buffer.concat([l,member,body,c,member,end]);
+    return archive([{payload,method,name,size}]);
+}
+function archive(members) {
+    const locals=[],directory=[];
+    let offset=0;
+    for (const {payload,method=8,name,size=payload.length} of members) {
+        const member=Buffer.from(name),body=method===8?deflateRawSync(payload):payload;
+        const l=Buffer.alloc(30),c=Buffer.alloc(46);
+        l.writeUInt32LE(0x04034b50);l[4]=20;l.writeUInt16LE(method,8);l.writeUInt32LE(crc32(payload),14);
+        l.writeUInt32LE(body.length,18);l.writeUInt32LE(size,22);l.writeUInt16LE(member.length,26);
+        c.writeUInt32LE(0x02014b50);c[4]=20;l.copy(c,6,4,26);c.writeUInt16LE(member.length,28);
+        c.writeUInt32LE(offset,42);offset+=l.length+member.length+body.length;
+        locals.push(l,member,body);directory.push(c,member);
+    }
+    const entries=Buffer.concat(directory),end=Buffer.alloc(22);
+    end.writeUInt32LE(0x06054b50);end.writeUInt16LE(members.length,8);end.writeUInt16LE(members.length,10);
+    end.writeUInt32LE(entries.length,12);end.writeUInt32LE(offset,16);
+    return Buffer.concat([...locals,entries,end]);
 }
 const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNo+A8AAgIBgG5WixMAAAAASUVORK5CYII=","base64");
 
@@ -69,6 +79,7 @@ test("real deflate and stored Gerber members require format, terminator, length 
         const r=await check(zip(gerber,method));
         assert.equal(r.content.entries[0].crc32,crc32(gerber));
         assert.equal(r.content.entries[0].unit,"mm");
+        assert.equal(r.content.entries[0].coordinate_format,"X45Y45");
         assert.equal((await check(zip(Buffer.from("not a Gerber"),method))).issue,"invalid_file");
     }
     assert.equal((await check(zip(gerber,8,"drilling.GDL"))).content.entries[0].kind,"gerber");
@@ -79,6 +90,59 @@ test("real deflate and stored Gerber members require format, terminator, length 
     assert.equal((await check(crc)).issue,"invalid_file");
     const partial=zip(Buffer.from("%FSLAX45Y45*%\n%MOMM*%"));
     assert.equal((await check(partial)).issue,"invalid_file");
+});
+test("artwork must declare the requested mm and X/Y precision before bytes can leave the reader",async()=>{
+    const check=async(text,name="inner.G21")=>fixture("gerber_zip",{
+        makeBlob:()=>new Blob([zip(Buffer.from(text),8,name)])
+    }).invoke();
+    const art=(...commands)=>commands.join("\n")+"\nM02*";
+    const fs="%FSLAX45Y45*%",mm="%MOMM*%",inch="%MOIN*%",other="%FSLAX24Y24*%";
+    for (const [text,issue] of [
+        [art(fs,inch),"gerber_unit_mismatch"],
+        [art(other,inch),"gerber_settings_mismatch"],
+        [art("%FSLAX45Y46*%",mm),"gerber_precision_mismatch"],
+        [art("%FSLAX4Y45*%",mm),"gerber_declaration_invalid"],
+        [art(fs,"%MOFT*%"),"gerber_declaration_invalid"],
+        [art(fs,other,mm),"gerber_declarations_conflict"],
+        [art(fs,mm,inch),"gerber_declarations_conflict"],
+        [art(fs,mm,"G70*"),"gerber_declarations_conflict"],
+        [art(fs),"gerber_declarations_unknown"],
+        [art(mm),"gerber_declarations_unknown"],
+        [art("G04 example FSLAX45Y45*","%TF.Example,MOMM*%"),"gerber_declarations_unknown"],
+        [art("%AMDEMO*MOMM*FSLAX45Y45*%"),"gerber_declarations_unknown"],
+        ["a spreadsheet","invalid_file"]
+    ]) {
+        const result=await check(text);
+        assert.equal(result.issue,issue,text);
+        assert.equal(result.encoded,undefined,text);
+    }
+    const result=await check(art("%FSLAX45Y45*MOMM*%",fs));
+    assert.equal(result.content.entries[0].coordinate_format,"X45Y45");
+});
+test("variable layer sets, content-identified artwork and drill units are assessed independently",async()=>{
+    const check=async members=>fixture("gerber_zip",{input:{max_bytes:65536},
+        makeBlob:()=>new Blob([archive(members.map(([name,text])=>({name,payload:Buffer.from(text)})))])
+    }).invoke();
+    const base=[["Top.GTL",gerber],["mid.G17",gerber],["profile.art",gerber],
+        ["drill.txt","M48\r\nMETRIC,LZ\r\n%\r\nM30"],["job.gbrjob",'{"LayerCount":3}'],["extra/",""]];
+    const result=await check(base);
+    assert.deepEqual(result.content.entries.map(e=>e.kind),["gerber","gerber","gerber","drill","auxiliary","auxiliary"]);
+    assert.equal(result.content.entries[2].identified_by,"content");
+    assert.equal(result.content.entries[3].unit,"mm");
+    assert.equal(result.content.entries[3].coordinate_format,undefined);
+    for (const [text,issue] of [
+        ["M48\nINCH,TZ\n%\nM30","gerber_unit_mismatch"],
+        ["M48\nM71\nM72\n%\nM30","gerber_declarations_conflict"],
+        ["M48\n;METRIC,LZ\n%\nM30","gerber_declarations_unknown"],
+        ["arbitrary report","invalid_file"]
+    ]) {
+        const result=await check([...base,["drills.DRL",text]]);
+        assert.equal(result.issue,issue);
+        assert.equal(result.encoded,undefined);
+    }
+    const auxiliary=await check([["guide.txt","Use mm for this board"],["job.gbrjob","{}"]]);
+    assert.equal(auxiliary.issue,"invalid_file");
+    assert.equal(auxiliary.encoded,undefined);
 });
 test("PNG decompression validates the filter byte and exact output size",async()=>{
     const check=async bytes=>fixture("viewport_png",{makeBlob:()=>new Blob([bytes])}).invoke();

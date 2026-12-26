@@ -33,9 +33,9 @@ enum Format {
     ViewportPng,
     /// The active PCB's native BOM CSV, preserving original encoding and host columns.
     BomCsv,
-    /// The active PCB's native placement coordinates CSV, in millimeters.
+    /// Native placement coordinates requested in mm. The receipt distinguishes file declarations from request-only evidence.
     PickPlaceCsv,
-    /// Native Gerber ZIP. Millimeters, 4:5 precision, default export layers and objects, with plated and non-plated drill information requested.
+    /// Native Gerber ZIP. Request mm, X/Y 4:5 and plated/non-plated drills. Publish only when recognized artwork declares the requested units and precision and recognized drills declare mm. Drill coordinate format and layer-stack completeness are unverified.
     GerberZip,
 }
 
@@ -132,6 +132,30 @@ impl Action for Export {
                 "invalid_file" => Problem {
                     code: "unexpected_format",
                     message: "Native file content could not be validated with the supported bounded decoder. No file was published.",
+                },
+                "gerber_settings_mismatch" => Problem {
+                    code: "gerber_settings_mismatch",
+                    message: "Requested mm and Gerber X45Y45. Recognized members declare inches and artwork declares a different X/Y format. No file was published.",
+                },
+                "gerber_unit_mismatch" => Problem {
+                    code: "gerber_unit_mismatch",
+                    message: "Requested mm. At least one recognized artwork or drill member declares inches. No file was published.",
+                },
+                "gerber_precision_mismatch" => Problem {
+                    code: "gerber_precision_mismatch",
+                    message: "Requested Gerber X45Y45 (4 integer and 5 decimal digits per axis). At least one artwork member declares another format. No file was published.",
+                },
+                "gerber_declarations_conflict" => Problem {
+                    code: "gerber_declarations_conflict",
+                    message: "A manufacturing member contains conflicting unit or coordinate-format declarations. No file was published.",
+                },
+                "gerber_declaration_invalid" => Problem {
+                    code: "gerber_declaration_invalid",
+                    message: "An artwork unit or coordinate-format declaration has invalid or unsupported syntax. No file was published.",
+                },
+                "gerber_declarations_unknown" => Problem {
+                    code: "gerber_declarations_unknown",
+                    message: "A recognized manufacturing member lacks supported unit evidence or artwork X/Y coordinate-format evidence. No file was published.",
                 },
                 _ => INVALID_REPLY,
             });
@@ -307,6 +331,8 @@ fn gerber_zip(bytes: &[u8], content: &Value) -> Option<Value> {
         }
     }
     let mut units = BTreeMap::<&str, usize>::new();
+    let mut artwork_formats = BTreeMap::<&str, usize>::new();
+    let mut drill_units = BTreeMap::<&str, usize>::new();
     for _ in 0..count {
         if !entries.starts_with(b"PK\x01\x02") || u16le(entries, 34)? != 0 {
             return None;
@@ -366,7 +392,7 @@ fn gerber_zip(bytes: &[u8], content: &Value) -> Option<Value> {
         {
             return None;
         }
-        let kind = if filename.contains(&b'.') {
+        let expected_kind = if filename.contains(&b'.') {
             let ext = filename.rsplit(|&b| b == b'.').next()?.to_ascii_lowercase();
             match ext.as_slice() {
                 b"gbr" | b"gko" | b"gtl" | b"gbl" | b"gbs" | b"gts" | b"gto" | b"gbo" | b"gtp"
@@ -384,18 +410,32 @@ fn gerber_zip(bytes: &[u8], content: &Value) -> Option<Value> {
         } else {
             None
         };
-        if let Some(kind) = kind {
+        let kind = checked["kind"].as_str()?;
+        if expected_kind.is_some_and(|expected| expected != kind)
+            || (expected_kind.is_none()
+                && kind != "auxiliary"
+                && checked["identified_by"] != "content")
+        {
+            return None;
+        }
+        if matches!(kind, "gerber" | "drill") {
             let unit = checked["unit"].as_str()?;
-            if length == 0 || checked["kind"] != kind || !matches!(unit, "mm" | "inch") {
+            if length == 0 || unit != "mm" {
                 return None;
             }
             *units.entry(unit).or_default() += 1;
             if kind == "gerber" {
+                let format = checked["coordinate_format"].as_str()?;
+                if format != "X45Y45" {
+                    return None;
+                }
+                *artwork_formats.entry(format).or_default() += 1;
                 gerbers += 1;
             } else {
+                *drill_units.entry(unit).or_default() += 1;
                 drills += 1;
             }
-        } else if checked["kind"] != "auxiliary" {
+        } else if kind != "auxiliary" {
             return None;
         }
         let next =
@@ -405,7 +445,10 @@ fn gerber_zip(bytes: &[u8], content: &Value) -> Option<Value> {
     ranges.sort_unstable();
     (entries.is_empty() && inspected.is_empty() && gerbers>0 && ranges.windows(2).all(|r|r[0].1<=r[1].0)).then(||json!({"zip_entries":count,
         "recognized_gerber_files":gerbers,"recognized_drill_files":drills,"all_member_crcs_verified":true,"auxiliary_files_or_directories":usize::from(count)-gerbers-drills,
-        "recognized_member_unit_counts":units,"check":"ZIP structure, all lengths and CRCs, recognized members' format declarations and terminators",
+        "requested":{"unit":"mm","artwork_coordinate_format":"X45Y45","metallic_drilling_information":true,"non_metallic_drilling_information":true},
+        "recognized_member_unit_counts":units,"artwork_coordinate_format_counts":artwork_formats,"drill_unit_counts":drill_units,
+        "recognized_artwork_settings_match_request":true,"drill_coordinate_format_checked":false,"requested_drill_coverage_checked":false,
+        "check":"ZIP structure, all member lengths and CRCs, recognized artwork units and X/Y format, recognized drill units and manufacturing terminators",
         "artwork_geometry_or_drill_positions_compared":false,"layer_stack_completeness_checked":false}))
 }
 
@@ -441,7 +484,7 @@ mod tests {
             };
             members.push(
                 json!({"local_offset":at,"uncompressed_bytes":payload.len(),"crc32":crc32(payload),
-                "kind":if drill{"drill"}else{"gerber"},"unit":"mm"}),
+                "kind":if drill{"drill"}else{"gerber"},"unit":"mm","coordinate_format":if drill{None}else{Some("X45Y45")}}),
             );
             let mut local = [0u8; 30];
             local[..4].copy_from_slice(b"PK\x03\x04");
@@ -482,6 +525,10 @@ mod tests {
         let report = gerber_zip(&data, &manifest).unwrap();
         assert_eq!(report["zip_entries"], 2);
         assert_eq!(report["recognized_drill_files"], 1);
+        assert_eq!(report["requested"]["artwork_coordinate_format"], "X45Y45");
+        assert_eq!(report["artwork_coordinate_format_counts"]["X45Y45"], 1);
+        assert_eq!(report["drill_unit_counts"]["mm"], 1);
+        assert_eq!(report["requested_drill_coverage_checked"], false);
         for name in ["table.csv", "../fake.gbr"] {
             let (bad, m) = archive(&[name]);
             assert!(gerber_zip(&bad, &m).is_none());
@@ -493,6 +540,29 @@ mod tests {
         let mut broken = data;
         broken[30] = b'X';
         assert!(gerber_zip(&broken, &manifest).is_none());
+    }
+
+    #[test]
+    fn declarations_must_cover_each_recognized_artwork_and_drill_member() {
+        let (data, manifest) = archive(&["top.gbr", "inner.G23", "plane.GM99", "holes.DRL"]);
+        let report = gerber_zip(&data, &manifest).unwrap();
+        assert_eq!(report["artwork_coordinate_format_counts"]["X45Y45"], 3);
+        for (index, field, bad) in [
+            (0, "unit", json!("inch")),
+            (1, "coordinate_format", json!("X24Y24")),
+            (2, "coordinate_format", Value::Null),
+            (3, "unit", Value::Null),
+        ] {
+            let mut invalid = manifest.clone();
+            invalid["entries"][index][field] = bad;
+            assert!(gerber_zip(&data, &invalid).is_none());
+        }
+        let (data, mut manifest) = archive(&["layer.art"]);
+        assert!(gerber_zip(&data, &manifest).is_none());
+        manifest["entries"][0]["identified_by"] = json!("content");
+        let report = gerber_zip(&data, &manifest).unwrap();
+        assert_eq!(report["recognized_drill_files"], 0);
+        assert_eq!(report["drill_coordinate_format_checked"], false);
     }
 
     #[test]
