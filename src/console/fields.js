@@ -28,12 +28,12 @@
 
   // 桌面目标、查询和导出。
   add([pageTools, boardTools, 'editor.info editor.map editor.viewport editor.tabs editor.selection editor.navigate editor.view editor.save_scope editor.review_pages operation.recheck project.documents project.page_preview project.structure_preview parts.search parts.inspect',
-    'schematic.module schematic.preview schematic.export schematic.report pcb.preview pcb.export pcb.route pcb.route_pads pcb.placement board.capture_schematic board.compare_netlist parts.compare parts.libraries parts.assets parts.asset'].join(' '), {
+    'schematic.module schematic.connections schematic.preview schematic.export schematic.report pcb.preview pcb.export pcb.route pcb.route_pads pcb.placement board.capture_schematic board.compare_netlist parts.compare parts.libraries parts.assets parts.asset'].join(' '), {
     project: ['桌面工程名称', '填写用户已打开的可见窗口中的完整工程名。重名时带上窗口标识。'],
     window_id: ['窗口标识', '从 editor.windows 或上次核验结果复制完整标识。切换窗口或模式后请重新查询。'],
     project_id: ['桌面工程标识', '使用工程文档目录中的工程 UUID，名称与标识须指向同一工程。']
   });
-  add(pageTools + ' schematic.module schematic.preview schematic.export schematic.report project.page_preview', {
+  add(pageTools + ' schematic.module schematic.connections schematic.preview schematic.export schematic.report project.page_preview', {
     page_id: ['当前图页标识', '填写桌面当前活动原理图页的 UUID，用于核对操作前的目标。']
   });
   add(boardTools + ' pcb.preview pcb.export pcb.route pcb.route_pads pcb.placement', {
@@ -294,7 +294,7 @@
     'change.edit.marked':['禁连标志','开启为标记禁连，关闭为撤销。不能代替断开导线。']
   });
   add('schematic.preview',{'change.edit.items':['标注清单','每条提供 parent_id、key 和要调整的位置、角度或可见性。坐标 x、y 成对输入。']},'adjust_annotations');
-  add('schematic.preview',{'change.edit.items':['批量添加图形','依次提供 shape 和图形几何。text 要求原文，不提供既有图元标识。每一步均核对读回，部分完成后先复查。']},'add_graphics');
+  add('schematic.preview',{'change.edit.items':['批量添加图形','逐条填 shape 和几何，不含既有图元 id。text 需原文，可填 font_size（1～1024）、bold、italic、underline。arc 用 start、reference、end 三个绝对点 [x,y] 定义，单位 10 mil。可能部分完成。']},'add_graphics');
   add('schematic.preview',{
     'change.edit.net':['连接网名','核对整条连接的非空网名。相同名称可能影响其他图页。'],
     'change.edit.from':['起点引脚','提供起点器件 component_id 和字符串脚号 number。'],
@@ -310,7 +310,7 @@
       ['change.edit.'+side+'.pin_id']:[name+'引脚标识','可选。给定时须与指定器件和脚号一致。']
     },'connect_pins');
   }
-  add('schematic.preview',{'change.edit.items':['图形清单','每条使用 shape、id 和新几何。可处理 text、rectangle、circle、polygon，坐标单位为 10 mil。']},'update_graphics');
+  add('schematic.preview',{'change.edit.items':['图形清单','每项带 shape、id 与完整几何。text 可另填 font_size（1～1024）、bold、italic、underline。arc 用 start、reference、end 三个绝对坐标对 [x,y]，不传角度。坐标单位为 10 mil。']},'update_graphics');
   add('schematic.preview',{'change.edit.items':['位号清单','每项提供器件 id、当前位号 from 和同前缀目标位号 to。不能交换或占用已有位号。']},'renumber_parts');
   add('pcb.preview',{
     'change.layer':['目标层','3 为顶层丝印，4 为底层丝印，11 为板框层。单段不代表闭合板框。'],
@@ -335,6 +335,10 @@
     'change.designator':['当前位号','按位号查询结果精确匹配。仅移动标注位置。'],
     'change.id':['位号属性标识','读取 PCB 的 designators 视图，取可见位号的属性 id。']
   },'move_designator');
+  add('schematic.connections', {
+    connections:['独立接线清单','按顺序填写 1～16 项，每项含 from、to 和唯一新网名 net。两端均要 component_id、实例内 pin_id、原样脚号 number（字符串）。斜向选 first_axis 为 x 或 y，或填最多 14 个绝对折点 via，二者互斥。单位 10 mil。'],
+    completed_ids:['已核实的导线原语','按序填写从第 0 项开始、连续完成的导线原语 ID 数组。首次填 []。中断后先核对现场和回执，避免把相似导线归为已完成。']
+  });
   add('schematic.module', {
     repeat:['重复放置','仅重复器件组时填写，例如 {"count":3,"step":[100,0]}。总数含第一组，最多 64 个器件。不同时布线。'],
     'repeat.count':['总组数','包含初始组，2 到 16 组。别名从第二组起依次追加 @2、@3。'],
@@ -389,6 +393,9 @@
   add('schematic.preview', {
     'change.edit.points': ['图形顶点', '填 3 到 64 个整数坐标对 [x,y]，单位为 10 mil。相邻点不能相同，图形不作为导线。']
   }, 'add_polygon');
+  add('schematic.preview',{
+    'change.edit.id':['独立圆弧 ID','从活动图页的 graphics 结果选取 type 为 arc 的原语。锁定、分组或从属图形不可删除。']
+  },'remove_arc');
   add('schematic.preview', {
     'change.edit.id': ['完整导线标识', '按图页导线原语 id 操作，范围包含整条导线及其分支。']
   }, 'rename_wire remove_wire');

@@ -8,14 +8,20 @@ use serde_json::{Value, json};
 use crate::{json_input::Unique, outputs::sha256};
 
 const MAX_BYTES: usize = 48 * 1024;
+const TEXT_STYLES: [(&str, &str); 4] = [
+    ("font_size", "fontSize"),
+    ("bold", "fontWeight"),
+    ("italic", "italic"),
+    ("underline", "underline"),
+];
 
 fn text(v: &Value) -> Option<&str> {
     v.as_str().filter(|s| !s.trim().is_empty())
 }
 
-struct Page {
+pub(super) struct Page {
     id: String,
-    rows: BTreeMap<String, (String, Value)>,
+    pub(super) rows: BTreeMap<String, (String, Value)>,
 }
 
 // Consume a complete JSON object before looking for ||. A string in either
@@ -31,7 +37,7 @@ fn record(line: &str) -> Option<(Value, Value)> {
 }
 
 impl Page {
-    fn parse(source: &str) -> Option<Self> {
+    pub(super) fn parse(source: &str) -> Option<Self> {
         let (first, body) = source.split_once('\n')?;
         let (meta, head) = record(first.trim_end().strip_suffix('|')?)?;
         if meta["type"] != "DOCHEAD" || head["docType"] != "SCH_PAGE" {
@@ -72,7 +78,7 @@ impl Page {
         })
     }
 
-    fn attr(&self, parent: &str, key: &str) -> Option<(&str, &Value)> {
+    pub(super) fn attr(&self, parent: &str, key: &str) -> Option<(&str, &Value)> {
         let mut matches = self.rows.iter().filter(|(_, (kind, data))| {
             kind == "ATTR" && data["parentId"] == parent && data["key"] == key
         });
@@ -166,6 +172,11 @@ impl Page {
             _ if !unbound(&d["parentId"]) || !unbound(&d["partId"]) => None,
             ("text", "TEXT") => Some(json!({"at":xy(&d["x"],&d["y"],true)?,
                 "rotation":angle_or_zero(&d["rotation"])?,"value":text(&d["value"])?})),
+            ("arc", "ARC") if unbound(&d["lineGroup"]) => Some(json!({
+                "start":xy(&d["startX"],&d["startY"],true)?,
+                "reference":xy(&d["referX"],&d["referY"],true)?,
+                "end":xy(&d["endX"],&d["endY"],true)?
+            })),
             ("circle", "CIRCLE") => Some(json!({"at":xy(&d["centerX"],&d["centerY"],true)?,
                 "radius":positive(&d["radius"])?})),
             ("rectangle", "RECT") if angle_or_zero(&d["rotation"])? == 0.0 => {
@@ -222,16 +233,38 @@ fn flat_points(v: &Value, min: usize, max: usize) -> Option<Vec<Point>> {
         .collect()
 }
 
+fn point(v: &Value) -> Option<Point> {
+    let [x, y] = v.as_array()?.as_slice() else {
+        return None;
+    };
+    xy(x, y, false)
+}
+
 fn points(v: &Value) -> Option<Vec<Point>> {
-    v.as_array()?
-        .iter()
-        .map(|p| {
-            let [x, y] = p.as_array()?.as_slice() else {
-                return None;
-            };
-            xy(x, y, false)
-        })
-        .collect()
+    v.as_array()?.iter().map(point).collect()
+}
+
+fn style(key: &str, value: &Value) -> Option<Value> {
+    if key == "font_size" {
+        let size = number(value)?;
+        return ((1.0..=1024.0).contains(&size) && size.fract() == 0.0).then(|| json!(size));
+    }
+    Some(json!(value.as_bool()?))
+}
+
+// A null or omitted source style can mean a host default. Do not invent
+// either the original value or the current value from the request.
+fn observe_styles(page: &Page, id: &str, selected: &[Value], fields: &mut Value) -> Option<()> {
+    if selected.is_empty() {
+        return Some(());
+    }
+    let (_, data) = page.rows.get(id)?;
+    for (key, native) in TEXT_STYLES {
+        if selected.iter().any(|s| s == key) {
+            fields[key] = style(key, &data[native])?;
+        }
+    }
+    Some(())
 }
 
 // Native LINE order, direction and generated segment IDs can change. Keep
@@ -303,10 +336,20 @@ fn target(mut fields: Value, kind: &str, edit: &Value) -> Option<Value> {
             {
                 fields["mirror"] = json!(mirror.as_bool()?);
             }
-            if kind == "text"
-                && let Some(value) = edit.get("text")
-            {
-                fields["value"] = json!(text(value)?);
+            if kind == "text" {
+                if let Some(value) = edit.get("text") {
+                    fields["value"] = json!(text(value)?);
+                }
+                for (key, _) in TEXT_STYLES {
+                    if !edit[key].is_null() {
+                        fields[key] = style(key, &edit[key])?;
+                    }
+                }
+            }
+        }
+        "arc" => {
+            for key in ["start", "reference", "end"] {
+                fields[key] = json!(point(&edit[key])?);
             }
         }
         "circle" => {
@@ -348,11 +391,23 @@ pub(crate) fn manifest(change: &Value, before: &str) -> Option<Value> {
     let page = Page::parse(before)?;
     let mut items = Vec::new();
     let mut add = |id: &str, kind: &str, spec: &Value| -> Option<()> {
-        let fields = page.observe(id, kind)?;
-        let old = fingerprint(&page, id, kind, &fields);
+        let mut fields = page.observe(id, kind)?;
+        let styles: Vec<_> = TEXT_STYLES
+            .into_iter()
+            .filter(|(key, _)| kind == "text" && !spec[*key].is_null())
+            .map(|(key, _)| json!(key))
+            .collect();
+        let old = observe_styles(&page, id, &styles, &mut fields)
+            .map(|()| fingerprint(&page, id, kind, &fields));
         let expected = target(fields, kind, spec)?;
         let new = fingerprint(&page, id, kind, &expected);
-        items.push(json!({"id":id,"kind":kind,"before":old,"target":new}));
+        let mut item = json!({"id":id,"kind":kind,"before":old,"target":new});
+        if !styles.is_empty() {
+            item["styles"] = Value::Array(styles);
+            item["content_target"] =
+                json!(fingerprint(&page, id, "text_content", &expected["value"]));
+        }
+        items.push(item);
         Some(())
     };
     match op {
@@ -399,6 +454,19 @@ fn digest(value: &Value) -> bool {
     })
 }
 
+// The writer records a nonempty subset in canonical order. Consuming each
+// key once excludes duplicates, unrecognized keys and arbitrary metadata.
+fn valid_styles(styles: &Value) -> bool {
+    let Some(keys) = styles.as_array() else {
+        return false;
+    };
+    let mut allowed = TEXT_STYLES.into_iter();
+    !keys.is_empty()
+        && keys
+            .iter()
+            .all(|key| allowed.any(|(name, _)| key.as_str() == Some(name)))
+}
+
 pub(crate) fn valid(manifest: &Value, operation: &str) -> bool {
     let Some(items) = manifest["items"].as_array() else {
         return false;
@@ -416,7 +484,17 @@ pub(crate) fn valid(manifest: &Value, operation: &str) -> bool {
         let (Some(id), Some(kind)) = (text(&item["id"]), text(&item["kind"])) else {
             return false;
         };
-        if item.as_object().is_none_or(|m| m.len() != 4)
+        let styled = item.get("styles").is_some();
+        if styled
+            && (kind != "text"
+                || !valid_styles(&item["styles"])
+                || !digest(&item["content_target"]))
+        {
+            return false;
+        }
+        if item
+            .as_object()
+            .is_none_or(|m| m.len() != if styled { 6 } else { 4 })
             || id.len() > 512
             || !id
                 .bytes()
@@ -424,7 +502,8 @@ pub(crate) fn valid(manifest: &Value, operation: &str) -> bool {
             || id == "."
             || id == ".."
             || !seen.insert(id)
-            || !digest(&item["before"])
+            || !(digest(&item["before"])
+                || styled && item.get("before").is_some_and(Value::is_null))
             || !digest(&item["target"])
             || item["before"] == item["target"]
         {
@@ -440,7 +519,7 @@ pub(crate) fn valid(manifest: &Value, operation: &str) -> bool {
             n <= 32
                 && kinds
                     .iter()
-                    .all(|k| matches!(*k, "text" | "rectangle" | "circle" | "polygon"))
+                    .all(|k| matches!(*k, "text" | "rectangle" | "circle" | "polygon" | "arc"))
         }
         "rename_net" => {
             let wires = kinds.iter().position(|k| *k != "wire_net").unwrap_or(n);
@@ -473,18 +552,33 @@ pub(crate) fn compare(manifest: &Value, live: &str) -> Value {
     for item in manifest["items"].as_array().unwrap() {
         let id = item["id"].as_str().unwrap();
         let kind = item["kind"].as_str().unwrap();
+        let mut content_matches = None;
         let observed = page.as_ref().and_then(|page| {
-            page.observe(id, kind)
-                .map(|fields| fingerprint(page, id, kind, &fields))
+            let mut fields = page.observe(id, kind)?;
+            if let Some(keys) = item["styles"].as_array() {
+                content_matches = Some(
+                    item["content_target"]
+                        == fingerprint(page, id, "text_content", &fields["value"]),
+                );
+                observe_styles(page, id, keys, &mut fields)?;
+            }
+            Some(fingerprint(page, id, kind, &fields))
         });
         let index = match observed {
             Some(hash) if item["target"] == hash => 0,
+            Some(_) if item["before"].is_null() => 3,
             Some(hash) if item["before"] == hash => 1,
             Some(_) => 2,
             None => 3,
         };
         counts[index] += 1;
-        items.push(json!({"id":id,"kind":kind,"relation":names[index]}));
+        let mut evidence = json!({"id":id,"kind":kind,"relation":names[index]});
+        if let Some(keys) = item.get("styles") {
+            evidence["styles"] = keys.clone();
+            evidence["before_observed"] = json!(!item["before"].is_null());
+            evidence["content_matches_target"] = json!(content_matches);
+        }
+        items.push(evidence);
     }
     let mut totals = json!({});
     for (key, n) in names.into_iter().zip(counts) {
@@ -703,5 +797,84 @@ mod tests {
         assert_eq!(compare(&art, &live)["counts"]["matches_target"], 4);
         rows[1].2["value"] = json!("另一个");
         assert_eq!(compare(&label, &page(&rows))["counts"]["other"], 1);
+    }
+
+    #[test]
+    fn graphic_text_observes_requested_styles_and_preserves_unspecified_content() {
+        let mut rows = [
+            (
+                "TEXT",
+                "t",
+                json!({"x":1,"y":-5,"value":"保留文字","fontSize":10,
+                "fontWeight":false,"italic":true,"underline":false}),
+            ),
+            (
+                "TEXT",
+                "u",
+                json!({"x":0,"y":0,"value":"原内容","fontSize":null}),
+            ),
+        ];
+        let edit = json!({"kind":"update_graphics","items":[
+            {"shape":"text","id":"t","x":1,"y":5,"rotation":0,"font_size":12,"bold":true,"italic":false},
+            {"shape":"text","id":"u","x":0,"y":0,"rotation":0,"text":"新内容","font_size":18,"underline":true}
+        ]});
+        let m = plan(edit, &page(&rows));
+        assert!(!m.to_string().contains("新内容"));
+        assert!(m["items"][1]["before"].is_null());
+        let first = compare(&m, &page(&rows));
+        assert_eq!(first["items"][0]["relation"], "matches_before");
+        assert_eq!(first["items"][1]["relation"], "unknown");
+        assert_eq!(first["items"][1]["before_observed"], false);
+        rows[0].2 = json!({"x":1,"y":-5,"value":"保留文字","fontSize":12.0,
+            "fontWeight":true,"italic":false,"underline":true});
+        rows[1].2 = json!({"x":0,"y":0,"value":"新内容","fontSize":18,"underline":true});
+        let after = compare(&m, &page(&rows));
+        assert_eq!(after["counts"]["matches_target"], 2);
+        assert_eq!(
+            after["items"][0]["styles"],
+            json!(["font_size", "bold", "italic"])
+        );
+        rows[0].2["value"] = json!("意外变化");
+        rows[1].2["underline"] = json!(1);
+        let changed = compare(&m, &page(&rows));
+        assert_eq!(changed["items"][0]["relation"], "other");
+        assert_eq!(changed["items"][0]["content_matches_target"], false);
+        assert_eq!(changed["items"][1]["relation"], "unknown");
+        assert_eq!(changed["items"][1]["content_matches_target"], true);
+        rows[0].2["fontWeight"] = json!("bold");
+        assert_eq!(compare(&m, &page(&rows))["items"][0]["relation"], "unknown");
+        for styles in [
+            json!([]),
+            json!(["bold", "bold"]),
+            json!(["private"]),
+            json!("font_size"),
+        ] {
+            let mut tampered = m.clone();
+            tampered["items"][0]["styles"] = styles;
+            assert!(!valid(&tampered, "update_graphics"));
+        }
+    }
+
+    #[test]
+    fn arc_uses_ordered_points_and_source_y_on_all_three() {
+        let mut rows = [(
+            "ARC",
+            "a",
+            json!({"startX":0,"startY":0,"referX":1,"referY":-2,
+            "endX":2,"endY":0}),
+        )];
+        let m = plan(
+            json!({"kind":"update_graphics","items":[
+                {"shape":"arc","id":"a","start":[1,3],"reference":[4,-1],"end":[7,2]}
+            ]}),
+            &page(&rows),
+        );
+        assert_eq!(compare(&m, &page(&rows))["counts"]["matches_before"], 1);
+        rows[0].2 = json!({"startX":1,"startY":-3,"referX":4,"referY":1,"endX":7,"endY":-2});
+        assert_eq!(compare(&m, &page(&rows))["counts"]["matches_target"], 1);
+        rows[0].2["referY"] = json!(-1);
+        assert_eq!(compare(&m, &page(&rows))["counts"]["other"], 1);
+        rows[0].2["referX"] = Value::Null;
+        assert_eq!(compare(&m, &page(&rows))["counts"]["unknown"], 1);
     }
 }

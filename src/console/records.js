@@ -22,7 +22,7 @@
     move_net_marker:"移动网络标记",extend_wire:"延伸导线",add_graphic_line:"添加板面直线",add_graphic_arc:"添加板面圆弧",
     add_wire:"添加导线",rename_wire:"修改网名",remove_wire:"删除导线",add_part:"放置器件",update_part:"调整器件",remove_part:"移除器件",
     add_net_flag:"添加电源标志",remove_net_flag:"移除电源标志",add_net_port:"添加网络端口",remove_net_port:"移除网络端口",add_circle:"添加圆",add_rectangle:"添加矩形",add_polygon:"添加多边形",
-    remove_circle:"删除圆",remove_rectangle:"删除矩形",remove_polygon:"删除多边形",
+    remove_circle:"删除圆",remove_arc:"删除圆弧",remove_rectangle:"删除矩形",remove_polygon:"删除多边形",
     reroute_wire: "重走导线",
     set_no_connect: "设置禁连",
     renumber_parts: "批量修改位号",

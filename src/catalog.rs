@@ -371,8 +371,8 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::state::Recheck>(
             "operation.recheck",
             Channel::Cli,
-            "Compare a verified local backup and operation receipt with a fresh source read of the same active page or PCB. Reports source relation and available page or item observations from the local record. No navigation, replay, restore, save or change to recorded state. Content equality cannot prove execution.",
-            "operation verify live receipt reconcile recovery compare before after unknown status 异常复核 现场复核 对照回执 结果未知 比对备份 重新核对 现场状态 重查现场 操作核验",
+            "Compare a verified local backup and operation receipt with a fresh source read of the same active page or PCB. Reports source relation and available page, item or replacement observations. A replacement recheck compares the identified part, pins and observed wire contacts. No navigation, replay, restore, save or change to recorded state. Content equality cannot prove execution.",
+            "operation verify live receipt reconcile recovery compare before after unknown status 异常复核 现场复核 对照回执 结果未知 比对备份 重新核对 现场状态 重查现场 操作核验 换件后复核 换件中断",
             &[
                 "plan_id",
                 "editor",
@@ -389,6 +389,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "source_relation",
                 "sheet_evidence",
                 "item_evidence",
+                "replacement_evidence",
                 "observed_at",
                 "receipt_modified",
                 "automatic_retry",
@@ -415,7 +416,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
             "schematic.page",
             Channel::Cli,
             "Read the active schematic page of an exact open project via CLI. Choose components and pins, no-connect evidence, annotations, wires, text, graphics, wire net names, net markers, selection, bounds or placement observations. Coordinates are in 10 mil, rotations in degrees. include_revision checks the native source for handoff to schematic.preview. No mode, tab or design changes.",
-            "schematic active page designator part components pins wires net nets text selection graphics 图形 矩形 圆 多边形 读取原理图 查看原理图 读取图页 原理图内容 原理图摘要 器件列表 元件 引脚 管脚 导线 网络 文本 选中对象 位号 属性 当前页 图页标注 读取标注 禁连状态 图页包围框 摆放检查 图形范围 放置范围 annotations no_connect bbox placement net_markers 电源标志 网络标记",
+            "schematic active page designator part components pins wires net nets text selection graphics arc 图形 矩形 圆 圆弧 三点弧 多边形 字号 文字样式 读取原理图 查看原理图 读取图页 原理图内容 原理图摘要 器件列表 元件 引脚 管脚 导线 网络 文本 选中对象 位号 属性 当前页 图页标注 读取标注 禁连状态 图页包围框 摆放检查 图形范围 放置范围 annotations no_connect bbox placement net_markers 电源标志 网络标记",
             &[
                 "editor",
                 "page",
@@ -518,6 +519,27 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "save_effect",
             ],
         ),
+        entry::<crate::edit::connections::Plan>(
+            "schematic.connections",
+            Channel::Cli,
+            "Preflight 1 to 16 independent two-pin routes on the single page of an active schematic. Use exact pin IDs, numbers and distinct net names. Paths use 10 mil units. Supply completed_ids in order. Checks conflicts across the whole set and offers at most one revision-bound schematic.preview request. No edits, save, automatic routing or DRC.",
+            "schematic multi manual connections pin pair group paths route validate wire contacts 一次接多根线 批量接线 引脚清单 路径冲突 接线计划 预检原理图 多根导线 整组连线 两脚接线",
+            &[
+                "editor",
+                "page",
+                "tab_id",
+                "revision",
+                "workflow",
+                "state",
+                "steps",
+                "next",
+                "applied",
+                "saved",
+                "position_unit",
+                "coverage",
+                "scope",
+            ],
+        ),
         entry::<crate::edit::module::Plan>(
             "schematic.module",
             Channel::Cli,
@@ -547,7 +569,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::edit::Request>(
             "schematic.preview",
             Channel::Cli,
-            "Preview one schematic edit or save on the selected active page (10 mil). Supports system parts, text, orthogonal wires, connections by pin number, ports, power and ground flags, marker moves, wire extensions, rerouting, pin flags, net names, numbering, annotations and graphics. replace_part requires save=true and can reset properties. May contact a library. Pass expected_revision to bind a previous read. Returns one ten-minute plan. No edits or save.",
+            "Preview one schematic edit or save on the selected active page (10 mil). Supports system parts, text, orthogonal wires, connections by pin number, ports, power and ground flags, marker moves, wire extensions, rerouting, pin flags, net names, numbering, annotations, text styles and graphic arcs. replace_part requires save=true and can reset properties. May contact a library. Pass expected_revision to bind a previous read. Returns one ten-minute plan. No edits or save.",
             "schematic edit preview change text save revision 原理图操作预览 原理图编辑 编辑原理图 修改原理图 文字修改 文本新增 删除文字 计划 保存文档 指纹 器件放置 器件变换 旋转镜像 修改位号 删除器件 元件属性 add_part update_part replace_part remove_part placement 器件替换 换件 drawing wire connection pin net port rectangle polygon circle 导线连线 改网络名 网络端口 添加电源标志 删除网络标志 放置地符号 netflag 画图 圆 矩形 多边形 带线移动 引脚禁连 导线改道 原理图位号重排 调整标注 修改矩形 更新圆形 连线改名 改线 拐点 批改 renumber reroute annotations",
             &[
                 "editor",

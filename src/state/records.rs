@@ -39,6 +39,15 @@ fn metadata(dir: &Path, file: &str) -> Result<Option<Value>, Problem> {
                         .as_str()
                         .is_some_and(|op| super::observations::valid(v, op));
             }
+            if key == "replacement_manifest" {
+                return file == "intent.json"
+                    && value.get("document_type").is_none()
+                    && value["operation"] == "replace_part"
+                    && value["save"] == true
+                    && digest(&value["window_id"])
+                    && text(&value["tab_id"])
+                    && super::replacement::valid(v);
+            }
             if key == "primitive_ids" {
                 return file == "result.json"
                     && value["operation"] == "add_graphics"

@@ -41,7 +41,8 @@ function art(edit=labels){
         row("TEXT","t",{x:1,y:2,value:"电源",rotation:0,fontSize:11,locked:false}),
         row("RECT","r",{dotX1:1,dotY1:-10,dotX2:5,dotY2:3,rotation:0}),
         row("CIRCLE","c",{centerX:3,centerY:0,radius:2}),
-        row("POLY","p",{dots:[0,0,2,-1,4,0]})
+        row("POLY","p",{dots:[0,0,2,-1,4,0]}),
+        row("ARC","a1",{startX:1,startY:0,referX:2,referY:-1,endX:3,endY:0})
     ];
     const attrs=[
         {primitiveId:"a",parentPrimitiveId:"U",key:"Designator",value:"R1",x:4,y:1,
@@ -50,7 +51,8 @@ function art(edit=labels){
             rotation:0,keyVisible:false,valueVisible:true}
     ];
     const shapes={
-        Text:{primitiveId:"t",content:"电源",x:1,y:-2,rotation:0},
+        Text:{primitiveId:"t",content:"电源",x:1,y:-2,rotation:0,fontSize:11},
+        Arc:{primitiveId:"a1",startX:1,startY:0,referenceX:2,referenceY:1,endX:3,endY:0},
         Rectangle:{primitiveId:"r",topLeftX:1,topLeftY:10,width:4,height:13,
             cornerRadius:0,rotation:0,bindSchematicPageUuid:null},
         Circle:{primitiveId:"c",centerX:3,centerY:0,radius:2},
@@ -67,7 +69,10 @@ function art(edit=labels){
             Object.assign(p,patch);
             if(!f.stale){
                 switch(kind){
-                    case "Text": Object.assign(d,{x:p.x,y:-p.y,rotation:p.rotation,value:p.content}); break;
+                    case "Text": Object.assign(d,{x:p.x,y:-p.y,rotation:p.rotation,value:p.content,
+                        fontSize:p.fontSize,fontWeight:p.bold,italic:p.italic,underline:p.underLine}); break;
+                    case "Arc": Object.assign(d,{startX:p.startX,startY:-p.startY,referX:p.referenceX,
+                        referY:-p.referenceY,endX:p.endX,endY:-p.endY}); break;
                     case "Attribute": Object.assign(d,{x:p.x,y:-p.y,rotation:p.rotation,
                         keyVisible:p.keyVisible,valueVisible:p.valueVisible}); break;
                     case "Circle": Object.assign(d,{centerX:p.centerX,centerY:-p.centerY,radius:p.radius}); break;
@@ -171,6 +176,32 @@ test("mixed shape batches patch only native geometry and keep unrequested text a
     assert.equal(f.at("t").fontSize,11);
     assert.deepEqual(f.at("p").dots,[1,-3,2,-4,3,-3]);
 });
+test("graphic groups can restyle text and update a three-point arc",async()=>{
+    const f=art({kind:"update_graphics",items:[
+        {...graphics.items[0],bold:true,italic:false,underline:true,font_size:17},
+        {shape:"arc",id:"a1",start:[3,1],reference:[4,2],end:[5,1]}
+    ]});
+    const result=await f.apply(await f.plan());
+    assert.equal(result.state,"verified");
+    assert.equal(f.at("t").value,"电源");
+    assert.deepEqual(f.calls[0][1],{x:5,y:3,rotation:90,bold:true,italic:false,underLine:true,fontSize:17});
+    assert.equal(f.at("a1").referY,-2);
+});
+test("a standalone arc removal compares native geometry and the remaining page",async()=>{
+    const f=art({kind:"remove_arc",id:"a1"});
+    const api=f.eda.sch_PrimitiveArc;
+    api.getAll=async()=>f.rows.some(r=>r.id==="a1")?[f.shapes.Arc]:[];
+    api.delete=async id=>{
+        f.calls.push(id);
+        f.rows.splice(f.rows.findIndex(r=>r.id===id),1);
+        return true;
+    };
+    const p=await f.plan();
+    assert.equal(p.drawing_before.referenceY,1);
+    assert.equal((await f.apply(p)).state,"verified");
+    assert.deepEqual(f.calls,["a1"]);
+    assert.equal(f.at("t").value,"电源");
+});
 test("typed text replacement uses the native string, preserving both JSON separators and newlines",async()=>{
     const text='单页 || "A" | \n 供电';
     const f=art({kind:"update_graphics",items:[{...graphics.items[0],text}]});
@@ -190,7 +221,7 @@ test("every member must pass before editing the first item, including bound rect
         f=>f.rows.push(row("WIRE","p",{})),
         f=>f.rows.find(r=>r.id==="p").type="WIRE",
         f=>f.shapes.Polygon.primitiveId="other",
-        f=>f.rows.pop()
+        f=>f.rows.splice(f.rows.findIndex(r=>r.id==="p"),1)
     ]){
         const f=art(graphics);
         change(f);

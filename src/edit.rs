@@ -1,4 +1,5 @@
 //! Bind preview and execution to a single live schematic tab and revision.
+pub(crate) mod connections;
 mod drawing;
 pub(crate) mod module;
 
@@ -710,6 +711,11 @@ impl Action for Apply {
             crate::state::observations::manifest(&payload["change"], &snapshot.source)
         {
             intent["item_manifest"] = items;
+        }
+        if let Some(summary) =
+            crate::state::replacement::manifest(&payload["change"], &snapshot.before)
+        {
+            intent["replacement_manifest"] = summary;
         }
         check_expiry(&self.plan_id)?;
         lease.begin(&snapshot.source, intent)?;

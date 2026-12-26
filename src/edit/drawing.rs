@@ -134,6 +134,24 @@ pub(super) enum Graphic {
         #[serde(skip_serializing_if = "Option::is_none")]
         #[schemars(length(min = 1, max = 512))]
         text: Option<String>,
+        /// Native schematic font size. Omit to keep the existing or default size.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[schemars(range(min = 1, max = 1024))]
+        font_size: Option<u16>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        bold: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        italic: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        underline: Option<bool>,
+    },
+    /// Three different, non-collinear [x,y] points in 10 mil, in traversal order.
+    /// The reference point lies on the arc and selects its side.
+    Arc {
+        id: String,
+        start: Point,
+        reference: Point,
+        end: Point,
     },
     /// Top left and dimensions. Existing rectangle must be unbound and unrotated.
     Rectangle {
@@ -165,6 +183,7 @@ impl Graphic {
     fn id(&self) -> &str {
         match self {
             Self::Text { id, .. }
+            | Self::Arc { id, .. }
             | Self::Rectangle { id, .. }
             | Self::Circle { id, .. }
             | Self::Polygon { id, .. } => id,
@@ -173,9 +192,22 @@ impl Graphic {
 
     fn valid(&self) -> bool {
         match self {
-            Self::Text { rotation, text, .. } => {
-                matches!(rotation, 0 | 90 | 180 | 270) && text.as_deref().is_none_or(valid_text)
+            Self::Text {
+                rotation,
+                text,
+                font_size,
+                ..
+            } => {
+                matches!(rotation, 0 | 90 | 180 | 270)
+                    && text.as_deref().is_none_or(valid_text)
+                    && valid_size(*font_size)
             }
+            Self::Arc {
+                start,
+                reference,
+                end,
+                ..
+            } => valid_arc(*start, *reference, *end),
             Self::Rectangle { width, height, .. } => *width > 0 && *height > 0,
             Self::Circle { radius, .. } => *radius > 0,
             Self::Polygon { points, .. } => valid_polygon(points),
@@ -194,6 +226,23 @@ pub(super) enum NewGraphic {
         rotation: u16,
         #[schemars(length(min = 1, max = 512))]
         text: String,
+        /// Native schematic font size. Omit to keep the existing or default size.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[schemars(range(min = 1, max = 1024))]
+        font_size: Option<u16>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        bold: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        italic: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        underline: Option<bool>,
+    },
+    /// Three different, non-collinear [x,y] points in 10 mil, in traversal order.
+    /// The reference point lies on the arc and selects its side.
+    Arc {
+        start: Point,
+        reference: Point,
+        end: Point,
     },
     /// New unbound, unrotated rectangle. Top left and positive dimensions in 10 mil.
     Rectangle {
@@ -221,9 +270,19 @@ pub(super) enum NewGraphic {
 impl NewGraphic {
     fn valid(&self) -> bool {
         match self {
-            Self::Text { text, rotation, .. } => {
-                matches!(rotation, 0 | 90 | 180 | 270) && valid_text(text)
+            Self::Text {
+                text,
+                rotation,
+                font_size,
+                ..
+            } => {
+                matches!(rotation, 0 | 90 | 180 | 270) && valid_text(text) && valid_size(*font_size)
             }
+            Self::Arc {
+                start,
+                reference,
+                end,
+            } => valid_arc(*start, *reference, *end),
             Self::Rectangle { width, height, .. } => *width > 0 && *height > 0,
             Self::Circle { radius, .. } => *radius > 0,
             Self::Polygon { points } => valid_polygon(points),
@@ -278,7 +337,7 @@ pub(super) enum Drawing {
         #[schemars(length(min = 1, max = 32))]
         items: Vec<Annotation>,
     },
-    /// Edit native page graphics by ID. Coordinates in 10 mil. Keep styles.
+    /// Edit native page graphics by ID. Coordinates in 10 mil. Keep unrequested styles.
     /// No page frame, grouped graphics, symbols or wires. Native edits can
     /// stop partway. Check confirmed_steps before preparing a new plan.
     UpdateGraphics {
@@ -458,6 +517,8 @@ pub(super) enum Drawing {
     RemoveRectangle { id: String },
     /// Delete one graphic circle by exact ID.
     RemoveCircle { id: String },
+    /// Delete one standalone unlocked three-point schematic arc by exact primitive ID.
+    RemoveArc { id: String },
     /// Delete a whole graphic polygon by exact ID.
     RemovePolygon { id: String },
 }
@@ -513,6 +574,17 @@ fn reference_prefix(s: &str, placeholder: bool) -> Option<&str> {
     } else {
         None
     }
+}
+
+fn valid_size(size: Option<u16>) -> bool {
+    size.is_none_or(|s| (1..=1024).contains(&s))
+}
+
+fn valid_arc(a: Point, b: Point, c: Point) -> bool {
+    let [x, y] = a.map(i128::from);
+    let [u, v] = b.map(i128::from);
+    let [s, t] = c.map(i128::from);
+    (u - x) * (t - y) != (s - x) * (v - y)
 }
 
 fn valid_polygon(points: &[Point]) -> bool {
@@ -624,7 +696,7 @@ impl Drawing {
             AddGraphics { items } => {
                 if !(1..=32).contains(&items.len()) || !items.iter().all(NewGraphic::valid) {
                     return Err(invalid(
-                        "Create 1 to 32 standalone shapes with positive dimensions, valid text and quarter turns, or 3 to 64 graphic vertices.",
+                        "Create 1 to 32 shapes. Use positive sizes, text with a quarter turn and font size 1 to 1024, three non-collinear arc points, or 3 to 64 polygon vertices.",
                     ));
                 }
                 true
@@ -807,6 +879,7 @@ impl Drawing {
             RemoveWire { id }
             | RemoveRectangle { id }
             | RemoveCircle { id }
+            | RemoveArc { id }
             | RemovePolygon { id }
             | RemoveNetPort { id } => exact(id),
             AddRectangle { width, height, .. } if *width == 0 || *height == 0 => {

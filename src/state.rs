@@ -18,6 +18,7 @@ use crate::{
 pub(crate) mod observations;
 mod recheck;
 mod records;
+pub(crate) mod replacement;
 pub use recheck::Recheck;
 #[path = "board_compare/cache.rs"]
 pub(crate) mod board_observations;

@@ -688,6 +688,57 @@ function emptyPair(options={}){
     return f;
 }
 
+test("a separately witnessed flag or port permits an independent pin route; conflicts stop both single and group planning",async()=>{
+    const d={...link,to:{...link.to,pin_id:"B"}};
+    const make=type=>{
+        const f=markerPage(d,type);
+        if(type==="netflag")powerLabels(f);
+        else f.eda.sch_PrimitiveAttribute={getAll:async id=>f.extra.filter(r=>r.data.parentId===id).map(r=>
+            ({primitiveId:r.id,parentPrimitiveId:id,key:r.data.key,value:r.data.value}))};
+        f.eda.sch_PrimitiveComponent.get=async id=>{
+            const m=f.devices.find(r=>r.primitiveId===id);
+            if(!m)return null;
+            return Object.fromEntries(Object.entries({PrimitiveId:m.primitiveId,ComponentType:m.componentType,
+                Net:m.net,X:m.x,Y:m.y,Rotation:m.rotation,Mirror:m.mirror}).map(([field,value])=>["getState_"+field,()=>value]));
+        };
+        return f;
+    };
+    const group=new AsyncFunction("eda","req","uuid",["page","source_guard","page_evidence","drawing","connected","connection_plan"].map(load).join("\n"));
+    const batch=f=>group(f.eda,{input:{page_id:"sheet",connections:[d],completed_ids:[]}},"project");
+    for(const type of ["netport","netflag"]){
+        const f=make(type);
+        assert.equal((await batch(f)).steps[0].status,"pending");
+        const plan=await f.plan();
+        assert.equal(plan.drawing_before.wire.net,d.net);assert.deepEqual(f.calls,[]);
+        assert.equal((await f.apply(plan)).state,"verified");assert.deepEqual(f.calls,["create"]);
+    }
+    const floating=make("netflag");floating.wires.length=0;
+    assert.equal((await batch(floating)).steps[0].status,"pending");
+    for(const change of [
+        f=>{f.wires.length=0; f.port.net=d.net.toLowerCase();f.extra[0].data.value=f.port.net;},
+        f=>{f.wires.length=0;f.port.x=6;},
+        f=>f.wires[0].line=[15,0,20,0],
+        f=>f.wires.push(run("another",[16,0,16,5],"BUSY")),
+        f=>f.wires.push(run("alias",[40,2,44,2],"busy")),
+        f=>f.pins.U.push({...vertex("extra",16,0),pinNumber:"3"}),
+        f=>{f.devices.push({...f.port,primitiveId:"other-mark"});
+            f.extra.push(row("ATTR","net.other-mark",{key:"NET",parentId:"other-mark",value:f.port.net}));},
+        f=>f.extra.push(row("ATTR","unsupported",{key:"Net Alias",parentId:"mark",value:"X"})),
+        f=>{const original=f.eda.sch_PrimitiveAttribute.getAll;f.eda.sch_PrimitiveAttribute.getAll=async id=>
+            [...await original(id),{primitiveId:"stale",parentPrimitiveId:id,key:"Alias",value:"other"}];},
+        f=>{const original=f.eda.sch_PrimitiveComponent.get;f.eda.sch_PrimitiveComponent.get=async id=>
+            ({...await original(id),getState_X:()=>-15});}
+    ]){
+        const f=make("netport");change(f);
+        assert.equal((await f.inspect()).issue,"pin_route_conflict",String(change));
+        assert.equal((await batch(f)).steps[0].reason,"net_marker_present",String(change));
+        assert.deepEqual(f.calls,[]);
+    }
+    const unrelated=make("netport");
+    unrelated.pins.U[0].noConnected=true;
+    assert.equal((await batch(unrelated)).steps[0].reason,"pin_or_path_unverified");
+});
+
 test("connect_pins projects exact placement-local pins and reads back ordinary wire evidence",async()=>{
     const f=emptyPair(), plan=await f.plan(true);
     assert.deepEqual(f.calls,[]);

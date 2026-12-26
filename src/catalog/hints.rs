@@ -41,11 +41,11 @@ const SCHEMATIC: &[Hint] = &[
     ),
     (
         "add_graphics",
-        "批量添加图形 批量新增图形 添加多项图形 绘制多个图形 create_graphics",
+        "批量添加图形 批量新增图形 添加多项图形 绘制多个图形 添加圆弧 画弧线 新建弧线 新增样式文字 create_graphics",
     ),
     (
         "update_graphics",
-        "批量修改图形 整批改图 修改图形 修改多项文字",
+        "批量修改图形 整批改图 修改图形 修改多项文字 修改字号 调整字号 加粗文字 修改弧线 移动圆弧 文字样式",
     ),
     (
         "add_text",
@@ -98,6 +98,7 @@ const SCHEMATIC: &[Hint] = &[
     ("add_polygon", "绘制多边形 画多边形 添加多边形"),
     ("remove_rectangle", "删除矩形 移除矩形"),
     ("remove_circle", "删除圆 移除圆"),
+    ("remove_arc", "删除圆弧 移除圆弧 删除三点弧线"),
     ("remove_polygon", "删除多边形 移除多边形"),
 ];
 const FILE_WIRES: &[Hint] = &[

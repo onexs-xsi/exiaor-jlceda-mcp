@@ -23,7 +23,7 @@ const drawingEqual = (a,b) => {
 const drawingApi = kind => ({
     wire:eda.sch_PrimitiveWire, net_port:eda.sch_PrimitiveComponent,
     rectangle:eda.sch_PrimitiveRectangle, circle:eda.sch_PrimitiveCircle,
-    polygon:eda.sch_PrimitivePolygon
+    polygon:eda.sch_PrimitivePolygon, arc:eda.sch_PrimitiveArc
 })[kind.slice(kind.indexOf("_")+1)];
 const drawingFields = (kind,row) => {
     if(!row) return null;
@@ -135,6 +135,7 @@ const inspectDrawing = async d => {
     if(d.kind==="connect_pins") return inspectPinWire(d);
     if(["add_net_flag","remove_net_flag"].includes(d.kind)) return inspectNetFlag(d);
     if(d.kind==="add_graphics") return inspectNewGraphics(d);
+    if(d.kind==="remove_arc") return inspectArcRemoval(d);
     if(["set_no_connect","renumber_parts"].includes(d.kind)) return inspectPinOrLabel(d);
     if(["move_connected_part","rename_net","reroute_wire","extend_wire","move_net_marker"].includes(d.kind)) return inspectConnection(d);
     if(d.kind==="adjust_annotations" || d.kind==="update_graphics") return inspectArtwork(d);
@@ -202,7 +203,7 @@ const applyDrawing = async (d,before,matches,onDispatch=()=>{}) => {
     if(d.kind==="remove_net_flag")
         return await parts.delete(d.id)===true ? {id:d.id,scene:inspected.scene} : null;
     const api=drawingApi(d.kind);
-    if(d.kind.startsWith("remove_")) return await api.delete(d.id)===true ? {id:d.id} : null;
+    if(d.kind.startsWith("remove_")) return await api.delete(d.id)===true ? {id:d.id,scene:inspected.scene} : null;
     let row;
     switch(d.kind){
         case "add_wire": {
@@ -252,6 +253,11 @@ const verifyDrawing = async (d,id,before,source,scene) => {
         const parts=await eda.sch_PrimitiveComponent.getAll(undefined,false);
         const observed=await drawingContacts(d,wanted,parts,evidence);
         return !observed.issue && drawingEqual(observed.contacts,before.contacts);
+    }
+    if(d.kind==="remove_arc"){
+        const remaining=drawingRecords(source);
+        return found.length===0 && !!remaining && !remaining.byId.has(id) &&
+            Array.isArray(scene) && drawingEqual(newGraphicRows(remaining),scene);
     }
     if(d.kind.startsWith("remove_")) return found.length===0;
     if(found.length!==1) return false;

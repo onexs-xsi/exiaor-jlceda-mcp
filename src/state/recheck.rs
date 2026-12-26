@@ -157,6 +157,15 @@ impl Action for Recheck {
             }
             _ => Value::Null,
         };
+        let replacement = super::replacement::recheck(
+            &local,
+            &target,
+            &info,
+            &current["document"],
+            &source,
+            &revision,
+        )
+        .await;
         if status(&base, &self.plan_id)? != local {
             return Err(Problem {
                 code: "receipt_changed",
@@ -171,6 +180,7 @@ impl Action for Recheck {
             "live_revision":revision,"source_relation":relation(&json!(revision),before,after),
             "sheet_evidence":sheet,
             "item_evidence":intent.get("item_manifest").map(|m|super::observations::compare(m,&source)),
+            "replacement_evidence":replacement,
             "observed_at":current["observed_at"],"receipt_modified":false,
             "automatic_retry":false,"restored":false,"persistence_verified":false}),
         )

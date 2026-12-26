@@ -33,11 +33,13 @@ $reply = $request | ConvertTo-Json -Compress | & $exe read operation.recheck --s
 if ($LASTEXITCODE -ne 0) { throw '未能核实活动文档，请检查错误信息' }
 $live = $reply | ConvertFrom-Json -AsHashtable -Depth 60
 $live | Select-Object recorded_state,recorded_saved,source_relation,tab_matches,observed_at
-if ($null -eq $live.item_evidence) {
+if ($null -ne $live.replacement_evidence) {
+  $live.replacement_evidence | Format-List
+} elseif ($null -eq $live.item_evidence) {
   Write-Warning '没有逐项证据，请按整页修订和原计划核查'
 } else {
   $live.item_evidence.counts
-  $live.item_evidence.items | Format-Table id,kind,relation -Wrap
+  $live.item_evidence.items | Format-Table id,kind,relation,styles,before_observed,content_matches_target -Wrap
 }
 ```
 
@@ -59,12 +61,28 @@ if ($null -eq $live.item_evidence) {
 | `adjust_annotations` | `annotation` 采用属性自身 ID，核对父对象、属性名、值、位置、转角与键值显隐。 |
 | `move_connected_part` | 首项 `part_pose` 核对位置、角度和镜像。其余 `wire_path` 逐条核对网名和线段。 |
 | `reroute_wire` | `wire_path` 核对网名和完整线段集合。忽略线段次序和方向，保留每个分段点。 |
-| `update_graphics` | `text` 核对位置、转角和内容，`rectangle` 核对左上角与宽高，`circle` 核对圆心与半径，`polygon` 核对有序顶点。 |
+| `update_graphics` | `text` 核对位置、转角、内容和指定的样式。`arc` 按顺序核对起点、弧上参考点和终点。`rectangle` 核对左上角与宽高，`circle` 核对圆心与半径，`polygon` 核对有序顶点。 |
 
-坐标按编辑器每单位 10 mil 比对，图页源记录的 Y 方向相反。角度单位为度。这里只核对本次目标的指定字段，不能判断电气连通、未列出的图元、样式或跨页影响。改线后还需按实际任务核对引脚接触、网表和规则。即使全部匹配目标，也不能推断执行者、保存结果或持久化状态。复查不会更新原回执、回滚、补写或解锁原计划。
+文字的 `styles` 只列出请求中明确指定的样式，包括字号 `font_size`、粗体 `bold`、斜体 `italic` 和下划线 `underline`。同一行的 `content_matches_target` 单独核对文字内容，未指定新文字时应保持原内容。指定样式在当前源记录中缺失或无法识别时，整项为 `unknown`，不会按默认字号或未加粗推算。
+
+若操作前缺少任一指定样式的明确读数，`before_observed=false`。此时只有当前完整字段都符合目标才报告 `matches_target`，其他情况均为 `unknown`。未请求样式的文字和旧记录沿用位置、转角及内容比对，不提供上述三个附加字段。
+
+坐标按编辑器每单位 10 mil 比对，图页源记录的 Y 方向相反。角度单位为度。这里只核对本次目标的指定字段，不能判断电气连通、未列出的图元、未指定样式或跨页影响。改线后还需按实际任务核对引脚接触、网表和规则。即使全部匹配目标，也不能推断执行者、保存结果或持久化状态。复查不会更新原回执、回滚、补写或解锁原计划。
+
+## 换件后原语 ID 变了怎么办
+
+`replace_part` 可能重建器件及其局部引脚。原回执的 `source_accepted=true` 仅表示编辑器接受了请求。按上例复核，查看 `replacement_evidence`。工具在原窗口的活动页内按原 Unique ID 与位号查找唯一实例，再在同一活动标签、同一修订下核对当前器件和导线。不会打开其他图页或访问器件库。
+
+- `primitive_id` 是此次定位的实例 ID。`recorded_id_matches` 对照原回执返回的实例 ID，原回执未记录这个 ID 时为 `null`。原 ID 被占用且另有新实例、位号冲突或身份不明时，查看 `reason`，不要按相同料号猜测实例。
+- `part_relation` 只比较料号。`target_fields_match` 核对目标库标识、器件名、符号名，以及预览时有值的单元、厂商和型号。`original_device_matches` 比较图页内的器件 ID。`placement_matches` 比较位置、旋转、镜像、封装名、加入 BOM 和转 PCB 标志。
+- `pins_match` 比较针号和图页坐标。`contacts_match` 比较每个针号直接接触的导线 ID、网名及线段。`contact_count` 按引脚与线段的接触次数计数。`routes_match` 另核对这些线的完整路径、标签、远端引脚和标记。目标件自身引脚允许重建局部 ID。没有接线时可核实为零次，无法核实时为 `null`。
+
+`relation=matches_target` 表示观察到目标料号与相应字段、本地器件 ID 已变化、放置与引脚及接触证据仍一致。`matches_before` 要求原实例 ID、原器件 ID、原单元及上述操作前字段仍匹配。已观察到差异时可能为 `other`，证据不足时为 `unknown`。图页内的器件 ID 不能直接证明系统库器件 UUID，因此 `system_device_id_verified=false`。请另行复核自定义属性、网表和 PCB 关联。当前内容不能证明换件由原任务执行、保存已成功或内容已持久化。
 
 ## 本机记录范围
 
 支持的操作在执行前可将 `intent.item_manifest` 写入本机操作记录。清单至多 48 KiB、64 项，仅含格式版本、操作名、原语 ID、固定类型及操作前和目标字段的 SHA-256 指纹。清单不含图纸正文、路径或拟写文字。原有备份仍包含图纸，操作目录应妥善保管。
 
 较早的回执、不支持的操作、无法完整识别目标或清单超限时，`item_evidence` 可能为 `null`。这表示缺少可用的逐项证据，不能按零项变更处理。通过文档身份核查后，若当前图页正文有重复 JSON 键或重复原语 ID，则无法安全区分对象，清单各项均记为 `unknown`。
+
+换件使用单独的 `intent.replacement_manifest`，仅保留原语 ID、版本、核对字段的选择标志和指纹。无此记录时 `replacement_evidence` 为 `null`，仍可比较整页修订。两类复核均不修改原回执。

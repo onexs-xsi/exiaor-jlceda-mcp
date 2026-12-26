@@ -30,7 +30,8 @@ return readPage(async () => {
         rows = (await wires()).map(w=>({id:w.primitiveId, net:w.net, line:w.line}));
         break;
     case "texts":
-        rows = (await texts()).map(t=>({id:t.primitiveId, x:t.x, y:t.y, rotation:t.rotation, text:t.content, font_size:t.fontSize}));
+        rows = (await texts()).map(t=>({id:t.primitiveId, x:t.x, y:t.y, rotation:t.rotation, text:t.content,
+            font_size:t.fontSize??null,bold:t.bold??null,italic:t.italic??null,underline:t.underLine??null}));
         break;
     case "pins": {
         const part = (await components()).find(c=>c.primitiveId===query.component_id);
@@ -51,17 +52,20 @@ return readPage(async () => {
         break;
     }
     case "graphics": {
-        const [rects,circles,polys]=await Promise.all([
+        const [rects,circles,polys,arcs]=await Promise.all([
             eda.sch_PrimitiveRectangle.getAll(),
             eda.sch_PrimitiveCircle.getAll(),
-            eda.sch_PrimitivePolygon.getAll()
+            eda.sch_PrimitivePolygon.getAll(),
+            eda.sch_PrimitiveArc.getAll()
         ]);
         rows=[
             ...rects.map(r=>({id:r.primitiveId,type:"rectangle",x:r.topLeftX,y:r.topLeftY,
                 width:r.width,height:r.height,radius:r.cornerRadius,rotation:r.rotation,
                 bound_page_id:r.bindSchematicPageUuid})),
             ...circles.map(r=>({id:r.primitiveId,type:"circle",x:r.centerX,y:r.centerY,radius:r.radius})),
-            ...polys.map(r=>({id:r.primitiveId,type:"polygon",line:r.line}))
+            ...polys.map(r=>({id:r.primitiveId,type:"polygon",line:r.line})),
+            ...arcs.map(r=>({id:r.primitiveId,type:"arc",start:[r.startX,r.startY],
+                reference:[r.referenceX,r.referenceY],end:[r.endX,r.endY]}))
         ];
         break;
     }

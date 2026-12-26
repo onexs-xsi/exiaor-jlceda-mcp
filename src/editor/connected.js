@@ -14,8 +14,8 @@ const markerLabels=(rows,name)=>{
     if(!drawingEqual(keys,["NET"]) && !drawingEqual(keys,["Global Net Name","Name"])) return null;
     return rows.map(({id,key,visible})=>({id,key,value_visible:visible})).sort(connectionOrder);
 };
-const markerLabelsLive=async m=>{
-    const entries=await eda.sch_PrimitiveAttribute.getAll(m.id);
+const markerLabelsLive=async (m,observed)=>{
+    const entries=observed??await eda.sch_PrimitiveAttribute.getAll(m.id);
     if(!Array.isArray(entries)) return false;
     const owned=entries.filter(a=>netLabelCandidate(a?.key));
     return owned.length===m.labels.length && m.labels.every(w=>owned.filter(a=>
@@ -165,7 +165,9 @@ const connectionScene=async(source,edit,created=null)=>{
     for(const [id,entries] of markerLabelsByOwner){
         if((rename || linking) && !components.has(id) &&
             entries.some(a=>a.key==="Global Net Name" || !netLabelKey(a.key))) return null;
-        if(!groups.has(id) && (linking || !components.has(id)) &&
+        // Component-owned NET labels are classified after the live component
+        // type is reconciled. Ordinary parts/sheets still reject nonempty NET.
+        if(!groups.has(id) && !components.has(id) &&
             entries.some(a=>a.key==="NET" && a.value!=="")) return null;
     }
     const live=await eda.sch_PrimitiveWire.getAll();
@@ -275,6 +277,8 @@ const connectionScene=async(source,edit,created=null)=>{
         connectionOrder({id:a.pin_id},{id:b.pin_id}));
     const scene={protectedRows:protectedRows.sort(),devices,pins,markers:markers.sort(connectionOrder),
         wires:wires.sort(connectionOrder)};
+    if(linking && markers.length)
+        Object.defineProperty(scene,"independentMarkers",{value:await independentPinWireMarkers(scene,records.rows).catch(()=>false)});
     if(markerKeys.size){
         const handles=new Map();
         for(const id of markerKeys){
@@ -737,10 +741,66 @@ const commitConnection=async(d,before,matches,save)=>{
 
 
 
+// Audit each marker once per scene. Only its electrical origin and a witnessed
+// canonical label are used. Never infer connectivity from a symbol's artwork.
+const independentPinWireMarkers=async(scene,records)=>{
+    const {markers,wires,pins}=scene;
+    if(markers.length>128 || markers.length*(pins.length+wires.reduce((n,w)=>n+w.segments.length,0))>1000000 ||
+        typeof parts.get!=="function" || typeof eda.sch_PrimitiveAttribute?.getAll!=="function")return false;
+    const owned=new Map(markers.map(m=>[m.id,new Map()]));
+    const metadata=new Set(["Device","Symbol","Relevance","Description","3D Model","3D Model Title","3D Model Transform"]);
+    for(const {type,id,data} of records){
+        const attrs=owned.get(data.parentId);
+        if(!attrs)continue;
+        if(type!=="ATTR" || !connectionText(id) || attrs.has(data.key) ||
+            !netLabelKey(data.key) && !metadata.has(data.key) ||
+            data.key==="Relevance" && data.value!=="[]" || attrs.size>=10)return false;
+        attrs.set(data.key,{id,value:data.value,visible:data.valueVisible});
+    }
+    const at=new Set(),spellings=new Map();
+    for(const {net} of [...wires,...markers]){
+        if(!connectionText(net))continue;
+        const key=net.trim().toUpperCase();
+        spellings.set(key,spellings.has(key)&&spellings.get(key)!==net?null:net);
+    }
+    for(const m of markers){
+        if(!["netflag","netport"].includes(m.type) || !m.label_matches || !connectionText(m.net) ||
+            m.net.trim()!==m.net || /[\u0000-\u001f\u007f-\u009f]/.test(m.net) ||
+            spellings.get(m.net.toUpperCase())!==m.net || ![0,90,180,270].includes(m.rotation))return false;
+        const key=JSON.stringify([m.x,m.y]);
+        if(at.has(key) || pins.some(p=>connectionPoint(p,m)))return false;
+        at.add(key);
+        const touching=wires.filter(w=>connectionHit(w.segments,m));
+        if(touching.length>1 || touching.some(w=>w.net!==m.net || !w.label ||
+            !connectionEnds(w.segments)?.some(e=>connectionPoint(e,m))))return false;
+        const handle=await parts.get(m.id),attrs=owned.get(m.id);
+        if(!markerIdentity(handle,m))return false;
+        if(attrs.has("Name") && typeof handle.getState_Name==="function" && handle.getState_Name()!==m.net)return false;
+        for(const [field,getter,listed] of [["Device","getState_Component",m.device_id],["Symbol","getState_Symbol",m.symbol_id]]){
+            const source=attrs.get(field);
+            if(source && (!connectionText(source.value) || source.value!==handle[getter]?.()?.uuid ||
+                listed!=null && source.value!==listed))return false;
+        }
+        const rows=await eda.sch_PrimitiveAttribute.getAll(m.id);
+        if(!Array.isArray(rows)||rows.length!==attrs.size || !await markerLabelsLive(m,rows))return false;
+        const seen=new Set();
+        for(const row of rows){
+            const source=attrs.get(row?.key);
+            if(!source || seen.has(row.key) || row.primitiveId!==source.id || row.parentPrimitiveId!==m.id ||
+                typeof source.visible==="boolean" && typeof row.valueVisible==="boolean" && source.visible!==row.valueVisible ||
+                row.value!==source.value && !(metadata.has(row.key)&&source.value===null&&row.value===""))return false;
+            seen.add(row.key);
+        }
+    }
+    return true;
+};
 // The caller chooses both part instances, printed numbers and every bend.
 // Project placed getters only. A library pin offset is never a route endpoint.
-const projectTerminals=(d,scene,created=null)=>{
-    if(scene.markers.length || scene.wires.some(w=>w.id!==created &&
+const projectTerminals=(d,scene,created=null,diagnostic={})=>{
+    if(scene.markers.length && (scene.independentMarkers!==true || scene.markers.some(m=>m.net.toUpperCase()===d.net.toUpperCase()))){
+        diagnostic.marker=true;return null;
+    }
+    if(scene.wires.some(w=>w.id!==created &&
         w.net.trim().toUpperCase()===d.net.toUpperCase())) return null;
     const terminals=[], pins=[];
     for(const ref of [d.from,d.to]){
@@ -764,6 +824,7 @@ const projectTerminals=(d,scene,created=null)=>{
     const points=[a,...bends,b], segments=drawingPath(points);
     if(points.length>16 || !connectionEnds(segments) || segments.some(([x,,u],i)=>
         i && (x===u)===(segments[i-1][0]===segments[i-1][2]))) return null;
+    if(scene.markers.some(m=>connectionHit(segments,m))){diagnostic.marker=true;return null;}
     const bindings=connectionBindings(scene,{segments});
     if(bindings?.pins.length!==2 || !pins.every(p=>bindings.pins.some(q=>connectionPin(p,q)))) return null;
     return {terminals,wire:{kind:"add_wire",points,net:d.net,pins}};

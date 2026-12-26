@@ -36,7 +36,7 @@ enum View {
     Components,
     /// Host wire objects with raw line coordinates in 10 mil units.
     Wires,
-    /// Text primitive contents and positions.
+    /// Text, position, rotation and explicit font settings. Null styles are unspecified.
     Texts,
     /// Pins of one component, including no-connect flags. Requires component_id.
     Pins,
@@ -58,7 +58,7 @@ enum View {
     Placement,
     /// Named nets on this page's wires only, with counts of wire objects.
     Nets,
-    /// Graphic rectangles, circles and polygons on the active page, including bound rectangles.
+    /// Rectangles, circles, polygons and three-point arcs, including bound rectangles.
     Graphics,
     /// Selected primitive IDs on this page.
     Selection,

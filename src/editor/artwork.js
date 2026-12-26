@@ -3,6 +3,8 @@
 // searches in the symbol library or substitutes another type of primitive.
 const artworkApi=shape=>shape==="attribute"?eda.sch_PrimitiveAttribute:
     shape==="text"?eda.sch_PrimitiveText:drawingApi("edit_"+shape);
+const textStyles=[["font_size","fontSize","fontSize"],["bold","bold","fontWeight"],
+    ["italic","italic","italic"],["underline","underLine","underline"]];
 const artworkTargets=d=>d.kind==="adjust_annotations" ?
     d.items.map(item=>({...item,shape:"attribute"})) : d.items;
 
@@ -18,7 +20,14 @@ const artworkPatch=item=>{
         case "rectangle": return {topLeftX:x,topLeftY:y,width:item.width,height:item.height};
         case "circle": return {centerX:x,centerY:y,radius:item.radius};
         case "polygon": return {line:item.points.flat()};
-        case "text": return item.text==null ? {x,y,rotation} : {x,y,rotation,content:item.text};
+        case "arc": return {startX:item.start[0],startY:item.start[1],referenceX:item.reference[0],
+            referenceY:item.reference[1],endX:item.end[0],endY:item.end[1]};
+        case "text": {
+            const patch={x,y,rotation};
+            if(item.text!=null) patch.content=item.text;
+            for(const [key,native] of textStyles) if(item[key]!=null) patch[native]=item[key];
+            return patch;
+        }
     }
 };
 
@@ -46,7 +55,7 @@ const artworkLabel=async(item,records)=>{
 
 // Coordinates in a native schematic record use the opposite Y axis. Compare
 // both observations before dispatch and after each acknowledged mutation.
-const artworkRead=(shape,row,record)=>{
+const artworkRead=(shape,row,record,request)=>{
     const {type,id,data:s}=record;
     if(!row || row.primitiveId!==id || !drawingUnlocked(s) ||
         !["",null,undefined,0].includes(s.partId)) return null;
@@ -72,6 +81,22 @@ const artworkRead=(shape,row,record)=>{
             if(type!=="TEXT" || s.parentId || !point(x,y,s.x,s.y) || !turn(rotation) || !label(content)) return null;
             fields={x,y,rotation,content};
             omit.push("x","y","rotation","value");
+            for(const [key,native,sourceKey] of textStyles){
+                if(request?.[key]==null) continue;
+                const value=row[native]??null;
+                if(value!==(s[sourceKey]??null) || value!=null &&
+                    (key==="font_size"?!Number.isFinite(value):typeof value!=="boolean")) return null;
+                fields[native]=value;
+                omit.push(sourceKey);
+            }
+            break;
+        }
+        case "arc": {
+            const {startX,startY,referenceX,referenceY,endX,endY}=row;
+            if(type!=="ARC" || s.parentId || s.lineGroup || !point(startX,startY,s.startX,s.startY) ||
+                !point(referenceX,referenceY,s.referX,s.referY) || !point(endX,endY,s.endX,s.endY)) return null;
+            fields={startX,startY,referenceX,referenceY,endX,endY};
+            omit.push("startX","startY","referX","referY","endX","endY");
             break;
         }
         case "circle": {
@@ -121,13 +146,13 @@ const artworkScene=async(d,source)=>{
         const record=target.shape==="attribute" ?
             await artworkLabel(target,records):records.byId.get(target.id);
         if(!record || selected.has(record.id) || record.data.parentId && target.shape!=="attribute") return null;
-        const read=artworkRead(target.shape,await api.get(record.id),record);
+        const read=artworkRead(target.shape,await api.get(record.id),record,target);
         if(!read) return null;
         selected.set(record.id,read.stable);
         items.push(read.data);
     }
-    // A component property, a wire or a font change is outside the authorized
-    // geometry/visibility fields. An added or lost row also stops the group.
+    // Preserve unrelated content and every unrequested style field.
+    // An added or lost row also stops the group.
     const fixed=records.rows.map(({type,id,data})=>
         JSON.stringify([type,id,selected.has(id)?selected.get(id):data])).sort();
     return {items,fixed};
@@ -155,6 +180,25 @@ const inspectArtwork=async d=>{
 // Every new ID must be fresh. Require a one-row addition and matching native
 // geometry before the next dispatch. The rest of the page stays host-local.
 const newGraphicRows=records=>records.rows.map(({type,id,data})=>JSON.stringify([type,id,data])).sort();
+// Deleting an arc must remove exactly its own standalone source record.
+// Keep the comparison of all other records local to this editor invocation.
+const inspectArcRemoval=async d=>{
+    const blocked={issue:"artwork_conflict"};
+    try{
+        const api=artworkApi("arc");
+        if(!["get","getAll","delete"].every(k=>typeof api?.[k]==="function"))
+            return {issue:"drawing_unavailable"};
+        const source=await eda.sys_FileManager.getDocumentSource();
+        const records=drawingRecords(source), record=records?.byId.get(d.id);
+        if(!record || record.type!=="ARC" || records.rows.some(r=>r.data.parentId===d.id ||
+            r.data.lineGroup===d.id || r.data.partId===d.id)) return blocked;
+        const item=artworkRead("arc",await api.get(d.id),record,d);
+        if(!item || !samePageSource(source,await eda.sys_FileManager.getDocumentSource()))return blocked;
+        const scene=newGraphicRows({rows:records.rows.filter(r=>r!==record)});
+        return {before:item.data,scene};
+    }catch{return blocked;}
+};
+
 const inspectNewGraphics=async d=>{
     const blocked={issue:"artwork_conflict"};
     try{
@@ -181,7 +225,9 @@ const inspectNewGraphics=async d=>{
 const createGraphic=item=>{
     const api=artworkApi(item.shape);
     switch(item.shape){
-        case "text": return api.create(item.x,item.y,item.text,item.rotation);
+        case "text": return api.create(item.x,item.y,item.text,item.rotation,
+            undefined,undefined,item.font_size,item.bold,item.italic,item.underline);
+        case "arc": return api.create(...item.start,...item.reference,...item.end);
         case "rectangle": return api.create(item.x,item.y,item.width,item.height,0,0);
         case "circle": return api.create(item.x,item.y,item.radius);
         case "polygon": return api.create(item.points.flat());
@@ -202,7 +248,7 @@ const commitNewGraphics=async(d,before,matches,save)=>{
             const item=d.items[i], record=records.byId.get(id);
             if(!record) return false;
             const row=await artworkApi(item.shape).get(id);
-            const observed=artworkRead(item.shape,row,record);
+            const observed=artworkRead(item.shape,row,record,item);
             const expected={id,shape:item.shape,...artworkPatch(item)};
             if(item.shape==="rectangle") expected.cornerRadius=0;
             if(!observed || !drawingEqual(observed.data,expected)) return false;
