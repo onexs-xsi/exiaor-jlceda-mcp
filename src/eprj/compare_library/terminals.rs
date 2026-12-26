@@ -1,13 +1,42 @@
 use super::{
-    BTreeMap, BTreeSet, Compare, LIMIT, Problem, Record, Section, Side, Value, View, json, library,
-    source, text,
+    BTreeMap, BTreeSet, Compare, LIMIT, Problem, Record, Section, Serialize, Side, Value, View,
+    json, library, source, text,
 };
 
 const PIN_FIELDS: &[&str] = &["x", "y", "rotation", "length", "name"];
 const PAD_FIELDS: &[&str] = &["x", "y", "rotation", "layer_id", "shape", "width", "height"];
 
+#[derive(Clone, Copy, Default, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Axis {
+    #[default]
+    Unmarked,
+    Up,
+    Down,
+    Unknown,
+    Conflict,
+}
+
+impl Axis {
+    fn include(self, data: &Value) -> Self {
+        let direction = match data.get("yAxisDirection") {
+            None if data.is_object() => return self,
+            Some(v) if v == "up" => Self::Up,
+            Some(v) if v == "down" => Self::Down,
+            _ => Self::Unknown,
+        };
+        match (self, direction) {
+            (Self::Unknown, _) | (_, Self::Unknown) => Self::Unknown,
+            (Self::Unmarked, _) => direction,
+            _ if self == direction => self,
+            _ => Self::Conflict,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Index {
+    pub canvas_axis: Axis,
     pub available: bool,
     pub groups: BTreeMap<String, Vec<Value>>,
     pub total: usize,
@@ -24,7 +53,7 @@ fn numeric(v: &Value) -> Value {
     }
 }
 
-fn fields(r: &Record, t: &Value, pin: bool, parts: &BTreeSet<&str>) -> Value {
+fn fields(r: &Record, t: &Value, pin: bool, parts: &BTreeSet<&str>, canvas: Axis) -> Value {
     let d = &r.data;
     let mut row = json!({"source":source(r),"rotation":numeric(&t["rotation"]),
         "x":numeric(&t["x"]),"y":numeric(&t["y"]),"coordinate_status":t["coordinate_status"]});
@@ -46,13 +75,13 @@ fn fields(r: &Record, t: &Value, pin: bool, parts: &BTreeSet<&str>) -> Value {
             } else {
                 "position"
             };
-            row["frame"] = json!(match d.get("yAxisDirection") {
-                None => Some(frame.to_owned()),
-                Some(v) => v
-                    .as_str()
-                    .filter(|s| matches!(*s, "up" | "down"))
-                    .map(|s| format!("{frame}_{s}")),
-            });
+            match canvas.include(d) {
+                Axis::Unmarked => row["frame"] = json!(frame),
+                Axis::Up => row["frame"] = json!(format!("{frame}_up")),
+                Axis::Down => row["frame"] = json!(format!("{frame}_down")),
+                Axis::Unknown => row["coordinate_status"] = json!("unknown_axis"),
+                Axis::Conflict => row["coordinate_status"] = json!("conflicting_axes"),
+            }
         }
     } else {
         row["frame"] = json!("pad_center");
@@ -79,9 +108,13 @@ impl Index {
             return Ok(Self::default());
         }
         let kind = if pin { "PIN" } else { "PAD" };
+        let mut index = Self::default();
         let mut attrs = BTreeMap::<String, Vec<&Record>>::new();
         let mut parts = BTreeSet::new();
         for &r in &doc.rows {
+            if pin && r.header["type"] == "CANVAS" {
+                index.canvas_axis = index.canvas_axis.include(&r.data);
+            }
             if pin && r.header["type"] == "ATTR" && !r.data["parentId"].is_null() {
                 attrs
                     .entry(r.data["parentId"].to_string())
@@ -94,7 +127,9 @@ impl Index {
                 parts.insert(id);
             }
         }
-        let mut index = Self::default();
+        if doc.canvas_conflict {
+            index.canvas_axis = Axis::Conflict;
+        }
         for &r in doc.rows.iter().filter(|r| r.header["type"] == kind) {
             index.total += 1;
             if index.total > 10_000 {
@@ -110,7 +145,7 @@ impl Index {
                     "number_status":if t["number_status"]=="present"{json!("oversized")}else{t["number_status"].clone()}}));
                 continue;
             };
-            let data = fields(r, &t, pin, &parts);
+            let data = fields(r, &t, pin, &parts, index.canvas_axis);
             let names = if pin { PIN_FIELDS } else { PAD_FIELDS };
             let missing: Vec<_> = names
                 .iter()
@@ -172,6 +207,14 @@ fn numbers(n: &str, s: &Side) -> Value {
     json!({"pins":pins,"pads":pads,"status":status})
 }
 
+// Keep the original frame labels in the result. Only the comparison treats
+// unmarked coordinates as Y up, matching the file connection reader.
+fn comparable_frame(row: &Value) -> Option<&str> {
+    row["frame"]
+        .as_str()
+        .map(|frame| frame.trim_end_matches("_up"))
+}
+
 fn pair(n: &str, a: &Index, b: &Index, pin: bool) -> Value {
     let left = a.unique(n);
     let right = b.unique(n);
@@ -182,7 +225,8 @@ fn pair(n: &str, a: &Index, b: &Index, pin: bool) -> Value {
     } else if !a.complete() || !b.complete() {
         "uncertain"
     } else if let (Some(x), Some(y)) = (left, right) {
-        let same_frame = x["frame"] == y["frame"] && !x["frame"].is_null();
+        let same_frame =
+            comparable_frame(x).is_some_and(|frame| Some(frame) == comparable_frame(y));
         for &key in if pin { PIN_FIELDS } else { PAD_FIELDS } {
             if x[key].is_null()
                 || y[key].is_null()

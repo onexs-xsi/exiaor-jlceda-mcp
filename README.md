@@ -246,6 +246,7 @@ cargo run --locked -- schema schematic.preview --kind add_wire
 ```
 
 - `numbers`、`pins`、`pads` 支持按编号筛选。只去掉首尾空白，保留前导零。跨符号单元一起计数，重复编号不强行配对。符号引脚以 10 mil 计，封装焊盘以 mil 计。坐标字段或方向无法对齐时查看 `unknown_fields`。
+- `before.symbol.canvas_axis` 和 `after.symbol.canvas_axis` 标记符号画布的纵轴方向。未声明时按向上比较。画布与引脚声明冲突、方向未知或两侧坐标系不同，位置和角度不作直接比较。两侧均向下时只核对原始存储字段。
 - `attributes`、`models` 和 `issues` 查看属性、模型引用和数据缺口。模型九参数按文件字段比较，矩阵不展开。不会加载模型或核验板上朝向、实际网格及装配。选择字段相同也不能证明可直接替换。
 
 ### 核对图页中导线的端点和针号

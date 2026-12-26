@@ -4,7 +4,10 @@ mod terminals;
 #[cfg(test)]
 mod tests;
 
-use super::{Action, Outcome, Paging, Problem, Project, WORKER, library, log::Record};
+use super::{
+    Action, Outcome, Paging, Problem, Project, WORKER, library,
+    log::{Record, Status},
+};
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -28,7 +31,7 @@ enum View {
     /// Per-number pin and pad counts on both sides. All symbol parts are counted together.
     #[default]
     Numbers,
-    /// Compare unique pin numbers, file positions, stored angles, lengths and names.
+    /// Compare unique pin numbers, lengths and names. Positions and stored angles require matching coordinate fields and Y directions.
     Pins,
     /// Compare unique pad numbers, footprint-local centers, default shapes and nominal sizes.
     Pads,
@@ -74,6 +77,7 @@ struct Section<'a> {
     status: &'static str,
     rows: Vec<&'a Record>,
     meta: Option<&'a Record>,
+    canvas_conflict: bool,
 }
 impl<'a> Section<'a> {
     fn select(p: &'a Project, id: Option<&str>, kind: &str) -> Self {
@@ -81,6 +85,7 @@ impl<'a> Section<'a> {
             status,
             rows: vec![],
             meta: None,
+            canvas_conflict: false,
         };
         let Some(id) = id else {
             return unavailable("missing_reference");
@@ -94,7 +99,17 @@ impl<'a> Section<'a> {
         if doc.deleted == Some(true) {
             return unavailable("deleted");
         }
-        if doc.deleted.is_none() || doc.conflicts > 0 {
+        // A conflict confined to symbol canvases invalidates the coordinate
+        // frame but does not hide unrelated pin numbers, names or lengths.
+        if doc.deleted.is_none()
+            || (doc.conflicts > 0
+                && (kind != "SYMBOL"
+                    || p.log.records.iter().any(|r| {
+                        r.document_id == id
+                            && r.status == Status::Conflict
+                            && r.header["type"] != "CANVAS"
+                    })))
+        {
             return unavailable("conflict");
         }
         let rows: Vec<_> = p.log.effective().filter(|r| r.document_id == id).collect();
@@ -109,6 +124,7 @@ impl<'a> Section<'a> {
             status: "present",
             rows,
             meta: Some(meta),
+            canvas_conflict: doc.conflicts > 0,
         }
     }
 }
@@ -165,6 +181,9 @@ impl Side {
                 "terminal_count":(status=="present").then_some(index.total),"distinct_numbers":index.available.then_some(index.groups.len()),
                 "duplicate_numbers":index.available.then(||index.groups.values().filter(|v|v.len()>1).count()),
                 "uncertain_numbers":index.available.then_some(index.uncertain)});
+            if pin && status == "present" {
+                summary[key]["canvas_axis"] = json!(index.canvas_axis);
+            }
             Ok(index)
         };
         let pins = read("Symbol", "SYMBOL", true)?;
@@ -215,7 +234,7 @@ impl Compare {
         result["units"] = json!({"pins":"10 mil","pads":"mil","stored_rotation":"deg",
             "model_size_offset":"raw file parameters","model_rotation":"deg"});
         result["scope"] = json!(
-            "Selected embedded DEVICE attributes and local terminal fields only. Trimmed numbers preserve leading zeroes. Pin counts span all parts. No part alignment, board placement, full pad stack, external model, assembly or compatibility verification."
+            "Selected embedded DEVICE attributes and local terminal fields only. Trimmed numbers preserve leading zeroes. Pin counts span all parts. Unmarked pin frames assume Y up. Compare raw coordinates and rotation only for matching fields and resolved CANVAS/PIN axes. No part alignment, board placement, full pad stack, external model, assembly or compatibility verification."
         );
         Ok(result)
     }

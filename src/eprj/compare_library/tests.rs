@@ -199,3 +199,70 @@ fn unmarked_pin_coordinates_are_not_labeled_as_explicitly_down() {
     assert_eq!(pin["status"], "uncertain");
     assert_eq!(pin["unknown_fields"], json!(["x", "y", "rotation"]));
 }
+
+const UP: &str = r#"{"type":"CANVAS","ticket":6,"id":"c"}||{"yAxisDirection":"up"}|"#;
+const DOWN: &str = r#"{"type":"CANVAS","ticket":6,"id":"c"}||{"yAxisDirection":"down"}|"#;
+
+#[test]
+fn symbol_canvas_controls_the_pin_frame_after_history_resolution() {
+    let unmarked = original();
+    let up = fixture(DEVICE, &format!("{SYMBOL}\n{UP}"), FP);
+    let down = fixture(DEVICE, &format!("{SYMBOL}\n{DOWN}"), FP);
+    let page = compare(&up, &down, json!({"view":"pins"})).unwrap();
+    let pin = &page["items"][0];
+    assert_eq!(pin["before"]["frame"], "dot_up");
+    assert_eq!(pin["after"]["frame"], "dot_down");
+    assert_eq!(pin["status"], "uncertain");
+    assert_eq!(pin["unknown_fields"], json!(["x", "y", "rotation"]));
+    let same = compare(&down, &down, json!({"view":"pins"})).unwrap();
+    assert_eq!(same["items"][0]["status"], "same_fields");
+    let revised = UP.replace(r#""ticket":6"#, r#""ticket":7"#);
+    let current = fixture(DEVICE, &format!("{SYMBOL}\n{DOWN}\n{revised}"), FP);
+    let page = compare(&unmarked, &current, json!({"view":"pins"})).unwrap();
+    assert_eq!(page["before"]["symbol"]["canvas_axis"], "unmarked");
+    assert_eq!(page["after"]["symbol"]["canvas_axis"], "up");
+    assert_eq!(page["items"][0]["status"], "same_fields");
+}
+
+#[test]
+fn unresolved_canvas_does_not_hide_counts_or_non_coordinate_differences() {
+    let original = original();
+    for (canvas, axis) in [
+        (UP.replace(r#""up""#, "null"), "unknown"),
+        (UP.replace("up", "other"), "unknown"),
+        (format!("{UP}\n{DOWN}"), "conflict"),
+        (
+            format!("{UP}\n{}", DOWN.replace(r#""c""#, r#""d""#)),
+            "conflict",
+        ),
+    ] {
+        let other = fixture(DEVICE, &format!("{SYMBOL}\n{canvas}"), FP);
+        let pins = compare(&other, &other, json!({"view":"pins"})).unwrap();
+        assert_eq!(pins["after"]["symbol"]["canvas_axis"], axis);
+        assert_eq!(pins["items"][0]["status"], "uncertain");
+        assert_eq!(
+            pins["items"][0]["unknown_fields"],
+            json!(["x", "y", "rotation"])
+        );
+        let numbers = compare(&original, &other, json!({})).unwrap();
+        assert_eq!(numbers["items"][0]["counts_changed"], false);
+        let pads = compare(&original, &other, json!({"view":"pads"})).unwrap();
+        assert_eq!(pads["items"][0]["status"], "same_fields");
+    }
+    let changed = SYMBOL
+        .replace(r#""length":5"#, r#""length":9,"yAxisDirection":"down""#)
+        .replace("IO", "IN");
+    let other = fixture(DEVICE, &format!("{changed}\n{UP}"), FP);
+    let pins = compare(&original, &other, json!({"view":"pins"})).unwrap();
+    let pin = &pins["items"][0];
+    assert_eq!(pin["after"]["coordinate_status"], "conflicting_axes");
+    assert_eq!(pin["status"], "changed");
+    assert_eq!(pin["changed_fields"], json!(["length", "name"]));
+    assert_eq!(pin["unknown_fields"], json!(["x", "y", "rotation"]));
+
+    let conflict = r#"{"type":"PIN","id":"p","ticket":3}||{"partId":"B"}|"#;
+    let ambiguous = fixture(DEVICE, &format!("{SYMBOL}\n{UP}\n{DOWN}\n{conflict}"), FP);
+    let page = compare(&original, &ambiguous, json!({})).unwrap();
+    assert_eq!(page["after"]["symbol"]["status"], "conflict");
+    assert!(page["items"][0]["counts_changed"].is_null());
+}
