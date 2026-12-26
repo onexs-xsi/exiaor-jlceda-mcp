@@ -1,0 +1,62 @@
+return readPage(async () => {
+    const components = () => eda.sch_PrimitiveComponent.getAll(undefined,false);
+    const wires = () => eda.sch_PrimitiveWire.getAll();
+    const texts = () => eda.sch_PrimitiveText.getAll();
+    const selected = () => eda.sch_SelectControl.getAllSelectedPrimitives_PrimitiveId();
+    let rows;
+    switch(query.view) {
+    case "summary": {
+        const [cs,ws,ts,ids] = await Promise.all([components(),wires(),texts(),selected()]);
+        rows = [{
+            components:cs.length, parts:cs.filter(c=>c.componentType==="part").length,
+            flags:cs.filter(c=>c.componentType==="netflag").length,
+            wires:ws.length, distinct_wire_nets:new Set(ws.map(w=>w.net).filter(Boolean)).size,
+            texts:ts.length, selected:ids.length
+        }];
+        break;
+    }
+    case "components":
+        rows = (await components()).map(c=>({
+            id:c.primitiveId, type:c.componentType, designator:c.designator,
+            x:c.x, y:c.y, rotation:c.rotation, mirror:c.mirror, name:c.name,
+            device:c.component?.name, footprint:c.footprint?.name, symbol:c.symbol?.name,
+            net:c.net, supplier_id:c.supplierId, manufacturer:c.manufacturer,
+            manufacturer_id:c.manufacturerId, bom:c.addIntoBom, pcb:c.addIntoPcb,
+            ...(query.properties ? {properties:c.otherProperty??{}} : {})
+        }));
+        break;
+    case "wires":
+        rows = (await wires()).map(w=>({id:w.primitiveId, net:w.net, line:w.line}));
+        break;
+    case "texts":
+        rows = (await texts()).map(t=>({id:t.primitiveId, x:t.x, y:t.y, rotation:t.rotation, text:t.content, font_size:t.fontSize}));
+        break;
+    case "pins": {
+        const part = (await components()).find(c=>c.primitiveId===query.component_id);
+        if (!part) return {issue:"component_missing"};
+        const pins = await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(part.primitiveId);
+        if (!Array.isArray(pins)) return {issue:"no_pin_data"};
+        rows = pins.map(p=>({id:p.primitiveId,component_id:part.primitiveId,designator:part.designator,
+            name:p.pinName, number:p.pinNumber, x:p.x, y:p.y, rotation:p.rotation,
+            type:p.pinType, no_connect:p.noConnected}));
+        break;
+    }
+    case "nets": {
+        const counts = new Map();
+        for (const wire of await wires()) {
+            if (wire.net) counts.set(wire.net,(counts.get(wire.net)??0)+1);
+        }
+        rows = Array.from(counts, ([net,wires])=>({net,wires}));
+        break;
+    }
+    case "selection":
+        rows = (await selected()).map(id=>({id}));
+        break;
+    default: return {issue:"invalid_view"};
+    }
+    const found = rows.filter(row=>
+        (query.id==null || row.id===query.id) &&
+        (query.designator==null || row.designator===query.designator) &&
+        (query.net==null || row.net===query.net));
+    return {view:query.view, units:{xy:"10 mil",rotation:"deg"}, ...slice(found)};
+});

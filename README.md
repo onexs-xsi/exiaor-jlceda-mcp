@@ -86,3 +86,22 @@ cargo run --locked -- inspect --project "示例电源板"
 - `kind` 可选 `board`、`schematic`、`page`、`pcb`，省略时查询全部类型。名称 `name` 按不区分大小写的子串匹配，`id` 和 `parent_id` 精确匹配。图页名可重复，应使用 ID 定位。
 - `items` 包含类型、ID、名称和父级 ID。图页的父级是原理图，原理图和 PCB 的父级是板。没有唯一对应的板时父级为空。每次默认返回 20 行，`limit` 为 1 到 100。保持过滤条件不变，将 `next_offset` 传给下一次的 `offset`，为空即读完。每次都从当前工程重新获取，工程变化后请从头查询。
 - `total` 为匹配数。`editor`、整个工程的 `counts` 及当前图页或 PCB 的 `active` 不受筛选影响。没有匹配的活动文档时 `active` 为空。该操作不打开或切换标签，不读取图纸内容。
+
+## 当前原理图页
+
+用 `eda_read` 调用 `schematic.page`。仅查询目标工程当前激活的原理图页，默认返回摘要。可额外指定 `project_id` 和 `page_id`，不匹配时拒绝读取。不会自行切页、修改或保存图纸。
+
+```json
+{"id":"schematic.page","args":{"project":"示例电源板","view":"components","designator":"R1"}}
+```
+
+| `view` | 行内容与筛选 |
+|---|---|
+| `summary` | 返回一行计数。器件对象总数包含网络标志和图框，实际器件见 `parts` |
+| `components` | 按 `designator` 或原语 `id` 精确筛选。包含坐标、角度、型号和封装等宿主提供的字段。`properties: true` 加入自定义属性 |
+| `pins` | 需要 `component_id`，取自器件行的 `id`。返回引脚号、名、位置与禁连标记，可按引脚 `id` 筛选 |
+| `wires` | 导线原语和宿主原始坐标数组，按 `id` 或 `net` 筛选 |
+| `nets` | 当前页导线上非空的网络名和对应导线对象数，可按 `net` 筛选。不能据此判断引脚连通性 |
+| `texts` / `selection` | 文本对象或当前选中的原语 ID，可按 `id` 筛选 |
+
+坐标单位为 10 mil，角度为度。分页与工程目录一致。多页工程中不要将活动页计数当成整份原理图的汇总。

@@ -124,6 +124,22 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "items",
             ],
         ),
+        read::<crate::schematic::PageQuery>(
+            "schematic.page",
+            Channel::Cli,
+            "Read the active JLCEDA schematic page via CLI. Choose summary, components, pins, wires, texts, nets from wires or selection. Exact project name required. Coordinates in 10 mil, rotation in degrees. Never switches tabs or saves.",
+            "schematic active page designator part components pins wires net nets text selection 原理图内容 原理图摘要 器件列表 元件 引脚 管脚 导线 网络 文本 选中对象 位号 属性 当前页",
+            &[
+                "editor",
+                "page",
+                "view",
+                "units",
+                "total",
+                "offset",
+                "next_offset",
+                "items",
+            ],
+        ),
     ]
 });
 
