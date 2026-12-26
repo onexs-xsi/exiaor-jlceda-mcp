@@ -371,6 +371,52 @@ const browserTools = `
   };
 ` + ['module_results.js','module_flow.js','tools.js'].map(file => readFileSync(require.resolve('./' + file),'utf8')).join('\n');
 
+test('recent paging keeps the revision through navigation and starts fresh after a change', async () => {
+  const {root, window} = createDom(browserTools, 'tools.js');
+  Object.assign(window, {findAll, clone:structuredClone, describeTool:()=>''});
+  const queries=[], notices=[];
+  let revision='1111222233334444';
+  const caps = ['server.info','file.inspect','file.review','file.connections','file.records','file.diff',
+    'file.board','file.library','file.compare_library'].map(id => ({id, channel:id==='server.info'?'local':'file',tool:'eda_read'}));
+  window.renderTools(root, {
+    icon:()=>'',notify:m=>notices.push(m),
+    call:async (op,q)=>{
+      assert.equal(op,'find');
+      queries.push(structuredClone(q));
+      if (q.recent_revision && q.recent_revision!==revision) throw {code:'stale_recent'};
+      const data = caps.slice(q.offset, q.offset+q.limit);
+      return {items:data, total:caps.length, next_offset:q.offset+data.length===caps.length ? null : q.offset+data.length,
+        ...(q.recent ? {recent_revision:revision} : {})};
+    }
+  });
+  await settle();
+  const click = label => named(root,label).fire();
+  assert.equal(queries.length,1);
+  await click('最近使用');
+  assert.equal(queries.at(-1).recent_revision,undefined);
+  await click('下一页');
+  assert.equal(queries.at(-1).recent_revision,revision);
+  assert.equal(queries.at(-1).offset,8);
+  await click('上一页');
+  assert.equal(queries.at(-1).recent_revision,revision);
+  assert.equal(queries.at(-1).offset,0);
+  const old=revision;
+  revision='2222333344445555';
+  caps.unshift(caps.pop());
+  await click('下一页');
+  assert.equal(queries.at(-2).recent_revision,old);
+  assert.equal(queries.at(-1).offset,0);
+  assert.equal(queries.at(-1).recent_revision,undefined);
+  assert.equal(notices.length,1);
+  assert.match(cls(root,'tool-list').textContent,/file\.compare_library/);
+  await click('下一页');
+  assert.equal(queries.at(-1).recent_revision,revision);
+  await click('全部工具');
+  assert.equal(queries.at(-1).recent_revision,undefined);
+  await click('下一页');
+  assert.equal(queries.at(-1).recent_revision,undefined);
+});
+
 async function moduleForm() {
   const {root, window} = createDom(browserTools, 'tools.js');
   Object.assign(window, { findAll, now:Date.now(), clone:structuredClone, describeTool:()=>'', describeField:()=>null });

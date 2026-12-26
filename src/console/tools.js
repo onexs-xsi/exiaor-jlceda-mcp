@@ -493,7 +493,7 @@
     const size = 8;
     let query = initial.query || '';
     let channel = Object.hasOwn(channels, initial.channel) ? initial.channel : '';
-    let access = '', recent = false, offset = 0, generation = 0, timer;
+    let access = '', recent = false, offset = 0, generation = 0, timer, recentRevision;
     const current = rev => live() && generation === rev;
     function icon(name) {
       // 图标来自外壳中的固定白名单，用户内容全部使用文本节点。
@@ -551,7 +551,7 @@
         used.setAttribute('aria-pressed', String(value));
         update(0);
       };
-      function update(start, delay = 0) {
+      function update(start, delay = 0, revision = start ? recentRevision : undefined) {
         clearTimeout(timer);
         const rev = ++generation;
         query = search.value;
@@ -567,10 +567,12 @@
           const request = { query: named || query.trim() || (recent ? '' : '.'), recent, offset, limit: size };
           if (channel) request.channel = channel;
           if (access) request.access = access;
+          if (recent && revision) request.recent_revision = revision;
           try {
             const page = await ui.call('find', request);
             if (!current(rev)) return;
             if (start && !page.items.length) return update(0);
+            recentRevision = recent ? page.recent_revision : undefined;
             body.replaceChildren();
             totals.textContent = (recent ? '本次会话 · ' : '') + '共 ' + page.total + ' 项';
             if (recent && page.items.length) {
@@ -592,7 +594,7 @@
               body.append(item);
             }
             if (page.total > size) {
-              const prev = button('上一页', () => update(Math.max(0, offset - size)));
+              const prev = button('上一页', () => update(Math.max(0, offset - size), 0, page.recent_revision));
               const next = button('下一页', () => update(page.next_offset));
               prev.disabled = offset === 0;
               next.disabled = page.next_offset == null;
@@ -601,6 +603,10 @@
             }
           } catch (e) {
             if (!current(rev)) return;
+            if (recent && revision && e.code === 'stale_recent') {
+              ui.notify('最近使用的顺序或操作已变化，已从第一页重新读取。');
+              return update(0);
+            }
             totals.textContent = '查找失败';
             body.replaceChildren(el('div', 'empty', errorText(e), button('重新查找', () => update(start))));
           } finally {

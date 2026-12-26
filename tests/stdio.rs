@@ -123,6 +123,14 @@ async fn stdio_discovery_and_read() {
     let hit = c.call("eda_find", json!({"query":"服务版本"})).await;
     let id = &hit["structuredContent"]["items"][0]["id"];
     assert_eq!(id, "server.info");
+    assert!(hit["structuredContent"].get("recent_revision").is_none());
+    let misuse = c
+        .call(
+            "eda_find",
+            json!({"query":"server.info","recent_revision":"PRIVATE_INPUT"}),
+        )
+        .await;
+    correction(&misuse, "invalid_recent_revision");
     let schema = c.call("eda_schema", json!({"id":id})).await;
     assert_eq!(
         schema["structuredContent"]["inputSchema"]["additionalProperties"],
@@ -179,12 +187,27 @@ async fn direct_reads_remember_only_successful_ids_per_client() {
     let items = recent["structuredContent"]["items"].as_array().unwrap();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0]["id"], "server.info");
+    let revision = &recent["structuredContent"]["recent_revision"];
+    assert_eq!(revision.as_str().unwrap().len(), 16);
+    let checked = json!({"recent":true,"recent_revision":revision});
+    // Repeating the current top ID and failing validation leave the same list.
+    c.call("eda_read", json!({"id":"server.info"})).await;
+    let bad = c
+        .call("eda_read", json!({"id":"server.info","args":{"extra":1}}))
+        .await;
+    assert_eq!(bad["isError"], true);
+    assert_eq!(c.call("eda_find", checked.clone()).await, recent);
     c.close().await;
     let mut other = Client::connect().await;
     assert_eq!(
         other.call("eda_find", json!({"recent":true})).await["structuredContent"]["items"],
         json!([])
     );
+    // Same binary and same successful IDs, but an unrelated connection.
+    other.call("eda_read", json!({"id":"server.info"})).await;
+    let stale = other.call("eda_find", checked).await;
+    correction(&stale, "stale_recent");
+    assert!(!stale.to_string().contains(revision.as_str().unwrap()));
     other.close().await;
 }
 
@@ -237,6 +260,7 @@ async fn recent_actions_follow_successful_direct_calls_and_yield_to_explicit_que
     args["output_dir"] = json!(dir.path().join("removal-preview"));
     let remove = c.call("eda_read", json!({"id":preview,"args":args})).await;
     assert_eq!(remove["isError"], false, "{remove}");
+    let observed = c.call("eda_find", json!({"recent":true})).await;
     // A known but invalid operation must not replace the last successful one.
     let bad = c
         .call(
@@ -248,6 +272,10 @@ async fn recent_actions_follow_successful_direct_calls_and_yield_to_explicit_que
     let recent = c
         .call("eda_find", json!({"recent":true,"channel":"file"}))
         .await;
+    assert_eq!(
+        recent["structuredContent"]["recent_revision"],
+        observed["structuredContent"]["recent_revision"]
+    );
     let items = recent["structuredContent"]["items"].as_array().unwrap();
     assert_eq!(items.len(), 4);
     assert_eq!(items[0]["id"], preview);
@@ -280,6 +308,53 @@ async fn recent_actions_follow_successful_direct_calls_and_yield_to_explicit_que
     let again = c.call("eda_find", json!({"recent":true,"limit":1})).await;
     assert_eq!(again["structuredContent"]["items"][0], items[0]);
     assert_eq!(again["structuredContent"]["next_offset"], 1);
+    let cursor = json!({"recent":true, "offset":1, "limit":1,
+        "recent_revision":again["structuredContent"]["recent_revision"]});
+    let next = c.call("eda_find", cursor.clone()).await;
+    assert_eq!(next["structuredContent"]["items"][0], items[1]);
+
+    // The front ID stays put but the successful operation changes.
+    let mut renamed = edit["request"].clone();
+    renamed["output_dir"] = json!(dir.path().join("another-preview"));
+    let updated = c
+        .call("eda_read", json!({"id":preview,"args":renamed}))
+        .await;
+    assert_eq!(updated["isError"], false);
+    let stale = c.call("eda_find", cursor).await;
+    correction(&stale, "stale_recent");
+    let refreshed = c.call("eda_find", json!({"recent":true,"limit":1})).await;
+    assert_eq!(
+        refreshed["structuredContent"]["items"][0]["kind"],
+        "rename_wire"
+    );
+
+    // An existing ID moving to the front invalidates paging even at the same total.
+    let mut another = plan["request"].clone();
+    another["output_dir"] = json!(dir.path().join("extra"));
+    let moved = c
+        .call(
+            "eda_read",
+            json!({"id":"file.create_preview","args":another}),
+        )
+        .await;
+    assert_eq!(moved["isError"], false);
+    let stale = c
+        .call(
+            "eda_find",
+            json!({"recent":true,"offset":1,
+        "recent_revision":refreshed["structuredContent"]["recent_revision"]}),
+        )
+        .await;
+    assert!(correction(&stale, "stale_recent").contains("offset zero"));
+    // Older clients still see the current list without a revision.
+    let live = c
+        .call("eda_find", json!({"recent":true,"offset":1,"limit":1}))
+        .await;
+    assert_eq!(live["structuredContent"]["total"], 4);
+    assert_eq!(
+        live["structuredContent"]["items"][0],
+        refreshed["structuredContent"]["items"][0]
+    );
     c.close().await;
 }
 

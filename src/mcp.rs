@@ -1,4 +1,7 @@
-use std::sync::Mutex;
+use std::{
+    hash::{BuildHasher, RandomState},
+    sync::Mutex,
+};
 
 use rmcp::{
     ServerHandler, ServiceExt,
@@ -21,6 +24,7 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[derive(Hash)]
 struct Recent {
     id: &'static str,
     kind: Option<&'static str>,
@@ -30,6 +34,8 @@ struct Recent {
 pub(crate) struct Server {
     // Only static catalog identifiers for this connection, never requests or results.
     recent: Mutex<Vec<Recent>>,
+    // Scope revision tags to this connection, even for identical lists.
+    recent_key: RandomState,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -41,6 +47,9 @@ pub(crate) struct Search {
     /// Successful IDs on this connection, newest first. Omit query for the last operation kind per ID.
     #[serde(default)]
     recent: bool,
+    /// For recent=true, pass the previous page's recent_revision to detect list
+    /// changes. On stale_recent, restart at offset zero without the revision.
+    recent_revision: Option<String>,
     /// Filter by where a capability runs.
     channel: Option<Channel>,
     /// Restrict results to read or write operations.
@@ -105,10 +114,16 @@ fn unknown_kind(cap: &Capability) -> CallToolResult {
 #[tool_router]
 impl Server {
     #[tool(
-        description = "Find IDs, summaries and execution tools by keywords, operation or exact ID. Pass a returned kind to eda_schema for focused inputs. Filter by channel or recent=true (this connection). Pass next_offset as offset for more. No EDA access.",
+        description = "Find IDs, summaries and execution tools by keyword, operation or exact ID. Pass kind to eda_schema for focused inputs. Filter by channel or recent=true (this connection). Continue with offset=next_offset and recent_revision if returned. No EDA access.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     pub(crate) fn eda_find(&self, Parameters(search): Parameters<Search>) -> CallToolResult {
+        if !search.recent && search.recent_revision.is_some() {
+            return failure(
+                "invalid_recent_revision",
+                "Use recent_revision only with recent=true.",
+            );
+        }
         let query = search.query.trim().to_lowercase();
         if !search.recent && query.is_empty() {
             return failure("missing_query", "Provide a query or set recent=true.");
@@ -116,15 +131,28 @@ impl Server {
         if !(1..=25).contains(&search.limit) {
             return failure("invalid_limit", "limit must be between 1 and 25.");
         }
-        let candidates: Vec<_> = if search.recent {
-            self.recent
-                .lock()
-                .unwrap()
+        let (candidates, revision): (Vec<_>, _) = if search.recent {
+            let recent = self.recent.lock().unwrap();
+            // Compute the tag and copy the IDs under the same lock. Filters,
+            // paging and user input are never part of the connection state.
+            let tag = format!("{:016x}", self.recent_key.hash_one(recent.as_slice()));
+            if search
+                .recent_revision
+                .as_deref()
+                .is_some_and(|old| old != tag)
+            {
+                return failure(
+                    "stale_recent",
+                    "Recent operations changed or this is a new connection. Restart at offset zero without recent_revision.",
+                );
+            }
+            let entries = recent
                 .iter()
                 .filter_map(|entry| lookup(entry.id).map(|cap| (cap, entry.kind)))
-                .collect()
+                .collect();
+            (entries, Some(tag))
         } else {
-            CATALOG.iter().map(|cap| (cap, None)).collect()
+            (CATALOG.iter().map(|cap| (cap, None)).collect(), None)
         };
         let exact = lookup(&query);
         let matched: Vec<_> = candidates
@@ -155,9 +183,13 @@ impl Server {
             })
             .collect();
         let end = search.offset as usize + items.len();
-        CallToolResult::structured(
-            json!({"items":items,"total":matched.len(),"next_offset":(end<matched.len()).then_some(end)}),
-        )
+        let mut page = json!({
+            "items":items,"total":matched.len(),"next_offset":(end<matched.len()).then_some(end)
+        });
+        if let Some(tag) = revision {
+            page["recent_revision"] = json!(tag);
+        }
+        CallToolResult::structured(page)
     }
 
     #[tool(
