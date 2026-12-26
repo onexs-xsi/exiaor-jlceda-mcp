@@ -80,72 +80,54 @@
   }
 
   function fileProject(id,v,s) {
-    const r=s.request, design=id==='file.design', creating=design || id==='file.create';
-    const project=design ? r?.project : r;
-    if (!obj(r) || !obj(project) || !plan(s.plan_id) || v.plan_id!==s.plan_id ||
-        !localPath(project.output_dir) || !matching(v.output_dir,project.output_dir) || v.applied!==true || v.verified!==true ||
+    // Detailed placement and wiring successes require the full evidence model.
+    if (id==='file.design' || id==='file.wiring') return null;
+    const r=s.request, creating=id==='file.create';
+    if (!obj(r) || !plan(s.plan_id) || v.plan_id!==s.plan_id ||
+        !localPath(r.output_dir) || !matching(v.output_dir,r.output_dir) || v.applied!==true || v.verified!==true ||
         !hash(v.output_sha256) || !text(v.entry) || !/^[^/\\]+\.eprj3$/i.test(v.entry)) return null;
     const rows=[['输出目录',v.output_dir],['工程入口',v.entry]];
     if (creating) {
-      if (!Array.isArray(project.pages) || !Array.isArray(v.pages) || !v.pages.length ||
-          v.pages.length!==project.pages.length || !v.pages.every((p,i)=>obj(p) && text(p.document_id) &&
-            matching(p.title,project.pages[i]?.title)) || !text(v.board_id) || !text(v.schematic_id)) return null;
+      if (!Array.isArray(r.pages) || !Array.isArray(v.pages) || !v.pages.length ||
+          v.pages.length!==r.pages.length || !v.pages.every((p,i)=>obj(p) && text(p.document_id) &&
+            matching(p.title,r.pages[i]?.title)) || !text(v.board_id) || !text(v.schematic_id)) return null;
       rows.push(['图页数',v.pages.length]);
-      if (design) {
-        if (!text(v.component_id) || !text(v.device_id) || !text(v.footprint_id) || !text(v.symbol_id) ||
-            !v.pages.some(p=>p.document_id===v.document_id && p.title===r.page) ||
-            !Array.isArray(v.terminals) || !Array.isArray(r.terminals) || !v.terminals.length ||
-            v.terminals.length!==r.terminals.length) return null;
-        rows.push(['器件标识',v.device_id],['实例标识',v.component_id],['端子数',v.terminals.length]);
-      }
     } else {
       const c=v.change;
       if (!localPath(r.path) || !text(r.document_id) || !hash(v.source_sha256) || !obj(c)) return null;
-      if (id==='file.wiring') {
-        if (!obj(r.change) || !text(c.wire_id) || !count(c.appended_records) || c.appended_records===0 ||
-            !obj(v.connections?.before) || !obj(v.connections?.after)) return null;
-        const k=r.change.kind;
-        if (k==='add_wire' ? (c.old_net!==null || !matching(c.new_net,r.change.net)) :
-          (!['rename_wire','remove_wire'].includes(k) || !matching(c.wire_id,r.change.wire_id) ||
-           !matching(c.old_net,r.change.old_net) || (k==='remove_wire' ? c.new_net!==null : !matching(c.new_net,r.change.new_net)))) return null;
-        rows.push(['导线标识',c.wire_id],['追加源记录',c.appended_records]);
-        if (text(c.old_net)) rows.push(['原网名',c.old_net]);
-        if (text(c.new_net)) rows.push(['新网名',c.new_net]);
-      } else {
-        if (!text(c.file) || !count(c.old_ticket) || !count(c.new_ticket) || c.new_ticket<=c.old_ticket) return null;
-        if (id==='file.board_apply') {
-          if (!matching(c.document_id,r.document_id) || !matching(c.record_id,r.record_id) ||
-              !matching(c.kind,r.change?.kind) || !obj(c.before) || !obj(c.after) || v.units!=='mil') return null;
-          const defs={
-            line_width:[['线宽（mil）','width','old_width_mil','new_width_mil']],
-            via_size:[['过孔外径（mil）','viaDiameter','old_diameter_mil','new_diameter_mil'],
-                      ['孔径（mil）','holeDiameter','old_hole_mil','new_hole_mil']],
-            silk_text:[['丝印文字','text','old_text','new_text']]
-          };
-          if (!Object.hasOwn(defs,c.kind)) return null;
-          const modified=defs[c.kind].filter(([,key])=>Object.hasOwn(c.after,key));
-          if (!modified.length || Object.keys(c.after).length!==modified.length || Object.keys(c.before).length!==modified.length) return null;
-          rows.push(['板级原语',c.record_id]);
-          for (const [label,key,oldField,newField] of defs[c.kind]) {
-            const a=r.change[oldField],b=r.change[newField];
-            if (c.kind==='silk_text' ? (!text(a)||!text(b)) : (!Number.isFinite(a)||!Number.isFinite(b))) return null;
-            if (a===b && !Object.hasOwn(c.after,key)) continue;
-            if (a===b || c.before[key]!==a || c.after[key]!==b) return null;
-            rows.push([label,a+' → '+b]);
-          }
-        } else {
-          if (!text(r.record_id) || typeof r.old_value!=='string' || typeof r.new_value!=='string' ||
-              c.before!==r.old_value || c.after!==r.new_value) return null;
-          rows.push(['请求记录标识',r.record_id]);
+      if (!text(c.file) || !count(c.old_ticket) || !count(c.new_ticket) || c.new_ticket<=c.old_ticket) return null;
+      if (id==='file.board_apply') {
+        if (!matching(c.document_id,r.document_id) || !matching(c.record_id,r.record_id) ||
+            !matching(c.kind,r.change?.kind) || !obj(c.before) || !obj(c.after) || v.units!=='mil') return null;
+        const defs={
+          line_width:[['线宽（mil）','width','old_width_mil','new_width_mil']],
+          via_size:[['过孔外径（mil）','viaDiameter','old_diameter_mil','new_diameter_mil'],
+                    ['孔径（mil）','holeDiameter','old_hole_mil','new_hole_mil']],
+          silk_text:[['丝印文字','text','old_text','new_text']]
+        };
+        if (!Object.hasOwn(defs,c.kind)) return null;
+        const modified=defs[c.kind].filter(([,key])=>Object.hasOwn(c.after,key));
+        if (!modified.length || Object.keys(c.after).length!==modified.length || Object.keys(c.before).length!==modified.length) return null;
+        rows.push(['板级原语',c.record_id]);
+        for (const [label,key,oldField,newField] of defs[c.kind]) {
+          const a=r.change[oldField],b=r.change[newField];
+          if (c.kind==='silk_text' ? (!text(a)||!text(b)) : (!Number.isFinite(a)||!Number.isFinite(b))) return null;
+          if (a===b && !Object.hasOwn(c.after,key)) continue;
+          if (a===b || c.before[key]!==a || c.after[key]!==b) return null;
+          rows.push([label,a+' → '+b]);
         }
-        rows.push(['变更文件',c.file],['修订票号',c.old_ticket+' → '+c.new_ticket]);
+      } else {
+        if (!text(r.record_id) || typeof r.old_value!=='string' || typeof r.new_value!=='string' ||
+            c.before!==r.old_value || c.after!==r.new_value) return null;
+        rows.push(['请求记录标识',r.record_id]);
       }
+      rows.push(['变更文件',c.file],['修订票号',c.old_ticket+' → '+c.new_ticket]);
       rows.push(['源快照 SHA-256',v.source_sha256]);
     }
     rows.push(['输出快照 SHA-256',v.output_sha256]);
     return answer(creating ? '新工程已创建并读回' : '工程副本已写出并读回',rows,
       id==='file.board_apply' ? '仅核对目标板级记录。电气连接、铜皮重算及制造规则需另行检查。' :
-      id==='file.wiring' ? '接线核对限于所选图页的端点与局部几何。' : '验证来自输出目录中的工程文件。');
+      '验证来自输出目录中的工程文件。');
   }
 
   function pcbFormat(format, c) {

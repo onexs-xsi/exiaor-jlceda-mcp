@@ -65,7 +65,7 @@ test("folder creations and edits confirm the receipt and new output, not a match
   show("file.create",created,apply(request),["新工程","example.eprj3",digest]);
   show("file.create",{...created,pages:[{title:"B",document_id:"p"}]},apply(request),null);
   show("file.design",{...created,device_id:"dev",symbol_id:"s",component_id:"u",footprint_id:"fp",terminals:[{}],document_id:"p"},
-    apply({project:request,page:"A",terminals:[{}]}),["端子数","实例标识"]);
+    apply({project:request,page:"A",terminals:[{}]}),null);
   const copy={...base,source_sha256:digest,change:{file:"sch/A.esch2",line:1,old_ticket:3,new_ticket:4,before:"a",after:"b"}};
   const edit={path:drive+"\\source",document_id:"p",output_dir,record_id:"text",old_value:"a",new_value:"b"};
   show("file.apply",copy,apply(edit),["工程副本","3 → 4","sch/A.esch2"]);
@@ -76,7 +76,7 @@ test("folder creations and edits confirm the receipt and new output, not a match
   show("file.board_apply",board,pcbRequest,["板级原语","线宽（mil）1 → 2","制造规则"]);
   show("file.board_apply",{...board,change:{...board.change,after:{width:3}}},pcbRequest,null);
   const wiring={...copy,change:{wire_id:"wire",appended_records:1,old_net:"old",new_net:"new"},connections:{before:{},after:{}}};
-  show("file.wiring",wiring,apply({...edit,change:{kind:"rename_wire",wire_id:"wire",old_net:"old",new_net:"new"}}),["导线标识","接线核对"]);
+  show("file.wiring",wiring,apply({...edit,change:{kind:"rename_wire",wire_id:"wire",old_net:"old",new_net:"new"}}),null);
 });
 test("local exports expose omitted pages, native CSVs distinguish requested and evidenced coordinate units",()=>{
   const output=drive+"\\out\\资料.csv", submitted={path:drive+"\\src",output,scope:"project",format:"materials_csv"};
