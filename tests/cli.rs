@@ -23,3 +23,17 @@ fn invalid_arguments_do_not_write_to_stdout() {
     assert!(output.stdout.is_empty());
     assert!(!output.stderr.is_empty());
 }
+
+#[test]
+fn inspect_fails_closed_before_launching_an_untrusted_relative_path() {
+    for (name, code) in [("   ", "invalid_target"), ("Example", "cli_unavailable")] {
+        let output = Command::new(EXE)
+            .env("EXIAOR_JLCEDA_CLI", "relative/lceda-pro.exe")
+            .args(["inspect", "--project", name])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8(output.stderr).unwrap().starts_with(code));
+    }
+}

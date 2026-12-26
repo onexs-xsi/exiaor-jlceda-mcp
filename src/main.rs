@@ -1,3 +1,4 @@
+mod editor;
 mod mcp;
 
 use std::process::ExitCode;
@@ -8,26 +9,61 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let Some(args) = args.iter().map(|s| s.to_str()).collect::<Option<Vec<_>>>() else {
+        return usage_error();
+    };
     match args.as_slice() {
-        [] => help(),
-        [flag] if flag == "--help" || flag == "-h" => help(),
-        [flag] if flag == "--version" || flag == "-V" => println!("{NAME} {VERSION}"),
-        [command] if command == "serve" => {
+        [] | ["--help" | "-h"] => help(),
+        ["--version" | "-V"] => println!("{NAME} {VERSION}"),
+        ["inspect", "--project", project] => return inspect(project, None).await,
+        ["inspect", "--project", project, "--project-id", id] => {
+            return inspect(project, Some(id)).await;
+        }
+        ["serve"] => {
             if let Err(error) = mcp::serve().await {
                 eprintln!("MCP service failed: {error}");
                 return ExitCode::FAILURE;
             }
         }
-        _ => {
-            eprintln!("Invalid arguments. Run {NAME} --help.");
-            return ExitCode::from(2);
-        }
+        _ => return usage_error(),
     }
     ExitCode::SUCCESS
 }
 
+async fn inspect(project: &str, id: Option<&str>) -> ExitCode {
+    let target = editor::Target {
+        project: project.to_owned(),
+        project_id: id.map(String::from),
+    };
+    match editor::inspect(&target).await {
+        Ok(info) => {
+            println!("{}", serde_json::json!(info));
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("{}: {}", err.code, err.message);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn usage_error() -> ExitCode {
+    eprintln!("Invalid arguments. Run {NAME} --help.");
+    ExitCode::from(2)
+}
+
 fn help() {
     println!(
-        "{NAME} {VERSION}\n\nUsage: {NAME} [--help | --version | serve]\n\n  serve    Run the MCP server over stdio"
+        "{NAME} {VERSION}
+
+Usage:
+  {NAME} [--help | --version]
+  {NAME} serve
+  {NAME} inspect --project <name> [--project-id <id>]
+
+serve     Run the MCP server over stdio.
+inspect   Read the editor version and project identity from a user-opened window.
+          Match the exact project name. Optionally require a known project ID.
+          Set EXIAOR_JLCEDA_CLI to an absolute, trusted executable path if needed."
     );
 }
