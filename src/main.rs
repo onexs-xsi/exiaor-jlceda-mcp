@@ -1,3 +1,4 @@
+mod audit;
 mod catalog;
 mod edit;
 mod editor;
