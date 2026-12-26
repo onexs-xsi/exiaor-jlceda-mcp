@@ -1,6 +1,8 @@
 mod catalog;
 mod editor;
+mod export;
 mod mcp;
+mod outputs;
 mod paging;
 mod project;
 mod review;

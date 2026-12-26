@@ -101,11 +101,11 @@ async fn stdio_discovery_and_read() {
         .map(|t| t["name"].as_str().unwrap())
         .collect();
     names.sort();
-    assert_eq!(names, ["eda_find", "eda_read", "eda_schema"]);
+    assert_eq!(names, ["eda_find", "eda_read", "eda_schema", "eda_write"]);
     assert!(
         entries
             .iter()
-            .all(|t| t["annotations"]["readOnlyHint"] == true)
+            .all(|t| t["annotations"]["readOnlyHint"] == (t["name"] != "eda_write"))
     );
     assert!(!tools.to_string().contains("server.info"));
     assert!(!tools.to_string().contains("editor.info"));
@@ -297,5 +297,31 @@ async fn discovery_pages_are_stable_and_channel_filters_do_not_execute() {
         c.call("eda_find", json!({"query":"工程","limit":0})).await["structuredContent"]["code"],
         "invalid_limit"
     );
+    c.close().await;
+}
+
+#[tokio::test]
+async fn execution_tools_do_not_accept_the_other_access_mode() {
+    let mut c = Client::connect().await;
+    for (tool, id) in [
+        ("eda_read", "schematic.export"),
+        ("eda_write", "server.info"),
+    ] {
+        let denied = c.call(tool, json!({"id":id})).await;
+        assert_eq!(denied["structuredContent"]["code"], "wrong_tool");
+    }
+    let writes = c
+        .call("eda_find", json!({"query":"导出","access":"write"}))
+        .await;
+    assert_eq!(writes["structuredContent"]["items"][0]["tool"], "eda_write");
+    let none = c
+        .call(
+            "eda_find",
+            json!({"query":"schematic.export","access":"read"}),
+        )
+        .await;
+    assert_eq!(none["structuredContent"]["total"], 0);
+    let recent = c.call("eda_find", json!({"recent":true})).await;
+    assert_eq!(recent["structuredContent"]["total"], 0);
     c.close().await;
 }

@@ -175,7 +175,8 @@ async fn run(exe: &Path, args: &[&str]) -> Result<Value, Problem> {
         .spawn()
         .map_err(|_| UNAVAILABLE)?;
     // Neither CLI logs nor unrelated window metadata belong in tool errors.
-    const MAX_REPLY: u64 = 1024 * 1024;
+    // Allows a 10 MiB native export plus base64 and the CLI envelope.
+    const MAX_REPLY: u64 = 16 * 1024 * 1024;
     let mut data = Vec::new();
     let mut output = child.stdout.take().ok_or(CLI_FAILED)?.take(MAX_REPLY + 1);
     if output

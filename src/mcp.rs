@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     NAME, VERSION,
-    catalog::{CATALOG, Channel, lookup},
+    catalog::{Access, CATALOG, Channel, lookup},
 };
 
 pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
@@ -39,6 +39,8 @@ struct Search {
     recent: bool,
     /// Filter by where a capability runs.
     channel: Option<Channel>,
+    /// Restrict results to read or write operations.
+    access: Option<Access>,
     /// Number of matching IDs to skip.
     #[serde(default)]
     offset: u32,
@@ -61,7 +63,7 @@ struct Lookup {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Read {
+struct Execute {
     /// Exact capability ID. Discovery is optional.
     id: String,
     /// Object matching the capability's input schema.
@@ -83,7 +85,7 @@ fn unknown_id() -> CallToolResult {
 #[tool_router]
 impl Server {
     #[tool(
-        description = "Find IDs and read summaries by keywords or exact ID. Filter by channel or recent=true (this connection). Pass next_offset as offset for more. No EDA access.",
+        description = "Find IDs, summaries and execution tools by keywords or exact ID. Filter by channel or recent=true (this connection). Pass next_offset as offset for more. No EDA access.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn eda_find(&self, Parameters(search): Parameters<Search>) -> CallToolResult {
@@ -105,11 +107,20 @@ impl Server {
             .into_iter()
             .filter(|cap| {
                 search.channel.is_none_or(|c| c == cap.channel)
+                    && search.access.is_none_or(|a| a == cap.access)
                     && exact.map_or_else(|| cap.matches(&query), |one| one.id == cap.id)
             })
             .collect();
-        let items:Vec<_>=matched.iter().skip(search.offset as usize).take(search.limit as usize)
-           .map(|cap|json!({"id":cap.id,"summary":cap.summary,"channel":cap.channel,"tool":"eda_read"})).collect();
+        let items: Vec<_> = matched
+            .iter()
+            .skip(search.offset as usize)
+            .take(search.limit as usize)
+            .map(|cap| {
+                json!({
+                  "id":cap.id,"summary":cap.summary,"channel":cap.channel,"tool":cap.access.tool()
+                })
+            })
+            .collect();
         let end = search.offset as usize + items.len();
         CallToolResult::structured(
             json!({"items":items,"total":matched.len(),"next_offset":(end<matched.len()).then_some(end)}),
@@ -117,7 +128,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Describe one read capability, including its args schema and returned fields. Does not execute it.",
+        description = "Describe one capability, its execution tool, args schema and returned fields. Does not execute it.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn eda_schema(&self, Parameters(lookup_request): Parameters<Lookup>) -> CallToolResult {
@@ -127,7 +138,7 @@ impl Server {
         CallToolResult::structured(json!({
             "id": cap.id, "description": cap.summary,
             "inputSchema": &*cap.schema, "returns": cap.returns,
-            "tool":"eda_read", "channel":cap.channel
+            "tool":cap.access.tool(), "channel":cap.channel
         }))
     }
 
@@ -135,10 +146,34 @@ impl Server {
         description = "Execute a known read capability by ID with its args object. Does not modify projects. Use eda_schema if the inputs are unknown.",
         annotations(read_only_hint = true, destructive_hint = false)
     )]
-    async fn eda_read(&self, Parameters(read): Parameters<Read>) -> CallToolResult {
+    async fn eda_read(&self, Parameters(request): Parameters<Execute>) -> CallToolResult {
+        self.execute(request, Access::Read).await
+    }
+
+    #[tool(
+        description = "Execute a known write capability with explicit arguments. Creates a local export file. Check eda_schema for the exact effect and required target.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false
+        )
+    )]
+    async fn eda_write(&self, Parameters(request): Parameters<Execute>) -> CallToolResult {
+        self.execute(request, Access::Write).await
+    }
+}
+
+impl Server {
+    async fn execute(&self, read: Execute, access: Access) -> CallToolResult {
         let Some(cap) = lookup(&read.id) else {
             return unknown_id();
         };
+        if access != cap.access {
+            return failure(
+                "wrong_tool",
+                "Use the execution tool returned by eda_schema for this ID.",
+            );
+        }
         let result = match (cap.execute)(Value::Object(read.args)).await {
             Ok(value) => value,
             Err(err) => return failure(err.code, err.message),

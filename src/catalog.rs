@@ -17,6 +17,7 @@ pub type Outcome = Result<Value, Problem>;
 type Task = Pin<Box<dyn Future<Output = Outcome> + Send>>;
 
 pub trait Action: DeserializeOwned + JsonSchema + Send + 'static {
+    const ACCESS: Access = Access::Read;
     fn run(self) -> impl Future<Output = Outcome> + Send;
 }
 
@@ -29,7 +30,23 @@ pub enum Channel {
     Cli,
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Access {
+    Read,
+    Write,
+}
+impl Access {
+    pub fn tool(self) -> &'static str {
+        match self {
+            Self::Read => "eda_read",
+            Self::Write => "eda_write",
+        }
+    }
+}
+
 pub struct Capability {
+    pub access: Access,
     pub id: &'static str,
     pub summary: &'static str,
     keywords: &'static str,
@@ -45,15 +62,15 @@ fn input_schema<T: Action>() -> Value {
 
 fn execute<T: Action>(input: Value) -> Task {
     Box::pin(async move {
-        let action:T=serde_json::from_value(input).map_err(|_|Problem{
-            code:"invalid_args",
-            message:"Arguments do not match this capability. Check required fields, types and unknown keys with eda_schema.",
+        let action: T = serde_json::from_value(input).map_err(|_| Problem {
+            code: "invalid_args",
+            message: "Arguments do not match this capability. Check eda_schema.",
         })?;
         action.run().await
     })
 }
 
-const fn read<T: Action>(
+const fn entry<T: Action>(
     id: &'static str,
     channel: Channel,
     summary: &'static str,
@@ -61,6 +78,7 @@ const fn read<T: Action>(
     returns: &'static [&'static str],
 ) -> Capability {
     Capability {
+        access: T::ACCESS,
         id,
         summary,
         channel,
@@ -95,21 +113,21 @@ impl Action for project::Documents {
 
 pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
     vec![
-        read::<ServerInfo>(
+        entry::<ServerInfo>(
             "server.info",
             Channel::Local,
             "Read the local MCP server name and version. Does not contact EDA.",
             "server service mcp local version name 服务 本机 版本 服务版本",
             &["name", "version"],
         ),
-        read::<editor::Target>(
+        entry::<editor::Target>(
             "editor.info",
             Channel::Cli,
             "Read JLCEDA Pro version, project name, ID and window mode via CLI. Requires an exact project name and one matching visible user window. No opening, editing or saving.",
             "project name id uuid mode version current desktop window jlceda cli info 读取当前工程信息 读取当前项目信息 读取工程信息 读取当前EDA版本 编辑器版本 桌面 客户端 窗口 模式 工程名称 工程ID 嘉立创 立创EDA",
             &["editor_version", "project", "project_id", "mode"],
         ),
-        read::<project::Documents>(
+        entry::<project::Documents>(
             "project.documents",
             Channel::Cli,
             "List boards, schematics, pages and PCBs in one open JLCEDA Pro project via CLI. Requires its exact name. Counts and the active page or PCB (null if neither) ignore row filters. No tab changes.",
@@ -124,7 +142,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "items",
             ],
         ),
-        read::<crate::schematic::PageQuery>(
+        entry::<crate::schematic::PageQuery>(
             "schematic.page",
             Channel::Cli,
             "Read the active JLCEDA schematic page via CLI. Choose summary, components, pins, wires, texts, nets from wires or selection. Exact project name required. Coordinates in 10 mil, rotation in degrees. Never switches tabs or saves.",
@@ -140,7 +158,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "items",
             ],
         ),
-        read::<crate::review::Review>(
+        entry::<crate::review::Review>(
             "schematic.netlist",
             Channel::Cli,
             "Read the active schematic's native JLCEDA netlist via CLI. Choose summary, components, pins, nets, BOM groups or review findings. May span pages. Findings are observations, not DRC errors. No changes.",
@@ -156,7 +174,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "items",
             ],
         ),
-        read::<crate::review::Drc>(
+        entry::<crate::review::Drc>(
             "schematic.drc",
             Channel::Cli,
             "Run native JLCEDA strict DRC on the active schematic via CLI. Returns the boolean gate and a page of top-level detail groups (total counts groups, not individual issues). No DRC panel, edits or saves.",
@@ -169,6 +187,15 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "offset",
                 "next_offset",
                 "items",
+            ],
+        ),
+        entry::<crate::export::Export>(
+            "schematic.export",
+            Channel::Cli,
+            "Export the active JLCEDA drawing (PNG/SVG), BOM (CSV) or netlist (JSON) via CLI to one new local file, up to 10 MiB. Requires exact project, project ID, active page ID and path. Re-reads and hashes the file. Does not save or edit the project.",
+            "schematic export image drawing png svg bom csv json netlist 原理图导出 图面 物料表 导出网表 图片 资料",
+            &[
+                "editor", "page", "format", "output", "bytes", "sha256", "verified",
             ],
         ),
     ]
