@@ -19,7 +19,8 @@ return readPage(async () => {
         rows = (await components()).map(c=>({
             id:c.primitiveId, type:c.componentType, designator:c.designator,
             x:c.x, y:c.y, rotation:c.rotation, mirror:c.mirror, name:c.name,
-            device:c.component?.name, footprint:c.footprint?.name, symbol:c.symbol?.name,
+            device:c.component?.name, placed_device_id:c.component?.uuid, sub_part:c.subPartName,
+            footprint:c.footprint?.name, symbol:c.symbol?.name,
             net:c.net, supplier_id:c.supplierId, manufacturer:c.manufacturer,
             manufacturer_id:c.manufacturerId, bom:c.addIntoBom, pcb:c.addIntoPcb,
             ...(query.properties ? {properties:c.otherProperty??{}} : {})

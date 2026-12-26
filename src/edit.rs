@@ -17,6 +17,8 @@ const PREPARE: &str = concat!(
     "\n",
     include_str!("editor/source_guard.js"),
     "\n",
+    include_str!("editor/components.js"),
+    "\n",
     include_str!("editor/prepare.js")
 );
 pub(crate) const VALID_SECONDS: u64 = 600;
@@ -46,6 +48,39 @@ enum Change {
     ReplaceText { id: String, text: String },
     /// Delete one text primitive by exact ID.
     RemoveText { id: String },
+    /// Place one exact system device. Supply both IDs from parts.search. Coordinates in 10 mil.
+    AddPart {
+        device_id: String,
+        expected_part: String,
+        /// Exact unit name from parts.inspect. Required when more than one is available.
+        sub_part: Option<String>,
+        x: f64,
+        y: f64,
+        /// Counterclockwise quarter-turn angle in degrees, 0/90/180/270.
+        #[serde(default)]
+        rotation: u16,
+        #[serde(default)]
+        mirror: bool,
+    },
+    /// Change only the given fields of one part. Moving pins can change connections.
+    UpdatePart {
+        id: String,
+        /// Supply x and y together in 10 mil.
+        x: Option<f64>,
+        y: Option<f64>,
+        /// Degrees, 0/90/180/270.
+        rotation: Option<u16>,
+        mirror: Option<bool>,
+        designator: Option<String>,
+        name: Option<String>,
+        bom: Option<bool>,
+        pcb: Option<bool>,
+        /// String fields for the component's otherProperty, for example Value. Omit managed keys.
+        #[serde(default)]
+        properties: std::collections::BTreeMap<String, String>,
+    },
+    /// Remove one ordinary part by primitive ID. Recheck connections and BOM after this change.
+    RemovePart { id: String },
     /// Save the active native document, including pending edits. Requires save=true.
     SaveDocument,
 }
@@ -116,6 +151,85 @@ impl Request {
             Change::ReplaceText { id, .. } | Change::RemoveText { id } if id.trim().is_empty() => {
                 return Err(invalid("Provide a text primitive ID."));
             }
+            Change::AddPart {
+                device_id,
+                expected_part,
+                sub_part,
+                rotation,
+                ..
+            } => {
+                if device_id.trim().is_empty()
+                    || !crate::parts::part(expected_part)
+                    || sub_part.as_deref().is_some_and(|s| s.trim().is_empty())
+                    || !matches!(rotation, 0 | 90 | 180 | 270)
+                {
+                    return Err(invalid(
+                        "Specify device_id, an exact uppercase supplier code and a quarter-turn rotation.",
+                    ));
+                }
+            }
+            Change::UpdatePart {
+                id,
+                x,
+                y,
+                rotation,
+                mirror,
+                designator,
+                name,
+                bom,
+                pcb,
+                properties,
+            } => {
+                if id.trim().is_empty()
+                    || x.is_some() != y.is_some()
+                    || rotation.is_some_and(|a| !matches!(a, 0 | 90 | 180 | 270))
+                    || [designator, name]
+                        .into_iter()
+                        .flatten()
+                        .any(|s| s.trim().is_empty() || s.contains('\0'))
+                    || properties.iter().any(|(k, v)| {
+                        k.trim().is_empty()
+                            || k.contains('\0')
+                            || v.contains('\0')
+                            || matches!(
+                                k.trim().to_ascii_lowercase().as_str(),
+                                "__proto__"
+                                    | "prototype"
+                                    | "constructor"
+                                    | "name"
+                                    | "designator"
+                                    | "device"
+                                    | "symbol"
+                                    | "footprint"
+                                    | "3d model"
+                                    | "3d model transform"
+                                    | "unique id"
+                                    | "supplier"
+                                    | "supplier part"
+                                    | "manufacturer"
+                                    | "manufacturer part"
+                                    | "add into bom"
+                                    | "convert to pcb"
+                                    | "net"
+                            )
+                    })
+                    || (x.is_none()
+                        && rotation.is_none()
+                        && mirror.is_none()
+                        && designator.is_none()
+                        && name.is_none()
+                        && bom.is_none()
+                        && pcb.is_none()
+                        && properties.is_empty())
+                {
+                    return Err(invalid(
+                        "Supply an exact part ID and at least one property to change. Use an x/y pair, quarter turns and unmanaged string attributes.",
+                    ));
+                }
+            }
+            Change::RemovePart { id } if id.trim().is_empty() => {
+                return Err(invalid("An exact part primitive ID is required."));
+            }
             Change::SaveDocument if !self.save => {
                 return Err(invalid("Use save=true to request saving the document."));
             }
@@ -144,6 +258,22 @@ impl Request {
                 "text_missing" => Problem {
                     code: "text_missing",
                     message: "The active page has no text primitive with this ID.",
+                },
+                "device_changed"
+                | "device_missing"
+                | "system_library_unavailable"
+                | "unknown_sub_part" => crate::parts::check(&data).unwrap_err(),
+                "missing_symbol" => Problem {
+                    code: "missing_symbol",
+                    message: "Select a system device and unit with available symbol geometry, pins and resolvable system associations.",
+                },
+                "part_missing" => Problem {
+                    code: "part_missing",
+                    message: "No ordinary part with this ID on the active page.",
+                },
+                "designator_used" => Problem {
+                    code: "designator_used",
+                    message: "Another part on the active page has this designator.",
                 },
                 "no_source" => Problem {
                     code: "missing_source",
@@ -213,6 +343,8 @@ const APPLY: &str = concat!(
     "\n",
     include_str!("editor/source_guard.js"),
     "\n",
+    include_str!("editor/components.js"),
+    "\n",
     include_str!("editor/apply.js")
 );
 pub(crate) const STALE: Problem = Problem {
@@ -257,7 +389,16 @@ impl Action for Apply {
         let operation = json!(req.change)["kind"].clone();
         let payload = json!({
             "change":req.change,"page_id":req.page_id,"tab":snapshot.tab,"guard":snapshot.guard,
-            "save":req.save,"version":snapshot.info.editor_version,"expires":expires
+            "save":req.save,"version":snapshot.info.editor_version,"expires":expires,
+            "part_binding": {
+                "device_id": snapshot.before["device_id"], "part":snapshot.before["part"],
+                "unit": snapshot.before["unit"], "library_id":snapshot.before["library_id"],
+                "symbol_id":snapshot.before["symbol_id"],"footprint_id":snapshot.before["footprint_id"],
+                "pin_numbers":snapshot.before["pin_numbers"],
+                "symbol":snapshot.before["symbol"],"footprint":snapshot.before["footprint"],
+                "model":snapshot.before["model"],"manufacturer":snapshot.before["manufacturer"],
+                "name":snapshot.before["name"]
+            }
         });
         lease.begin(
             &snapshot.source,
@@ -360,6 +501,47 @@ mod tests {
         );
     }
 
+    #[test]
+    fn component_placement_requires_an_exact_part_and_orthogonal_rotation() {
+        let valid = |change: Value| {
+            let input = json!({"project":"demo","project_id":"id","page_id":"p","change":change});
+            serde_json::from_value::<Request>(input).is_ok_and(|q| q.validate().is_ok())
+        };
+        let mut change =
+            json!({"kind":"add_part","device_id":"dev","expected_part":"C1","x":10,"y":-20});
+        assert!(valid(change.clone()));
+        change["rotation"] = json!(45);
+        assert!(!valid(change.clone()));
+        change["rotation"] = json!(90);
+        change["expected_part"] = json!("bad");
+        assert!(!valid(change));
+        assert!(!valid(json!({"kind":"remove_part","id":""})));
+    }
+
+    #[test]
+    fn part_updates_require_pairs_and_cannot_change_managed_fields() {
+        let mut input = json!({"project":"demo","project_id":"id","page_id":"p","change":{"kind":"update_part","id":"r"}});
+        let valid = |v: &Value| {
+            serde_json::from_value::<Request>(v.clone()).is_ok_and(|q| q.validate().is_ok())
+        };
+        assert!(!valid(&input));
+        input["change"]["x"] = json!(0);
+        assert!(!valid(&input));
+        input["change"]["y"] = json!(5);
+        input["change"]["properties"] = json!({"Value":"1k"});
+        assert!(valid(&input));
+        for key in [
+            "__proto__",
+            "constructor",
+            "Supplier Part",
+            "Footprint",
+            "symbol",
+            "Manufacturer",
+        ] {
+            input["change"]["properties"] = json!({(key):"value"});
+            assert!(!valid(&input));
+        }
+    }
     #[test]
     fn save_and_delete_are_explicit() {
         let mut req: Request =

@@ -6,6 +6,11 @@ return readPage(async () => {
         if (item?.primitiveId !== change.id) return {issue:"text_missing"};
         before = {id:item.primitiveId, text:item.content, x:item.x, y:item.y, rotation:item.rotation};
     }
+    if (isPartChange(change)) {
+        const result=await inspectPart(change);
+        if (result.issue) return result;
+        before=result.before;
+    }
     const source = await eda.sys_FileManager.getDocumentSource();
     if (!source) return {issue:"no_source"};
     return {source,guard:guardSource(source), tab:current.tabId, before};

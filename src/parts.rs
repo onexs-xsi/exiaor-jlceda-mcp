@@ -41,12 +41,12 @@ fn size() -> u32 {
     10
 }
 
-fn part(code: &str) -> bool {
+pub(crate) fn part(code: &str) -> bool {
     code.strip_prefix('C')
         .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn check(data: &Value) -> Result<(), Problem> {
+pub(crate) fn check(data: &Value) -> Result<(), Problem> {
     if let Some(reason) = data["issue"].as_str() {
         return Err(match reason {
             "system_library_unavailable" => Problem {

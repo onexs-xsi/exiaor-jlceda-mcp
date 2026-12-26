@@ -1,0 +1,84 @@
+const parts = eda.sch_PrimitiveComponent;
+const isPartChange = c => ["add_part","update_part","remove_part"].includes(c.kind);
+const inspectPart = async c => {
+    if (c.kind==="add_part") {
+        const library=await eda.lib_LibrariesList.getSystemLibraryUuid();
+        if (!library) return {issue:"system_library_unavailable"};
+        const item=await eda.lib_Device.get(c.device_id,library);
+        if(item?.uuid!==c.device_id || item.libraryUuid!==library) return {issue:"device_missing"};
+        if(item.property?.supplierId!==c.expected_part) return {issue:"device_changed"};
+        const choices=item.subPartNames??[];
+        if(choices.length>1 && !c.sub_part || c.sub_part!=null && !choices.includes(c.sub_part))
+            return {issue:"unknown_sub_part"};
+        const unit=c.sub_part??choices[0]??null;
+        const symbol=item.association?.symbol;
+        if(!symbol?.uuid || symbol.libraryUuid!==library) return {issue:"missing_symbol"};
+        const fp=item.association?.footprint;
+        if(fp?.uuid && fp.libraryUuid!==library) return {issue:"missing_symbol"};
+        const [geometry,sym,footprint]=await Promise.all([
+            eda.lib_Symbol.getGeometry(symbol.uuid,library,unit??undefined),
+            eda.lib_Symbol.get(symbol.uuid,library),
+            fp?.uuid?eda.lib_Footprint.get(fp.uuid,library):null
+        ]);
+        if(!geometry?.pins?.length || !sym?.name || (fp?.uuid && !footprint?.name))
+            return {issue:"missing_symbol"};
+        return {before:{device_id:item.uuid,library_id:library,name:item.name,
+            part:item.property.supplierId,unit,symbol_id:symbol.uuid,
+            symbol:sym.name,footprint:footprint?.name??null,manufacturer:item.property.manufacturer,
+            model:item.property.manufacturerId,
+            footprint_id:item.association?.footprint?.uuid??null,
+            pin_numbers:geometry.pins.map(p=>String(p.pinNumber??"")).sort()}};
+    }
+    const item=await parts.get(c.id);
+    if(item?.primitiveId!==c.id || item.componentType!=="part") return {issue:"part_missing"};
+    if(c.designator!=null && c.designator!==item.designator &&
+        (await parts.getAll(undefined,false)).some(t=>t.primitiveId!==c.id&&t.componentType==="part"&&t.designator===c.designator))
+        return {issue:"designator_used"};
+    const pins=await parts.getAllPinsByPrimitiveId(c.id);
+    if(!Array.isArray(pins)) return {issue:"no_pin_data"};
+    return {before:{id:item.primitiveId,name:item.name,designator:item.designator,
+        device_id:item.component?.uuid,part:item.supplierId,unit:item.subPartName,
+        x:item.x,y:item.y,rotation:item.rotation,mirror:item.mirror,bom:item.addIntoBom,pcb:item.addIntoPcb,
+        properties:Object.fromEntries(Object.keys(c.properties??{}).map(k=>[k,item.otherProperty?.[k]??null])),
+        pins:pins.map(p=>({id:p.primitiveId,number:p.pinNumber,x:p.x,y:p.y,no_connect:p.noConnected}))}};
+};
+const applyPart = async (c,before) => {
+    if(c.kind==="add_part"){
+        const item=await parts.create({uuid:c.device_id,libraryUuid:before.library_id},
+            c.x,c.y,before.unit??undefined,c.rotation,c.mirror);
+        return item?.primitiveId??null;
+    }
+    if(c.kind==="remove_part") return await parts.delete(c.id)===true?c.id:null;
+    const patch={};
+    for(const key of ["x","y","rotation","mirror","designator","name"]) {
+        if(c[key]!=null) patch[key]=c[key];
+    }
+    if(c.bom!=null) patch.addIntoBom=c.bom;
+    if(c.pcb!=null) patch.addIntoPcb=c.pcb;
+    if(Object.keys(c.properties).length) patch.otherProperty=c.properties;
+    const changed=await parts.modify(c.id,patch);
+    return changed?.primitiveId===c.id?c.id:null;
+};
+const verifyPart = async (c,id,before) => {
+    const p=(await parts.getAll(undefined,false)).find(x=>x.primitiveId===id);
+    if(c.kind==="remove_part") return p==null;
+    if(!p || p.componentType!=="part") return false;
+    for(const key of ["x","y","rotation","mirror","designator","name"]) {
+        if(c[key]!=null && p[key]!==c[key]) return false;
+    }
+    if(c.kind==="add_part"){
+        const pins=await parts.getAllPinsByPrimitiveId(id);
+        // Placed device, symbol and footprint IDs are document-local. Check the
+        // placement ID, exact catalog fields, selected unit and terminal numbers.
+        return !!p.component?.uuid && p.component.libraryUuid===before.library_id &&
+            p.supplierId===c.expected_part && p.component.name===before.name &&
+            p.symbol?.name===before.symbol && (p.footprint?.name??null)===before.footprint &&
+            (!before.model || p.manufacturerId===before.model) &&
+            (!before.manufacturer || p.manufacturer===before.manufacturer) &&
+            (!before.unit || before.unit===p.subPartName) && Array.isArray(pins) &&
+            JSON.stringify(pins.map(x=>String(x.pinNumber??"")).sort())===JSON.stringify(before.pin_numbers);
+    }
+    return (c.bom==null || c.bom===p.addIntoBom) && (c.pcb==null || c.pcb===p.addIntoPcb)
+        && before.device_id===p.component?.uuid && before.part===p.supplierId &&
+        Object.entries(c.properties).every(([k,v])=>p.otherProperty?.[k]===v);
+};

@@ -7,14 +7,27 @@ return readPage(async () => {
     };
     const reject = () => ({state:"rejected",applied:false,saved:false,verified:false});
     if (current.tabId!==query.tab || version!==query.version || !await matches()) return reject();
+    const c = query.change;
+    let partBefore;
+    if(isPartChange(c)){
+        const result=await inspectPart(c);
+        if(result.issue || !result.before || Object.entries(query.part_binding).some(([key,val])=>
+            JSON.stringify(result.before[key]??null)!==JSON.stringify(val))) return reject();
+        partBefore=result.before;
+    }
     const source = await eda.sys_FileManager.getDocumentSource();
     if (!source || guardSource(source)!==query.guard || !await matches() ||
         Date.now() >= query.expires*1000) return reject();
-    const c = query.change;
     const texts = eda.sch_PrimitiveText;
     let id = c.id ?? null;
     let accepted = false;
     switch(c.kind){
+        case "add_part":
+        case "update_part":
+        case "remove_part":
+            id=await applyPart(c,partBefore);
+            accepted=!!id;
+            break;
         case "add_text": {
             const created = await texts.create(c.x,c.y,c.text,0);
             id = created?.primitiveId;
@@ -37,6 +50,7 @@ return readPage(async () => {
     const verify = async () => {
         if(!await matches()) return false;
         if(c.kind==="save_document") return true;
+        if(isPartChange(c)) return verifyPart(c,id,partBefore);
         const row = (await texts.getAll()).find(t=>t.primitiveId===id);
         if(c.kind==="remove_text") return !row;
         return !!row && row.content===c.text &&

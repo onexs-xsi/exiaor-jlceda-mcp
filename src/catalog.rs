@@ -203,8 +203,8 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::edit::Request>(
             "schematic.preview",
             Channel::Cli,
-            "Preview a text change or save on the active schematic via CLI. Requires exact project, project ID and page ID. Returns the current target, content revision and ten-minute plan ID. No edits, saves or disk writes.",
-            "schematic edit preview change text save revision 原理图操作预览 文字修改 文本新增 删除文字 计划 保存文档 指纹",
+            "Preview a text change, system part placement, part update/removal or save via CLI on the active schematic. Changes can affect connections. Requires exact project, project ID and page ID. Returns the current target, content revision and ten-minute plan ID. No edits, saves or disk writes.",
+            "schematic edit preview change text save revision 原理图操作预览 文字修改 文本新增 删除文字 计划 保存文档 指纹 器件放置 器件变换 旋转镜像 修改位号 删除器件 元件属性 add_part update_part remove_part placement",
             &[
                 "editor",
                 "page",
@@ -220,8 +220,8 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::edit::Apply>(
             "schematic.apply",
             Channel::Cli,
-            "Apply a single ten-minute schematic.preview result via desktop CLI. Backs up the active page locally, then changes text or saves. save=true includes any pending document edits. Verifies the live page, not remote persistence. Never replay an unknown result.",
-            "schematic apply edit text save 原理图执行 应用变更 文字修改 文本新增 删除文字 保存文档",
+            "Apply a single ten-minute schematic.preview result via desktop CLI. Backs up the active page locally, then changes text or ordinary parts, or saves. save=true includes any pending document edits. Verifies the live page, not remote persistence. Never replay an unknown result.",
+            "schematic apply edit text save 原理图执行 应用变更 文字修改 文本新增 删除文字 保存文档 器件放置 器件变换 器件属性 删除器件",
             &[
                 "plan_id",
                 "page_id",

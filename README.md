@@ -339,6 +339,22 @@ cargo run --locked -- schema schematic.page
 
 可预览 `add_text`（坐标单位 10 mil）、`replace_text`（给出文本原语的 `id` 和新 `text`）、`remove_text`（给出 `id`）及 `save_document`（要求 `save: true`）。保存作用于当前原生文档，也可能包含其他待保存的改动。预览绑定本次会话、项目、活动图页、标签、内容与操作参数。内容比较仅忽略每次读取都会变化的文档头客户端、更新时间和序列化版本字段。
 
+### 放置和修改器件
+
+以下每一行都是一个独立的 `change` 示例。先用 `parts.search` 确认系统库的 `device_id` 和料号，多单元器件还须通过 `parts.inspect` 核对要放置的 `sub_part`。放置坐标单位为 10 mil，旋转角可取 0、90、180 或 270 度。
+
+```json
+{"kind":"add_part","device_id":"<system-device-id>","expected_part":"C25804","x":300,"y":450}
+```
+
+```json
+{"kind":"update_part","id":"<primitive-id>","x":350,"y":450,"rotation":90,"mirror":true,"designator":"R12","bom":true,"pcb":true,"properties":{"Label":"输入"}}
+```
+
+- 放置后按回执的 `primitive_id` 重新读取 `schematic.page` 的 `components` 与 `pins`。图纸上的 `placed_device_id` 为文档内标识，不能直接当作系统库编号。回读核对新原语、器件名、料号、符号、封装、可用的厂商和型号、单元及引脚编号。
+- `update_part` 和 `remove_part` 使用当前页上普通器件的原语 `id`。更新至少一个字段，坐标成对传入。位号只查当前页重名。自定义属性仅接受字符串，禁止通过属性覆盖器件、符号、封装等受管字段。删除只传 `kind` 和 `id`。
+- 移动或删除器件可能改变电气连接。请在保存前复查引脚、导线、物料和原生网表。仅修改名称或自定义值不会替换系统库器件。
+
 ### 执行、备份和核对结果
 
 确认预览中的工程、图页、原始对象和保存范围后，用 `eda_write` 调用 `schematic.apply`。在 `args` 中传入从预览结果原样取得的 `plan_id` 和 `request` 两个字段。不要重组或更改请求。仅变更实际预览过的对象。
