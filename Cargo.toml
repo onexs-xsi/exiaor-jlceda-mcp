@@ -1,0 +1,7 @@
+[package]
+name = "exiaor-jlceda-mcp"
+version = "0.1.0"
+edition = "2024"
+description = "Local command-line interface for EXIAOR JLCEDA MCP"
+repository = "https://github.com/onexs-xsi/exiaor-jlceda-mcp"
+publish = false
