@@ -79,6 +79,7 @@ function Assert-DemoRequest($expected, $actual) {
 }
 
 function Write-DemoProject($id, $body, $sourceHash, $expectedPins) {
+    if ($id -eq 'file.wiring') { $body.expected_source_sha256 = $sourceHash }
     $p = Invoke-DemoTool read ($id + '_preview') $body
     if ($p.applied -ne $false -or $p.plan_id -cnotmatch '^[0-9]+-[a-f0-9]{64}$' -or
         !$p.plan_id.StartsWith("$($p.expires_unix)-")) { throw '预览未核实。' }

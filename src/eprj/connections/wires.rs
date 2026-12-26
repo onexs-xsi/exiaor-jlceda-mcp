@@ -11,6 +11,52 @@ struct Segment<'a> {
     wire: &'a str,
     source: &'a Record,
     edge: Edge,
+    direct_net: Option<&'a str>,
+    wire_segment_count: usize,
+}
+
+// A group name can come from another wire. direct_net stays null for absent
+// or repeated NET attributes (even equal values), ambiguous parents, invalid
+// labels or IDs (non-string, blank, over 512 bytes, padded or containing
+// controls), collisions between wire/line/attribute IDs, locked or grouped
+// records, and incomplete LINE geometry. A direct label alone does not imply
+// editability: dots, multiple segments and competing group names still need
+// independent checks.
+fn direct_net<'a>(
+    index: &'a Index,
+    doc: &str,
+    wire: &str,
+    parent: &Record,
+    attr: &Record,
+    lines: &[(&Record, Edge)],
+) -> Option<&'a str> {
+    let clean = |s: &str| s.trim() == s && !s.chars().any(char::is_control);
+    let standalone = |r: &Record| {
+        let d = &r.data;
+        d.is_object()
+            && (d["locked"].is_null() || d["locked"] == false || d["locked"] == 0)
+            && (d["groupId"].is_null() || d["groupId"] == "" || d["groupId"] == 0)
+    };
+    let name = index.attr(doc, wire, "NET").ok()??;
+    let id = text(&attr.header["id"])?;
+    if !clean(name)
+        || !clean(wire)
+        || !clean(id)
+        || id == wire
+        || !standalone(parent)
+        || !standalone(attr)
+    {
+        return None;
+    }
+    for (line, _) in lines {
+        if line.header["type"] == "LINE" {
+            let source = text(&line.header["id"])?;
+            if !clean(source) || source == id || source == wire || !standalone(line) {
+                return None;
+            }
+        }
+    }
+    Some(name)
 }
 
 fn dots(data: &Value) -> Option<Vec<Edge>> {
@@ -65,12 +111,17 @@ fn segments<'a>(
             _ => {}
         }
     }
-    let mut result = vec![];
-    for r in index.rows(doc) {
-        if r.header["type"] == "ATTR"
-            && r.data["key"] == "NET"
-            && text(&r.data["parentId"]).is_none_or(|parent| !wires.contains_key(parent))
-        {
+    let mut attrs = BTreeMap::new();
+    for &r in index.rows(doc) {
+        if r.header["type"] != "ATTR" || r.data["key"] != "NET" {
+            continue;
+        }
+        if let Some(parent) = text(&r.data["parentId"]).filter(|id| wires.contains_key(id)) {
+            attrs
+                .entry(parent)
+                .and_modify(|a| *a = None)
+                .or_insert(Some(r));
+        } else {
             report.issue(
                 doc,
                 text(&r.header["id"]).unwrap_or(""),
@@ -78,9 +129,11 @@ fn segments<'a>(
             )?;
         }
     }
+    let mut result = vec![];
     for (wire, r) in wires {
         let lines = groups.remove(wire).unwrap_or_default();
-        let start = result.len();
+        let line_count = lines.len();
+        let mut geometry = vec![];
         if let Some(paths) = r.data.get("dots") {
             if !lines.is_empty() {
                 report.issue(doc, wire, "mixed_wire_geometry")?;
@@ -89,11 +142,7 @@ fn segments<'a>(
             if let Some(edges) = dots(paths) {
                 for edge in edges {
                     report.reserve()?;
-                    result.push(Segment {
-                        wire,
-                        source: r,
-                        edge,
-                    });
+                    geometry.push((r, edge));
                 }
             } else {
                 report.issue(doc, wire, "invalid_wire_dots")?;
@@ -108,18 +157,31 @@ fn segments<'a>(
                     && text(&line.header["id"]).is_some()
                 {
                     report.reserve()?;
-                    result.push(Segment {
-                        wire,
-                        source: line,
-                        edge: Edge(a, b),
-                    });
+                    geometry.push((line, Edge(a, b)));
                 } else {
                     report.issue(doc, wire, "unsupported_segment")?;
                 }
             }
         }
-        if start == result.len() {
+        let wire_segment_count = geometry.len();
+        if wire_segment_count == 0 {
             report.issue(doc, wire, "missing_wire_geometry")?;
+            continue;
+        }
+        let direct_net = match attrs.get(wire) {
+            Some(Some(attr)) if line_count == 0 || line_count == wire_segment_count => {
+                direct_net(index, doc, wire, r, attr, &geometry)
+            }
+            _ => None,
+        };
+        for (source, edge) in geometry {
+            result.push(Segment {
+                wire,
+                source,
+                edge,
+                direct_net,
+                wire_segment_count,
+            });
         }
     }
     for group in groups.keys() {
@@ -199,6 +261,7 @@ pub(super) fn analyze(
     for (i, s) in segments.iter().enumerate() {
         let root = groups.root(i);
         report.segments.push(json!({"document_id":doc,"segment_index":i,"group_id":root,"wire_id":s.wire,
+            "direct_net":s.direct_net,"wire_segment_count":s.wire_segment_count,
             "net":info[&root].name(),"start":coordinates(s.edge.0),"end":coordinates(s.edge.1),
             "source_type":s.source.header["type"],"source_id":s.source.header["id"],"file":s.source.file,"line":s.source.line}));
         for (j, t) in segments.iter().enumerate().skip(i + 1) {

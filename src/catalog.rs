@@ -679,7 +679,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::eprj::connections::Inspect>(
             "file.connections",
             Channel::File,
-            "Trace schematic wire endpoints, pin positions, pad numbers and ambiguous contacts in a local .eprj3 directory. Groups use exact endpoints on one page, in 10 mil. Read-only geometry evidence, no desktop or electrical validation.",
+            "Trace schematic wire endpoints, pin positions, pad numbers and ambiguous contacts in a local .eprj3 directory. Groups use exact endpoints on one page, in 10 mil. Segment net is the group name. direct_net is a verified direct NET attribute or null. Read-only geometry evidence, no desktop or electrical validation.",
             "file eprj3 connections wires nets pins mapping ambiguous endpoints contacts geometry 文件连线 文件网络 端点 引脚位置 连接检查 连通性 碰接 歧义",
             &[
                 "project",
@@ -696,7 +696,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::eprj::wiring::Request>(
             "file.wiring_preview",
             Channel::File,
-            "Preview adding, renaming or removing one named straight wire in a local .eprj3 sheet. Needs an absolute source, new output directory, document ID and change. Coordinates in 10 mil. Reports endpoint and pin effects. No disk writes or EDA.",
+            "Preview adding, renaming or removing one named straight wire in a local .eprj3 sheet. Needs an absolute source, new output directory, document ID and change. Coordinates in 10 mil. Optionally match expected_source_sha256 against file.connections project.sha256 at preview and write. Reports endpoint and pin effects. No disk writes or EDA.",
             "file eprj3 preview wire edit connection add rename remove 文件编辑 导线修改 连接预览 导线 网络名 线段",
             &[
                 "plan_id",

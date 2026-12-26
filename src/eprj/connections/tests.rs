@@ -111,7 +111,92 @@ fn shared_endpoints_chain_but_duplicate_labels_and_pages_stay_separate() {
     assert_eq!(selected["total"], 2);
     assert_eq!(selected["items"][0]["segments"], 2);
     assert_eq!(selected["summary"]["issues"], 1);
+    let rows = query(root.path(), json!({"view":"segments"})).unwrap();
+    assert_eq!(rows["total"], 4);
+    for row in rows["items"].as_array().unwrap() {
+        let count = if row["document_id"] == "sheet" { 3 } else { 1 };
+        assert_eq!(row["wire_id"], "w");
+        assert_eq!(row["wire_segment_count"], count);
+        assert_eq!(row["direct_net"], "A");
+        assert_eq!(row["source_type"], "WIRE");
+    }
     assert!(query(root.path(), json!({"document_id":"missing"})).is_err());
+}
+
+const LINES: &str = r#"{"type":"WIRE","ticket":1,"id":"a"}||{}|
+{"type":"LINE","ticket":2,"id":"l"}||{"lineGroup":"a","startX":0,"startY":0,"endX":10,"endY":0}|
+{"type":"ATTR","ticket":3,"id":"n"}||{"parentId":"a","key":"NET","value":"信号"}|
+{"type":"WIRE","ticket":4,"id":"b"}||{}|
+{"type":"LINE","ticket":5,"id":"m"}||{"lineGroup":"b","startX":10,"startY":0,"endX":20,"endY":0}|
+{"type":"LINE","ticket":6,"id":"p"}||{"lineGroup":"b","startX":20,"startY":0,"endX":30,"endY":0}|"#;
+
+#[test]
+fn segment_metadata_is_sheet_local_before_filtering_and_never_inherits_an_attribute() {
+    let root = project(LINES);
+    let rows = query(root.path(), json!({"view":"segments","net":"信号"})).unwrap();
+    assert_eq!(rows["total"], 3);
+    let first = &rows["items"][0];
+    assert_eq!(first["source_type"], "LINE");
+    assert_eq!(first["source_id"], "l");
+    assert_eq!(first["wire_segment_count"], 1);
+    assert_eq!(first["direct_net"], "信号");
+    let page = query(
+        root.path(),
+        json!({"view":"segments","net":"信号","limit":1,"offset":2}),
+    )
+    .unwrap();
+    let row = &page["items"][0];
+    assert_eq!(row["wire_id"], "b");
+    assert_eq!(row["wire_segment_count"], 2);
+    assert_eq!(row["net"], "信号");
+    assert_eq!(row.get("direct_net"), Some(&Value::Null));
+    let named = project(&format!(
+        "{LINES}\n{}",
+        r#"{"type":"ATTR","ticket":7,"id":"n2"}||{"parentId":"b","key":"NET","value":"信号"}|"#
+    ));
+    let rows = query(named.path(), json!({"view":"segments"})).unwrap();
+    for row in &rows["items"].as_array().unwrap()[1..] {
+        assert_eq!(row["direct_net"], "信号");
+        assert_eq!(row["wire_segment_count"], 2);
+    }
+}
+
+#[test]
+fn direct_net_needs_one_supported_attribute_and_complete_geometry() {
+    let duplicate =
+        r#"{"type":"ATTR","ticket":7,"id":"n2"}||{"parentId":"a","key":"NET","value":"信号"}|"#;
+    let partial = r#"{"type":"LINE","ticket":7,"id":"k"}||{"lineGroup":"a","startX":0}|"#;
+    for rows in [
+        format!("{LINES}\n{duplicate}"),
+        format!("{LINES}\n{partial}"),
+        LINES.replacen("||{}", r#"||{"locked":true}"#, 1),
+        LINES.replace(r#""lineGroup":"a""#, r#""groupId":"group","lineGroup":"a""#),
+        LINES.replace(r#""parentId":"a""#, r#""locked":true,"parentId":"a""#),
+        LINES.replace(r#""id":"n""#, r#""id":"l""#),
+    ] {
+        let root = project(&rows);
+        let result = query(root.path(), json!({"view":"segments"})).unwrap();
+        let row = &result["items"][0];
+        assert_eq!(row["net"], "信号");
+        assert_eq!(row.get("direct_net"), Some(&Value::Null));
+    }
+    for value in ["", " A", "A\nB", &"字".repeat(171)] {
+        let root = project(&LINES.replace(r#""信号""#, &json!(value).to_string()));
+        let result = query(root.path(), json!({"view":"segments"})).unwrap();
+        assert_eq!(result["items"][0].get("direct_net"), Some(&Value::Null));
+    }
+    let root = project(&format!("{LINES}\n{}", duplicate.replace("信号", "Other")));
+    let result = query(root.path(), json!({"view":"segments"})).unwrap();
+    assert!(result["items"][0]["net"].is_null());
+    assert_eq!(result["items"][0].get("direct_net"), Some(&Value::Null));
+
+    // Only effective attributes count. A newer revision replaces the same ID.
+    let revised = duplicate.replace("n2", "n").replace("信号", "New");
+    let root = project(&format!("{LINES}\n{revised}"));
+    let result = query(root.path(), json!({"view":"segments"})).unwrap();
+    assert_eq!(result["items"][0]["direct_net"], "New");
+    assert_eq!(result["items"][1]["net"], "New");
+    assert!(result["items"][1]["direct_net"].is_null());
 }
 
 #[test]
@@ -359,5 +444,7 @@ fn shared_owner_ids_do_not_assign_labels_or_device_attributes() {
     assert_eq!(result["summary"]["pins"], 0);
     assert_eq!(result["total"], 1);
     assert!(result["items"][0]["net"].is_null());
+    let rows = query(root.path(), json!({"view":"segments"})).unwrap();
+    assert_eq!(rows["items"][0].get("direct_net"), Some(&Value::Null));
     assert!(result["summary"]["issues"].as_u64().unwrap() > 0);
 }

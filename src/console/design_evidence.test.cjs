@@ -210,6 +210,18 @@ function wire(kind = 'add_wire', n = 1) {
     before:half(old_net),after:half(new_net),changed_pin_count:n,pin_sample,pin_sample_limit:20,truncated:n>20}};
 }
 
+test('a pinned source is checked on preview and verified receipts', () => {
+  const v = wire();
+  v.request.expected_source_sha256 = v.source_sha256;
+  both('wiring',v);
+  for (const hash of [null, 'd'.repeat(64), '']) {
+    v.request.expected_source_sha256 = hash;
+    assert.equal(designEvidence('file.wiring_preview',v,v.request),null);
+    const {result, submitted} = written(v);
+    assert.equal(designEvidence('file.wiring', result, submitted),null);
+  }
+});
+
 test('wire continuity uses exact page, kind, endpoints, names and pin identities', () => {
   const v = wire(), m = both('wiring',v);
   assert.equal(m.subject,'图页 b');

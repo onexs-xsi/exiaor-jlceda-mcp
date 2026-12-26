@@ -78,6 +78,7 @@ fn markup() -> String {
         include_str!("console/schematic_drc.js"),
         include_str!("console/read_page.js"),
         include_str!("console/part_choices.js"),
+        include_str!("console/wiring_choices.js"),
         include_str!("console/library_results.js"),
         include_str!("console/design_evidence.js"),
         include_str!("console/results.js"),

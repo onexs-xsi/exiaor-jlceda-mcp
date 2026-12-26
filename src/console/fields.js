@@ -338,6 +338,9 @@
     additional_instances: ['追加器件实例', '可选 JSON 数组。每项填 page、designator、value、x、y。可各自填 rotation 和 mirror，默认 0 度和不镜像。位号全工程唯一，图页名称须准确。同页中心不能重复，坐标单位为 10 mil。']
   });
   add('file.wiring_preview', {
+    expected_source_sha256: ['来源工程指纹', '可选。使用 file.connections 返回的 project.sha256，64 位小写十六进制。预览与写出均核对，来源有变需重新读取。']
+  });
+  add('file.wiring_preview', {
     'change.net': ['新增导线网名', '填写非空网名，最多 512 个 UTF-8 字节。仅新增一条带 NET 属性的直线导线。'],
     'change.start': ['导线起点', '填整数对 [x,y]，单位为 10 mil，Y 轴向上。网名标注位于起点。'],
     'change.end': ['导线终点', '填不同于起点的整数对 [x,y]，单位为 10 mil，Y 轴向上。仅新增一条直线段。']

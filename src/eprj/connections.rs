@@ -27,7 +27,9 @@ enum View {
     Nets,
     /// Resolved symbol pins with sheet positions, exact endpoint contacts and pad-number evidence.
     Pins,
-    /// Wire segments with source positions and group IDs, including WIRE.dots and LINE.lineGroup.
+    /// WIRE.dots and LINE.lineGroup geometry. net is the endpoint group name.
+    /// direct_net requires one supported direct NET attribute. wire_segment_count
+    /// counts resolved segments of that wire on this sheet before filtering.
     Segments,
     /// Shared endpoints, crossings, interior touches and overlaps. Interior contacts are not merged.
     Contacts,
@@ -290,6 +292,7 @@ impl Inspect {
             "scope":"Geometry evidence only. See issues and contacts before interpreting names. No electrical or editor verification."});
         result["rules"] = json!([
             "Sheet-local exact endpoints only. Group IDs are local to one document and snapshot.",
+            "Segment net is a group name. direct_net requires a unique supported direct NET on this wire. wire_segment_count includes all resolved segments of that wire on this page. Neither field guarantees editability.",
             "Local file coordinates assume Y up when unmarked. Explicit down or unknown axes are not joined. Rotate counterclockwise in quarter turns, mirror across Y, then translate. Coordinates up to three decimals.",
             "Interior contacts, crossings, overlapping spans, shared names and disconnected lines of one WIRE do not create joins.",
             "Pin rows require a position. Duplicate numbers include unpositioned pins in the selected symbol unit. Blank pad numbers are ignored. Without readable numbered pads or with invalid numbers, a unique match or missing pad cannot be established. Multiple pads with one number do not imply a footprint defect.",

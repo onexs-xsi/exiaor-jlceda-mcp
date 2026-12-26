@@ -27,6 +27,10 @@ const TARGET: Problem = Problem {
     code: "wire_target_mismatch",
     message: "The exact wire, line, or NET attribute could not be matched to the requested page and original name.",
 };
+const STALE_SOURCE: Problem = Problem {
+    code: "stale_source",
+    message: "The file project does not match the expected snapshot. Read file.connections again before previewing.",
+};
 const GEOMETRY: Problem = Problem {
     code: "uncertain_wiring",
     message: "The selected page has unresolved connection issues or this wire encounters coincident pins, interior contacts, overlaps, crossings or conflicting names. Inspect file.connections issues, contacts and pins on this page.",
@@ -76,6 +80,25 @@ pub struct Request {
     document_id: String,
     /// One named, single-segment wire operation. See connections for supported geometry.
     change: Change,
+    /// Optional project.sha256 from file.connections. Preview and write require this exact project snapshot.
+    #[serde(
+        default,
+        deserialize_with = "expected_source",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "String", extend("pattern" = "^[0-9a-f]{64}$"))]
+    expected_source_sha256: Option<String>,
+}
+
+// Only omission opts out. An explicit null must not silently drop the source check.
+fn expected_source<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<String>, D::Error> {
+    let hash = String::deserialize(value)?;
+    if hash.len() != 64 || !hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(serde::de::Error::custom(
+            "expected 64 lowercase hexadecimal digits",
+        ));
+    }
+    Ok(Some(hash))
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -138,6 +161,11 @@ impl Request {
         let output = edit::destination(&self.output_dir, Some(root))?;
         let source = root.canonicalize().map_err(|_| UNSUPPORTED)?;
         let mut project = Project::read(&self.path)?;
+        if let Some(expected) = &self.expected_source_sha256
+            && expected != &project.source.sha256
+        {
+            return Err(STALE_SOURCE);
+        }
         if project.source.ignored != 0 || project.log.docs.values().any(|d| d.conflicts != 0) {
             return Err(UNSUPPORTED);
         }

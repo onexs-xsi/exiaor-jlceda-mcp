@@ -13,6 +13,8 @@ test('a wiring action switch carries only its source and exact sheet together', 
   const picked = wiringTarget('file.wiring_preview', args);
   assert.deepEqual(picked, {path:'local', document_id:'p'});
   assert.notEqual(picked, args);
+  const bound = { ...args, expected_source_sha256: 'f'.repeat(64) };
+  assert.deepEqual(wiringTarget('file.wiring_preview', bound), { ...picked, expected_source_sha256: bound.expected_source_sha256 });
   assert.equal(wiringTarget('file.wiring_preview', {document_id:'p'}), undefined);
   assert.deepEqual(wiringTarget('file.wiring_preview', {path:'local', document_id:3}), {path:'local'});
   assert.equal(wiringTarget('file.wiring', args), undefined);

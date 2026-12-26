@@ -265,8 +265,9 @@
             pageId(r), label('实例', r.component_id), label('引脚标识', r.pin_id)),
           cell(r.net, status(r.contact), group(r)), cell(position(r.point) || null, status(r.pad_mapping))]],
       segments: ['导线线段', ['网络 / 组号', '起点 / 终点', '导线 / 图页'], ['segment_index', 'group_id', 'start', 'end', 'wire_id'],
-        r => [cell(r.net, group(r)), cell(position(r.start) || null, position(r.end)),
-          cell(r.wire_id, label('线段索引', r.segment_index), pageId(r))]],
+        r => [cell(r.net, group(r), text(r.direct_net) ? label('直接网名', r.direct_net) : '未核实直接网名'),
+          cell(position(r.start) || null, position(r.end)),
+          cell(r.wire_id, label('线段索引', r.segment_index), label('该导线段数', r.wire_segment_count), pageId(r))]],
       contacts: ['几何接触', ['类型 / 图页', '位置 / 索引', '是否归组'], ['kind', 'joins'],
         r => [cell(status(r.kind), pageId(r)), cell(position(r.point) || null, references('线段索引', r.segments),
           references('引脚索引', r.pins), label('引脚索引', r.pin_index)), cell(r.joins, group(r))]],
@@ -396,9 +397,11 @@
       }
       for (const n of m.warnings) block.append(element('div', 'rs-warning', n));
       for (const n of m.notes) block.append(element('div', 'rs-note', n));
-      const attach = (container, index) => window.partChoices?.attach(container, action, value, index, choices);
+      const attach = (container, index) => action === 'file.connections'
+        ? window.wiringChoices?.attach(container, action, value, index, choices)
+        : window.partChoices?.attach(container, action, value, index, choices);
       if (action === 'parts.inspect') attach(block, null);
-      if (m.rows.length) renderTable(block, m, action === 'parts.search' ? attach : null);
+      if (m.rows.length) renderTable(block, m, ['parts.search','file.connections'].includes(action) ? attach : null);
       root.replaceChildren(block);
       return true;
     } catch {

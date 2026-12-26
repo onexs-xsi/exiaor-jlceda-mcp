@@ -162,7 +162,8 @@
   function wiring(v, r) {
     const c = v.change, q = r.change, impact = v.connections;
     if (!obj(c) || !obj(q) || !obj(impact) || !absolute(r.path) || !hash(v.source_sha256) || v.units !== '10 mil'
-        || !keys(r,['path','output_dir','document_id','change']) || !label(c.document_id)
+        || !keys(r,['path','output_dir','document_id','change','expected_source_sha256']) || !label(c.document_id)
+        || (Object.hasOwn(r,'expected_source_sha256') && r.expected_source_sha256 !== v.source_sha256)
         || !count(c.first_ticket) || !c.first_ticket || !count(c.first_ticket + c.appended_records - 1)
         || !text(c.file) || !/^sch\/[^\\/]+\/[^\\/]+\.esch2$/i.test(c.file) || c.file.split('/').includes('..')
         || c.document_id !== r.document_id || c.kind !== q.kind || !Object.hasOwn(actions,c.kind)

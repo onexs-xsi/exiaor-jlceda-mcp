@@ -233,6 +233,63 @@ fn changed_request_expiry_and_source_or_path_drift_block_publication() {
     assert!(!dir.path().join("copy").exists());
 }
 
+#[test]
+fn expected_source_must_be_omitted_or_a_lowercase_sha256() {
+    let schema = json!(schemars::schema_for!(Request));
+    let field = &schema["properties"]["expected_source_sha256"];
+    assert_eq!(field["type"], "string");
+    assert_eq!(field["pattern"], "^[0-9a-f]{64}$");
+    assert!(
+        !schema["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|key| key == "expected_source_sha256")
+    );
+
+    let (dir, mut req) = fixture(WIRE);
+    for invalid in [
+        Value::Null,
+        json!(false),
+        json!(1),
+        json!(""),
+        json!("0".repeat(63)),
+        json!("1".repeat(65)),
+        json!("A".repeat(64)),
+        json!("g".repeat(64)),
+        json!(format!("{} ", "a".repeat(63))),
+    ] {
+        req["expected_source_sha256"] = invalid;
+        assert!(serde_json::from_value::<Request>(req.clone()).is_err());
+    }
+    req["expected_source_sha256"] = json!("0123456789abcdef".repeat(4));
+    assert_eq!(preview(&req).unwrap_err(), STALE_SOURCE);
+    assert!(!dir.path().join("copy").exists());
+}
+
+#[test]
+fn expected_source_is_bound_to_the_plan_and_covers_changes_outside_the_page() {
+    let (dir, mut req) = fixture(WIRE);
+    req["change"] = json!({"kind":"rename_wire","wire_id":"w","old_net":"GND","new_net":"GND2"});
+    let plain = preview(&req).unwrap();
+    assert!(plain["request"].get("expected_source_sha256").is_none());
+    req["expected_source_sha256"] = plain["source_sha256"].clone();
+    let bound = preview(&req).unwrap();
+    assert_eq!(bound["request"], req);
+    for (plan, replacement) in [(&plain, &bound), (&bound, &plain)] {
+        let mut changed = plan.clone();
+        changed["request"] = replacement["request"].clone();
+        assert_eq!(apply(&changed).unwrap_err(), edit::STALE);
+    }
+    let pcb = dir.path().join("source/pcb/layout.epcb2");
+    let changed = format!("{EXTRA}\n");
+    fs::write(&pcb, &changed).unwrap();
+    assert_eq!(preview(&req).unwrap_err(), STALE_SOURCE);
+    assert_eq!(apply(&bound).unwrap_err(), STALE_SOURCE);
+    assert_eq!(fs::read_to_string(pcb).unwrap(), changed);
+    assert!(!dir.path().join("copy").exists());
+}
+
 async fn create_pair(path: &std::path::Path, pages: Value, instances: Value) -> Value {
     let request = json!({
         "project":{"output_dir":path,"schematic":"S","pages":pages},
@@ -267,7 +324,15 @@ async fn connection_preview_reports_the_exact_embedded_pin_and_rechecks_after_wr
         "change":{"kind":"add_wire","start":[0,100],"end":[60,100],"net":"SIG"}});
     assert_eq!(preview(&req).unwrap_err(), GEOMETRY);
     req["change"]["end"] = json!([40, 100]);
+    let pins = serde_json::from_value::<connections::Inspect>(json!({"path":path,"view":"pins"}))
+        .unwrap()
+        .run()
+        .await
+        .unwrap();
+    req["expected_source_sha256"] = pins["project"]["sha256"].clone();
     let plan = preview(&req).unwrap();
+    assert_eq!(plan["request"], req);
+    assert_eq!(plan["source_sha256"], pins["project"]["sha256"]);
     let impact = &plan["connections"];
     assert_eq!(impact["changed_pin_count"], 1);
     assert_eq!(
@@ -276,6 +341,7 @@ async fn connection_preview_reports_the_exact_embedded_pin_and_rechecks_after_wr
     );
     assert_eq!(impact["pin_sample"][0]["after"]["net"], "SIG");
     let output = apply(&plan).unwrap();
+    assert_eq!(output["source_sha256"], pins["project"]["sha256"]);
     assert_eq!(&output["connections"], impact);
     assert_eq!(output["verified"], true);
 }

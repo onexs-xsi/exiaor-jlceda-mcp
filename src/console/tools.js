@@ -133,6 +133,7 @@
     return note.filter(Boolean).join(' ');
   }
   function errorText(error) {
+    if (error.code === 'stale_source') return '来源工程与读取时的指纹不同，请重新读取引脚与连接证据，核对变更后再预览。';
     if (error.code === 'preview_too_large') return '补齐默认值和计划号后，写入请求超过 2 MiB。请缩小范围后重新预览。';
     return (error.code ? error.code + ' · ' : '') + error.message;
   }
@@ -262,6 +263,8 @@
     if (id !== 'file.wiring_preview' || !object(data)
         || typeof data.path !== 'string' || !data.path.trim()) return undefined;
     const next = { path: data.path };
+    // Switching the wire operation must not silently drop a source check.
+    if (Object.hasOwn(data, 'expected_source_sha256')) next.expected_source_sha256 = data.expected_source_sha256;
     if (typeof data.document_id === 'string' && data.document_id.trim()) next.document_id = data.document_id;
     return next;
   }
@@ -712,7 +715,7 @@
               catch { /* Incomplete JSON must not supply a page or path. */ }
             }
             const warning = keep
-              ? '仅保留来源路径和已有图页标识。目标目录、操作参数和结果将清空。继续切换吗？'
+              ? '仅保留来源路径、已有图页标识和来源指纹。目标目录、操作参数和结果将清空。继续切换吗？'
               : '切换将清空本页参数和结果。继续切换吗？';
             if (dirty && !await ui.confirm('切换操作', warning)) return;
             if (valid() && !busy) detail(id, next, keep, full);
@@ -857,9 +860,10 @@
           }
           const payload = { id, args: step?.args ?? data };
           const context = id === 'schematic.module' ? moduleContext() : null;
-          const choices = (id === 'parts.search' || id === 'parts.inspect') ? {
-            args:data, context:moduleContext(),
-            current:() => valid() && !busy && sameValues(readArgs(false),data) ? moduleContext() : null,
+          const choiceContext = id === 'file.connections' ? () => ({path:ui.context().path || ''}) : moduleContext;
+          const choices = ['parts.search', 'parts.inspect', 'file.connections'].includes(id) ? {
+            args:data, context:choiceContext(),
+            current:() => valid() && !busy && sameValues(readArgs(false),data) ? choiceContext() : null,
             open:next => detail(next.id,next.kind,next.args),
             notify:ui.notify
           } : null;
