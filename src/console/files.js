@@ -12,12 +12,25 @@
     project_limit: "工程超过读取上限，最多 8192 个目录项、64 兆字节已识别文件、25 万条日志。",
     project_encoding: "工程入口或已识别的源文件并非有效的 UTF-8 文本。",
     invalid_project_index: "工程入口结构异常，请确认这是目录格式的工程。",
-    invalid_project_record: "工程日志中的记录不完整，请检查源文件的记录头和分隔符。",
+    invalid_project_record: "工程日志中的记录无效，请检查重名字段、记录头和分隔符。",
     invalid_project_document: "文档头缺失或同一文档编号对应了不同类型，请检查源文件。",
     project_read_failed: "读取过程意外结束，请核对文件后重新读取。",
     message_too_large: "路径或请求过长，请检查输入。",
     changed: "翻页期间工程内容已变化。请重新读取，从第一页开始核对。",
+    output_changed: "工程指纹与写出时不一致，未设为当前工程。请核对输出目录，确认后可手动读取当前版本。",
   };
+  const validHash = value => typeof value === "string" && /^[a-f0-9]{64}$/i.test(value);
+  // 仅接受本机绝对路径。目录存在性、重解析点等由文件读取器核对。
+  function outputPath(value) {
+    if (typeof value !== "string" || /\p{Cc}/u.test(value)) return false;
+    const disk = value.startsWith("\\\\?\\") ? value.slice(4) : value;
+    const windows = /^[a-z]:[\\/]/i.test(disk);
+    if (disk !== value && (!windows || disk.includes("/"))) return false;
+    if (!windows && (!/^\/[^/]/.test(disk) || disk.includes("\\"))) return false;
+    const parts = (windows ? disk.slice(3) : disk.slice(1)).split(/[\\/]/);
+    const device = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9¹²³]) *(?:\.|$)/i;
+    return parts.every(part => part && !/[. ]$|[:*?"<>|]/.test(part) && !(windows && device.test(part)));
+  }
   const count = n => Number.isSafeInteger(n) ? n.toLocaleString("zh-CN") : "未提供";
   function el(tag, cls, text) {
     const node = document.createElement(tag);
@@ -30,19 +43,25 @@
     div.append(...nodes);
     return div;
   }
+  function option(label, value) {
+    const item = el("option", "", label);
+    item.value = value;
+    return item;
+  }
 
   // 仅在当前窗口保留一个工程的工作状态。
   let session;
   window.renderFiles = (root, ui, initial = {}) => {
     const current = ui.context().path || "";
-    if (!session || session.path !== current) {
-      session = { path: current, draft: current, result: null, filter: "", limit: 10 };
+    const handoff = initial != null && Object.hasOwn(initial, "expectedHash");
+    if (handoff || !session || session.path !== current) {
+      session = { path: current, draft: current, result: null, filter: "", limit: 10, expectedHash: "" };
     }
     const state = session;
     const frame = el("section", "filespace");
     const attached = root.isConnected;
     root.replaceChildren(frame);
-    const live = () => frame.parentNode === root && (!attached || root.isConnected);
+    const live = () => session === state && frame.parentNode === root && (!attached || root.isConnected);
     let generation = 0, busy = false;
 
     function icon(name) {
@@ -128,13 +147,14 @@
       details.inert = working;
       details.setAttribute("aria-busy", String(working));
     }
-    function status(text, error = false) {
+    function status(text, error = false, verified = false) {
       message.textContent = text;
-      message.classList.toggle("fs-error", error);
+      message.className = "fs-message" + (error ? " fs-error" : verified ? " fs-verified" : "");
     }
     function reset() {
       state.result = null;
       state.filter = "";
+      state.expectedHash = "";
       if (state.path) {
         state.path = "";
         ui.setFile("", null);
@@ -172,22 +192,27 @@
       if (busy || !path.value.trim()) return;
       const ticket = ++generation;
       const target = path.value;
+      const expected = state.expectedHash;
       const args = { path: target, view: "documents", offset, limit };
       if (filter) args.doc_type = filter;
       controls(true);
-      status("正在读取工程索引与文档…");
+      status(expected ? "正在读取新工程，核对写出时的指纹…" : "正在读取工程索引与文档…");
       try {
         const result = await ui.call("read", { id: "file.inspect", args });
         if (!live() || ticket !== generation) return;
-        if (!result?.project?.sha256 || !Array.isArray(result.items) ||
+        if (!validHash(result?.project?.sha256) || !Array.isArray(result.items) ||
             result.view !== "documents" || result.offset !== offset ||
-            !Number.isSafeInteger(result.total)) throw new Error();
-        if (offset && state.result?.project.sha256 !== result.project.sha256) {
+            !Number.isSafeInteger(result.total) || result.total < 0 ||
+            !result.items.every(item => typeof item?.id === "string" && typeof item.doc_type === "string")) throw new Error();
+        if (expected && result.project.sha256.toLowerCase() !== expected) {
+          throw { code: "output_changed" };
+        }
+        if (!expected && offset && state.result?.project.sha256 !== result.project.sha256) {
           throw { code: "changed" };
         }
         Object.assign(state, { path: target, result, filter, limit });
         ui.setFile(target, result);
-        status("");
+        status(expected ? "已核对新工程，指纹与写出时一致。" : "", false, Boolean(expected));
       } catch (err) {
         if (!live() || ticket !== generation) return;
         reset();
@@ -241,7 +266,7 @@
       const filter = el("select", "select");
       filter.setAttribute("aria-label", "按文档类型筛选");
       for (const [key, label] of Object.entries({ "": "全部类型", ...types })) {
-        filter.add(new Option(label, key));
+        filter.append(option(label, key));
       }
       filter.value = state.filter;
       filter.addEventListener("change", () => inspect(0, filter.value));
@@ -253,13 +278,16 @@
         return panel;
       }
       const table = el("table");
-      const head = table.createTHead().insertRow();
+      const header = el("thead");
+      const head = el("tr");
+      header.append(head);
       for (const label of ["文档名称与标识", "类型", "有效记录", "状态", "操作"]) {
         const cell = el("th", "", label);
         cell.scope = "col";
         head.append(cell);
       }
-      const body = table.createTBody();
+      const body = el("tbody");
+      table.append(header, body);
       for (const item of data.items) body.append(documentRow(item));
       const previous = button("上一页", () => inspect(Math.max(data.offset - state.limit, 0), state.filter));
       const next = button("下一页", () => inspect(data.next_offset, state.filter));
@@ -269,7 +297,7 @@
         " 条，共 " + count(data.total) + " 条";
       const size = el("select", "select");
       size.setAttribute("aria-label", "每页显示条数");
-      for (const n of [10, 20, 50]) size.add(new Option("每页 " + n + " 条", String(n)));
+      for (const n of [10, 20, 50]) size.append(option("每页 " + n + " 条", String(n)));
       size.value = String(state.limit);
       size.addEventListener("change", () => inspect(0, state.filter, Number(size.value)));
       panel.append(table, row("fs-pager", el("span", "muted", range), size, previous, next));
@@ -305,7 +333,19 @@
       details.replaceChildren(summary(state.result.project),
         row("fs-grid", documents(state.result), actions()));
     }
-    if (typeof initial.path === "string" && initial.path !== state.draft) {
+    if (handoff) {
+      // 即使路径相同，也先解除旧选择。只有显式带入的写出目录和指纹可触发一次读取。
+      reset();
+      const target = Object.hasOwn(initial, "path") ? initial.path : "";
+      const hash = initial.expectedHash;
+      change(outputPath(target) ? target : "");
+      if (!path.value || path.value !== target || !validHash(hash)) {
+        status("新工程的输出路径或指纹无效，未读取工程。请核对写出结果。", true);
+        return;
+      }
+      state.expectedHash = hash.toLowerCase();
+      inspect();
+    } else if (typeof initial?.path === "string" && initial.path !== state.draft) {
       change(initial.path);
     } else {
       controls(false);

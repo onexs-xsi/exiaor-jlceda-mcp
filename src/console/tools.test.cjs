@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
-  prepare, fillTarget, fileChoice, effect, previewTarget, validateArgs, parse, formValue, setPath, sameValues
+  prepare, fillTarget, fileChoice, effect, previewTarget, resultTarget, validateArgs, parse, formValue, setPath, sameValues
 } = require('./tools.js');
 
 // Only schema fragments and synthetic values. No host, DOM, files or transport.
@@ -12,6 +12,46 @@ const text = { type: 'string' };
 const obj = (properties, required = Object.keys(properties)) => ({ type: 'object', properties, required });
 const info = (id, channel, inputSchema, tool = 'eda_read') => ({ id, channel, inputSchema, tool });
 const start = (entry, args) => prepare(entry.id, '', entry, entry, args, target);
+
+test('a verified file copy hands off only its returned directory and fingerprint', () => {
+  const plan_id = '123-' + 'a'.repeat(64), path = '/copy', hash = 'b'.repeat(64);
+  const result = { plan_id, output_dir: path, output_sha256: hash, verified: true, applied: true };
+  for (const id of ['file.create','file.design','file.apply','file.wiring','file.board_apply']) {
+    const project = { output_dir: path, path: '/source' };
+    const submitted = { plan_id, request: id === 'file.design' ? { project } : project };
+    assert.deepEqual(resultTarget(id, submitted, result),
+      { view: 'files', initial: { path, expectedHash: hash } });
+    for (const diff of [{ plan_id: 'other' }, { output_dir: '/source' }, { output_sha256: 'bad' },
+        { applied: false }, { verified: false }, { code: 'verify_failed' }]) {
+      assert.equal(resultTarget(id, submitted, { ...result, ...diff }), null);
+    }
+    assert.equal(resultTarget(id, submitted, { code: 'outcome_unknown' }, true), null);
+    assert.equal(resultTarget('file.export', submitted, result), null);
+  }
+});
+
+test('only a matching receipt can open the submitted project history', () => {
+  const plan_id = '123-' + 'b'.repeat(64);
+  const initial = { plan_id };
+  const request = { project_id: 'project', page_id: 'page', pcb_id: 'pcb' };
+  const data = { plan_id, request };
+  const value = { plan_id, state: 'verified', verified: true, page_id: 'page', pcb_id: 'pcb' };
+  for (const id of ['schematic.apply','project.page_apply','pcb.apply']) {
+    assert.deepEqual(resultTarget(id, data, value), { view: 'records', initial: { ...initial, project_id: 'project' } });
+    for (const change of [{ plan_id: 'other' }, { state: 'unknown' }, { project_id: 'other' },
+        { page_id: null, pcb_id: null }]) assert.equal(resultTarget(id, data, { ...value, ...change }), null);
+    const failed = Object.assign(new Error('check receipt'), { code: 'outcome_unknown' });
+    assert.deepEqual(resultTarget(id, data, failed, true), { view: 'records', initial });
+    assert.equal(resultTarget(id, data, { code: 'outcome_unknown', notSent: true }, true), null);
+    assert.equal(resultTarget(id, data, { code: 'invalid_args' }, true), null);
+  }
+  const cancelled = { plan_id, state: 'cancelled', project_verified: false };
+  assert.deepEqual(resultTarget('operation.cancel', initial, cancelled), { view: 'records', initial });
+  for (const bad of ['04-', '18446744073709551616-', 'x-']) {
+    const invalid = { plan_id: bad + 'a'.repeat(64) };
+    assert.equal(resultTarget('operation.cancel', invalid, { ...cancelled, ...invalid }), null);
+  }
+});
 
 test('execution follows the returned tool, refusing mismatched schemas', () => {
   const entry = info('server.info', 'local', obj({}));

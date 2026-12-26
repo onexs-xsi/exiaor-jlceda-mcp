@@ -81,6 +81,52 @@ test("project history uses its exact ID and paging; index presence never becomes
   assert.deepEqual(writes(app),[]);
 });
 
+test("an explicit project and plan start independent, read-only lookups even in another context",async()=>{
+  const index=deferred(), status=deferred();
+  const app=await mount({project:"C",initial:{project_id:"B",plan_id:id},
+    index:()=>index.promise,status:()=>status.promise});
+  assert.deepEqual(app.calls,[
+    ["read","operation.history",{project_id:"B",offset:0,limit:10},false],
+    ["read","operation.status",{plan_id:id},false],
+  ]);
+  status.resolve(receipt(id,"verified","A"));await settle();
+  assert.match(cls(app.root,"rec-details").textContent,/与左侧历史筛选不同/);
+  index.resolve(history("B",0,[{plan_id:other,state:"verified"}]));await settle();
+  assert.equal(cls(app.root,"rec-item").dataset.plan,other);
+  assert.equal(fieldIn(cls(app.root,"rec-lookup")).value,id);
+  assert.ok(cls(app.root,"rec-details").textContent.includes(id));
+  assert.match(cls(app.root,"rec-details").textContent,/与左侧历史筛选不同/);
+  assert.deepEqual(writes(app),[]);
+});
+
+test("a plan-only handoff never selects an unrelated project or writes on a missing receipt",async()=>{
+  const app=await mount({project:"A",initial:{plan_id:id},confirm:()=>true});
+  assert.deepEqual(app.calls,[["read","operation.status",{plan_id:id},false]]);
+  assert.equal(fieldIn(projectForm(app.root)).value,"");
+  assert.equal(fieldIn(cls(app.root,"rec-lookup")).value,id);
+  assert.match(cls(app.root,"rec-details").textContent,/本机未查到回执/);
+  assert.deepEqual(app.prompts,[]);
+});
+
+test("late history and missing-receipt replies cannot overwrite a typed plan in another project",async()=>{
+  const previous=deferred(), missing=deferred();
+  const app=await mount({initial:{project_id:"A",plan_id:id},
+    index:({project_id})=>project_id==="A"?previous.promise:history(project_id,0,[{plan_id:other}]),
+    status:key=>key===id?missing.promise:receipt(key,"verified","B")});
+  const input=fieldIn(cls(app.root,"rec-lookup"));
+  input.value=other;await input.fire("input");
+  missing.reject(Object.assign(new Error("missing"),{code:"no_record"}));await settle();
+  assert.equal(cls(app.root,"rec-details").textContent,"");
+  const form=projectForm(app.root);
+  fieldIn(form).value="B";await form.fire("submit");
+  assert.equal(input.value,"");
+  await lookup(app,other);
+  previous.resolve(history("A",0,[{plan_id:id}]));await settle();
+  assert.equal(cls(app.root,"rec-item").dataset.plan,other);
+  assert.ok(cls(app.root,"rec-details").textContent.includes(other));
+  assert.deepEqual(writes(app),[]);
+});
+
 test("status honors the plan identity; unknown, pending, and failed save remain distinct",async()=>{
   const pending=plan("c");
   const app=await mount({status:key=>receipt(key,key===id?"unknown":key===other?"save_failed":"pending_or_unknown")});
@@ -96,6 +142,14 @@ test("status honors the plan identity; unknown, pending, and failed save remain 
   assert.match(cls(app.root,"rec-details").textContent,/结果待查/);
   assert.deepEqual(app.calls.map(c=>c.slice(0,2)),Array(3).fill(["read","operation.status"]));
   const wrong=await mount({initial:{plan_id:id},status:()=>receipt(other,"verified")});
+  const mismatch=await mount({initial:{plan_id:id},status:()=>{
+    const row=receipt(id,"verified");
+    row.result.plan_id=other;
+    return row;
+  }});
+  assert.match(cls(mismatch.root,"rec-details").textContent,/回执与查询的计划号不一致/);
+  assert.equal(findAll(mismatch.root,hasClass("rec-backup")).length,0);
+  assert.deepEqual(writes(mismatch),[]);
   assert.match(cls(wrong.root,"rec-details").textContent,/回执与查询的计划号不一致/);
   assert.doesNotMatch(cls(wrong.root,"rec-details").textContent,/执行时已核实/);
 });
@@ -118,7 +172,7 @@ test("mismatched backup bytes do not imply that the document revision was indepe
 
 test("switching the history project clears the old receipt and ignores its outstanding status lookup",async()=>{
   const later=deferred();
-  const app=await mount({project:"A",initial:{plan_id:id},status:key=>key===other?later.promise:receipt(key,"verified")});
+  const app=await mount({project:"A",initial:{project_id:"A",plan_id:id},status:key=>key===other?later.promise:receipt(key,"verified")});
   assert.match(cls(app.root,"rec-details").textContent,/执行时已核实/);
   const form=projectForm(app.root);
   fieldIn(form).value="B";await form.fire("submit");

@@ -311,8 +311,45 @@
     return value;
   }
 
+  // A receipt lookup uses the submitted plan, never a target from a different tab.
+  function resultTarget(id, submitted, result, failed = false) {
+    const plan = submitted?.plan_id;
+    if (typeof plan !== 'string' || !/^(?:0|[1-9][0-9]{0,19})-[0-9a-f]{64}$/.test(plan) ||
+        BigInt(plan.split('-')[0]) > 18446744073709551615n || !object(result)) return null;
+    const request = submitted.request;
+    const initial = { plan_id: plan };
+    const desktop = ['project.page_apply', 'schematic.apply', 'pcb.apply'].includes(id);
+    if (failed) {
+      if ((!desktop && id !== 'operation.cancel') || result.notSent ||
+          !['outcome_unknown', 'save_failed', 'page_partial', 'plan_consumed', 'replacement_rejected',
+            'cli_timeout'].includes(result.code)) return null;
+      return { view: 'records', initial };
+    }
+    if (result.plan_id !== plan || result.code) return null;
+    if (id === 'operation.cancel') {
+      return result.state === 'cancelled' && result.project_verified === false ?
+        { view: 'records', initial } : null;
+    }
+    if (!object(request) || result.verified !== true) return null;
+    if (desktop) {
+      const key = id === 'pcb.apply' ? 'pcb_id' : 'page_id';
+      if (result.state !== 'verified' || !request[key] || request[key] !== result[key] ||
+          (result.project_id != null && result.project_id !== request.project_id)) return null;
+      if (typeof request.project_id === 'string' && request.project_id.trim()) {
+        initial.project_id = request.project_id;
+      }
+      return { view: 'records', initial };
+    }
+    if (!['file.create', 'file.design', 'file.apply', 'file.wiring', 'file.board_apply'].includes(id)) return null;
+    const path = (id === 'file.design' ? request.project : request)?.output_dir;
+    const expectedHash = result.output_sha256;
+    if (result.applied !== true || typeof path !== 'string' || !path.trim() || path !== result.output_dir ||
+        typeof expectedHash !== 'string' || !/^[a-f0-9]{64}$/.test(expectedHash)) return null;
+    return { view: 'files', initial: { path, expectedHash } };
+  }
+
   if (typeof window === 'undefined' && typeof module !== 'undefined') {
-    module.exports = { parse, prepare, fillTarget, fileChoice, effect, validateArgs, sameValues, previewTarget, formValue, setPath };
+    module.exports = { parse, prepare, fillTarget, fileChoice, effect, validateArgs, sameValues, previewTarget, resultTarget, formValue, setPath };
     return;
   }
 
@@ -680,6 +717,17 @@
             return;
           }
           const payload = { id, args: data };
+          function offerLookup(value, failed = false) {
+            const target = resultTarget(id, data, value, failed);
+            if (!target) return;
+            const files = target.view === 'files';
+            const open = button(files ? '查看新工程' : '查看操作回执', () => {
+              if (valid() && !busy && open.parentNode === actions) ui.go(target.view, target.initial);
+            }, 'primary');
+            open.title = files ? '读取输出目录并按写出指纹复核，不会打开桌面编辑器。' :
+              '按此次计划编号只读查询本机状态，不会再次派发。';
+            actions.append(open);
+          }
           if (new TextEncoder().encode(JSON.stringify(payload)).length > 1024 * 1024) {
             message.textContent = '请求超过 1 MiB，尚未发送。请缩小范围。';
             return;
@@ -722,6 +770,7 @@
             copyResult.title = '复制完整结果，可能包含本机路径、工程内容和计划标识。';
             actions.append(copyResult);
             if (exact !== undefined) return;
+            if (writing) offerLookup(response);
             const transfer = current => previewTarget(id, writing, response, data, current, Date.now() / 1000);
             if (transfer(data)) {
               actions.append(button('带入写入参数', () => {
@@ -750,7 +799,10 @@
               if (e?.notSent) sent = false;
               output.replaceChildren(el('div', 'tool-error', errorText(e)));
               if (e?.notSent) output.append(el('p', 'muted', '请求未派发。请检查后重试。'));
-              if (writing && sent) output.append(el('p', 'muted', '请先核对目标的实际状态。结果不明时不要重复写入。'));
+              if (writing && sent) {
+                output.append(el('p', 'muted', '请先核对目标的实际状态。结果不明时不要重复写入。'));
+                offerLookup(e, true);
+              }
             }
           } finally {
             busy = false;
@@ -759,6 +811,10 @@
             back.disabled = false;
             // 每次提交后锁住该页写入口，避免重复提交或盲目重试。
             if (writing && sent) {
+              if (id === 'project.page_apply' && ui.context().project_id === data.request?.project_id) {
+                ui.disconnect();
+                ui.notify('图页操作已提交，请重新读取工程目录核对当前活动页。');
+              }
               run.disabled = true;
               for (const node of panel.querySelectorAll('input,select,textarea,button')) node.disabled = true;
               message.textContent = '本页已提交写入。请核对结果，如需新操作请从工具列表重新进入。';

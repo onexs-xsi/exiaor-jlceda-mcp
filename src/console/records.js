@@ -147,7 +147,10 @@
     const inspector = element("section", "panel rec-panel");
     columns.append(history, inspector);
 
-    let project = typeof initial.project_id === "string" ? initial.project_id : context.project_id || "";
+    // A plan alone may come from a different project than the active window.
+    const initialPlan = typeof initial.plan_id === "string" ? initial.plan_id : "";
+    let project = typeof initial.project_id === "string" ? initial.project_id :
+      initialPlan ? "" : context.project_id || "";
     let historyVersion = 0, detailVersion = 0;
     let offset = 0, nextOffset = null, currentPlan = "";
     let historyBusy = false;
@@ -399,7 +402,8 @@
       try {
         const reply = await call("read","operation.status",{plan_id:id});
         if (!live() || ticket !== detailVersion) return;
-        if (reply?.plan_id !== id || typeof reply.state !== "string") throw new Error("回执与查询的计划号不一致。");
+        if (reply?.plan_id !== id || (reply.result != null && reply.result.plan_id !== id) ||
+            typeof reply.state !== "string") throw new Error("回执与查询的计划号不一致。");
         details.replaceChildren();receipt(reply);
         detailStatus.textContent = stateOf(reply.state)[0];
       } catch (error) {
@@ -420,8 +424,8 @@
     footer.hidden = !project;
     if (project) loadHistory(project,0);
     else indexStatus.textContent = "选择工程或输入工程 ID，即可读取本机历史。";
-    if (typeof initial.plan_id === "string" && initial.plan_id) {
-      plan.input.value = initial.plan_id;lookup(initial.plan_id);
+    if (initialPlan) {
+      plan.input.value = initialPlan;lookup(initialPlan);
     } else details.append(note("选择一条历史记录，或直接输入计划号。"));
   };
 })();
