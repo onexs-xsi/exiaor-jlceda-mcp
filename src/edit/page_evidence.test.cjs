@@ -63,8 +63,9 @@ function fixture(change,fault,initialRows=[]) {
         sch_PrimitiveComponent:{
             getAll:async()=>components,
             getAllPinsByPrimitiveId:async id=>pins.get(id),
-            create:async(ref,x,y,unit,rotation,mirror)=>{
-                assert.deepEqual([ref,x,y,unit,rotation,mirror],[{uuid:"catalog",libraryUuid:"system"},8,15,"A",90,true]);
+            create:async(ref,x,y,unit,angle,mirror)=>{
+                assert.deepEqual([ref,x,y,unit,angle,mirror],[{uuid:"catalog",libraryUuid:"system"},8,15,"A",270,true]);
+                const rotation=(360-angle)%360;
                 const id="placed"+(++calls.create);
                 const item={primitiveId:id,componentType:"part",x,y,rotation,mirror,subPartName:unit,
                     component:{uuid:"document-device",libraryUuid:"system",name:"device"},symbol:{name:"symbol"},

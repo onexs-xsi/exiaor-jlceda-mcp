@@ -22,7 +22,7 @@ function fixture() {
         lib_Footprint:{get:async()=>({name:"0603"})},
         sch_PrimitiveComponent:{
             create:async(...args)=>{
-                assert.deepEqual(args,[ref,10,20,"B",90,false]);
+                assert.deepEqual(args,[ref,10,20,"B",270,false]);
                 ++writes;
                 return item;
             },
@@ -34,6 +34,32 @@ function fixture() {
         sub_part:"B",x:10,y:20,rotation:90,mirror:false};
     return {...api,change,item,pins,device,writes:()=>writes};
 }
+
+test("only native creation consumes the inverse of the observed page rotation",async()=>{
+    for(const [requested,sent] of [[0,0],[90,270],[180,180],[270,90]])for(const mirror of [false,true]){
+        const {item,change,pins,device}=fixture();
+        const calls=[];
+        const {applyPart,verifyPart}=load({sch_PrimitiveComponent:{
+            create:async(ref,x,y,unit,angle,flip)=>{
+                calls.push(["create",angle,flip]);
+                Object.assign(item,{rotation:(360-angle)%360,mirror:flip});
+                return item;
+            },
+            modify:async(id,patch)=>{calls.push(["modify",patch.rotation]);Object.assign(item,patch);return item;},
+            getAll:async()=>[item],getAllPinsByPrimitiveId:async()=>pins
+        }});
+        const before={library_id:"system",name:device.name,symbol:"resistor",footprint:"0603",pin_numbers:["1","2"],unit:"B"};
+        const q={...change,rotation:requested,mirror};
+        const id=await applyPart(q,before);
+        assert.equal(await verifyPart(q,id,before),true);
+        assert.equal(q.rotation,requested);
+        const turn=(requested+90)%360;
+        await applyPart({kind:"update_part",id,rotation:turn,properties:{}},before);
+        assert.deepEqual(calls,[["create",sent,mirror],["modify",turn]]);
+        assert.equal(item.rotation,turn);
+        assert.equal(await verifyPart(q,id,before),false);
+    }
+});
 
 test("placement accepts document-local IDs only with matching part and pins",async()=>{
     const {inspectPart,applyPart,verifyPart,change,item,pins,writes}=fixture();

@@ -49,8 +49,11 @@ const inspectPart = async c => {
 };
 const applyPart = async (c,before) => {
     if(c.kind==="add_part"){
+        // 4.1.140 create() uses the opposite angle from modify(), getAll()
+        // and the page source. Keep requests and verification in page units.
+        const createRotation=(360-c.rotation)%360;
         const item=await parts.create({uuid:c.device_id,libraryUuid:before.library_id},
-            c.x,c.y,before.unit??undefined,c.rotation,c.mirror);
+            c.x,c.y,before.unit??undefined,createRotation,c.mirror);
         return item?.primitiveId??null;
     }
     if(c.kind==="remove_part") return await parts.delete(c.id)===true?c.id:null;
