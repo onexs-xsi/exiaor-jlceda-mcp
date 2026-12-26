@@ -579,8 +579,8 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::eprj::create::design::Request>(
             "file.design_preview",
             Channel::File,
-            "Preview one shared device placed on one or more pages of a new .eprj3 folder project. Symbol and pin coordinates use 10 mil, top rectangular SMD pads use mil. Returns a ten-minute plan, all instances and terminal coordinates for the first placement. No EDA, external library access or disk writes.",
-            "file eprj3 design preview symbol pin device part custom footprint pad terminals SMD instances 文件器件设计预览 新建自定义器件 符号设计 封装设计 生成焊盘 引脚 多实例 多页器件 重复放置",
+            "Preview one shared device placed on one or more pages of a new .eprj3 folder project. Each instance supports counterclockwise quarter turns followed by optional left-right reflection. Symbol and pin coordinates use 10 mil, top rectangular SMD pads use mil. Returns a ten-minute plan, all instances and terminal coordinates for the first placement. No EDA, external library access or disk writes.",
+            "file eprj3 design preview symbol pin device part custom footprint pad terminals SMD instances 文件器件设计预览 新建自定义器件 符号设计 封装设计 生成焊盘 引脚 多实例 多页器件 重复放置 rotate mirror 旋转 镜像",
             &[
                 "plan_id",
                 "entry",
@@ -605,7 +605,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::eprj::create::design::Apply>(
             "file.design",
             Channel::File,
-            "Write file.design_preview to a new .eprj3 directory. Re-read each placed instance, shared library links, pin numbers and pads. Terminal page coordinates describe the first placement. An interrupted write can leave an incomplete directory. No system or personal library changes, desktop validation, PCB placement or connectivity checks.",
+            "Write file.design_preview to a new .eprj3 directory. Re-read each placed instance including its rotation and mirror, shared library links, pin numbers and pads. Terminal page coordinates describe the first placement. An interrupted write can leave an incomplete directory. No system or personal library changes, desktop validation, PCB placement or connectivity checks.",
             "file eprj3 design write create custom device symbol pin footprint pad instances 文件生成器件 创建符号 写入封装 焊盘 落盘 多实例 多页器件 重复放置",
             &[
                 "plan_id",

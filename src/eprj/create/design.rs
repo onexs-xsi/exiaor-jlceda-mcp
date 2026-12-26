@@ -6,6 +6,7 @@ use super::{
     Access, Action, MAX_LABEL_BYTES, Outcome, Plan, Problem, Project, STALE, TTL, document, edit,
     epoch, record, sha256,
 };
+use crate::eprj::connections::placed_pin;
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -14,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const INVALID: Problem = Problem {
     code: "invalid_args",
-    message: "Supply a name, positive even body dimensions, positive pin length and 1 to 1024 terminals with unique numbers, distinct side positions and separated pads. Pin numbers and names need 1 to 512 UTF-8 bytes. Each placement needs an existing page, a value, a unique ASCII letter-plus-digit designator up to 512 bytes and a distinct in-range center on its page.",
+    message: "Supply a name, positive even body dimensions, positive pin length and 1 to 1024 terminals with unique numbers, distinct side positions and separated pads. Pin numbers and names need 1 to 512 UTF-8 bytes. Each placement needs an existing page, a value, a unique ASCII letter-plus-digit designator up to 512 bytes and a distinct center. Use rotation 0, 90, 180 or 270. Rotated bounds and label anchors must fit signed 32-bit coordinates.",
 };
 
 #[derive(
@@ -62,8 +63,15 @@ pub struct Request {
     value: String,
     /// Symbol center X on the sheet in 10 mil.
     x: i32,
-    /// Symbol center Y on the sheet in 10 mil.
+    /// Symbol center Y on the sheet in 10 mil, positive upwards.
     y: i32,
+    /// First instance, counterclockwise about its center in degrees. Use 0, 90, 180 or 270.
+    #[serde(default)]
+    #[schemars(extend("enum" = [0, 90, 180, 270]))]
+    rotation: i32,
+    /// Reflect the first instance left to right after rotation, before translation.
+    #[serde(default)]
+    mirror: bool,
     /// Positive even symbol body width in 10 mil.
     body_width: i32,
     /// Positive even symbol body height in 10 mil.
@@ -72,7 +80,7 @@ pub struct Request {
     pin_length: i32,
     /// 1 to 1024 uniquely numbered pin/pad pairs. Pads must not overlap or touch.
     terminals: Vec<Terminal>,
-    /// Further unrotated instances of this same device in input order. Distinct designators across all pages and distinct centers per page.
+    /// Further instances of this same device in input order. Each defaults independently to 0 degrees and no mirror. Distinct designators across all pages and distinct centers per page.
     #[serde(default)]
     additional_instances: Vec<instances::Instance>,
 }
@@ -262,6 +270,8 @@ impl Request {
             json!({"title":self.name,"docType":4,"source":"","tags":[]}),
         );
         let mut terminals = vec![];
+        let first_pose =
+            json!({"x":self.x,"y":self.y,"rotation":self.rotation,"isMirror":self.mirror});
         for (n, t) in self.terminals.iter().enumerate() {
             let pin_id = id("pin", n)?;
             let pad_id = id("pad", n)?;
@@ -271,8 +281,7 @@ impl Request {
                 (reach, 180)
             };
             let pin_y = t.pin_y;
-            let page_x = self.x.checked_add(pin_x).ok_or(INVALID)?;
-            let page_y = self.y.checked_add(pin_y).ok_or(INVALID)?;
+            let [page_x, page_y] = placed_pin(&first_pose, [pin_x, pin_y]).ok_or(INVALID)?;
             record(
                 &mut sym,
                 "PIN",
@@ -388,9 +397,10 @@ impl Design {
         result["value_attribute_id"] = json!(first.value_attribute_id);
         result["instances"] = json!(self.instances);
         result["terminals"] = json!(self.terminals);
-        result["units"] = json!({"symbol":"10 mil","sheet":"10 mil","footprint":"mil"});
+        result["units"] =
+            json!({"symbol":"10 mil","sheet":"10 mil","footprint":"mil","rotation":"deg"});
         result["scope"] = json!(
-            "One shared project-local single-part symbol and top SMD footprint. Instances include the first placement. Terminal page coordinates refer to the first placement only. No PCB placement, model, connectivity, assembly, layout or desktop validation."
+            "One shared project-local single-part symbol and top SMD footprint. Rotate counterclockwise with Y up, reflect across Y if mirrored, then translate. Instances include the first placement. Terminal page coordinates refer to the first placement only. No PCB placement, model, connectivity, assembly, layout or desktop validation."
         );
         result
     }
@@ -451,6 +461,7 @@ impl Design {
             || library["Name"] != r.name
             || library["Value"] != r.value
             || self.instances.len() != r.additional_instances.len() + 1
+            || self.terminals.len() != r.terminals.len()
         {
             return false;
         }
@@ -465,16 +476,30 @@ impl Design {
             let id = slot.component_id.as_str();
             let instance = data(doc, "COMPONENT", id);
             if pages.get(input.page.as_str()).copied() != Some(doc)
+                || !slot.matches(&input)
                 || instance["partId"] != self.part
                 || instance["x"] != input.x
                 || instance["y"] != input.y
-                || instance["rotation"] != 0
-                || instance["isMirror"] != false
+                || instance["rotation"] != input.rotation
+                || instance["isMirror"] != input.mirror
                 || attrs
                     .get(&(doc, id, "Value"))
                     .is_none_or(|v| v.header["id"] != slot.value_attribute_id)
             {
                 return false;
+            }
+            let Ok([above, below]) = input.labels(r) else {
+                return false;
+            };
+            for (key, y) in [("Designator", above), ("Value", below)] {
+                if attrs.get(&(doc, id, key)).is_none_or(|row| {
+                    row.data["x"] != input.x
+                        || row.data["y"] != y
+                        || row.data["rotation"] != 0
+                        || row.data["valueVisible"] != true
+                }) {
+                    return false;
+                }
             }
             for (key, value) in [
                 ("Device", &self.device),
@@ -489,12 +514,15 @@ impl Design {
                 }
             }
         }
+        let first = &self.instances[0];
+        let pose = data(&first.document_id, "COMPONENT", &first.component_id);
         for (input, t) in r.terminals.iter().zip(&self.terminals) {
             let pin = data(&self.symbol, "PIN", &t.pin_id);
             let pad = data(&self.footprint, "PAD", &t.pad_id);
             if pin["partId"] != self.part
                 || pin["dotX"] != t.pin_x
                 || pin["dotY"] != t.pin_y
+                || placed_pin(pose, [t.pin_x, t.pin_y]) != Some([t.page_x, t.page_y])
                 || pin["length"] != r.pin_length
                 || !has(&self.symbol, &t.pin_id, "Pin Number", &input.number)
                 || !has(&self.symbol, &t.pin_id, "Pin Name", &input.name)

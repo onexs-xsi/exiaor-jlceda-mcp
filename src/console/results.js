@@ -293,7 +293,13 @@
         if (!text(id) || ids.has(id)) return null;
         ids.add(id);
       }
-      rows.push([cell(placed.designator, show(item.value)), cell(item.page, position(placed)), cell(placed.component_id)]);
+      let pose = position(placed);
+      if ('rotation' in placed || 'mirror' in placed || 'rotation' in item || 'mirror' in item) {
+        if (![0,90,180,270].includes(placed.rotation) || typeof placed.mirror !== 'boolean' ||
+            item.rotation !== placed.rotation || item.mirror !== placed.mirror) return null;
+        pose += ' · ' + placed.rotation + '°' + (placed.mirror ? ' · 左右镜像' : '');
+      }
+      rows.push([cell(placed.designator, show(item.value)), cell(item.page, pose), cell(placed.component_id)]);
     }
     if (v.terminals.some((t,i) => !text(t?.number) || t.number !== r.terminals[i]?.number)) return null;
     return { title: '器件放置预览', subject: show(r.name), range: '尚未写入',

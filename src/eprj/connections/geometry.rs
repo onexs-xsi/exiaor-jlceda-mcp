@@ -82,6 +82,19 @@ impl Transform {
     }
 }
 
+// Generated placements use integer sheet units. Use the same transform as
+// the pin reader without rounding or accepting an out-of-range endpoint.
+pub(in crate::eprj) fn placed_pin(component: &Value, local: [i32; 2]) -> Option<[i32; 2]> {
+    let [x, y] = Transform::read(component)?.apply(local.map(|v| i64::from(v) * SCALE));
+    if x % SCALE != 0 || y % SCALE != 0 {
+        return None;
+    }
+    Some([
+        i32::try_from(x / SCALE).ok()?,
+        i32::try_from(y / SCALE).ok()?,
+    ])
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Edge(pub Point, pub Point);
 

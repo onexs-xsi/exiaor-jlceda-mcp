@@ -4,6 +4,7 @@ mod geometry;
 #[cfg(test)]
 mod tests;
 mod wires;
+pub(super) use geometry::placed_pin;
 
 use super::{
     Action, Outcome, Paging, Problem, Project, WORKER, library, log::Record, matches, review,

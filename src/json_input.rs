@@ -137,6 +137,27 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn placement_defaults_fit_both_local_write_inputs_without_generating_files() {
+        let mut input = json!({
+            "project":{"output_dir":"generated","schematic":"S","pages":[{"title":"P"}]},
+            "page":"P","name":"D","designator":"U0","value":"x","x":0,"y":0,
+            "body_width":2,"body_height":2,"pin_length":1,
+            "terminals":[{"number":"1","name":"A","side":"left","pin_y":0,
+                "pad_x":0,"pad_y":0,"pad_width":1,"pad_height":1}]
+        });
+        input["additional_instances"] = (1..=15_000)
+            .map(|i| json!({"page":"P","designator":format!("U{i}"),"value":"x","x":i,"y":0}))
+            .collect::<Value>();
+        assert!(input.to_string().len() < READ_LIMIT);
+        let normalized: crate::eprj::create::design::Request =
+            serde_json::from_value(input).unwrap();
+        let result = json!({"applied":false,"request":normalized,"plan_id":"p".repeat(75)});
+        assert!(result["request"].to_string().len() > 1280 * 1024);
+        check_preview(&result, LocalInput::Terminal).unwrap();
+        check_preview(&result, LocalInput::Console("file.design_preview")).unwrap();
+    }
+
+    #[test]
     fn compact_plan_counts_utf8_escapes_and_the_complete_console_envelope() {
         let mut args =
             json!({"request":{"label":"私密\"\\\n","padding":""},"plan_id":"private-id"});

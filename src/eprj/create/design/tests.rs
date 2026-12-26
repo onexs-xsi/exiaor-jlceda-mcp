@@ -241,6 +241,32 @@ fn repeated() -> (TempDir, Value) {
 }
 
 #[tokio::test]
+async fn repeated_placements_use_the_shared_page_net_check() {
+    let (dir, mut args) = repeated();
+    args["rotation"] = json!(180);
+    args["mirror"] = json!(true);
+    args["project"]["pages"][0]["wires"][0]["net"] = json!("OTHER");
+    args["project"]["pages"][1]["wires"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"start":[160,140],"end":[160,100],"net":"OTHER"}));
+    assert_eq!(preview(&args).unwrap_err(), super::super::NET_CONFLICT);
+    assert!(!dir.path().join("design").exists());
+    args["project"]["pages"][1]["wires"][1]["net"] = json!("共享名称");
+    let result = apply(&preview(&args).unwrap()).unwrap();
+    let groups = serde_json::from_value::<crate::eprj::connections::Inspect>(
+        json!({"path":result["output_dir"],"document_id":result["document_id"],"view":"nets"}),
+    )
+    .unwrap()
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(groups["total"], 1);
+    assert_eq!(groups["items"][0]["pins"], 2);
+    assert_eq!(groups["items"][0]["segments"], 2);
+}
+
+#[tokio::test]
 async fn shared_device_keeps_independent_instances_and_sheet_local_endpoints() {
     use crate::eprj::{connections, library};
     let (dir, args) = repeated();
@@ -433,6 +459,10 @@ fn readback_checks_other_pages_and_each_attribute_identity() {
     let extra = &design.instances[2];
     for (id, key) in [
         (&extra.component_id, "x"),
+        (&extra.component_id, "rotation"),
+        (&extra.component_id, "isMirror"),
+        (&extra.value_attribute_id, "y"),
+        (&extra.value_attribute_id, "rotation"),
         (&extra.value_attribute_id, "parentId"),
         (&design.base.pages[0].wires[0].line_id, "lineGroup"),
         (&design.base.pages[0].text_ids[0], "value"),
@@ -447,4 +477,177 @@ fn readback_checks_other_pages_and_each_attribute_identity() {
         record.data[key] = json!("changed");
         assert!(!design.verified(&request, &changed));
     }
+}
+
+#[tokio::test]
+async fn all_eight_poses_keep_one_template_and_project_the_expected_endpoint() {
+    // Local (-60,7), centered at (100,200). Keep explicit expected answers
+    // independent of the transform used by both the designer and the reader.
+    let cases = [
+        (90, true, [107, 140]),
+        (0, false, [40, 207]),
+        (0, true, [160, 207]),
+        (90, false, [93, 140]),
+        (180, false, [160, 193]),
+        (180, true, [40, 193]),
+        (270, false, [107, 260]),
+        (270, true, [93, 260]),
+    ];
+    let (dir, mut args) = example();
+    args["terminals"][0]["pin_y"] = json!(7);
+    args["project"]["pages"] = json!([]);
+    args["additional_instances"] = json!([]);
+    for (i, (rotation, mirror, _)) in cases.iter().enumerate() {
+        let title = format!("sheet{i}");
+        args["project"]["pages"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "title":title,"wires":[{"start":[107,140],"end":[107,120],"net":"SIG"}]
+            }));
+        let placement = json!({"page":title,"x":100,"y":200,"rotation":rotation,"mirror":mirror,
+            "designator":format!("U{}",i+1),"value":"sample"});
+        if i == 0 {
+            args.as_object_mut()
+                .unwrap()
+                .extend(placement.as_object().unwrap().clone());
+        } else {
+            args["additional_instances"]
+                .as_array_mut()
+                .unwrap()
+                .push(placement);
+        }
+    }
+    let plan = preview(&args).unwrap();
+    assert_eq!(plan["units"]["rotation"], "deg");
+    let terminal = &plan["terminals"][0];
+    assert_eq!(terminal["page_x"], 107);
+    assert_eq!(terminal["page_y"], 140);
+    assert_eq!(terminal["pad_x"], -50);
+    assert_eq!(terminal["pad_y"], 10);
+    let result = apply(&plan).unwrap();
+    assert_eq!(result["verified"], true);
+    assert_eq!(result["instances"], plan["instances"]);
+    assert_eq!(result["terminals"], plan["terminals"]);
+    let path = dir.path().join("design");
+    let project = Project::read(&path).unwrap();
+    let pins = serde_json::from_value::<crate::eprj::connections::Inspect>(
+        json!({"path":path,"view":"pins","limit":100}),
+    )
+    .unwrap()
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(pins["total"], 16);
+    assert_eq!(pins["summary"]["issues"], 0);
+    assert_eq!(pins["summary"]["pins_without_endpoint"], 15);
+    for (i, (angle, mirrored, point)) in cases.into_iter().enumerate() {
+        let slot = &result["instances"][i];
+        assert_eq!(slot["rotation"], angle);
+        assert_eq!(slot["mirror"], mirrored);
+        let pin = pins["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| {
+                row["document_id"] == slot["document_id"]
+                    && row["component_id"] == slot["component_id"]
+                    && row["pin_id"] == terminal["pin_id"]
+            })
+            .unwrap();
+        assert_eq!(pin["local"], json!([-60, 7]));
+        assert_eq!(pin["point"], json!(point));
+        assert_eq!(pin["rotation"], angle);
+        assert_eq!(pin["mirrored"], mirrored);
+        assert_eq!(pin["pad_mapping"], "number_match");
+        assert_eq!(pin["contact"] == "wire_endpoint", i == 0);
+        let label = project
+            .log
+            .effective()
+            .find(|r| r.header["id"] == slot["value_attribute_id"])
+            .unwrap();
+        assert_eq!(label.data["rotation"], 0);
+        assert_eq!(label.data["y"], if angle % 180 == 0 { 170 } else { 130 });
+    }
+}
+
+#[test]
+fn poses_default_independently_and_each_is_bound_to_the_plan() {
+    let (dir, mut args) = repeated();
+    let defaults = preview(&args).unwrap();
+    assert_eq!(defaults["request"]["rotation"], 0);
+    assert_eq!(defaults["request"]["mirror"], false);
+    args["rotation"] = json!(270);
+    args["mirror"] = json!(true);
+    args["additional_instances"][0]["mirror"] = json!(true);
+    let plan = preview(&args).unwrap();
+    for (index, mirror) in [true, false].into_iter().enumerate() {
+        let placement = &plan["request"]["additional_instances"][index];
+        assert_eq!(placement["rotation"], 0);
+        assert_eq!(placement["mirror"], mirror);
+        assert_eq!(plan["instances"][index + 1]["rotation"], 0);
+        assert_eq!(plan["instances"][index + 1]["mirror"], mirror);
+    }
+    for key in ["rotation", "mirror"] {
+        let mut changed = plan.clone();
+        changed["request"][key] = defaults["request"][key].clone();
+        assert_eq!(apply(&changed).unwrap_err(), STALE);
+        let mut changed = plan.clone();
+        changed["request"]["additional_instances"][1][key] = plan["request"][key].clone();
+        assert_eq!(apply(&changed).unwrap_err(), STALE);
+    }
+    for angle in [-90, 45, 360] {
+        let mut bad = args.clone();
+        bad["rotation"] = json!(angle);
+        assert_eq!(preview(&bad).unwrap_err(), INVALID);
+        let mut bad = args.clone();
+        bad["additional_instances"][1]["rotation"] = json!(angle);
+        assert_eq!(preview(&bad).unwrap_err(), INVALID);
+    }
+    for (key, value) in [("mirror", json!(1)), ("rotation", json!(90.5))] {
+        let mut bad = args.clone();
+        bad[key] = value;
+        assert!(serde_json::from_value::<Request>(bad).is_err());
+    }
+    assert!(!dir.path().join("design").exists());
+}
+
+#[test]
+fn rotated_bounds_include_labels_and_checked_extremes_on_each_page() {
+    let (dir, mut args) = example();
+    args["rotation"] = json!(90);
+    args["mirror"] = json!(true);
+    args["x"] = json!(i32::MAX - 20);
+    args["y"] = json!(i32::MIN + 70);
+    args["additional_instances"] = json!([{"page":"first","designator":"U2","value":"next",
+        "x":i32::MIN+20,"y":i32::MAX-70,"rotation":270}]);
+    let plan = preview(&args).unwrap();
+    assert_eq!(plan["terminals"][0]["page_x"], i32::MAX - 20);
+    assert_eq!(plan["terminals"][0]["page_y"], i32::MIN + 10);
+    for (first, key, n) in [
+        (true, "x", i32::MAX - 19),
+        (true, "y", i32::MIN + 69),
+        (false, "x", i32::MIN + 19),
+        (false, "y", i32::MAX - 69),
+    ] {
+        let mut bad = args.clone();
+        if first {
+            bad[key] = json!(n);
+        } else {
+            bad["additional_instances"][0][key] = json!(n);
+        }
+        assert_eq!(preview(&bad).unwrap_err(), INVALID);
+    }
+    let mut huge = args.clone();
+    huge["x"] = json!(0);
+    huge["y"] = json!(0);
+    huge["pin_length"] = json!(i32::MAX - 40);
+    assert_eq!(preview(&huge).unwrap_err(), INVALID);
+    assert!(!dir.path().join("design").exists());
+    let request = serde_json::from_value::<Request>(args).unwrap();
+    let mut design = request.prepare(1_234_567_890).unwrap();
+    let copy = edit::publish(&design.base.output, &design.base.files).unwrap();
+    assert!(design.verified(&request, &copy));
+    design.terminals[0].page_y += 1;
+    assert!(!design.verified(&request, &copy));
 }
