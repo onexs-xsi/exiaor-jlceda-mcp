@@ -67,6 +67,8 @@ fn markup() -> String {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use sha2::{Digest, Sha256};
     let js = [
+        include_str!("console/fields.js"),
+        include_str!("console/results.js"),
         include_str!("console/tools.js"),
         include_str!("console/records.js"),
         include_str!("console/files.js"),
@@ -78,6 +80,7 @@ fn markup() -> String {
     let css = [
         include_str!("console/app.css"),
         include_str!("console/tools.css"),
+        include_str!("console/results.css"),
         include_str!("console/records.css"),
         include_str!("console/files.css"),
         include_str!("console/project.css"),

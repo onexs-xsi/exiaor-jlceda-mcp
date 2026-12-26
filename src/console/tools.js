@@ -271,13 +271,14 @@
     return;
   }
 
-  function fieldControl(field, value) {
+  function fieldControl(field, value, id, kind) {
     const { info, type, key, keys, required, fixed } = field;
     const name = keys.join('.');
     const label = el('label', 'tool-field');
-    const caption = el('span', 'label', labels[key] || key);
+    const tip = window.describeField(id, keys, info, kind);
+    const caption = el('span', 'label', tip?.label || labels[key] || key);
     if (required) caption.append(el('span', 'asterisk', ' *'));
-    if (labels[key] || keys.length > 1) caption.append(el('span', 'mono muted', name));
+    if (tip || labels[key] || keys.length > 1) caption.append(el('span', 'mono muted', name));
     label.append(caption);
     let input;
     const values = type === 'boolean' ? [true, false] : info.enum?.filter(v => v !== null);
@@ -300,7 +301,8 @@
     input.disabled = fixed !== undefined;
     input.setAttribute('aria-required', String(required));
     label.append(input);
-    if (info.description) label.append(el('span', 'muted tool-hint', info.description));
+    const hint = tip?.hint || info.description;
+    if (hint) label.append(el('span', 'muted tool-hint', hint));
     return { label, input, value: () => formValue(field, input.value) };
   }
 
@@ -543,7 +545,7 @@
             const rows = [];
             for (const f of active) {
               const value = atPath(data, f.keys);
-              const control = fieldControl(f, value);
+              const control = fieldControl(f, value, id, kind);
               if (value !== undefined) {
                 if (f.fixed !== undefined && f.fixed !== value) throw new Error('操作类型与聚焦选项不符。');
                 setPath(visible, f.keys, control.value());
@@ -623,7 +625,14 @@
             const response = await ui.call(writing ? 'write' : 'read', payload, writing);
             if (!valid()) return;
             const content = pretty(response);
-            output.replaceChildren(el('pre', 'mono', content));
+            const rawResult = el('pre', 'mono', content);
+            const summary = el('div');
+            if (!writing && window.renderResult(summary, id, response, ui)) {
+              const original = el('details', 'tool-original', el('summary', '', '查看原始 JSON'), rawResult);
+              output.replaceChildren(summary, original);
+            } else {
+              output.replaceChildren(rawResult);
+            }
             actions.append(action('复制结果', 'copy', () => copy(content)));
             const transfer = current => previewTarget(id, writing, response, data, current, Date.now() / 1000);
             if (transfer(data)) {

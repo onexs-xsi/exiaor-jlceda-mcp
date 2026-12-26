@@ -1,0 +1,352 @@
+(() => {
+  'use strict';
+
+  // 只解释已知的查询结果，保留服务分页与本次返回数据的区别。
+  const object = x => x !== null && typeof x === 'object' && !Array.isArray(x);
+  const count = n => Number.isSafeInteger(n) && n >= 0;
+  const text = s => typeof s === 'string' && s.length > 0;
+  const has = (o, key) => object(o) && Object.hasOwn(o, key);
+  const show = v => {
+    if (v == null) return '—';
+    if (typeof v === 'boolean') return v ? '是' : '否';
+    if (typeof v === 'number') return Number.isFinite(v) ? String(v) : '—';
+    if (typeof v !== 'string') return '见 JSON';
+    if (!v) return '空字符串';
+    if (/^data:/i.test(v)) return '数据内容已省略';
+    return v.length > 100 ? v.slice(0, 99) + '…' : v;
+  };
+  const list = a => Array.isArray(a) && a.length
+    ? a.slice(0, 5).map(show).join('、') + (a.length > 5 ? '… 共 ' + a.length + ' 项' : '') : '';
+  const label = (k, v) => v == null ? '' : k + ' ' + show(v);
+  const cell = (v, ...notes) => [show(v), ...notes.filter(Boolean)];
+  const xy = (x, y) => Number.isFinite(x) && Number.isFinite(y) ? '(' + x + ', ' + y + ')' : '';
+  const position = p => Array.isArray(p) ? xy(p[0], p[1]) : xy(p?.x, p?.y);
+  const angle = r => Number.isFinite(r.rotation) ? r.rotation + '°' : '';
+  const location = r => cell(position(r) || null, angle(r));
+  const size = r => Number.isFinite(r?.width) && Number.isFinite(r?.height) ? r.width + ' × ' + r.height : '';
+  const pageId = r => label('页', r.document_id);
+  const group = r => label('组', r.group_id);
+  const stateNames = {
+    ambiguous: '有歧义', unavailable: '无法判断', absent: '未提供', component: '实例',
+    invalid_designator: '位号无效', uncertain_device: '器件引用不确定', device: '器件模板',
+    missing: '缺失', conflict: '冲突', present: '存在', profile_only: '仅索引', deleted: '已删除',
+    unspecified: '未指定', wrong_type: '类型不符', unnamed: '未命名', named: '已命名',
+    missing_pad: '缺少焊盘', number_match: '编号对应', multiple_pads: '多个同号焊盘',
+    duplicate_pin_number: '引脚重号', wire_endpoint: '导线端点', no_wire_endpoint: '无端点',
+    interior_only: '仅在线段内部', shared_endpoint: '共享端点', crossing: '交叉',
+    endpoint_on_interior: '端点在线段内部', pin_on_interior: '引脚在线段内部',
+    coincident_pins: '引脚重合', overlap: '重叠', page_log_conflict_skipped: '已跳过冲突图页',
+    unsupported_sheet_axis: '图页坐标轴不受支持', ambiguous_net_names: '网名有歧义',
+    unresolved_part: '符号单元未解析', no_resolved_pins: '未解析到引脚'
+  };
+  const status = key => text(key) && has(stateNames, key) ? stateNames[key] : show(key);
+
+  function table(m, value, definitions) {
+    if (!has(definitions, value.view)) return null;
+    const [title, headers, required, row] = definitions[value.view];
+    if (!value.items.every(r => required.every(k => has(r, k)))) return null;
+    return { ...m, title, headers, rows: value.items.map(row) };
+  }
+  function counts(m, data, names) {
+    if (!Object.keys(names).every(k => count(data?.[k]))) return false;
+    for (const [key, title] of Object.entries(names)) m.facts.push([title, show(data[key])]);
+    return true;
+  }
+  function summary(m, v, title, names) {
+    if (v.total !== 1 || (v.items.length && !counts(m, v.items[0], names))) return null;
+    m.title = title;
+    return m;
+  }
+
+  function search(m, v) {
+    if (v.source !== 'system' || !Array.isArray(v.missing) || typeof v.may_have_more !== 'boolean'
+        || !(v.page === null || count(v.page) && v.page > 0) || v.items.some(r => !text(r.device_id))) return null;
+    m.title = '系统器件库';
+    m.range = (v.page === null ? '按料号查询' : '第 ' + v.page + ' 页') + ' · 本次 ' + v.items.length + ' 项';
+    if (v.may_have_more) m.notes.push('可能还有结果，可手动增加查询页码。');
+    if (v.missing.length) m.warnings.push('未找到的料号 · ' + list(v.missing));
+    m.headers = ['料号 / 型号', '名称 / 封装', '器件标识'];
+    m.rows = v.items.map(r => [
+      cell(r.part, label('型号', r.model), label('厂商', r.manufacturer)),
+      cell(r.name, label('封装', r.footprint), ...(object(r.spec)
+        ? Object.entries(r.spec).slice(0, 3).map(([k, val]) => show(k) + ' ' + show(val)) : [])),
+      cell(r.device_id)
+    ]);
+    if (v.items.some(r => object(r.spec) && Object.keys(r.spec).length > 3)) m.notes.push('表格仅显示前三项规格。');
+    return m;
+  }
+
+  function inspectPart(m, v) {
+    const d = v.device;
+    if (d?.source !== 'system' || !text(d.id)) return null;
+    m.subject = [d.part, d.name, d.footprint, d.id].filter(text).map(show).join(' · ');
+    if (d.selected_sub_part) m.notes.push(label('符号单元', d.selected_sub_part));
+    else if (d.sub_parts?.length > 1) m.warnings.push('尚未选择符号单元 · ' + list(d.sub_parts));
+    if (v.view === 'summary') {
+      if (v.total !== 1) return null;
+      m.title = '器件引脚与焊盘';
+      if (!v.items.length) return m;
+      const r = v.items[0], comparison = r.number_comparison;
+      if (![r.pins, r.pads].every(n => count(n) || n === null)) return null;
+      m.facts.push(['引脚', show(r.pins)], ['焊盘', show(r.pads)]);
+      if (comparison === null) {
+        m.warnings.push('缺少符号或封装几何，无法对照编号。');
+        return m;
+      }
+      if (r.pins === null || r.pads === null) return null;
+      if (!counts(m, comparison, { unnumbered_pins: '无编号引脚', unnumbered_pads: '无编号焊盘' })) return null;
+      m.headers = ['编号核对', '数量', '编号示例'];
+      for (const [key, name] of Object.entries({
+        pins_without_pad: '引脚缺对应焊盘', pads_without_pin: '焊盘缺对应引脚',
+        duplicate_pins: '引脚重号', duplicate_pads: '焊盘重号'
+      })) {
+        const numbers = comparison[key];
+        if (!Array.isArray(numbers)) return null;
+        m.rows.push([cell(name), cell(numbers.length), cell(list(numbers) || null)]);
+      }
+      m.notes.push('仅对照编号，不判断物理装配或型号兼容性。');
+      return m;
+    }
+    if (v.view === 'pins' || v.view === 'pads') {
+      const unit = v.view === 'pins' ? v.units?.symbol : v.units?.footprint;
+      if (unit !== (v.view === 'pins' ? '10 mil' : 'mil') || v.units?.rotation !== 'deg') return null;
+      m.notes.push('局部坐标和尺寸单位为 ' + unit + '，角度单位为度。');
+    }
+    return table(m, v, {
+      pins: ['符号引脚', ['编号 / 名称', '坐标 / 角度', '方向 / 长度'], ['number'],
+        r => [cell(r.number, label('名称', r.name)), location(r), cell(r.direction, label('长', r.length))]],
+      pads: ['封装焊盘', ['编号 / 层', '坐标 / 角度', '尺寸 / 镀层'], ['number'],
+        r => [cell(r.number, list(r.layers)), location(r), cell(size(r) || null, label('金属化', r.plated))]],
+      attributes: ['器件属性', ['属性名', '值'], ['key', 'value'], r => [cell(r.key), cell(r.value)]]
+    });
+  }
+
+  function schematic(m, v) {
+    if (!text(v.page?.id) || v.units?.xy !== '10 mil' || v.units?.rotation !== 'deg') return null;
+    m.subject = [v.editor?.project, v.page.name, v.page.id].filter(text).map(show).join(' · ');
+    if (v.view === 'summary') return summary(m, v, '原理图页概览', {
+      components: '全部组件', parts: '普通器件', flags: '网络标识', wires: '导线',
+      distinct_wire_nets: '导线网名', texts: '文字', selected: '选中对象'
+    });
+    if (['components', 'pins', 'texts', 'graphics'].includes(v.view)) m.notes.push('图页坐标单位为 10 mil，角度单位为度。');
+    if (v.view === 'nets') m.notes.push('只统计当前页具名导线，不代表完整网表。');
+    return table(m, v, {
+      components: ['图页组件', ['位号 / 类型', '器件 / 封装', '位置 / 标识'], ['id', 'type'],
+        r => [cell(r.designator, show(r.type)), cell(r.device ?? r.name, label('封装', r.footprint), label('料号', r.supplier_id)),
+          cell(position(r) || null, angle(r), show(r.id))]],
+      pins: ['图页引脚', ['位号 / 编号', '名称 / 禁连', '坐标 / 角度'], ['id', 'component_id'],
+        r => [cell(r.designator ?? r.component_id, label('引脚', r.number)), cell(r.name, label('禁连', r.no_connect)), location(r)]],
+      wires: ['图页导线', ['网络', '导线标识'], ['id'], r => [cell(r.net), cell(r.id)]],
+      nets: ['导线网名', ['网络', '导线数'], ['net', 'wires'], r => [cell(r.net), cell(r.wires)]],
+      texts: ['图页文字', ['文字', '坐标 / 角度', '标识'], ['id', 'text'], r => [cell(r.text), location(r), cell(r.id)]],
+      graphics: ['图页图形', ['类型', '坐标 / 角度', '标识'], ['id', 'type'], r => [cell(r.type), location(r), cell(r.id)]],
+      selection: ['已选对象', ['原语标识'], ['id'], r => [cell(r.id)]]
+    });
+  }
+
+  function pcb(m, v) {
+    if (!text(v.pcb?.id) || v.geometry_unit !== 'mil' || v.angle_unit !== 'degree') return null;
+    m.subject = [v.editor?.project, v.pcb.name, v.pcb.id].filter(text).map(show).join(' · ');
+    if (v.view === 'summary') return summary(m, v, 'PCB 概览', {
+      layers: '层', nets: '网络', components: '元件', pads: '焊盘', vias: '过孔', pour_regions: '覆铜区域',
+      lines_all_layers: '全层直线', arcs_all_layers: '全层圆弧', polylines_all_layers: '全层折线', texts: '文字'
+    });
+    if (v.view === 'outline') m.notes.push('按板框层列出原语，未核验闭合或挖空。');
+    if (v.view === 'pads') m.notes.push('尺寸仅显示源记录核对过的默认焊盘宽高。');
+    if (v.view === 'copper') m.notes.push('仅列出覆铜区域定义，不表示实际填充。');
+    if (!['layers', 'nets', 'copper'].includes(v.view)) m.notes.push('坐标和尺寸单位为 mil，角度单位为度。');
+    const track = r => [cell(r.net, label('层', r.layer)), cell(xy(r.start_x, r.start_y) || null, xy(r.end_x, r.end_y)),
+      cell(r.width, label('圆弧角', r.arc_angle), show(r.id))];
+    const trackHeaders = ['网络 / 层', '起点 / 终点', '线宽 / 标识'];
+    return table(m, v, {
+      layers: ['板层', ['层号 / 名称', '类型', '锁定 / 状态码'], ['layer', 'locked'],
+        r => [cell(r.layer, label('名称', r.name)), cell(r.type), cell(r.locked, label('状态', r.status))]],
+      components: ['元件布局', ['位号 / 名称', '层号 / 标识', '坐标 / 角度'], ['id', 'layer'],
+        r => [cell(r.designator, label('名称', r.name)), cell(r.layer, show(r.id)), location(r)]],
+      pads: ['焊盘', ['编号 / 网络', '坐标 / 层', '默认尺寸 / 标识'], ['id', 'layer'],
+        r => [cell(r.number, label('网络', r.net)), cell(position(r) || null, label('层', r.layer)),
+          cell(size(r.default_pad_mil) || null, show(r.id))]],
+      tracks: ['铜层直线', trackHeaders, ['id', 'width'], track],
+      arcs: ['铜层圆弧', trackHeaders, ['id', 'arc_angle'], track],
+      outline: ['板框层原语', ['类型', '线宽', '原语标识'], ['id', 'kind'], r => [cell(r.kind), cell(r.width), cell(r.id)]],
+      nets: ['网络名称', ['原生网络名'], ['net'], r => [cell(r.net)]],
+      vias: ['过孔', ['网络 / 标识', '中心', '外径 / 孔径'], ['id', 'diameter', 'hole_diameter'],
+        r => [cell(r.net, show(r.id)), location(r), cell(r.diameter, label('孔径', r.hole_diameter))]],
+      copper: ['覆铜区域', ['名称 / 网络', '层号 / 优先级', '填充方式'], ['id', 'layer'],
+        r => [cell(r.name ?? r.id, label('网络', r.net)), cell(r.layer, label('优先级', r.priority)), cell(r.fill)]],
+      texts: ['PCB 文字', ['文字 / 标识', '坐标 / 角度', '层号 / 镜像'], ['id', 'text'],
+        r => [cell(r.text, show(r.id)), location(r), cell(r.layer, label('镜像', r.mirrored))]]
+    });
+  }
+
+  function review(m, v) {
+    const s = v.summary;
+    if (!counts(m, s, { pages: '图页', components: '组件', duplicate_designators: '重复位号种数',
+      conflicted_pages: '冲突图页', missing_or_unknown_designators: '位号待核对', ambiguous_component_ids: '标识有歧义' })) return null;
+    m.notes.push('概览统计整个工程，表格只列筛选后的结果。');
+    if (s.conflicted_pages) m.warnings.push('统计包含冲突图页上的有效组件。文件导出会跳过冲突页。');
+    if (s.unsupported_object_ids) m.warnings.push('跳过不支持的对象标识 ' + show(s.unsupported_object_ids) + ' 个。');
+    if (v.view === 'duplicates') m.notes.push('同一位号可能对应多个符号单元。');
+    if (v.view === 'nets') m.notes.push('跨页同名不表示电气连通。');
+    const component = r => cell(r.designator, r.designator_source === 'component' ? '' : status(r.designator_source),
+      r.ambiguous_parent ? '归属有歧义' : '', r.page_conflicts ? '图页有冲突' : '', show(r.id));
+    const field = (r, key) => cell(r.fields?.[key], status(r.sources?.[key]));
+    return table(m, v, {
+      pages: ['工程图页', ['图页 / 标识', '有效记录', '冲突数'], ['id', 'effective_records', 'conflicts'],
+        r => [cell(r.title, show(r.id)), cell(r.effective_records), cell(r.conflicts)]],
+      components: ['文件组件', ['位号 / 标识', '器件 / 来源', '封装 / 来源'], ['document_id', 'id', 'fields', 'sources'],
+        r => [component(r), field(r, 'Device'), [...field(r, 'Footprint'), pageId(r)]]],
+      materials: ['物料字段', ['位号 / 标识', '值 / 来源', '供应商料号 / 来源'], ['document_id', 'id', 'fields', 'sources'],
+        r => [component(r), field(r, 'Value'), [...field(r, 'Supplier Part'), pageId(r)]]],
+      duplicates: ['重复位号', ['位号 / 标识', '工程出现次数', '图页标识'], ['id', 'occurrences', 'document_id'],
+        r => [component(r), cell(r.occurrences), cell(r.document_id)]],
+      attributes: ['图页属性', ['位号 / 所属对象', '属性', '值'], ['key', 'value', 'document_id'],
+        r => [cell(r.designator, label('对象', r.parent_id)), cell(r.key), cell(r.value, pageId(r))]],
+      nets: ['导线与总线', ['网络 / 类型', '同名页数', '标识 / 图页'], ['id', 'kind', 'document_id', 'ambiguous'],
+        r => [cell(r.net, r.ambiguous ? '有歧义' : '', show(r.kind)), cell(r.same_name_page_count), cell(r.id, pageId(r))]],
+      references: ['文档与库引用', ['目标类型 / 来源', '目标标识', '状态 / 图页'], ['target_type', 'status', 'document_id'],
+        r => [cell(r.target_type, status(r.source)), cell(r.target_id), cell(status(r.status), pageId(r))]]
+    });
+  }
+
+  function connections(m, v) {
+    if (v.units?.coordinates !== '10 mil' || !counts(m, v.summary, {
+      pages: '范围内图页', groups: '端点组', pins: '已解析引脚', segments: '线段', issues: '待核对项', pins_without_endpoint: '无端点引脚'
+    })) return null;
+    m.notes.push('所选页筛选前统计。组号仅在同页内有效，坐标单位为 10 mil。只有重合的导线端点归组，未验证电气连通。');
+    if (v.summary.issues) m.warnings.push('存在未解析或有歧义的记录，请查看待核对项（issues）。');
+    if (v.items.some(r => !text(r.document_id))) return null;
+    return table(m, v, {
+      nets: ['端点组', ['网络 / 状态', '组号 / 图页', '线段 / 引脚'], ['group_id', 'name_status', 'segments', 'pins'],
+        r => [cell(r.net, status(r.name_status), r.name_status === 'ambiguous' ? list(r.names) : ''),
+          cell(r.group_id, pageId(r)), cell(r.segments, label('引脚', r.pins))]],
+      pins: ['引脚接触证据', ['位号 / 引脚', '网络 / 接触', '坐标 / 焊盘'], ['pin_id', 'contact', 'pad_mapping'],
+        r => [cell(r.designator ?? r.component_id, label('引脚', r.number), pageId(r)),
+          cell(r.net, status(r.contact), group(r)), cell(position(r.point) || null, status(r.pad_mapping))]],
+      segments: ['导线线段', ['网络 / 组号', '起点 / 终点', '导线 / 图页'], ['group_id', 'start', 'end', 'wire_id'],
+        r => [cell(r.net, group(r)), cell(position(r.start) || null, position(r.end)), cell(r.wire_id, pageId(r))]],
+      contacts: ['几何接触', ['类型 / 图页', '位置 / 线段', '是否归组'], ['kind', 'joins'],
+        r => [cell(status(r.kind), pageId(r)), cell(position(r.point) || null, list(r.segments)), cell(r.joins, group(r))]],
+      issues: ['待核对项', ['原因', '对象标识', '图页标识'], ['id', 'reason'],
+        r => [cell(status(r.reason)), cell(r.id), cell(r.document_id)]]
+    });
+  }
+
+  const formatters = {
+    'parts.inspect': inspectPart, 'parts.search': search, 'schematic.page': schematic,
+    'pcb.inspect': pcb, 'file.review': review, 'file.connections': connections
+  };
+
+  function model(action, v) {
+    const id = typeof action === 'string' ? action : action?.id;
+    if (!text(id) || !has(formatters, id) || !object(v) || v.issue || v.error || v.ok === false || has(v, 'state')
+        || !Array.isArray(v.items) || v.items.length > 500 || !v.items.every(object)) return null;
+    const m = { facts: [], notes: [], warnings: [], headers: [], rows: [], subject: '' };
+    if (id !== 'parts.search') {
+      if (!text(v.view) || !count(v.total) || !count(v.offset) || v.items.length > 100) return null;
+      const end = v.offset + v.items.length;
+      if (v.items.length > 0 ? end > v.total : v.offset < v.total) return null;
+      if (v.next_offset !== (end < v.total ? end : null)) return null;
+      m.range = '共 ' + v.total + ' 项' + (v.items.length && v.items.length !== v.total
+        ? ' · 已取 ' + (v.offset + 1) + '–' + end + ' 项' : '');
+    }
+    if (id.startsWith('file.')) {
+      if (!text(v.project?.name)) return null;
+      m.subject = show(v.project.name);
+      if (v.project.conflicts) m.warnings.push('工程有 ' + show(v.project.conflicts) + ' 条冲突。');
+    }
+    if (!v.items.length) m.notes.push(v.total ? '当前偏移量已超出结果范围。' : '本次没有返回条目。');
+    return formatters[id](m, v);
+  }
+
+  // 仅对已收到的表格行分段展示，不发出请求。
+  function page(rows, index) {
+    const size = 8;
+    const pages = Math.ceil(rows.length / size);
+    const selected = Math.max(0, Math.min(index, pages - 1));
+    return { selected, pages, rows: rows.slice(selected * size, (selected + 1) * size) };
+  }
+
+  if (typeof window === 'undefined' && typeof module !== 'undefined') {
+    module.exports = { model, page };
+    return;
+  }
+
+  function element(tag, cls, value) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (value != null) node.textContent = value;
+    return node;
+  }
+  function renderTable(root, m) {
+    const grid = element('table');
+    grid.setAttribute('aria-label', m.title);
+    const header = grid.createTHead().insertRow();
+    for (const title of m.headers) {
+      const th = element('th', '', title);
+      th.scope = 'col';
+      header.append(th);
+    }
+    const body = grid.createTBody();
+    root.append(grid);
+    const prev = element('button', 'btn', '上一组');
+    const next = element('button', 'btn', '下一组');
+    const label = element('span');
+    label.setAttribute('aria-live', 'polite');
+    prev.type = next.type = 'button';
+    let index = 0;
+    function draw(n) {
+      const slice = page(m.rows, n);
+      index = slice.selected;
+      body.replaceChildren();
+      for (const row of slice.rows) {
+        const tr = body.insertRow();
+        row.forEach((lines, col) => {
+          const td = tr.insertCell();
+          td.dataset.column = m.headers[col];
+          lines.forEach((part, i) => td.append(element(i ? 'small' : 'span', '', part)));
+        });
+      }
+      prev.disabled = index === 0;
+      next.disabled = index + 1 >= slice.pages;
+      label.textContent = '本次结果 · ' + (index + 1) + ' / ' + slice.pages;
+      return slice.pages;
+    }
+    if (draw(0) > 1) {
+      const controls = element('div', 'rs-controls');
+      prev.addEventListener('click', () => draw(index - 1));
+      next.addEventListener('click', () => draw(index + 1));
+      controls.append(label, prev, next);
+      root.append(controls);
+    }
+  }
+
+  window.renderResult = (root, action, value, ui) => {
+    try {
+      const m = model(action, value);
+      if (!m) return false;
+      const block = element('section', 'resultspace');
+      const header = element('div', 'rs-top');
+      header.append(element('strong', '', m.title), element('span', '', m.range));
+      block.append(header);
+      if (m.subject) block.append(element('div', 'rs-subject', m.subject));
+      if (m.facts.length) {
+        const grid = element('dl', 'rs-facts');
+        for (const [title, number] of m.facts) {
+          const card = element('div');
+          card.append(element('dt', '', title), element('dd', '', number));
+          grid.append(card);
+        }
+        block.append(grid);
+      }
+      for (const n of m.warnings) block.append(element('div', 'rs-warning', n));
+      for (const n of m.notes) block.append(element('div', 'rs-note', n));
+      if (m.rows.length) renderTable(block, m);
+      root.replaceChildren(block);
+      return true;
+    } catch {
+      // 外层保留原始 JSON。无法安全解释的结果不显示局部概览。
+      return false;
+    }
+  };
+})();

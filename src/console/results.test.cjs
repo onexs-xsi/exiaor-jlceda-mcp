@@ -1,0 +1,122 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { model, page } = require('./results.js');
+
+const rows = (view, items, extra = {}) => ({ view, items, total: items.length, offset: 0, next_offset: null, ...extra });
+const system = { source: 'system', missing: [], may_have_more: false, page: null };
+const device = { source: 'system', id: 'device', name: '双单元', sub_parts: ['A', 'B'] };
+const part = { device, units: { symbol: '10 mil', footprint: 'mil', rotation: 'deg' } };
+const sheet = { page: { id: 'sheet' }, units: { xy: '10 mil', rotation: 'deg' } };
+const pcb = { pcb: { id: 'board' }, geometry_unit: 'mil', angle_unit: 'degree' };
+const project = { name: '示意工程', conflicts: 1 };
+const review = { project, summary: { pages: 5, components: 17, duplicate_designators: 1, conflicted_pages: 1,
+  missing_or_unknown_designators: 2, ambiguous_component_ids: 1 } };
+const links = { project, units: { coordinates: '10 mil' },
+  summary: { pages: 2, groups: 3, pins: 4, segments: 5, issues: 2, pins_without_endpoint: 1 } };
+
+test('unsupported actions, views, malformed pages and failures pass through to JSON', () => {
+  const v = rows('selection', [{ id: 'p' }], sheet);
+  for (const id of ['', 'constructor', '__proto__', 'schematic.apply', 'file.unknown']) {
+    assert.equal(model(id, v), null);
+  }
+  for (const patch of [
+    { view: 'future' }, { view: 'toString' }, { next_offset: 5 }, { items: [null] }, { items: [{}] },
+    { issue: 'page_changed' }, { ok: false }, { state: 'unknown' }, { total: 2 }, { units: {} }
+  ]) assert.equal(model('schematic.page', { ...v, ...patch }), null);
+});
+
+test('library search distinguishes missing exact codes from a possible next keyword page', () => {
+  const item = { device_id: 'd1', part: 'C123', name: '<b>原样文本</b>', spec: { zero: 0, flag: false } };
+  const exact = model('parts.search', { ...system, items: [item], missing: ['C124'] });
+  assert.match(exact.warnings.join(), /C124/);
+  assert.deepEqual(exact.rows[0][1], ['<b>原样文本</b>', 'zero 0', 'flag 否']);
+  const keyword = model('parts.search', { ...system, page: 2, items: [item], may_have_more: true });
+  assert.match(keyword.range, /第 2 页/);
+  assert.match(keyword.notes.join(), /可能/);
+  assert.equal(model('parts.search', { ...system, items: [item], source: 'other' }), null);
+});
+
+test('unavailable geometry and unselected units never imply matched numbering', () => {
+  const r = { pins: null, pads: 3, number_comparison: null };
+  const partial = model('parts.inspect', rows('summary', [r], part));
+  assert.deepEqual(partial.facts, [['引脚', '—'], ['焊盘', '3']]);
+  assert.match(partial.warnings.join(), /未选择.*无法对照/);
+  assert.equal(partial.rows.length, 0);
+  const valid = { ...r, pins: 2, number_comparison: { pins_without_pad: ['01'], pads_without_pin: ['1'],
+    duplicate_pins: [], duplicate_pads: ['B1'], unnumbered_pins: 0, unnumbered_pads: 0 } };
+  const result = model('parts.inspect', rows('summary', [valid], part));
+  assert.equal(result.rows[0][2][0], '01');
+  assert.equal(result.rows[3][2][0], 'B1');
+});
+
+test('library pins and pads retain separate coordinate units and numeric zero', () => {
+  const item = { number: 'A1', x: 0, y: -0.25, rotation: 0, length: 2, width: 1, height: 3 };
+  const pins = model('parts.inspect', rows('pins', [item], part));
+  const pads = model('parts.inspect', rows('pads', [item], part));
+  assert.match(pins.notes.join(), /10 mil/);
+  assert.match(pads.notes.join(), /为 mil/);
+  assert.deepEqual(pins.rows[0][1], ['(0, -0.25)', '0°']);
+  assert.equal(pads.rows[0][2][0], '1 × 3');
+  assert.equal(model('parts.inspect', rows('pins', [item], { ...part, units: {} })), null);
+});
+
+test('schematic counts do not conflate ordinary parts and all components', () => {
+  const data = { components: 9, parts: 6, flags: 2, wires: 4, distinct_wire_nets: 2, texts: 5, selected: 0 };
+  const result = model({ id: 'schematic.page' }, rows('summary', [data], sheet));
+  assert.deepEqual(result.facts.slice(0, 2), [['全部组件', '9'], ['普通器件', '6']]);
+  assert.equal(result.facts.at(-1)[1], '0');
+  const nets = model('schematic.page', rows('nets', [{ net: 'V', wires: 4 }], sheet));
+  assert.match(nets.notes.join(), /不代表完整网表/);
+});
+
+test('PCB pad geometry uses only source-confirmed dimensions, never raw native tuples', () => {
+  const unknown = { id: 'pad', layer: 1, shape: ['ELLIPSE', 1234, 45], shape_units: 'raw_native_unverified' };
+  const confirmed = { ...unknown, id: 'pad2', default_pad_mil: { width: 50, height: 45 } };
+  const result = model('pcb.inspect', rows('pads', [unknown, confirmed], pcb));
+  assert.equal(result.rows[0][2][0], '—');
+  assert.equal(result.rows[1][2][0], '50 × 45');
+  assert.doesNotMatch(JSON.stringify(result), /1234/);
+  const outline = model('pcb.inspect', rows('outline', [], pcb));
+  assert.match(outline.notes.join(), /未核验闭合/);
+});
+
+test('review keeps project-level conflict counts distinct from filtered rows and field provenance', () => {
+  const data = { document_id: 's', id: 'item', designator: null, designator_source: 'invalid_designator',
+    ambiguous_parent: true, page_conflicts: 1, fields: { Value: '10k', 'Supplier Part': null },
+    sources: { Value: 'device', 'Supplier Part': 'uncertain_device' } };
+  const result = model('file.review', rows('materials', [data], review));
+  assert.match(result.range, /共 1 项/);
+  assert.deepEqual(result.facts[1], ['组件', '17']);
+  assert.match(result.warnings.join(), /冲突图页/);
+  assert.match(result.rows[0][0].join(), /位号无效.*归属有歧义/);
+  assert.deepEqual(result.rows[0][1], ['10k', '器件模板']);
+  assert.equal(result.rows[0][2][1], '器件引用不确定');
+});
+
+test('file endpoint group zero, conflicting names and crossing evidence remain distinct', () => {
+  const data = { document_id: 'p', group_id: 0, name_status: 'ambiguous', net: null, names: ['N1', 'N2'], segments: 2, pins: 0 };
+  const nets = model('file.connections', rows('nets', [data], links));
+  assert.deepEqual(nets.rows[0][0], ['—', '有歧义', 'N1、N2']);
+  assert.deepEqual(nets.rows[0][1], ['0', '页 p']);
+  assert.match(nets.notes.join(), /未验证电气连通/);
+  const crossing = { document_id: 'p', kind: 'crossing', joins: false, segments: [0, 1], point: null };
+  const contacts = model('file.connections', rows('contacts', [crossing], links));
+  assert.equal(contacts.rows[0][2][0], '否');
+  assert.match(contacts.warnings.join(), /issues/);
+});
+
+test('table navigation covers only returned rows and leaves service offsets alone', () => {
+  const items = Array.from({ length: 18 }, (_, n) => ({ id: 'id' + n }));
+  const v = rows('selection', items, { ...sheet, total: 60, offset: 20, next_offset: 38 });
+  const result = model('schematic.page', v);
+  assert.match(result.range, /60.*21–38/);
+  assert.equal(page(result.rows, 0).pages, 3);
+  assert.equal(page(result.rows, 1).rows[0][0][0], 'id8');
+  assert.equal(page(result.rows, 100).rows.length, 2);
+  assert.equal(v.next_offset, 38);
+  assert.equal(v.items.length, 18);
+  const empty = model('schematic.page', rows('selection', [], { ...sheet, total: 2, offset: 4 }));
+  assert.match(empty.notes.join(), /偏移量/);
+});

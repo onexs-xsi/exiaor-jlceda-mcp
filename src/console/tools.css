@@ -78,6 +78,7 @@
 .toolspace pre { margin: 14px 0 0; padding: 14px; max-height: 62vh; background: var(--canvas); border-radius: 8px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .8rem; line-height: 1.6; }
 .toolspace .tool-schema pre { max-height: 35vh; }
 .toolspace .empty { display: grid; justify-items: center; align-content: center; gap: 12px; min-height: 115px; overflow-wrap: anywhere; font-size: .88rem; }
+.toolspace .tool-original { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
 .toolspace .tool-clipboard { margin-top: 12px; }
 @container (max-width: 740px) {
   .toolspace .tool-columns { grid-template-columns: minmax(0, 1fr); }
