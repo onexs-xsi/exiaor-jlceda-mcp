@@ -1,0 +1,147 @@
+return readPcb(async () => {
+    const snapshot=async()=>{
+        if (!(await sameTab())) return null;
+        const raw=await eda.sys_FileManager.getDocumentSource();
+        if (typeof raw!=="string" || !raw) return null;
+        const guard=guardSource(raw,pcb.uuid,"PCB");
+        return {guard,body:raw.slice(raw.indexOf("\n")+1)};
+    };
+    const before=await snapshot();
+    if (!before || !(await sameTab())) return {issue:"pcb_changed"};
+    const started=new Date().toISOString();
+    const files = eda.pcb_ManufactureData;
+    let blob;
+    switch (q.format) {
+    case "viewport_png":
+        blob = await eda.dmt_EditorControl.getCurrentRenderedAreaImage(first.tabId);
+        break;
+    case "bom_csv":
+        blob = await files.getBomFile("materials", "csv");
+        break;
+    case "pick_place_csv":
+        blob = await files.getPickAndPlaceFile("placement", "csv", "mm");
+        break;
+    case "gerber_zip":
+        blob = await files.getGerberFile("fabrication", false, "mm", {integerNumber:4, decimalNumber:5},
+            {metallicDrillingInformation:true, nonMetallicDrillingInformation:true,
+                drillTable:false, flyingProbeTestingFile:false});
+        break;
+    default:
+        return {issue:"unknown_format"};
+    }
+    if (!blob || !Number.isSafeInteger(blob.size) || blob.size < 1) return {issue:"no_file"};
+    if (blob.size > q.max_bytes) return {issue:"too_large"};
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    if (blob.size !== bytes.length) return {issue:"invalid_file"};
+    const after=await snapshot();
+    if (!after || after.guard!==before.guard || after.body!==before.body) return {issue:"export_revision_changed"};
+    const stability={body_equal:true,canonical_header_equal:true,body_utf16_units:before.body.length,
+        started_at:started,finished_at:new Date().toISOString(),scope:"active PCB document; excludes volatile client, version and updateTime header fields"};
+    let content=null;
+    if (q.format==="gerber_zip" || q.format==="viewport_png") {
+        try {content=await inspectExportBytes(bytes,q.format);} catch {return {issue:"invalid_file"};}
+        if (!content) return {issue:"invalid_file"};
+    }
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 8192)
+        binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    return {size:bytes.length,source_stability:stability,content,encoded:btoa(binary)};
+});
+
+// Bounded, read-only platform decoders. No extraction to disk.
+async function inspectExportBytes(bytes,format) {
+    const maxEntry=32*1024*1024,maxDecoded=128*1024*1024;
+    const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+    const u16=i=>view.getUint16(i,true),u32=i=>view.getUint32(i,true),be=i=>view.getUint32(i);
+    const decode=async(parts,mode,size,max)=>{
+        if (!Number.isSafeInteger(size) || size<0 || size>max) return null;
+        const stream=new Blob(parts).stream().pipeThrough(new DecompressionStream(mode));
+        const reader=stream.getReader(),out=new Uint8Array(size);let offset=0;
+        while (true) {
+            const {done,value}=await reader.read();
+            if (done) break;
+            if (!value || offset+value.length>size){await reader.cancel();return null;}
+            out.set(value,offset);offset+=value.length;
+        }
+        return offset===size?out:null;
+    };
+    if (format==="viewport_png") {
+        if (bytes.length<45 || be(0)!==0x89504e47 || be(4)!==0x0d0a1a0a || be(8)!==13 || be(12)!==0x49484452) return null;
+        const width=be(16),height=be(20),depth=bytes[24],color=bytes[25],interlace=bytes[28];
+        const channels=({0:1,2:3,3:1,4:2,6:4})[color];
+        if (!width||!height||!channels||![0,1].includes(interlace)) return null;
+        const passes=interlace===0?[[0,0,1,1]]:[[0,0,8,8],[4,0,8,8],[0,4,4,8],[2,0,4,4],[0,2,2,4],[1,0,2,2],[0,1,1,2]];
+        const spans=[];
+        let size=0;
+        for (const [sx,sy,dx,dy] of passes) {
+            if (sx>=width||sy>=height) continue;
+            const pitch=1+Math.ceil(Math.ceil((width-sx)/dx)*depth*channels/8),rows=Math.ceil((height-sy)/dy);
+            size+=pitch*rows;spans.push([pitch,rows]);
+        }
+        if (!Number.isSafeInteger(size)||size>maxDecoded) return null;
+        const parts=[];
+        for (let start=8;start<bytes.length;) {
+            const n=be(start),kind=be(start+4);
+            if (start+12+n>bytes.length) return null;
+            if (kind===0x49444154) parts.push(bytes.subarray(start+8,start+8+n));
+            start+=n+12;
+        }
+        const raw=await decode(parts,"deflate",size,maxDecoded);
+        if (!raw) return null;
+        let pos=0;
+        for (const [pitch,rows] of spans) {
+            for (let y=0;y<rows;y++,pos+=pitch) if (raw[pos]>4) return null;
+        }
+        return {kind:"png_scanlines",inflated_bytes:size,filter_codes_verified:true};
+    }
+    // ZIP record relationships are independently validated before publication. Here the
+    // all members must pass CRC. Manufacturing members also need a valid format.
+    let end=bytes.length-22;
+    while (end>=Math.max(0,bytes.length-65557) && (u32(end)!==0x06054b50 || end+22+u16(end+20)!==bytes.length)) end--;
+    if (end<Math.max(0,bytes.length-65557)) return null;
+    const count=u16(end+10);let cursor=u32(end+16),expanded=0;
+    if (!count||count>4096) return null;
+    const decoder=new TextDecoder("utf-8"),entries=[];
+    const table=Uint32Array.from({length:256},(_,i)=>{
+        let p=i;for(let bit=0;bit<8;bit++) p=(p>>>1)^((p&1)?0xedb88320:0);return p;
+    });
+    for (let index=0;index<count;index++) {
+        if (u32(cursor)!==0x02014b50) return null;
+        const method=u16(cursor+10),checksum=u32(cursor+16),packed=u32(cursor+20),size=u32(cursor+24);
+        const names=u16(cursor+28),extra=u16(cursor+30),comments=u16(cursor+32),local=u32(cursor+42);
+        const name=decoder.decode(bytes.subarray(cursor+46,cursor+46+names));
+        cursor+=46+names+extra+comments;
+        const match=/\.(gbr|gko|gtl|gbl|gbs|gts|gto|gbo|gtp|gbp|gml|gdl|gm\d+|g\d+|drl|xln)$/i.exec(name);
+
+        expanded+=size;
+        if ((size===0 && match) || size>maxEntry || expanded>maxDecoded || u32(local)!==0x04034b50) return null;
+        const start=local+30+u16(local+26)+u16(local+28);
+        if (start+packed>bytes.length) return null;
+        const input=bytes.subarray(start,start+packed);
+        const raw=method===0?input:method===8?await decode([input],"deflate-raw",size,maxEntry):null;
+        if (!raw || raw.length!==size) return null;
+        let crc=0xffffffff;
+        for (const b of raw) crc=(crc>>>8)^table[(crc^b)&255];
+        if (((~crc)>>>0)!==checksum) return null;
+        if (!match) {
+            entries.push({local_offset:local,crc32:checksum,uncompressed_bytes:size,kind:"auxiliary"});
+            continue;
+        }
+        const text=decoder.decode(raw).trim();
+        if (/[\x00-\x08\x0b\x0e-\x1f]/.test(text)) return null;
+        const drill=/\.(?:drl|xln)$/i.test(name);
+        let unit;
+        if (drill) {
+            if (!/^M48\s*$/m.test(text) || !/(?:^|\n)M(?:30|00)\s*$/.test(text)) return null;
+            unit=/^\s*(METRIC|INCH)(?:\s*[,\r\n]|\s*$)/mi.exec(text)?.[1]?.toLowerCase();
+            if (!unit) unit=/^M71\s*$/m.test(text)?"metric":/^M72\s*$/m.test(text)?"inch":null;
+        } else {
+            if (!/%FS[LT]?[AI]X\d{2}Y\d{2}\*%/.test(text) || !/M02\*\s*$/.test(text)) return null;
+            unit=/%MO(MM|IN)\*%/.exec(text)?.[1];
+        }
+        if (!unit) return null;
+        entries.push({local_offset:local,crc32:checksum,uncompressed_bytes:size,kind:drill?"drill":"gerber",
+            unit:["metric","MM"].includes(unit)?"mm":"inch"});
+    }
+    return entries.some(e=>e.kind==="gerber")?{kind:"manufacturing_signatures",entries}:null;
+}

@@ -726,6 +726,23 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "next_offset",
             ],
         ),
+        entry::<crate::pcb::export::Export>(
+            "pcb.export",
+            Channel::Cli,
+            "Export one active PCB viewport PNG, native BOM or pick-and-place CSV, or Gerber ZIP to a new local file (up to 10 MiB). Check source stability, supported file content and disk readback without saving or editing the board.",
+            "PCB 导出 制造 制板 光绘 钻孔 贴片 坐标 物料清单 视口 图像 png bom csv gerber zip placement pick place fabrication drill assembly",
+            &[
+                "editor",
+                "pcb",
+                "format",
+                "output",
+                "bytes",
+                "sha256",
+                "readback_verified",
+                "source_stability",
+                "format_check",
+            ],
+        ),
     ]
 });
 

@@ -436,6 +436,23 @@ cargo run --locked -- schema schematic.preview --kind add_wire
 
 检查对象包括启用信号层上的直线和普通通孔的表层铜环。焊盘铜面、弧线、铺铜、填充、平面层和内层过孔连接均未加入连接计算。按 `coverage` 复核缺失范围，需电气规则结果时另用 `pcb.drc`。
 
+### 导出 PCB 资料
+
+用 `eda_write` 调用 `pcb.export`。从 `project.documents` 取工程和已激活 PCB 的 ID。目标必须是现有本地目录里的新文件，扩展名与格式匹配。每次导出一个文件，上限 10 MiB。
+
+```json
+{"id":"pcb.export","args":{"project":"示例电源板","project_id":"<工程 ID>","pcb_id":"<当前 PCB ID>","format":"gerber_zip","output":"<新文件的绝对路径，扩展名为 .zip>"}}
+```
+
+| 格式 | 宿主输出与校验 |
+|---|---|
+| `viewport_png` | 当前缩放下的可见图面。检查 PNG 块、校验码和解压的扫描行。 |
+| `bom_csv` | 原生物料表。核对表头及每一行的列数。 |
+| `pick_place_csv` | 以 mm 请求的贴片坐标。检查位号和两轴数值，回执说明单位是否在文件内得到确认。 |
+| `gerber_zip` | 以 mm 和 4 位整数、5 位小数请求原生光绘和钻孔资料。核对压缩包结构、成员长度与 CRC、可识别制造文件的单位与结束标记。 |
+
+CSV 按原字节保存，可能采用 UTF‑16LE 和制表符。导入表格软件时按 `format_check` 中的编码和分隔符选项以文本读取，避免把原始字段当公式执行。回执另列板源前后比较、文件 SHA‑256 和本地回读结果。不会保存或编辑 PCB。仍需复核器件是否齐全、层叠、钻孔位置和实际制造图形。
+
 ## 导出原生图面或资料
 
 使用 `eda_write` 指定当前工程名、工程 ID、活动原理图页 ID 和一个新文件的绝对路径。可先用 `project.documents` 核对 `editor.project_id` 和 `active.id`。示例中的两个 ID 和路径需要替换。
