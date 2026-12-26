@@ -27,7 +27,7 @@ enum View {
     Pads,
     /// Individual DEVICE META.attributes with source locations.
     Attributes,
-    /// Explicit DEVICE model metadata only. No model retrieval or transform evaluation.
+    /// DEVICE model declaration. Only short ID tokens, plain titles and transforms with nine finite numbers are shown. No model lookup or fit check.
     Models,
 }
 
@@ -353,12 +353,13 @@ fn device(d: &Embedded, index: &Index, project: &Project) -> Value {
     row
 }
 
-fn model(d: &Embedded) -> Value {
-    let mut row = d.base();
-    let attrs = d.attributes();
-    let transform = &attrs["3D Model Transform"];
-    let status = match transform {
-        Value::String(s) if !s.trim().is_empty() => {
+fn transform_format(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "absent",
+        Value::String(s) if s.len() > 512 => "value_omitted",
+        Value::String(s) if s.trim().is_empty() => "absent",
+        Value::String(s) if s.starts_with("v2:") => "unsupported_matrix",
+        Value::String(s) => {
             let mut parts = s.split(',');
             if parts.clone().count() == 9
                 && parts.all(|s| s.trim().parse::<f64>().is_ok_and(f64::is_finite))
@@ -368,19 +369,58 @@ fn model(d: &Embedded) -> Value {
                 "invalid"
             }
         }
-        Value::Null | Value::String(_) => "absent",
         _ => "unknown_format",
-    };
-    row["model_id"] = attrs["3D Model"].clone();
-    row["model_status"] = json!(match &attrs["3D Model"] {
-        _ if d.status != "present" || !attrs.is_object() => "unavailable",
-        Value::String(s) if !s.trim().is_empty() => "declared",
-        Value::String(_) | Value::Null => "absent",
-        _ => "invalid",
+    }
+}
+
+fn model_text(value: &Value, allowed: fn(&str) -> bool) -> (&'static str, Option<&str>) {
+    match value {
+        Value::Null => ("absent", None),
+        Value::String(s) if s.len() > 64 => ("value_omitted", None),
+        Value::String(s) if s.trim().is_empty() => ("absent", None),
+        Value::String(s) if allowed(s) => ("declared", Some(s)),
+        Value::String(_) => ("value_omitted", None),
+        _ => ("invalid", None),
+    }
+}
+
+// Share a bounded declaration across library and placement summaries. A model
+// token gives no evidence of a reachable resource or a usable transformation.
+pub(super) fn set_model_declaration(row: &mut Value, attrs: &Value) {
+    let (status, id) = model_text(&attrs["3D Model"], |s| {
+        s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+            && s.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
     });
-    row["model_title"] = attrs["3D Model Title"].clone();
-    row["transform"] = transform.clone();
-    row["transform_format"] = json!(status);
+    row["model_id"] = json!(id);
+    row["model_status"] = json!(status);
+    row["transform_format"] = json!(transform_format(&attrs["3D Model Transform"]));
+}
+
+fn model(d: &Embedded) -> Value {
+    let mut row = d.base();
+    let attrs = d.attributes();
+    if d.status == "present" && attrs.is_object() {
+        set_model_declaration(&mut row, attrs);
+        let (status, title) = model_text(&attrs["3D Model Title"], |s| {
+            s.starts_with(char::is_alphanumeric)
+                && s.chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '(' | ')'))
+        });
+        row["model_title"] = json!(title);
+        row["model_title_status"] = json!(status);
+    } else {
+        row["model_id"] = Value::Null;
+        row["model_status"] = json!("unavailable");
+        row["model_title"] = Value::Null;
+        row["model_title_status"] = json!("unavailable");
+        row["transform_format"] = json!("unavailable");
+    }
+    row["transform"] = if row["transform_format"] == "nine_numbers" {
+        attrs["3D Model Transform"].clone()
+    } else {
+        Value::Null
+    };
     row["geometry_checked"] = json!(false);
     row
 }

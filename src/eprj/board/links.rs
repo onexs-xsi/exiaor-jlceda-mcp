@@ -57,26 +57,6 @@ impl<'a> Library<'a> {
     }
 }
 
-fn transform_format(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "absent",
-        Value::String(s) if s.len() > 512 => "value_omitted",
-        Value::String(s) if s.trim().is_empty() => "absent",
-        Value::String(s) if s.starts_with("v2:") => "unsupported_matrix",
-        Value::String(s) => {
-            let mut parts = s.split(',');
-            if parts.clone().count() == 9
-                && parts.all(|n| n.trim().parse::<f64>().is_ok_and(f64::is_finite))
-            {
-                "nine_numbers"
-            } else {
-                "invalid"
-            }
-        }
-        _ => "unknown_format",
-    }
-}
-
 fn declaration(record: Result<&Record, &'static str>, field: &str) -> Value {
     let mut row = json!({"source":null,"model_id":null,"model_status":"unavailable","transform_format":"unavailable"});
     let record = match record {
@@ -97,25 +77,7 @@ fn declaration(record: Result<&Record, &'static str>, field: &str) -> Value {
         return row;
     }
     row["status"] = json!("present");
-    // Only expose bounded identifier tokens. Omit paths, URLs, model titles,
-    // payloads and transform parameters from the placement list.
-    let (status, id) = match &attrs["3D Model"] {
-        Value::Null => ("absent", None),
-        Value::String(s) if s.len() > 64 => ("value_omitted", None),
-        Value::String(s) if s.trim().is_empty() => ("absent", None),
-        Value::String(s)
-            if s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-                && s.bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') =>
-        {
-            ("declared", Some(s))
-        }
-        Value::String(_) => ("value_omitted", None),
-        _ => ("invalid", None),
-    };
-    row["model_id"] = json!(id);
-    row["model_status"] = json!(status);
-    row["transform_format"] = json!(transform_format(&attrs["3D Model Transform"]));
+    super::super::library::set_model_declaration(&mut row, attrs);
     row
 }
 

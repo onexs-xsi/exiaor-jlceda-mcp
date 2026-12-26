@@ -228,6 +228,8 @@ fn mixed_coordinate_pairs_and_wrong_target_types_are_explicit() {
 fn model_transform_syntax_is_not_geometry_validation() {
     for (value, status) in [
         ("1,2,3,4,5,6,7,8,9", "nine_numbers"),
+        ("v2:opaque", "unsupported_matrix"),
+        ("   ", "absent"),
         ("1,2,3", "invalid"),
         ("1,2,3,NaN,5,6,7,8,9", "invalid"),
     ] {
@@ -239,9 +241,110 @@ fn model_transform_syntax_is_not_geometry_validation() {
         let page = read(&dir, json!({"view":"models"})).unwrap();
         let model = &page["items"][0];
         assert_eq!(model["transform_format"], status);
-        assert_eq!(model["transform"], value);
+        assert_eq!(
+            model["transform"],
+            json!((status == "nine_numbers").then_some(value))
+        );
+        assert_eq!(model["model_title"], "Shape");
+        assert_eq!(model["model_title_status"], "declared");
         assert_eq!(model["model_id"], "mesh");
         assert_eq!(model["model_status"], "declared");
         assert_eq!(model["geometry_checked"], false);
+        assert_eq!(model["meta_source"]["line"], 2);
+    }
+}
+
+#[test]
+fn model_list_limits_identifiers_and_never_echoes_model_payloads() {
+    for (id, status) in [
+        (json!("9_mesh-A"), "declared"),
+        (json!("a".repeat(64)), "declared"),
+        (json!("a".repeat(65)), "value_omitted"),
+        (json!("-hidden"), "value_omitted"),
+        (json!("dir/hidden.step"), "value_omitted"),
+        (json!(r"dir\hidden.step"), "value_omitted"),
+        (json!("https://example.invalid/hidden"), "value_omitted"),
+        (json!("data:model/step,hidden"), "value_omitted"),
+        (json!({"opaque":"hidden"}), "invalid"),
+        (json!(" "), "absent"),
+        (Value::Null, "absent"),
+    ] {
+        let device = DEVICE
+            .replace(r#""mesh""#, &id.to_string())
+            .replace("Shape", "data:application/octet-stream,hidden")
+            .replace("1,2,3,4,5,6,7,8,9", &"hidden".repeat(100));
+        let dir = fixture(&device, SYMBOL, FOOTPRINT);
+        let page = read(&dir, json!({"view":"models","document_id":"dev"})).unwrap();
+        let model = &page["items"][0];
+        assert_eq!(model["model_status"], status);
+        assert_eq!(
+            model["model_id"],
+            if status == "declared" {
+                id
+            } else {
+                Value::Null
+            }
+        );
+        assert_eq!(model["transform_format"], "value_omitted");
+        assert!(model["transform"].is_null());
+        assert_eq!(model["model_title_status"], "value_omitted");
+        assert!(model["model_title"].is_null());
+        assert!(!page.to_string().contains("hidden"));
+    }
+    assert_eq!(transform_format(&json!(["hidden"])), "unknown_format");
+    assert_eq!(transform_format(&Value::Null), "absent");
+}
+
+#[test]
+fn model_title_is_a_bounded_label_independent_of_the_id() {
+    for (title, status) in [
+        (json!("连接器 A-2 (THT)"), "declared"),
+        (json!("dir/hidden.step"), "value_omitted"),
+        (json!("hidden.step"), "value_omitted"),
+        (json!("未".repeat(22)), "value_omitted"),
+        (json!(["hidden"]), "invalid"),
+        (Value::Null, "absent"),
+    ] {
+        let device = DEVICE.replace(r#""Shape""#, &title.to_string());
+        let dir = fixture(&device, SYMBOL, FOOTPRINT);
+        let page = read(&dir, json!({"view":"models"})).unwrap();
+        let row = &page["items"][0];
+        assert_eq!(row["model_id"], "mesh");
+        assert_eq!(row["model_title_status"], status);
+        assert_eq!(
+            row["model_title"],
+            if status == "declared" {
+                title
+            } else {
+                Value::Null
+            }
+        );
+        assert!(!page.to_string().contains("hidden"));
+    }
+}
+
+#[test]
+fn unavailable_model_metadata_cannot_supply_an_id_or_transform_status() {
+    let conflict = r#"{"type":"ATTR","id":"a","ticket":10}||{"value":1}|
+{"type":"ATTR","id":"a","ticket":10}||{"value":2}|"#;
+    let extra = r#"{"type":"META","id":"extra","ticket":10}||{"attributes":{}}|"#;
+    let delete = r#"{"type":"DELETE_DOC","ticket":10}||{"isDelete":true}|"#;
+    for (device, status) in [
+        (format!("{DEVICE}\n{conflict}"), "conflict"),
+        (format!("{DEVICE}\n{extra}"), "ambiguous_metadata"),
+        (format!("{DEVICE}\n{delete}"), "deleted"),
+        (DEVICE.replace("attributes", "other"), "present"),
+    ] {
+        let dir = fixture(&device, SYMBOL, FOOTPRINT);
+        let page = read(&dir, json!({"view":"models"})).unwrap();
+        let model = &page["items"][0];
+        assert_eq!(model["status"], status);
+        assert_eq!(model["model_status"], "unavailable");
+        assert!(model["model_id"].is_null());
+        assert!(model["model_title"].is_null());
+        assert_eq!(model["model_title_status"], "unavailable");
+        assert!(model["transform"].is_null());
+        assert_eq!(model["transform_format"], "unavailable");
+        assert!(!page.to_string().contains("mesh"));
     }
 }
