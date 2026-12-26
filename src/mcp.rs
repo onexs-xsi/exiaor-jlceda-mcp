@@ -15,26 +15,25 @@ use crate::{
 };
 
 pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
-    let server = Server {
-        recent: Mutex::new(Vec::new()),
-    };
+    let server = Server::default();
     let service = server.serve(rmcp::transport::stdio()).await?;
     service.waiting().await?;
     Ok(())
 }
 
-struct Server {
+#[derive(Default)]
+pub(crate) struct Server {
     // Keep IDs for this stdio client only. Never retain arguments or results.
     recent: Mutex<Vec<&'static str>>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Search {
+pub(crate) struct Search {
     /// Capability ID or keywords. Required unless recent is true.
     #[serde(default)]
     query: String,
-    /// Only capabilities successfully read by this client, newest first.
+    /// Only capabilities successfully used by this client, newest first.
     #[serde(default)]
     recent: bool,
     /// Filter by where a capability runs.
@@ -56,14 +55,14 @@ fn default_limit() -> u32 {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Lookup {
+pub(crate) struct Lookup {
     /// Exact capability ID.
     id: String,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Execute {
+pub(crate) struct Execute {
     /// Exact capability ID. Discovery is optional.
     id: String,
     /// Object matching the capability's input schema.
@@ -88,7 +87,7 @@ impl Server {
         description = "Find IDs, summaries and execution tools by keywords or exact ID. Filter by channel or recent=true (this connection). Pass next_offset as offset for more. No EDA access.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
-    fn eda_find(&self, Parameters(search): Parameters<Search>) -> CallToolResult {
+    pub(crate) fn eda_find(&self, Parameters(search): Parameters<Search>) -> CallToolResult {
         let query = search.query.trim().to_lowercase();
         if !search.recent && query.is_empty() {
             return failure("missing_query", "Provide a query or set recent=true.");
@@ -131,7 +130,10 @@ impl Server {
         description = "Describe one capability, its execution tool, args schema and returned fields. Does not execute it.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
-    fn eda_schema(&self, Parameters(lookup_request): Parameters<Lookup>) -> CallToolResult {
+    pub(crate) fn eda_schema(
+        &self,
+        Parameters(lookup_request): Parameters<Lookup>,
+    ) -> CallToolResult {
         let Some(cap) = lookup(&lookup_request.id) else {
             return unknown_id();
         };
@@ -146,7 +148,10 @@ impl Server {
         description = "Execute a known read capability by ID with its args object. Does not modify projects. Use eda_schema if the inputs are unknown.",
         annotations(read_only_hint = true, destructive_hint = false)
     )]
-    async fn eda_read(&self, Parameters(request): Parameters<Execute>) -> CallToolResult {
+    pub(crate) async fn eda_read(
+        &self,
+        Parameters(request): Parameters<Execute>,
+    ) -> CallToolResult {
         self.execute(request, Access::Read).await
     }
 
@@ -158,7 +163,10 @@ impl Server {
             idempotent_hint = false
         )
     )]
-    async fn eda_write(&self, Parameters(request): Parameters<Execute>) -> CallToolResult {
+    pub(crate) async fn eda_write(
+        &self,
+        Parameters(request): Parameters<Execute>,
+    ) -> CallToolResult {
         self.execute(request, Access::Write).await
     }
 }

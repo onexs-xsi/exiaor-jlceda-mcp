@@ -10,6 +10,7 @@ mod project;
 mod review;
 mod schematic;
 mod state;
+mod terminal;
 
 use std::process::ExitCode;
 
@@ -29,6 +30,7 @@ async fn main() -> ExitCode {
         ["inspect", "--project", project, "--project-id", id] => {
             return inspect(project, Some(id)).await;
         }
+        ["find" | "schema" | "read" | "write", ..] => return terminal::run(&args).await,
         ["serve"] => {
             if let Err(error) = mcp::serve().await {
                 eprintln!("MCP service failed: {error}");
@@ -76,4 +78,5 @@ inspect   Read the editor version and project identity from a user-opened window
           Match the exact project name. Optionally require a known project ID.
           Set EXIAOR_JLCEDA_CLI to an absolute, trusted executable path if needed."
     );
+    terminal::help();
 }

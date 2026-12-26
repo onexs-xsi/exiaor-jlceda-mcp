@@ -36,6 +36,21 @@ cargo run --locked -- inspect --project "示例电源板"
 
 仅使用用户打开的、运行中且非隐藏的窗口，按窗口标题中的工程名精确匹配。可在工程名后追加 `--project-id <id>` 核对已知身份。没有匹配窗口、多个窗口重名或两次读取不一致时停止，错误写入标准错误，退出码为 1。不会自动打开工程、切换模式、导出文件或保存改动。工程名和 ID 属于本地工程信息，公开分享输出前请移除。
 
+## 直接在终端查找和调用
+
+每次终端调用处理一个请求，使用下方 MCP 章节中的同一套能力 ID、参数和读写规则。以下示例适用于 PowerShell 7。
+
+```powershell
+cargo run --locked -- find "原理图" --channel cli --access read --limit 3
+cargo run --locked -- schema schematic.page
+'{}' | cargo run --locked -- read server.info --stdin
+'{"project":"示例电源板","view":"summary"}' | cargo run --locked -- read schematic.page --stdin
+```
+
+- `find` 返回候选摘要，`schema` 只查看一项。两者不连接编辑器。命令行进程退出后没有最近使用列表。
+- `read <id>` 和 `write <id>` 分别对应 `eda_read` 和 `eda_write`。只传入示例里的 `args` 对象，使用 `--stdin` 输入 UTF-8 JSON 直到文件结尾，或用 `--json '{}'` 传入内联参数。上限 1 MiB，实际还受操作系统命令行长度限制。私有信息请走标准输入，命令行参数可能留在历史记录和进程列表里。
+- 上述四条命令成功时向标准输出写一行 JSON，失败时向标准错误写一行 JSON。调用失败返回 1，命令或参数格式错误返回 2。执行写入前请阅读相应操作的副作用和核验步骤。
+
 ## 连接 MCP 客户端
 
 将客户端的启动程序指向构建出的可执行文件，参数设为 `serve`。以下为 Windows 上的配置示例，请将示例路径换成本机实际路径。
