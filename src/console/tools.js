@@ -388,6 +388,7 @@
     return { label, input, value: () => formValue(field, input.value) };
   }
 
+  window.operationLabel = kindLabel;
   window.renderTools = (root, ui, initial = {}) => {
     const host = el('section', 'toolspace');
     const startedConnected = root.isConnected;
@@ -477,7 +478,7 @@
             body.replaceChildren();
             totals.textContent = (recent ? '本次会话 · ' : '') + '共 ' + page.total + ' 项';
             if (recent && page.items.length) {
-              body.append(el('p', 'muted tool-recent-note', '只保留工具标识。重新打开时按当前选择填入目标，请核对后执行。'));
+              body.append(el('p', 'muted tool-recent-note', '只保留工具标识和上次成功的操作类型。按当前选择填入目标，不会重放之前的请求。'));
             }
             if (!page.items.length) {
               const note = recent && !query && !channel && !access

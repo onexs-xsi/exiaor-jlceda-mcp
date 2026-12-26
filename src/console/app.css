@@ -139,6 +139,8 @@ nav .glyph { width:19px; height:19px; }
 .mini-status.bad { color:var(--danger); background:#ffeded; }
 .recent-tool { display:flex; align-items:center; gap:10px; width:100%; padding:9px 0; border-top:1px solid #edf1f1; font-size:.87rem; }
 .recent-tool .mono { text-align:left; overflow-wrap:anywhere; }
+.recent-name { display:grid; min-width:0; gap:3px; text-align:left; overflow-wrap:anywhere; }
+.recent-tool > small { white-space:nowrap; }
 .recent-tool .glyph { width:16px; height:16px; color:var(--muted); }
 .recent-tool .glyph:last-child { margin-left:auto; }
 .recent-tool:hover { color:var(--accent); }

@@ -176,6 +176,101 @@ async fn direct_reads_remember_only_successful_ids_per_client() {
 }
 
 #[tokio::test]
+async fn recent_actions_follow_successful_direct_calls_and_yield_to_explicit_queries() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("synthetic-source");
+    let mut c = Client::connect().await;
+    let request = json!({"output_dir":source,"schematic":"Sample","pages":[
+        {"title":"A","wires":[{"start":[0,0],"end":[50,0],"net":"PRIVATE_NET"}]}
+    ]});
+    let plan = c
+        .call(
+            "eda_read",
+            json!({"id":"file.create_preview","args":request}),
+        )
+        .await;
+    let plan = &plan["structuredContent"];
+    let created = c
+        .call(
+            "eda_write",
+            json!({"id":"file.create","args":{
+                "request":plan["request"],"plan_id":plan["plan_id"]
+            }}),
+        )
+        .await;
+    assert_eq!(created["structuredContent"]["verified"], true, "{created}");
+    let page = &plan["pages"][0];
+    let preview = "file.wiring_preview";
+    let mut args = json!({
+        "path":source,"output_dir":dir.path().join("copy"),"document_id":page["document_id"],
+        "change":{"kind":"rename_wire","wire_id":page["wires"][0]["wire_id"],
+                  "old_net":"PRIVATE_NET","new_net":"PRIVATE_RENAME"}
+    });
+    let edit = c.call("eda_read", json!({"id":preview,"args":args})).await;
+    assert_eq!(edit["isError"], false, "{edit}");
+    let edit = &edit["structuredContent"];
+    let write = c
+        .call(
+            "eda_write",
+            json!({"id":"file.wiring","args":{
+                "request":edit["request"],"plan_id":edit["plan_id"]
+            }}),
+        )
+        .await;
+    assert_eq!(write["structuredContent"]["verified"], true, "{write}");
+
+    args["change"].as_object_mut().unwrap().remove("new_net");
+    args["change"]["kind"] = json!("remove_wire");
+    args["output_dir"] = json!(dir.path().join("removal-preview"));
+    let remove = c.call("eda_read", json!({"id":preview,"args":args})).await;
+    assert_eq!(remove["isError"], false, "{remove}");
+    // A known but invalid operation must not replace the last successful one.
+    let bad = c
+        .call(
+            "eda_read",
+            json!({"id":preview,"args":{"change":{"kind":"add_wire"}}}),
+        )
+        .await;
+    assert_eq!(bad["isError"], true);
+    let recent = c
+        .call("eda_find", json!({"recent":true,"channel":"file"}))
+        .await;
+    let items = recent["structuredContent"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 4);
+    assert_eq!(items[0]["id"], preview);
+    assert_eq!(items[0]["kind"], "remove_wire");
+    assert_eq!(items[1]["id"], "file.wiring");
+    assert_eq!(items[1]["kind"], "rename_wire");
+    assert!(items[2..].iter().all(|item| item.get("kind").is_none()));
+    for marker in [
+        "synthetic-source",
+        "PRIVATE_NET",
+        "PRIVATE_RENAME",
+        edit["plan_id"].as_str().unwrap(),
+    ] {
+        assert!(!recent.to_string().contains(marker));
+    }
+
+    let explicit = c
+        .call(
+            "eda_find",
+            json!({"recent":true,"query":"add_wire","access":"read"}),
+        )
+        .await;
+    let rows = &explicit["structuredContent"]["items"];
+    assert_eq!(rows[0]["id"], preview);
+    assert_eq!(rows[0]["kind"], "add_wire");
+    let exact = c
+        .call("eda_find", json!({"recent":true,"query":preview}))
+        .await;
+    assert!(exact["structuredContent"]["items"][0].get("kind").is_none());
+    let again = c.call("eda_find", json!({"recent":true,"limit":1})).await;
+    assert_eq!(again["structuredContent"]["items"][0], items[0]);
+    assert_eq!(again["structuredContent"]["next_offset"], 1);
+    c.close().await;
+}
+
+#[tokio::test]
 async fn editor_discovery_checks_arguments_before_contacting_the_desktop() {
     let mut c = Client::connect().await;
     for query in [

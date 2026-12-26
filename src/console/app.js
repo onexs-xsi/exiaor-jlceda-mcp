@@ -372,11 +372,14 @@
         copy.append(element('b','','本次会话还没有调用工具'),element('p','','调用成功后，可以在这里重新打开工具。'));
         empty.append(stamp,copy);holder.append(empty);
       }
-      if(items.length) holder.append(element('p','tip','只记工具名称。再次打开时使用当前选择，不沿用原参数。'));
+      if(items.length) holder.append(element('p','tip','保留工具和上次成功的操作类型。重新打开时只取当前选择，请重新核对参数。'));
       for(const item of items){
-        const row=button('',()=>go('tools',{id:item.id}),null,'recent-tool');
+        const row=button('',()=>go('tools',{id:item.id,kind:item.kind}),null,'recent-tool');
+        const label=element('span','recent-name');
+        label.append(element('span','mono',item.id));
+        if(item.kind) label.append(element('small','muted',window.operationLabel(item.kind)));
         row.append(glyph(item.channel==='file'?'file':item.channel==='cli'?'chip':'activity'),
-          element('span','mono',item.id),element('small','muted',item.tool==='eda_read'?'读取':'写入'),glyph('chevron'));
+          label,element('small','muted',item.tool==='eda_read'?'读取':'写入'),glyph('chevron'));
         holder.append(row);
       }
     }).catch(e=>holder.append(element('p','tip',e.message)));

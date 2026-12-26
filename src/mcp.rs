@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     NAME, VERSION,
-    catalog::{Access, CATALOG, Channel, lookup},
+    catalog::{Access, CATALOG, Capability, Channel, lookup},
 };
 
 pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
@@ -21,10 +21,15 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+struct Recent {
+    id: &'static str,
+    kind: Option<&'static str>,
+}
+
 #[derive(Default)]
 pub(crate) struct Server {
-    // Keep IDs for this stdio client only. Never retain arguments or results.
-    recent: Mutex<Vec<&'static str>>,
+    // Only static catalog identifiers for this connection, never requests or results.
+    recent: Mutex<Vec<Recent>>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -33,7 +38,7 @@ pub(crate) struct Search {
     /// Capability ID or keywords. Required unless recent is true.
     #[serde(default)]
     query: String,
-    /// Only capabilities successfully used by this client, newest first.
+    /// Successful IDs on this connection, newest first. Omit query for the last operation kind per ID.
     #[serde(default)]
     recent: bool,
     /// Filter by where a capability runs.
@@ -97,16 +102,20 @@ impl Server {
         if !(1..=25).contains(&search.limit) {
             return failure("invalid_limit", "limit must be between 1 and 25.");
         }
-        let recent = self.recent.lock().unwrap().clone();
         let candidates: Vec<_> = if search.recent {
-            recent.iter().filter_map(|id| lookup(id)).collect()
+            self.recent
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|entry| lookup(entry.id).map(|cap| (cap, entry.kind)))
+                .collect()
         } else {
-            CATALOG.iter().collect()
+            CATALOG.iter().map(|cap| (cap, None)).collect()
         };
         let exact = lookup(&query);
         let matched: Vec<_> = candidates
             .into_iter()
-            .filter(|cap| {
+            .filter(|(cap, _)| {
                 search.channel.is_none_or(|c| c == cap.channel)
                     && search.access.is_none_or(|a| a == cap.access)
                     && exact.map_or_else(|| cap.matches(&query), |one| one.id == cap.id)
@@ -116,11 +125,16 @@ impl Server {
             .iter()
             .skip(search.offset as usize)
             .take(search.limit as usize)
-            .map(|cap| {
+            .map(|(cap, previous)| {
                 let mut info = json!({
                   "id":cap.id,"summary":cap.summary,"channel":cap.channel,"tool":cap.access.tool()
                 });
-                if let Some(kind) = cap.matching_kind(&query) {
+                let kind = if query.is_empty() {
+                    *previous
+                } else {
+                    cap.matching_kind(&query)
+                };
+                if let Some(kind) = kind {
                     info["kind"] = json!(kind);
                 }
                 info
@@ -187,6 +201,32 @@ impl Server {
     }
 }
 
+// Accept only exact static action names at known discriminator locations.
+// The catalog tests check the allowlist against every focusable schema branch.
+fn operation(cap: &Capability, args: &Value) -> Option<&'static str> {
+    let input = match cap.access {
+        Access::Read => args,
+        Access::Write => args.get("request")?,
+    };
+    let tag = match cap.id {
+        "project.page_preview" | "project.page_apply" => input,
+        "schematic.preview" | "schematic.apply" if input["change"]["kind"] == "drawing" => {
+            &input["change"]["edit"]
+        }
+        "schematic.preview"
+        | "schematic.apply"
+        | "pcb.preview"
+        | "pcb.apply"
+        | "file.board_preview"
+        | "file.board_apply"
+        | "file.wiring_preview"
+        | "file.wiring" => &input["change"],
+        _ => return None,
+    };
+    let kind = tag.get("kind")?.as_str()?;
+    cap.matching_kind(kind).filter(|name| *name == kind)
+}
+
 impl Server {
     async fn execute(&self, read: Execute, access: Access) -> CallToolResult {
         let Some(cap) = lookup(&read.id) else {
@@ -198,13 +238,15 @@ impl Server {
                 "Use the execution tool returned by eda_schema for this ID.",
             );
         }
-        let result = match (cap.execute)(Value::Object(read.args)).await {
+        let args = Value::Object(read.args);
+        let kind = operation(cap, &args);
+        let result = match (cap.execute)(args).await {
             Ok(value) => value,
             Err(err) => return failure(err.code, err.message),
         };
         let mut recent = self.recent.lock().unwrap();
-        recent.retain(|id| *id != cap.id);
-        recent.insert(0, cap.id);
+        recent.retain(|entry| entry.id != cap.id);
+        recent.insert(0, Recent { id: cap.id, kind });
         CallToolResult::structured(result)
     }
 }
@@ -214,5 +256,76 @@ impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(NAME, VERSION))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recent_action_uses_exact_focusable_tags_only_at_their_expected_locations() {
+        for (preview, apply, args, kind) in [
+            (
+                "project.page_preview",
+                "project.page_apply",
+                json!({"kind":"rename_page"}),
+                "rename_page",
+            ),
+            (
+                "schematic.preview",
+                "schematic.apply",
+                json!({"change":{"kind":"add_text"}}),
+                "add_text",
+            ),
+            (
+                "schematic.preview",
+                "schematic.apply",
+                json!({"change":{"kind":"drawing","edit":{"kind":"add_wire"}}}),
+                "add_wire",
+            ),
+            (
+                "pcb.preview",
+                "pcb.apply",
+                json!({"change":{"kind":"add_via"}}),
+                "add_via",
+            ),
+            (
+                "file.board_preview",
+                "file.board_apply",
+                json!({"change":{"kind":"via_size"}}),
+                "via_size",
+            ),
+            (
+                "file.wiring_preview",
+                "file.wiring",
+                json!({"change":{"kind":"rename_wire"}}),
+                "rename_wire",
+            ),
+        ] {
+            for (id, input) in [(preview, args.clone()), (apply, json!({"request":args}))] {
+                let cap = lookup(id).unwrap();
+                let remembered = operation(cap, &input).unwrap();
+                assert_eq!(remembered, kind, "{id}");
+                assert!(
+                    crate::schema::focus(&cap.schema, remembered).is_ok(),
+                    "{id}"
+                );
+            }
+        }
+        for (id, input) in [
+            ("project.documents", json!({"kind":"page"})),
+            ("project.documents", json!({"kind":"add_page"})),
+            ("pcb.preview", json!({"kind":"add_via"})),
+            ("pcb.preview", json!({"change":{"kind":"place_via"}})),
+            ("pcb.preview", json!({"change":{"kind":"private-string"}})),
+            ("schematic.apply", json!({"change":{"kind":"add_text"}})),
+            (
+                "schematic.preview",
+                json!({"change":{"kind":"drawing","edit":{"kind":"other"}}}),
+            ),
+        ] {
+            assert_eq!(operation(lookup(id).unwrap(), &input), None, "{id}");
+        }
     }
 }
