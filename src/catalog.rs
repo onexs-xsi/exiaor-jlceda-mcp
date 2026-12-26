@@ -607,6 +607,30 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "items",
             ],
         ),
+        entry::<crate::interfaces::Inspect>(
+            "schematic.interfaces",
+            Channel::Cli,
+            "Inspect loaded schematic pages for named markers, designator groups and aliases. Requires the active project name and ID and a page ID. Probe native source by part or exact sibling page without opening tabs. Names alone do not establish connectivity. No edits.",
+            "schematic interfaces pages markers netflag netport alias cross page component lookup source pin properties 跨页接口 跨图页 网络标志 端口 板内同名 位号冲突 分部 别名 归属页 源记录",
+            &[
+                "editor",
+                "page",
+                "schematic",
+                "view",
+                "parent_page_count",
+                "observed_at",
+                "inventory_scope",
+                "source_scope",
+                "connectivity",
+                "pagination_unit",
+                "record",
+                "items",
+                "units",
+                "total",
+                "offset",
+                "next_offset",
+            ],
+        ),
     ]
 });
 

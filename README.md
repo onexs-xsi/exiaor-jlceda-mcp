@@ -262,6 +262,24 @@ cargo run --locked -- schema schematic.page
 
 坐标单位为 10 mil，角度为度。分页与工程目录一致。多页工程中不要将活动页计数当成整份原理图的汇总。
 
+### 跨页查接口和器件归属
+
+调用 `schematic.interfaces`，按当前工程、当前原理图页及其父原理图限定范围。此查询不打开其他标签。示例逐页查找一个位号。
+
+```json
+{"id":"schematic.interfaces","args":{"project":"示例电源板","project_id":"<project-id>","page_id":"<page-id>","view":"source","designator":"R12"}}
+```
+
+| 视图 | 结果和范围 |
+|---|---|
+| `pages` | 父原理图下的图页清单，可用 `target_page` 精确匹配名称。列出图页不代表该页已加载 |
+| `summary`、`parts`、`markers` | 编辑器已经加载的图页中的数量、普通器件、端口与网络标志。批量结果不能逐行确认所有图页的归属 |
+| `net_names`、`designators`、`aliases` | 按网络名、位号或器件 Unique ID 分组。用 `repeated_only: true` 仅查重复组。同名不证明电气相连，同位号可能是不同分部 |
+| `source` | 用一个准确的 `id` 或 `designator` 逐页查原生源记录，可加 `target_page` 限定图页。只给 `target_page` 时，按已加载普通器件的原语 ID 分页查询这个图页 |
+| `source_pins`、`source_properties` | 同时给出 `target_page` 和单个选择器，分页读取引脚或属性。坐标单位为 10 mil |
+
+`no_source_match` 和 `source_unavailable` 分别表示未找到、无法查询。源记录可能异步变化。用 `loaded_correlation` 查看与已加载实例的身份、位置是否一致。端口只匹配位置时，不能据此确认网络名和持久化状态。
+
 ## 当前页几何核对
 
 `eda_read` 可以从当前页的正交导线和实际器件引脚查找接触、交叉、重叠、标记禁连和未碰到导线的引脚。下例检查是否有导线端点或引脚偏离以原点为基准、步长 50 mil 的网格。

@@ -4,6 +4,7 @@ mod edit;
 mod editor;
 mod eprj;
 mod export;
+mod interfaces;
 mod mcp;
 mod outputs;
 mod paging;
