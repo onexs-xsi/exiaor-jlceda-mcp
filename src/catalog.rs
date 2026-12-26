@@ -452,6 +452,42 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "verified",
             ],
         ),
+        entry::<crate::sheets::Preview>(
+            "project.page_preview",
+            Channel::Cli,
+            "Preview adding a page under the active schematic or renaming the active page. Requires the open project name and ID, schematic and current page IDs, kind and new name. Returns a ten-minute plan bound to the page inventory. No changes.",
+            "cli schematic page preview add create rename sibling tab 新增图页预览 图页改名预览 图页管理 新建页面 重命名图页",
+            &[
+                "editor",
+                "page",
+                "revision",
+                "inventory_sha256",
+                "page_count",
+                "plan_id",
+                "expires_unix",
+                "request",
+                "effects",
+                "applied",
+            ],
+        ),
+        entry::<crate::sheets::Apply>(
+            "project.page_apply",
+            Channel::Cli,
+            "Apply a project.page_preview request and plan_id once. Edits the project tree. A new sibling page opens in a new tab, then receives its name. A failure may leave a new page. Check operation.status. Does not save the original page.",
+            "cli schematic apply add page rename tab 新增图页 图页改名 图页管理 写入图页 重命名图页",
+            &[
+                "plan_id",
+                "operation",
+                "page_id",
+                "schematic_id",
+                "target_page_id",
+                "name",
+                "state",
+                "verified",
+                "opened_new_tab",
+                "before_revision",
+            ],
+        ),
     ]
 });
 

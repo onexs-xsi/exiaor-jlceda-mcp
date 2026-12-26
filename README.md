@@ -186,6 +186,29 @@ cargo run --locked -- schema schematic.page
 - `items` 包含类型、ID、名称和父级 ID。图页的父级是原理图，原理图和 PCB 的父级是板。没有唯一对应的板时父级为空。每次默认返回 20 行，`limit` 为 1 到 100。保持过滤条件不变，将 `next_offset` 传给下一次的 `offset`，为空即读完。每次都从当前工程重新获取，工程变化后请从头查询。
 - `total` 为匹配数。`editor`、整个工程的 `counts` 及当前图页或 PCB 的 `active` 不受筛选影响。没有匹配的活动文档时 `active` 为空。该操作不打开或切换标签，不读取图纸内容。
 
+### 在当前原理图中新增或重命名图页
+
+先用 `eda_read` 调用 `project.page_preview`，传入工程、父原理图、当前页和新名称。预览会绑定原页内容及项目中原理图和图页的清单。ID 可从 `project.documents` 中取得。
+
+```json
+{
+  "id": "project.page_preview",
+  "args": {
+    "project": "示例电源板",
+    "project_id": "<project-id>",
+    "schematic_id": "<parent-schematic-id>",
+    "page_id": "<active-page-id>",
+    "kind": "add_page",
+    "name": "电源输入"
+  }
+}
+```
+
+核对完预览后，用 `eda_write` 调用 `project.page_apply`，只传入原样的 `request` 和 `plan_id`。计划十分钟内有效，使用一次。名称在同一父原理图内必须唯一。
+
+- `add_page` 立即改变工程树，按宿主行为打开新的图页标签。创建与命名为独立步骤。命名或读回失败时可能已经新增一页。请用 `operation.status` 核对 `target_page_id`，对照 `project.documents` 中的实际名称和父级，避免再次创建。
+- `rename_page` 仅重命名当前图页，保留页面 ID 和父级。两种操作均不调用当前图纸的保存接口。备份覆盖操作前的当前页，不含完整工程。
+
 ## 当前原理图页
 
 用 `eda_read` 调用 `schematic.page`。仅查询目标工程当前激活的原理图页，默认返回摘要。可额外指定 `project_id` 和 `page_id`，不匹配时拒绝读取。不会自行切页、修改或保存图纸。

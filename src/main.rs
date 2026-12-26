@@ -12,6 +12,7 @@ mod pcb;
 mod project;
 mod review;
 mod schematic;
+mod sheets;
 mod state;
 mod terminal;
 
