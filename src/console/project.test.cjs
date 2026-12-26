@@ -4,74 +4,9 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
-const vm = require("node:vm");
+const { createDom, settle, findAll, one, hasClass, cls, named, deferred } = require("./test_dom.cjs");
 const source = readFileSync(join(__dirname, "project.js"), "utf8");
 
-// Implement only the DOM operations used by the page. Each fixture owns its
-// window, simulated clipboard, selected target and scheduled responses.
-class Element {
-  constructor(tag) {
-    this.tagName = tag;
-    this.className = "";
-    this.children = [];
-    this.attributes = new Map();
-    this.listeners = new Map();
-    this.value = "";
-    this.ownText = "";
-  }
-  get isConnected() { return this.tagName === "document" || Boolean(this.parentNode?.isConnected); }
-  get textContent() { return this.ownText + this.children.map(c => c.textContent).join(""); }
-  set textContent(value) { this.replaceChildren(); this.ownText = String(value); }
-  contains(node) { return this === node || this.children.some(c => c.contains(node)); }
-  append(...children) {
-    for (const child of children) {
-      child.parentNode = this;
-      this.children.push(child);
-      if (this.tagName === "select" && this.children.length === 1) this.value = child.value;
-    }
-  }
-  replaceChildren(...children) {
-    for (const child of this.children) child.parentNode = null;
-    this.children = [];
-    this.ownText = "";
-    this.append(...children);
-  }
-  setAttribute(name, value) { this.attributes.set(name, String(value)); }
-  addEventListener(name, fn) {
-    if (!this.listeners.has(name)) this.listeners.set(name, []);
-    this.listeners.get(name).push(fn);
-  }
-  async fire(event = "click") {
-    assert.ok(this.isConnected, "event target must still be mounted");
-    assert.ok(!this.disabled, "event target must be enabled");
-    for (const fn of this.listeners.get(event) || []) await fn({preventDefault() {}});
-    await settle();
-  }
-}
-const settle = () => new Promise(resolve => setImmediate(resolve));
-function findAll(root, predicate) {
-  const matches = [];
-  function visit(node) {
-    if (predicate(node)) matches.push(node);
-    node.children.forEach(visit);
-  }
-  visit(root);
-  return matches;
-}
-function one(root, predicate, label) {
-  const found = findAll(root, predicate);
-  assert.equal(found.length, 1, label);
-  return found[0];
-}
-const hasClass = cls => n => n.className.split(" ").includes(cls);
-const cls = (root, name) => one(root, hasClass(name), name);
-const named = (root, name) => one(root, n => n.tagName === "button" &&
-  (n.attributes.get("aria-label") || n.textContent) === name, name);
-function deferred() {
-  let resolve, reject;
-  const promise = new Promise((ok, no) => {resolve = ok; reject = no;});
-  return {promise, resolve, reject};
-}
 const board = {kind:"board", id:"board-1", name:"母板", parent_id:null};
 const diagram = {kind:"schematic", id:"sch-1", name:"电源", parent_id:board.id};
 const page = {kind:"page", id:"page-1", name:"同名", parent_id:diagram.id};
@@ -84,27 +19,8 @@ function docs(overrides = {}) {
   };
 }
 function mount({cached = docs(), connected = true, onCall, onConnect, onCopy, copyFails = false} = {}) {
-  const documentNode = new Element("document"), root = new Element("main");
-  documentNode.append(root);
-  const textNode = str => {const n = new Element("#text"); n.textContent = str; return n;};
-  const clipboard = [], notifications = [], navigation = [], calls = [], connections = [], synced = [];
-  const selection = {selected:null,removeAllRanges() {this.selected = null;},addRange(r) {this.selected = r.selected;}};
-  const document = {
-    createElement:t => new Element(t), createTextNode:textNode,
-    createRange:() => ({selectNodeContents(n) {this.selected = n;}}),
-    importNode:() => new Element("svg"),
-  };
-  const window = {getSelection:() => selection};
-  const runtime = vm.createContext({
-    window, document,
-    DOMParser:class {parseFromString() {return {querySelector:() => new Element("svg")};}},
-    navigator:{clipboard:{async writeText(text) {
-      if (onCopy) await onCopy(text);
-      if (copyFails) throw new Error("clipboard unavailable");
-      clipboard.push(text);
-    }}},
-  });
-  vm.runInContext(source, runtime, {filename:"project.js"});
+  const {root, documentNode, window, selection, clipboard} = createDom(source,"project.js",{onCopy,copyFails});
+  const notifications = [], navigation = [], calls = [], connections = [], synced = [];
   const context = connected ? {project:"目录样板",project_id:"project-1"} : {};
   const ui = {
     context:() => context, documents:() => cached, icon:() => "<svg></svg>",
@@ -134,7 +50,7 @@ test("mounting an unconnected page does no I/O; only explicit exact connection s
   const app = mount({connected:false, cached:null, onConnect:async () => empty});
   assert.equal(app.calls.length + app.connections.length, 0);
   const form = cls(app.root,"pr-connect-form");
-  const [name,id] = findAll(form,n => n.tagName === "input");
+  const [name,id] = findAll(form,n => n.localName === "input");
   name.value = empty.editor.project; id.value = empty.editor.project_id;
   await form.fire("submit");
   assert.deepEqual(app.connections, [["目录样板","project-1"]]);
@@ -154,7 +70,7 @@ test("actual parent IDs determine visible nesting and only the active document o
   assert.deepEqual(rows.map(r => /pr-depth-(\d)/.exec(r.className)[1]), ["0","1","1","2"]);
   assert.equal(cls(rows[3],"pr-live").textContent, "活动");
   assert.equal(cls(rows[1],"pr-inventory-only").textContent, "仅列出");
-  assert.equal(findAll(rows[1],n => n.tagName === "button").length, 1);
+  assert.equal(findAll(rows[1],n => n.localName === "button").length, 1);
   await named(rows[1],"复制PCB ID").fire();
   assert.deepEqual(app.clipboard,[pcb.id]);
   await named(app.root,"读取图页").fire();
@@ -191,8 +107,8 @@ test("a selected parent uses the real parent_id and pagination retains the query
 test("targeted filters send exact IDs and stale results cannot replace the newest matching response", async () => {
   const slow = deferred(), fast = deferred();
   const app = mount({onCall:args => args.id === "earlier" ? slow.promise : fast.promise});
-  const form = cls(app.root,"pr-filters"), [kind,mode] = findAll(form,n => n.tagName === "select");
-  const query = one(form,n => n.tagName === "input","search");
+  const form = cls(app.root,"pr-filters"), [kind,mode] = findAll(form,n => n.localName === "select");
+  const query = one(form,n => n.localName === "input","search");
   kind.value = "page"; mode.value = "id"; query.value = "earlier"; await form.fire("submit");
   query.value = page.id; await form.fire("submit");
   assert.equal(app.calls[1][1].args.kind,"page");
@@ -215,7 +131,7 @@ test("a failed query or mismatched identity removes old document action buttons;
   }});
   await named(app.root,"刷新目录").fire();
   assert.match(cls(app.root,"pr-error").textContent,/no_matching_window/);
-  assert.equal(findAll(cls(app.root,"pr-active"),n => n.tagName === "button").length,0);
+  assert.equal(findAll(cls(app.root,"pr-active"),n => n.localName === "button").length,0);
   await named(app.root,"刷新目录").fire();
   assert.match(cls(app.root,"pr-error").textContent,/工程身份/);
   const pending = named(app.root,"刷新目录").fire();
@@ -243,8 +159,8 @@ test("after a failed first-page filter request refresh retries its entire submit
       return docs({items:[page],total:1});
     }});
   const form = cls(app.root,"pr-filters");
-  const search = one(form,n=>n.tagName==="input","search");
-  const [kind] = findAll(form,n=>n.tagName==="select");
+  const search = one(form,n=>n.localName==="input","search");
+  const [kind] = findAll(form,n=>n.localName==="select");
   kind.value="page";search.value=page.name;
   await form.fire("submit");
   assert.equal(app.synced.length,0);

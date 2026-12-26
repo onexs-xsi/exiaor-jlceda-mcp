@@ -3,7 +3,7 @@
 
   const states = {
     verified: ["执行时已核实", "good", "需要确认现在的图纸时，请重新读取原文档。"],
-    rejected: ["执行前已拒绝", "plain", "宿主检查拒绝了这次变更。仍需修改时，请重新预览。"],
+    rejected: ["变更已拒绝", "plain", "回执记录这次变更被拒绝。仍需修改时，请重新预览。"],
     cancelled: ["已取消 · 未派发", "plain", "此编号已在本机被占用。取消记录不含已验证的工程身份。"],
     partial: ["部分完成", "warn", "请核对工程目录及返回的目标图页编号，再决定后续操作。"],
     save_failed: ["保存失败", "bad", "请在原窗口检查现有修改及保存状态；修改可能已在编辑器中生效。"],
@@ -32,13 +32,23 @@
     plan_consumed: "计划号已被占用。请重新查询回执，核对当前状态。",
     invalid_record: "回执字段缺失或互相矛盾。请核对本机记录目录和原文档。",
     stale_plan: "计划已失效。请重新查询当前回执。",
+    expired_plan: "计划已到期或编号中的时间无效。请重新查询当前回执。",
     outcome_unknown: "没有确认本次操作的最终结果。请重新查询原计划号。",
   };
   const valueOf = (map, key, fallback) => Object.hasOwn(map, key) ? map[key] : fallback;
   const stateOf = key => valueOf(states, key, [key || "状态未提供", "plain", "请核对原始回执和目标文档。"]);
   const opName = key => valueOf(operations, key, key || "操作未记录");
   const errText = e => valueOf(localErrors, e?.code, e?.message || "请求未完成，请重新查询。");
-  const validPlan = id => /^(?:0|[1-9][0-9]{0,19})-[0-9a-f]{64}$/.test(id);
+  const validPlan = id => /^(?:0|[1-9][0-9]{0,19})-[0-9a-f]{64}$/.test(id) &&
+    BigInt(id.slice(0,id.indexOf("-"))) <= 18446744073709551615n;
+  // Match the desktop's check_expiry window using whole Unix seconds.
+  function cancellationTimeIssue(id) {
+    const expires = BigInt(id.slice(0,id.indexOf("-")));
+    const now = BigInt(Math.floor(Date.now()/1000));
+    if (expires <= now) return "编号中的有效期已过。";
+    if (expires > now+600n) return "编号的到期时间超出桌面计划的十分钟有效窗口。请核对计划号。";
+    return "";
+  }
   const boolText = v => v === true ? "是" : v === false ? "否" : "未记录";
   const when = seconds => {
     if (!Number.isSafeInteger(seconds) || seconds < 0) return "时间未记录";
@@ -224,6 +234,13 @@
     }
     async function loadHistory(id, start) {
       if (!id) return;
+      if (id !== project) {
+        ++detailVersion;
+        currentPlan = "";plan.input.value = "";
+        details.setAttribute("aria-busy","false");
+        details.replaceChildren(note("已切换查询工程。请选择一条记录，或输入计划号。"));
+        detailStatus.textContent = "已清除上一工程的计划详情";
+      }
       const ticket = ++historyVersion;
       project = id;offset = start;nextOffset = null;historyBusy = true;
       const limit = Number(pageSize.value);
@@ -300,7 +317,11 @@
       const hashes = element("dl", "rec-data");
       dataRow(hashes, "备份完整性", valueOf(backups,recovery.backup,"未提供核验结果"));
       if (recovery.backup !== "not_applicable") {
-        dataRow(hashes,"备份与原修订", recovery.revision_matches === true ? "匹配" : recovery.revision_matches === false ? "不匹配" : "无法确认");
+        let revision = "无法确认";
+        if (recovery.backup === "mismatch") revision = "未核验（备份摘要不匹配）";
+        else if (recovery.backup === "verified" && typeof recovery.revision_matches === "boolean")
+          revision = recovery.revision_matches ? "匹配" : "不匹配";
+        dataRow(hashes,"备份与原修订",revision);
         dataRow(hashes,"登记的 SHA-256",intent.backup_sha256,true);
         dataRow(hashes,"操作前修订号",intent.revision,true);
       }
@@ -324,17 +345,27 @@
       cancel.type = "submit";cancel.disabled = true;
       let pending = false;
       const stillSelected = () => live() && ticket === detailVersion && plan.input.value === id && verify.input.value === id;
-      verify.input.addEventListener("input", () => {cancel.disabled = pending || !stillSelected();});
+      const inTime = () => {
+        const reason = cancellationTimeIssue(id);
+        if (reason) {
+          cancel.disabled = true;
+          section.hidden = true;
+          details.append(note(reason,"warn"));
+          detailStatus.textContent = reason;
+        }
+        return !reason;
+      };
+      verify.input.addEventListener("input", () => {cancel.disabled = pending || !stillSelected() || !inTime();});
       form.append(verify.label,cancel);section.append(form);
       form.addEventListener("submit", async e => {
         e.preventDefault();
-        if (pending || !stillSelected()) return;
+        if (pending || !stillSelected() || !inTime()) return;
         pending = true;cancel.disabled = true;
         let dispatched = false;
         try {
           const yes = await ui.confirm("确认取消这个桌面计划？",
             "计划号\n" + id + "\n\n确认后，本机将阻止该编号开始执行。无法验证其工程归属，也无法解除本次占用。");
-          if (yes !== true || !stillSelected()) return;
+          if (yes !== true || !stillSelected() || !inTime()) return;
           dispatched = true;
           const out = await call("write","operation.cancel",{plan_id:id},true);
           if (!live() || ticket !== detailVersion) return;
@@ -349,7 +380,7 @@
             detailStatus.textContent = "取消结果需核对";
           } else ui.notify(errText(error),"error");
         } finally {
-          pending = false;cancel.disabled = dispatched || !stillSelected();
+          pending = false;cancel.disabled = dispatched || !stillSelected() || Boolean(cancellationTimeIssue(id));
         }
       });
       return section;
@@ -377,8 +408,8 @@
         if (error?.code === "no_record") {
           details.append(element("strong","rec-not-found","本机未查到回执"),
             note("预览不会生成回执。请核对计划号及本机状态目录，仅凭查询结果无法判断其他环境中的执行情况。"));
-          if (Number(id.split("-")[0]) * 1000 > Date.now()) details.append(cancelForm(id,ticket));
-          else details.append(note("编号中的有效期已过。"));
+          const timeIssue = cancellationTimeIssue(id);
+          details.append(timeIssue ? note(timeIssue) : cancelForm(id,ticket));
         } else details.append(alertBox(error));
         detailStatus.textContent = errText(error);
       } finally {

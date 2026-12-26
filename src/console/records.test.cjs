@@ -1,0 +1,227 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const {readFileSync} = require("node:fs");
+const {join} = require("node:path");
+const {createDom, settle, findAll, one, hasClass, cls, named, deferred} = require("./test_dom.cjs");
+const source = readFileSync(join(__dirname,"records.js"),"utf8");
+const now = Math.floor(Date.now()/1000);
+const plan = (c,expires = now+300) => expires+"-"+c.repeat(64);
+const id = plan("a"), other = plan("b");
+const noRecord = () => {throw Object.assign(new Error("No local record"),{code:"no_record"});};
+function history(project_id, offset = 0, items = [], total = items.length, incomplete = false) {
+  return {project_id,offset,items,total,incomplete,next_offset:offset+items.length<total?offset+items.length:null};
+}
+function receipt(plan_id,state,project_id="A") {
+  const intent = {document_type:"pcb",project_id,pcb_id:"board",operation:"add_track",save:true,
+    revision:"1".repeat(64), backup_sha256:"2".repeat(64),time_unix:now};
+  const recovery = {backup:"verified",revision_matches:true,host_checked:false,automatic_retry:false,restored:false};
+  const result = {plan_id,state,pcb_id:"board",operation:"add_track",before_revision:intent.revision,
+    phase:"complete",primitive_id:"trace",accepted:true,applied:true,saved:true,verified:true};
+  if (state === "save_failed") Object.assign(result,{phase:"save",verified:false,saved:false});
+  if (state === "unknown") Object.assign(result,{phase:"mutation",verified:false,applied:null,saved:null,accepted:null});
+  return {plan_id,state,intent,result:state==="pending_or_unknown"?null:result,recovery,backup_verified:true};
+}
+function cancelled(plan_id) {
+  return {plan_id,state:"cancelled",intent:null,result:{plan_id,state:"cancelled",
+    scope:"local_desktop_plan_id",project_verified:false,time_unix:now,expires_unix:Number(plan_id.split("-")[0])},
+    recovery:{backup:"not_applicable",revision_matches:null,host_checked:false,automatic_retry:false,restored:false},backup_verified:false};
+}
+async function mount({project="",initial={},status=noRecord,index=({project_id,offset})=>history(project_id,offset),
+  confirm=()=>false,cancel=()=>{throw new Error("unexpected cancellation");},clock}={}) {
+  const dom = createDom(clock ? "Date.now = () => window.testTime();\n"+source : source,"records.js");
+  if (clock) dom.window.testTime=clock;
+  const calls=[],prompts=[],notices=[];
+  const ui = {
+    icon:()=>"<svg></svg>",context:()=>({project_id:project}),go:()=>{},
+    notify:(...msg)=>notices.push(msg),
+    confirm:(...msg)=>{prompts.push(msg);return confirm();},
+    async call(op,packet,confirmed) {
+      const {id:cap,args}=packet;
+      calls.push([op,cap,structuredClone(args),confirmed]);
+      if (cap==="operation.history") return index(args);
+      if (cap==="operation.status") return status(args.plan_id);
+      if (cap==="operation.cancel") return cancel(args.plan_id);
+      throw new Error("unknown test operation: "+cap);
+    },
+  };
+  dom.window.renderRecords(dom.root,ui,initial);
+  await settle();
+  return {...dom,calls,prompts,notices};
+}
+const fieldIn = form=>one(form,n=>n.localName==="input","form input");
+const projectForm = root=>one(root,n=>n.localName==="form" &&
+  findAll(n,field=>field.placeholder==="输入完整工程 ID").length===1,"history project form");
+async function lookup(app,plan_id) {
+  const form=cls(app.root,"rec-lookup"),field=fieldIn(form);
+  field.value=plan_id;await field.fire("input");await form.fire("submit");
+}
+async function enterCancel(app,value) {
+  const section=cls(app.root,"rec-cancel");
+  const form=one(section,n=>n.localName==="form","cancellation form");
+  const field=fieldIn(form);
+  field.value=value;await field.fire("input");
+  return form;
+}
+const writes = app=>app.calls.filter(([op])=>op==="write");
+
+test("project history uses its exact ID and paging; index presence never becomes a verified checksum",async()=>{
+  const items=Array.from({length:11},(_,i)=>({plan_id:plan(i.toString(16)),time_unix:now-i,
+    state:"verified",operation:"add_track",verified:true,backup_present:true,pcb_id:"board"}));
+  const app=await mount({project:"A",index:({project_id,offset,limit})=>
+    history(project_id,offset,items.slice(offset,offset+limit),items.length,true)});
+  assert.deepEqual(app.calls[0],["read","operation.history",{project_id:"A",offset:0,limit:10},false]);
+  assert.match(app.root.textContent,/索引不完整/);
+  assert.match(cls(app.root,"rec-list").textContent,/备份存在 · 待校验/);
+  assert.doesNotMatch(cls(app.root,"rec-list").textContent,/SHA-256 校验通过/);
+  await named(app.root,"下一页").fire();
+  assert.equal(app.calls.at(-1)[2].offset,10);
+  assert.equal(findAll(app.root,hasClass("rec-item")).length,1);
+  assert.deepEqual(writes(app),[]);
+});
+
+test("status honors the plan identity; unknown, pending, and failed save remain distinct",async()=>{
+  const pending=plan("c");
+  const app=await mount({status:key=>receipt(key,key===id?"unknown":key===other?"save_failed":"pending_or_unknown")});
+  await lookup(app,id);
+  assert.match(cls(app.root,"rec-details").textContent,/执行结果未知/);
+  assert.match(cls(app.root,"rec-details").textContent,/变更已应用未记录/);
+  assert.match(cls(app.root,"rec-details").textContent,/已保存未记录/);
+  await lookup(app,other);
+  assert.match(cls(app.root,"rec-details").textContent,/保存失败/);
+  assert.match(cls(app.root,"rec-details").textContent,/变更已应用是/);
+  assert.match(cls(app.root,"rec-details").textContent,/已保存否/);
+  await lookup(app,pending);
+  assert.match(cls(app.root,"rec-details").textContent,/结果待查/);
+  assert.deepEqual(app.calls.map(c=>c.slice(0,2)),Array(3).fill(["read","operation.status"]));
+  const wrong=await mount({initial:{plan_id:id},status:()=>receipt(other,"verified")});
+  assert.match(cls(wrong.root,"rec-details").textContent,/回执与查询的计划号不一致/);
+  assert.doesNotMatch(cls(wrong.root,"rec-details").textContent,/执行时已核实/);
+});
+
+test("mismatched backup bytes do not imply that the document revision was independently checked",async()=>{
+  const app=await mount({status:key=>{
+    const row=receipt(key,"verified");
+    row.recovery.revision_matches=false;
+    if (key===id) {row.recovery.backup="mismatch";row.backup_verified=false;}
+    return row;
+  }});
+  await lookup(app,id);
+  const backup=cls(app.root,"rec-backup");
+  assert.match(backup.textContent,/SHA-256 不匹配/);
+  assert.match(backup.textContent,/备份与原修订未核验/);
+  await lookup(app,other);
+  assert.match(cls(app.root,"rec-backup").textContent,/SHA-256 校验通过/);
+  assert.match(cls(app.root,"rec-backup").textContent,/备份与原修订不匹配/);
+});
+
+test("switching the history project clears the old receipt and ignores its outstanding status lookup",async()=>{
+  const later=deferred();
+  const app=await mount({project:"A",initial:{plan_id:id},status:key=>key===other?later.promise:receipt(key,"verified")});
+  assert.match(cls(app.root,"rec-details").textContent,/执行时已核实/);
+  const form=projectForm(app.root);
+  fieldIn(form).value="B";await form.fire("submit");
+  assert.doesNotMatch(cls(app.root,"rec-details").textContent,/执行时已核实/);
+  await lookup(app,id);
+  assert.match(cls(app.root,"rec-details").textContent,/与左侧历史筛选不同/);
+  await lookup(app,other);
+  fieldIn(form).value="C";await form.fire("submit");
+  later.resolve(receipt(other,"verified"));await settle();
+  assert.doesNotMatch(cls(app.root,"rec-details").textContent,/执行时已核实/);
+  assert.equal(fieldIn(cls(app.root,"rec-lookup")).value,"");
+});
+
+test("no local receipt is not proof of execution; expired unrecorded plans cannot enter the cancel form",async()=>{
+  const app=await mount();
+  assert.deepEqual(app.calls,[]);
+  await lookup(app,"invalid");
+  assert.deepEqual(app.calls,[]);
+  await lookup(app,plan("a",now-60));
+  assert.match(cls(app.root,"rec-details").textContent,/本机未查到回执/);
+  assert.match(cls(app.root,"rec-details").textContent,/有效期已过/);
+  assert.equal(findAll(app.root,hasClass("rec-cancel")).length,0);
+  assert.deepEqual(writes(app),[]);
+  const previous=await mount({initial:{plan_id:plan("b",now-100)},status:cancelled});
+  assert.match(cls(previous.root,"rec-details").textContent,/已取消 · 未派发/);
+  assert.doesNotMatch(cls(previous.root,"rec-details").textContent,/本机未查到回执/);
+});
+
+test("cancellation requires a second exact ID and explicit confirmation, then rereads one unscoped local receipt",async()=>{
+  let confirmed=false,claimed=false;
+  const app=await mount({initial:{plan_id:id},confirm:()=>confirmed,
+    status:key=>claimed?cancelled(key):noRecord(),cancel:key=>{claimed=true;return cancelled(key).result;}});
+  let form=await enterCancel(app,other);
+  assert.equal(named(form,"取消此计划").disabled,true);
+  await form.fire("submit");
+  assert.equal(app.prompts.length,0);
+  form=await enterCancel(app,id);
+  await form.fire("submit");
+  assert.equal(app.prompts.length,1);
+  assert.match(app.prompts[0][1],/无法验证其工程归属/);
+  assert.deepEqual(writes(app),[]);
+  confirmed=true;await form.fire("submit");
+  assert.deepEqual(writes(app),[["write","operation.cancel",{plan_id:id},true]]);
+  assert.deepEqual(app.calls.at(-1),["read","operation.status",{plan_id:id},false]);
+  assert.match(cls(app.root,"rec-details").textContent,/取消记录不含已验证的工程身份/);
+});
+
+test("a changed selection during confirmation discards the write; a consumed plan is never retried",async()=>{
+  const answer=deferred();
+  const stale=await mount({initial:{plan_id:id},confirm:()=>answer.promise});
+  const form=await enterCancel(stale,id),pending=form.fire("submit");
+  await settle();await lookup(stale,other);
+  answer.resolve(true);await pending;
+  assert.deepEqual(writes(stale),[]);
+  const consumed=await mount({initial:{plan_id:id},confirm:()=>true,cancel:()=>{
+    throw Object.assign(new Error("already claimed"),{code:"plan_consumed"});
+  }});
+  await (await enterCancel(consumed,id)).fire("submit");
+  assert.equal(writes(consumed).length,1);
+  assert.match(cls(consumed.root,"rec-details").textContent,/计划号已被占用/);
+  assert.equal(findAll(consumed.root,hasClass("rec-cancel")).length,0);
+});
+
+test("the local cancel window uses the same inclusive and exclusive whole-second boundaries as the backend",async()=>{
+  const seconds=2_000_000_000;
+  const app=await mount({clock:()=>seconds*1000+999});
+  for (const [delta,allowed] of [[-1,false],[0,false],[1,true],[599,true],[600,true],[601,false]]) {
+    await lookup(app,plan("a",seconds+delta));
+    assert.equal(findAll(app.root,hasClass("rec-cancel")).length,Number(allowed),"seconds from now: "+delta);
+  }
+  assert.match(cls(app.root,"rec-details").textContent,/十分钟有效窗口/);
+  const count=app.calls.length;
+  await lookup(app,"18446744073709551616-"+"a".repeat(64));
+  assert.equal(app.calls.length,count);
+  assert.deepEqual(writes(app),[]);
+});
+
+test("a plan expiring before or during confirmation never dispatches a cancel request",async()=>{
+  const seconds=2_000_000_000, key=plan("b",seconds+1);
+  for (const duringPrompt of [false,true]) {
+    let milliseconds=seconds*1000+999;
+    const answer=deferred();
+    const app=await mount({initial:{plan_id:key},clock:()=>milliseconds,confirm:()=>answer.promise});
+    const form=await enterCancel(app,key);
+    if (!duringPrompt) milliseconds++;
+    const click=form.fire("submit");await settle();
+    milliseconds=(seconds+1)*1000;
+    answer.resolve(true);await click;
+    assert.equal(app.prompts.length,Number(duringPrompt));
+    assert.match(cls(app.root,"rec-details").textContent,/有效期已过/);
+    assert.deepEqual(writes(app),[]);
+  }
+});
+
+test("native rejection labels do not claim the request was never dispatched",async()=>{
+  const app=await mount({initial:{plan_id:id},status:key=>{
+    const data=receipt(key,"rejected");
+    data.intent={project_id:"A",operation:"replace_part",page_id:"sheet",save:true,time_unix:now,
+      backup_sha256:"2".repeat(64),revision:"1".repeat(64)};
+    data.result={plan_id:key,operation:"replace_part",page_id:"sheet",state:"rejected",saved:false,
+      verified:false,before_revision:data.intent.revision,primitive_id:null,source_accepted:null};
+    return data;
+  }});
+  assert.match(cls(app.root,"rec-details").textContent,/变更已拒绝/);
+  assert.doesNotMatch(cls(app.root,"rec-details").textContent,/执行前已拒绝|未派发/);
+});
