@@ -1,4 +1,6 @@
-//! One explicit tool invocation per process, without a stdio protocol session.
+//! Direct terminal calls and sequential JSON Lines, without an MCP session.
+mod batch;
+
 use std::{
     io::{self, Read},
     process::ExitCode,
@@ -27,6 +29,7 @@ Capability diagnostics:
   {NAME} schema <id> [--kind <operation>]
   {NAME} read <id> (--stdin | --json <object>)
   {NAME} write <id> (--stdin | --json <object>)
+  {NAME} batch --stdin [--allow-write]
 
 find      Search by keywords or ID. Use next_offset for the next page.
 schema    Show one input schema and its effects. Use --kind for one operation.
@@ -34,11 +37,18 @@ schema    Show one input schema and its effects. Use --kind for one operation.
 read      Call an eda_read capability. Use {{}} for an empty argument object.
 write     Call an eda_write capability. May create files, edit or save a document.
 
-Pass one UTF-8 JSON object with unique keys (read: 1 MiB, write: 2 MiB).
---stdin reads through EOF. Return request and plan_id as compact JSON.
+For single calls pass one UTF-8 JSON object with unique keys (read: 1 MiB, write: 2 MiB).
+read/write --stdin reads through EOF. Return request and plan_id as compact JSON.
 The byte limits include any UTF-8 BOM and trailing newline.
 Prefer --stdin for private arguments. --json may appear in history and process lists.
-Results go to stdout as JSON. Errors go to stderr as JSON (1 tool, 2 usage)."
+Single calls use stdout for results and stderr for errors (1 tool, 2 usage).
+
+batch     Send one UTF-8 JSON object per line. Example:
+          {{\"op\":\"read\",\"args\":{{\"id\":\"server.info\"}}}}
+          Use find, schema, read or write with the corresponding tool arguments.
+          Each complete line is limited to 1 MiB (write: 2 MiB). Writes require
+          both --allow-write and confirmed:true on that line. No rollback.
+          Each line gets a numbered stdout response. Stops on the first error."
     );
 }
 
@@ -117,31 +127,46 @@ async fn dispatch(args: &[&str]) -> Result<CallToolResult, Problem> {
     })
 }
 
+fn error(problem: Problem) -> Value {
+    json!({"code":problem.code,"message":problem.message})
+}
+
+fn unpack(
+    result: CallToolResult,
+    preview: Option<json_input::LocalInput<'_>>,
+) -> Result<Value, Value> {
+    let value = result.structured_content.ok_or_else(
+        || json!({"code":"missing_result","message":"Check the outcome before retrying."}),
+    )?;
+    if result.is_error == Some(true) {
+        return Err(value);
+    }
+    if let Some(target) = preview {
+        json_input::check_preview(&value, target).map_err(error)?;
+    }
+    Ok(value)
+}
+
 pub(crate) async fn run(args: &[&str]) -> ExitCode {
+    if let ["batch", options @ ..] = args {
+        return batch::run(options).await;
+    }
     let result = match dispatch(args).await {
         Ok(result) => result,
         Err(err) => {
-            eprintln!("{}", json!({"code":err.code,"message":err.message}));
+            eprintln!("{}", error(err));
             return ExitCode::from(2);
         }
     };
-    let Some(value) = result.structured_content else {
-        eprintln!(
-            "{}",
-            json!({"code":"missing_result","message":"Check the outcome before retrying."})
-        );
-        return ExitCode::FAILURE;
-    };
-    if result.is_error == Some(true) {
-        eprintln!("{value}");
-        return ExitCode::FAILURE;
+    let preview = (args.first() == Some(&"read")).then_some(json_input::LocalInput::Terminal);
+    match unpack(result, preview) {
+        Ok(value) => {
+            println!("{value}");
+            ExitCode::SUCCESS
+        }
+        Err(problem) => {
+            eprintln!("{problem}");
+            ExitCode::FAILURE
+        }
     }
-    if args.first() == Some(&"read")
-        && let Err(err) = json_input::check_preview(&value, json_input::LocalInput::Terminal)
-    {
-        eprintln!("{}", json!({"code":err.code,"message":err.message}));
-        return ExitCode::FAILURE;
-    }
-    println!("{value}");
-    ExitCode::SUCCESS
 }

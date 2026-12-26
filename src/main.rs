@@ -68,7 +68,7 @@ async fn main() -> ExitCode {
         ["inspect", "--project", project, "--project-id", id] => {
             return inspect(project, Some(id)).await;
         }
-        ["find" | "schema" | "read" | "write", ..] => return terminal::run(&args).await,
+        ["find" | "schema" | "read" | "write" | "batch", ..] => return terminal::run(&args).await,
         ["serve"] => {
             if let Err(error) = mcp::serve().await {
                 eprintln!("MCP service failed: {error}");
