@@ -82,6 +82,34 @@ fn zero_padded_numbers_do_not_merge_and_paging_is_stable() {
 }
 
 #[test]
+fn floating_point_labels_do_not_match_explicit_numeric_text() {
+    let a = fixture(
+        DEVICE,
+        &SYMBOL.replace(" 01 ", " 1.5 "),
+        &FP.replace(r#""01""#, r#""1.5""#),
+    );
+    let b = fixture(
+        DEVICE,
+        &SYMBOL.replace(r#"" 01 ""#, "1.5"),
+        &FP.replace(r#""01""#, "1.5"),
+    );
+    for view in ["pins", "pads"] {
+        let page = compare(&a, &b, json!({"view":view,"number":"1.5"})).unwrap();
+        assert_eq!(page["total"], 1);
+        assert_eq!(page["items"][0]["status"], "uncertain");
+        assert!(page["items"][0]["after"].is_null());
+    }
+    let page = compare(&a, &b, json!({})).unwrap();
+    assert!(page["items"][0]["counts_changed"].is_null());
+    let issues = compare(&a, &b, json!({"view":"issues"})).unwrap();
+    assert_eq!(issues["total"], 2);
+    for row in issues["items"].as_array().unwrap() {
+        assert_eq!(row["side"], "after");
+        assert_eq!(row["number_status"], "invalid");
+    }
+}
+
+#[test]
 fn repeated_and_unavailable_numbers_are_never_paired_by_position() {
     let extra = r#"{"type":"PART","ticket":6,"id":"B"}||{}|
 {"type":"PIN","ticket":7,"id":"q"}||{"partId":"B","dotX":1,"dotY":2}|

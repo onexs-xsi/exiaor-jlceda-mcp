@@ -123,6 +123,8 @@ pub(super) fn resolve(index: &Index, doc: &str, report: &mut Report) -> Result<V
                     id,
                     if overridden {
                         "instance_number_override"
+                    } else if terminal["number_status"] == "invalid" {
+                        "invalid_pin_number"
                     } else {
                         "missing_or_ambiguous_pin_number"
                     },

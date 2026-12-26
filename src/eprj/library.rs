@@ -54,7 +54,9 @@ fn source(r: &Record) -> Value {
 pub(super) fn label(v: &Value) -> Option<String> {
     match v {
         Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
-        Value::Number(n) => Some(n.to_string()),
+        // A float may be a rounded out-of-range integer. Only integer tokens
+        // retain an exact numeric identity, as in board PAD_NET records.
+        Value::Number(n) if n.is_i64() || n.is_u64() => Some(n.to_string()),
         _ => None,
     }
 }
@@ -442,7 +444,7 @@ impl Inspect {
         result["view"] = json!(self.view);
         result["units"] = json!({"pins":"10 mil","pads":"mil","rotation":"deg"});
         result["summary"] = json!({"devices":count("DEVICE"),"symbols":count("SYMBOL"),"footprints":count("FOOTPRINT"),
-            "scope":"Embedded documents including deletion and conflict status. All symbol parts together. Number matches do not prove assembly or model fit."});
+            "scope":"Embedded documents including deletion and conflict status. All symbol parts together. Terminal numbers use trimmed text or exact JSON integers. Number matches do not prove assembly or model fit."});
         Ok(project.report(result))
     }
 }

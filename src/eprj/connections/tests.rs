@@ -256,6 +256,37 @@ fn unreadable_or_absent_pad_numbers_cannot_establish_a_unique_or_missing_match()
 }
 
 #[test]
+fn invalid_numeric_terminal_labels_do_not_prove_pad_correspondence() {
+    let text_numbers = PLACEMENT
+        .replace(" 01 ", " 1.0 ")
+        .replace(r#""01""#, r#""1.0""#);
+    let root = project(&text_numbers);
+    let page = query(root.path(), json!({"view":"pins"})).unwrap();
+    assert_eq!(page["items"][0]["pad_mapping"], "number_match");
+    for (rows, issue) in [
+        (
+            text_numbers.replace(r#"" 1.0 ""#, "1.0"),
+            "invalid_pin_number",
+        ),
+        (
+            text_numbers.replace(r#""1.0""#, "1.0"),
+            "invalid_pad_number",
+        ),
+        (
+            text_numbers.replace(r#""1.0""#, "18446744073709551616"),
+            "invalid_pad_number",
+        ),
+    ] {
+        let root = project(&rows);
+        let page = query(root.path(), json!({"view":"pins"})).unwrap();
+        assert_eq!(page["items"][0]["pad_mapping"], "unavailable");
+        let page = query(root.path(), json!({"view":"issues"})).unwrap();
+        assert_eq!(page["total"], 1);
+        assert_eq!(page["items"][0]["reason"], issue);
+    }
+}
+
+#[test]
 fn unnumbered_holes_and_explicitly_repeated_pad_numbers_remain_distinct() {
     let extra = r#"{"type":"PAD","ticket":9,"id":"hole"}||{"num":"","hole":{"diameter":4}}|
 {"type":"PAD","ticket":10,"id":"mount"}||{"hole":{"diameter":5}}|"#;

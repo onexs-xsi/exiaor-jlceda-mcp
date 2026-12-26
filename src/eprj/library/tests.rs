@@ -64,6 +64,68 @@ fn comparisons_count_repeated_and_missing_numbers_across_symbol_units() {
 }
 
 #[test]
+fn terminal_labels_accept_exact_integer_limits_and_preserve_textual_numbers() {
+    for (token, expected) in [
+        (json!(0), json!("0")),
+        (json!(i64::MIN), json!(i64::MIN.to_string())),
+        (json!(u64::MAX), json!(u64::MAX.to_string())),
+        (json!(" 01 "), json!("01")),
+        (json!("1.0"), json!("1.0")),
+        (json!("1e0"), json!("1e0")),
+        (json!(" 甲-2 "), json!("甲-2")),
+        (json!("18446744073709551616"), json!("18446744073709551616")),
+        (json!("  "), Value::Null),
+    ] {
+        let symbol = SYMBOL.replacen(r#""01""#, &token.to_string(), 1);
+        let fp = FOOTPRINT.replacen(r#""num":1"#, &format!(r#""num":{token}"#), 1);
+        let dir = fixture(DEVICE, &symbol, &fp);
+        for view in ["pins", "pads"] {
+            let page = read(&dir, json!({"view":view})).unwrap();
+            assert_eq!(page["items"][0]["number"], expected, "{view} {token}");
+            let status = if expected.is_null() {
+                "missing"
+            } else {
+                "present"
+            };
+            assert_eq!(page["items"][0]["number_status"], status);
+        }
+    }
+}
+
+#[test]
+fn numerical_approximations_are_invalid_not_unnumbered_or_compared() {
+    // Keep the numeric token in the log until the project reader parses it.
+    for raw in [
+        "1.0",
+        "1.5",
+        "1e0",
+        "18446744073709551616",
+        "-9223372036854775809",
+        "false",
+    ] {
+        let symbol = SYMBOL.replacen(r#""01""#, raw, 1);
+        let fp = FOOTPRINT.replacen(r#""num":1"#, &format!(r#""num":{raw}"#), 1);
+        let dir = fixture(DEVICE, &symbol, &fp);
+        for view in ["pins", "pads"] {
+            let page = read(&dir, json!({"view":view})).unwrap();
+            assert_eq!(page["items"][0]["number_status"], "invalid", "{view} {raw}");
+            assert!(page["items"][0]["number"].is_null());
+        }
+        for view in ["symbols", "footprints"] {
+            let page = read(&dir, json!({"view":view})).unwrap();
+            assert_eq!(page["items"][0]["uncertain_numbers"], 1);
+            assert_eq!(page["items"][0]["unnumbered"], 1);
+        }
+        let devices = read(&dir, json!({})).unwrap();
+        assert_eq!(
+            devices["items"][0]["comparison_status"],
+            "uncertain_numbers"
+        );
+        assert!(devices["items"][0]["number_comparison"].is_null());
+    }
+}
+
+#[test]
 fn source_coordinates_and_display_units_stay_distinct() {
     let dir = fixture(DEVICE, SYMBOL, FOOTPRINT);
     let pins = read(

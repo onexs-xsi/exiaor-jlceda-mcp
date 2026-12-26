@@ -34,6 +34,7 @@
     missing_pad: '缺少焊盘', number_match: '编号对应', multiple_pads: '多个同号焊盘',
     no_pad_records: '未读到焊盘记录', no_numbered_pads: '未读到带编号的焊盘',
     invalid_pad_number: '存在无法解析的焊盘编号', unsupported_pin_position: '无法定位引脚',
+    invalid_pin_number: '引脚编号无法解析',
     duplicate_pin_number: '引脚重号', wire_endpoint: '导线端点', no_wire_endpoint: '无端点',
     interior_only: '仅在线段内部', shared_endpoint: '共享端点', crossing: '交叉',
     endpoint_on_interior: '端点在线段内部', pin_on_interior: '引脚在线段内部',
