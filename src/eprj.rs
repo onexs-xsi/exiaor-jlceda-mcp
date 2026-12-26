@@ -1,4 +1,5 @@
 //! Read-only inspection of a selected folder-format project.
+pub mod create;
 pub mod diff;
 pub mod edit;
 mod log;

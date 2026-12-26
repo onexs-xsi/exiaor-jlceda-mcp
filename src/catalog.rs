@@ -415,6 +415,43 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "change",
             ],
         ),
+        entry::<crate::eprj::create::Request>(
+            "file.create_preview",
+            Channel::File,
+            "Preview a new local .eprj3 folder with one schematic, named sheets, text and individual named wire segments. Supply a new absolute output_dir, schematic and pages. Coordinates in 10 mil. No EDA or writes.",
+            "file eprj3 create preview design schematic page sheet new wire text 创建文件工程 新建工程预览 生成原理图 多页 创建图页",
+            &[
+                "plan_id",
+                "expires_unix",
+                "request",
+                "entry",
+                "board_id",
+                "schematic_id",
+                "pages",
+                "units",
+                "scope",
+                "applied",
+            ],
+        ),
+        entry::<crate::eprj::create::Apply>(
+            "file.create",
+            Channel::File,
+            "Create a new .eprj3 folder from file.create_preview request and plan_id. Re-read the files to check the schematic and sheets. Existing paths are refused. A failed write can leave an incomplete directory. No desktop validation.",
+            "file eprj3 create project write new sheet schematic 建立工程 创建文件工程 新建目录工程 写出工程",
+            &[
+                "plan_id",
+                "entry",
+                "board_id",
+                "schematic_id",
+                "pages",
+                "units",
+                "scope",
+                "output_dir",
+                "output_sha256",
+                "applied",
+                "verified",
+            ],
+        ),
     ]
 });
 

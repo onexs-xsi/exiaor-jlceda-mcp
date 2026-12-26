@@ -90,6 +90,10 @@ impl Log {
     pub fn read(sources: &[Source]) -> Result<Self, Problem> {
         let mut log = Self::default();
         for source in sources {
+            // A schematic without assembly variants may have a zero-byte variant file.
+            if source.raw.is_empty() && source.file.to_ascii_lowercase().ends_with(".evar") {
+                continue;
+            }
             let mut block = None;
             let mut lines = source
                 .raw

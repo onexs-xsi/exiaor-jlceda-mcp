@@ -148,7 +148,7 @@ fn write_files(output: &Path, files: &BTreeMap<String, String>) -> Result<Projec
     Ok(readback)
 }
 
-pub(super) fn validate(files: &BTreeMap<String, String>) -> Result<(), Problem> {
+pub(in crate::eprj) fn validate(files: &BTreeMap<String, String>) -> Result<(), Problem> {
     if files.keys().any(|name| !valid_relative(name))
         || files.keys().filter(|name| !name.contains('/')).count() != 1
     {
