@@ -60,6 +60,48 @@ fn net_names_use_utf8_bytes_and_preserve_only_editable_exact_names() {
 }
 
 #[tokio::test]
+async fn only_exact_shared_endpoints_on_one_sheet_require_equal_explicit_names() {
+    let (dir, mut args) = project();
+    args["pages"][0]["wires"] = json!([
+        {"start":[0,0],"end":[10,0],"net":"SIG"},
+        {"start":[0,10],"end":[0,0],"net":"sig"},
+        {"start":[0,0],"end":[-10,0],"net":"OTHER"}
+    ]);
+    assert_eq!(preview(&args).unwrap_err(), NET_CONFLICT);
+    args["pages"][0]["wires"][2]["net"] = json!("SIG");
+    assert_eq!(preview(&args).unwrap_err(), NET_CONFLICT);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+
+    args["pages"][0]["wires"][1]["net"] = json!("SIG");
+    let wires = args["pages"][0]["wires"].as_array_mut().unwrap();
+    wires.push(json!({"start":[3,-5],"end":[3,5],"net":"CROSS"}));
+    wires.push(json!({"start":[7,0],"end":[7,5],"net":"TOUCH"}));
+    args["pages"][1]["wires"] = json!([{"start":[0,0],"end":[10,0],"net":"OTHER"}]);
+    let plan = preview(&args).unwrap();
+    let mut changed = plan.clone();
+    changed["request"]["pages"][0]["wires"][2]["net"] = json!("OTHER");
+    assert_eq!(apply(&changed).unwrap_err(), NET_CONFLICT);
+    let result = apply(&plan).unwrap();
+    assert_eq!(result["verified"], true);
+    let groups = serde_json::from_value::<crate::eprj::connections::Inspect>(
+        json!({"path":args["output_dir"],"view":"nets"}),
+    )
+    .unwrap()
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(groups["total"], 4);
+    assert_eq!(groups["summary"]["issues"], 0);
+    assert!(
+        groups["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["net"] == "SIG" && g["segments"] == 3)
+    );
+}
+
+#[tokio::test]
 async fn a_full_length_multibyte_net_round_trips_through_review_connections_and_rename() {
     let (dir, mut args) = project();
     let name = format!("DaTa: {}AB", "线".repeat(168));

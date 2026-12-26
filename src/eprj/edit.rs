@@ -1,4 +1,5 @@
 //! Preview one exact string substitution and append its revision to a verified project copy.
+mod attribute;
 mod output;
 #[cfg(test)]
 mod tests;
@@ -62,7 +63,9 @@ pub struct Request {
     attribute_key: Option<String>,
     /// Exact existing string in data.value.
     old_value: String,
-    /// Replacement data.value. Attribute values may affect references, BOM or nets.
+    /// Replacement data.value. NET and Designator need 1 to 512 UTF-8 bytes without
+    /// outer whitespace or controls. Use a distinct placement designator on this page.
+    /// NET requires one unambiguous wire group. For pin impact use file.wiring_preview.
     new_value: String,
 }
 
@@ -166,11 +169,13 @@ fn append(
 }
 
 impl Request {
-    fn find<'a>(&self, log: &'a Log) -> Result<&'a Record, Problem> {
+    fn target(&self, log: &Log) -> Result<usize, Problem> {
         let kind = json!(self.record_type);
-        log.effective()
-            .find(|r| {
-                r.document_id == self.document_id
+        log.records
+            .iter()
+            .position(|r| {
+                r.status == Status::Effective
+                    && r.document_id == self.document_id
                     && r.doc_type == "SCH_PAGE"
                     && r.header["type"] == kind
                     && r.header["id"] == self.record_id
@@ -199,14 +204,15 @@ impl Request {
         };
         let output = destination(&self.output_dir, Some(source))?;
         let source = source.canonicalize().map_err(|_| UNSUPPORTED)?;
-        let project = Project::read(&self.path)?;
+        let mut project = Project::read(&self.path)?;
         if project.log.records.len() + 2 > 250_000 {
             return Err(super::source::LIMIT);
         }
         if project.source.ignored != 0 || project.log.docs.values().any(|d| d.conflicts > 0) {
             return Err(UNSUPPORTED);
         }
-        let row = self.find(&project.log)?;
+        let index = self.target(&project.log)?;
+        let row = &project.log.records[index];
         if project.log.docs[&self.document_id].files.len() != 1
             || !row.file.to_ascii_lowercase().ends_with(".esch2")
         {
@@ -230,6 +236,11 @@ impl Request {
         {
             return Err(MISMATCH);
         }
+        // Only the selected object's string value changes. Evaluate that proposed
+        // state in memory before appending a revision to the untouched source bytes.
+        project.log.records[index].data["value"] = json!(self.new_value);
+        let row = &project.log.records[index];
+        attribute::check(&project, row)?;
         let head = project
             .log
             .records
@@ -246,8 +257,7 @@ impl Request {
             .filter(|n| *n < 9_007_199_254_740_991)
             .ok_or(UNSUPPORTED)?
             + 1;
-        let mut data = row.data.clone();
-        data["value"] = json!(self.new_value);
+        let data = row.data.clone();
         let change = json!({"file":row.file,"line":row.line,"old_ticket":row.header["ticket"],"new_ticket":ticket,
             "before":self.old_value,"after":self.new_value,"parent_id":row.data["parentId"]});
         let mut files: BTreeMap<_, _> = project
@@ -320,10 +330,12 @@ impl Apply {
         }
         drop(check);
         let output = publish(&plan.output, &plan.files)?;
-        let row = request.find(&output.log).map_err(|_| UNVERIFIED)?;
+        let index = request.target(&output.log).map_err(|_| UNVERIFIED)?;
+        let row = &output.log.records[index];
         if row.data != plan.data
             || row.header["ticket"] != plan.change["new_ticket"]
             || row.file != plan.change["file"]
+            || attribute::check(&output, row).is_err()
         {
             return Err(UNVERIFIED);
         }

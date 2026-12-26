@@ -14,10 +14,14 @@ use std::{
 };
 
 const TTL: u64 = 600;
-const MAX_LABEL_BYTES: usize = 512;
+pub(super) const MAX_LABEL_BYTES: usize = 512;
 const INVALID: Problem = Problem {
     code: "invalid_args",
     message: "Use distinct page titles, safe names, nonblank text and distinct wire endpoints. Net names require 1 to 512 UTF-8 bytes without outer whitespace or control characters.",
+};
+const NET_CONFLICT: Problem = Problem {
+    code: "conflicting_net_names",
+    message: "Wires sharing an exact endpoint on one page need the same explicit net name. Check the start and end coordinates and names on that page.",
 };
 const STALE: Problem = Problem {
     code: "stale_plan",
@@ -66,7 +70,7 @@ struct Wire {
     /// [x,y] in 10 mil, distinct from start.
     end: [i32; 2],
     /// Explicit NET value, 1 to 512 UTF-8 bytes without outer whitespace or control characters.
-    /// A shared name does not verify connectivity.
+    /// Wires sharing an endpoint on this page must agree. A shared name alone does not verify connectivity.
     net: String,
 }
 
@@ -163,6 +167,21 @@ impl Request {
             .sum::<usize>();
         if self.pages.len() + 5 > 8192 || entries > 250_000 {
             return Err(super::source::LIMIT);
+        }
+        // Every generated segment has an explicit name. Agreement at both
+        // ends therefore also covers a chain of shared endpoints on this page.
+        for page in &self.pages {
+            let mut names = BTreeMap::new();
+            for wire in &page.wires {
+                for point in [wire.start, wire.end] {
+                    if names
+                        .insert(point, &wire.net)
+                        .is_some_and(|name| name != &wire.net)
+                    {
+                        return Err(NET_CONFLICT);
+                    }
+                }
+            }
         }
         let ms = (expires - TTL) * 1000;
         let entry = format!("{name}.eprj3");

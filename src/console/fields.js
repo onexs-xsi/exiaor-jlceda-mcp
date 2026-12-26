@@ -312,9 +312,9 @@
   });
   add('file.preview', {
     record_type: ['待改记录类型', 'TEXT 表示图页文字，ATTR 表示属性。只替换一条记录的字符串值。'],
-    new_value: ['替换后的值', '须不同于原值。修改属性可能影响引用、物料或网络。空字符串请在 JSON 中明确填写。'],
+    new_value: ['替换后的值', '须不同于原值。NET 和 Designator 需 1 至 512 个 UTF-8 字节，不含首尾空白或控制字符。其他可置空的字段请在 JSON 中明确填写。'],
     record_id: ['目标记录标识', '填写 TEXT 或 ATTR 自身的外层标识，勿填所属组件标识。'],
-    attribute_key: ['属性名', '只在替换 ATTR 时填写，须与原属性名完全一致。'],
+    attribute_key: ['属性名', '只在替换 ATTR 时填写，须与原属性名完全一致。Device、Symbol、Footprint 引用不能由此替换。'],
     old_value: ['原始文本值', '须与记录当前的 data.value 字符串完全一致。']
   });
   add('file.create_preview', {

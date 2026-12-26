@@ -183,3 +183,213 @@ fn partial_output_is_marked_unverified_and_never_replaced() {
         "{"
     );
 }
+
+fn attribute_case(key: &str, old: &str, new: &str, records: &str) -> (TempDir, Value) {
+    let (dir, mut args) = fixture();
+    let attr = json!({"parentId":"owner", "key":key, "value":old});
+    let page = format!(
+        "{}\n{}||{attr}|\n{records}",
+        CONTENT.lines().next().unwrap(),
+        json!({"type":"ATTR","ticket":1,"id":"label"})
+    );
+    fs::write(dir.path().join("original").join(SHEET), page).unwrap();
+    args["record_type"] = json!("ATTR");
+    args["record_id"] = json!("label");
+    args["attribute_key"] = json!(key);
+    args["old_value"] = json!(old);
+    args["new_value"] = json!(new);
+    (dir, args)
+}
+
+const COMPONENT: &str = r#"{"type":"COMPONENT","id":"owner","ticket":2}||{"locked":false}|"#;
+const WIRE: &str = r#"{"type":"WIRE","id":"owner","ticket":3}||{"dots":[[0,0,10,0]]}|"#;
+const PEER: &str = r#"{"type":"COMPONENT","id":"peer","ticket":4}||{}|
+{"type":"ATTR","id":"other","ticket":5}||{"parentId":"peer","key":"Designator","value":"U2"}|"#;
+
+#[test]
+fn label_boundaries_apply_to_the_replacement_only() {
+    let max = "端".repeat(170) + "01";
+    let long = format!("{max}2");
+    for (key, records) in [("Designator", COMPONENT), ("NET", WIRE)] {
+        let (dir, mut req) = attribute_case(key, &long, &max, records);
+        let source = dir.path().join("original").join(SHEET);
+        let before = fs::read(&source).unwrap();
+        let plan = preview(&req).unwrap();
+        for bad in ["", " leading", "trailing ", "in\nline", &format!("{max}3")] {
+            req["new_value"] = json!(bad);
+            assert_eq!(preview(&req).unwrap_err().code, "invalid_args");
+        }
+        if key == "Designator" {
+            req["new_value"] = json!("DaTa:text/plain,foo");
+            assert_eq!(preview(&req).unwrap_err().code, "invalid_args");
+        }
+        assert!(!dir.path().join("copy").exists());
+        assert_eq!(apply(&plan).unwrap()["verified"], true);
+        assert_eq!(fs::read(source).unwrap(), before);
+        let copy = Project::read(&dir.path().join("copy")).unwrap();
+        let index = crate::eprj::review::Index::build(&copy);
+        assert_eq!(index.explicit(("p", "owner"), key).unwrap().unwrap(), &max);
+    }
+}
+
+#[test]
+fn only_the_proposed_designator_must_be_distinct_on_this_page() {
+    let same = format!("{COMPONENT}\n{PEER}");
+    let (dir, mut request) = attribute_case("Designator", "U1", "U2", &same);
+    assert_eq!(preview(&request).unwrap_err().code, "duplicate_designator");
+    assert!(!dir.path().join("copy").exists());
+    // Repeated designators can already be present elsewhere, and a separate
+    // page may legitimately use the same placement and attribute identifiers.
+    let records = format!(
+        "{same}\n{}\n{COMPONENT}\n{PEER}",
+        r#"{"type":"DOCHEAD"}||{"docType":"SCH_PAGE","uuid":"other"}|"#
+    );
+    let (_other, change) = attribute_case("Designator", "U2", "U1", &records);
+    assert_eq!(apply(&preview(&change).unwrap()).unwrap()["verified"], true);
+    let records = format!(
+        "{COMPONENT}\n{}\n{PEER}",
+        r#"{"type":"DOCHEAD"}||{"docType":"SCH_PAGE","uuid":"other"}|"#
+    );
+    let (_cross, cross) = attribute_case("Designator", "U1", "U2", &records);
+    assert_eq!(apply(&preview(&cross).unwrap()).unwrap()["verified"], true);
+    request["new_value"] = json!("R3A");
+    assert!(preview(&request).is_ok());
+}
+
+#[test]
+fn shared_or_missing_owners_never_look_like_a_verified_placement_or_wire() {
+    let shared = format!("{COMPONENT}\n{WIRE}");
+    for (key, rows) in [
+        ("Designator", shared.as_str()),
+        ("NET", shared.as_str()),
+        ("Value", shared.as_str()),
+        ("NET", COMPONENT),
+        ("Designator", WIRE),
+        ("NET", ""),
+        ("Designator", ""),
+    ] {
+        let (dir, request) = attribute_case(key, "before", "after", rows);
+        assert_eq!(
+            preview(&request).unwrap_err().code,
+            "ambiguous_attribute_owner"
+        );
+        assert!(!dir.path().join("copy").exists());
+    }
+    let duplicate = format!(
+        "{COMPONENT}\n{}",
+        r#"{"type":"ATTR","id":"second","ticket":8}||{"parentId":"owner","key":"Designator","value":"U1"}|"#
+    );
+    let (_dir, req) = attribute_case("Designator", "U1", "U2", &duplicate);
+    assert_eq!(preview(&req).unwrap_err(), MISMATCH);
+    let (dir, req) = attribute_case("Value", "before", "after", COMPONENT);
+    let path = dir.path().join("original").join(SHEET);
+    let raw = fs::read_to_string(&path).unwrap();
+    let multiple = raw.replace(r#""parentId":"owner""#, r#""parentId":["owner","peer"]"#);
+    fs::write(path, multiple).unwrap();
+    assert_eq!(preview(&req).unwrap_err().code, "ambiguous_attribute_owner");
+}
+
+#[test]
+fn net_edits_must_read_back_one_unambiguous_group_but_can_repair_a_conflict() {
+    let peer = r#"{"type":"WIRE","id":"second","ticket":8}||{"dots":[[10,0,20,0]]}|
+{"type":"ATTR","id":"name","ticket":9}||{"parentId":"second","key":"NET","value":"SIG"}|"#;
+    let connected = format!("{WIRE}\n{peer}\n{PEER}");
+    let disjoint = WIRE.replace("[0,0,10,0]", "[0,0,10,0],[20,0,30,0]");
+    let partial = r#"{"type":"WIRE","id":"owner","ticket":5}||{}|
+{"type":"LINE","id":"s1","ticket":6}||{"lineGroup":"owner","startX":0,"startY":0,"endX":10,"endY":0}|
+{"type":"LINE","id":"s2","ticket":7}||{"lineGroup":"owner","startX":10,"startY":0,"endX":20}|"#;
+    for rows in [connected.as_str(), &disjoint, partial] {
+        let (dir, req) = attribute_case("NET", "SIG", "VCC", rows);
+        assert_eq!(preview(&req).unwrap_err().code, "uncertain_net");
+        assert!(!dir.path().join("copy").exists());
+    }
+    // The unrelated component has no symbol geometry. Its issue is not a
+    // reason to block the repair of the two conflicting wire names.
+    let (dir, req) = attribute_case("NET", "VCC", "SIG", &connected);
+    let receipt = apply(&preview(&req).unwrap()).unwrap();
+    assert_eq!(receipt["verified"], true);
+    let project = Project::read(&dir.path().join("copy")).unwrap();
+    use crate::eprj::connections::{Index, Report};
+    let report = Report::analyze(&Index::build(&project), &Some("p".to_owned())).unwrap();
+    assert_eq!(report.nets.len(), 1);
+    assert_eq!(report.nets[0]["net"], "SIG");
+    assert!(!report.issues.is_empty());
+}
+
+#[test]
+fn library_references_cannot_be_reassigned_by_a_value_edit() {
+    for (key, kind) in [
+        ("Device", "DEVICE"),
+        ("Symbol", "SYMBOL"),
+        ("Footprint", "FOOTPRINT"),
+    ] {
+        let mut rows = COMPONENT.to_owned();
+        for id in ["original", "other"] {
+            rows.push_str(&format!(
+                "\n{}||{}|",
+                json!({"type":"DOCHEAD"}),
+                json!({"docType":kind,"uuid":id})
+            ));
+        }
+        let (dir, mut request) = attribute_case(key, "original", "missing", &rows);
+        let source = dir.path().join("original").join(SHEET);
+        let before = fs::read(&source).unwrap();
+        for new in ["missing", "other", ""] {
+            request["new_value"] = json!(new);
+            assert_eq!(
+                preview(&request).unwrap_err().code,
+                "unsupported_library_link_edit"
+            );
+        }
+        assert_eq!(fs::read(source).unwrap(), before);
+        assert!(!dir.path().join("copy").exists());
+    }
+}
+
+#[test]
+fn ordinary_attributes_respect_only_their_own_target_and_owner_locks() {
+    let locked = COMPONENT.replace("false", "true");
+    for (key, rows) in [
+        ("Value", locked.clone()),
+        ("Name", COMPONENT.replace("false", "1")),
+        (
+            "Custom",
+            COMPONENT.replace("false", r#"false,"groupId":"g""#),
+        ),
+        (
+            "Value",
+            WIRE.replace(r#""dots""#, r#""locked":true,"dots""#),
+        ),
+    ] {
+        let (dir, request) = attribute_case(key, "before", "after", &rows);
+        assert_eq!(
+            preview(&request).unwrap_err().code,
+            "locked_attribute_target"
+        );
+        assert!(!dir.path().join("copy").exists());
+    }
+    let unrelated = format!("{COMPONENT}\n{}", locked.replace("owner", "sibling"));
+    let (_dir, request) = attribute_case("Device Name", "before", "after", &unrelated);
+    assert_eq!(
+        apply(&preview(&request).unwrap()).unwrap()["verified"],
+        true
+    );
+}
+
+#[test]
+fn locked_owners_and_segments_block_label_edits_not_unrelated_revisions() {
+    let locked = WIRE.replace(r#""dots""#, r#""locked":true,"dots""#);
+    let line = r#"{"type":"WIRE","id":"owner","ticket":3}||{}|
+{"type":"LINE","id":"segment","ticket":4}||{"lineGroup":"owner","startX":0,"startY":0,"endX":10,"endY":0,"locked":true}|"#;
+    for (key, rows) in [
+        ("Designator", COMPONENT.replace("false", "true")),
+        ("NET", locked),
+        ("NET", line.into()),
+    ] {
+        let (_dir, req) = attribute_case(key, "A", "B", &rows);
+        assert_eq!(preview(&req).unwrap_err().code, "locked_attribute_target");
+    }
+    let rows = format!("{COMPONENT}\n{}", line.replace("owner", "other"));
+    let (_dir, req) = attribute_case("Value", "old", &"note\n".repeat(120), &rows);
+    assert_eq!(apply(&preview(&req).unwrap()).unwrap()["verified"], true);
+}

@@ -58,7 +58,7 @@ fn text(v: &Value) -> Option<&str> {
     v.as_str().filter(|s| !s.trim().is_empty())
 }
 
-fn designator_text(value: &Value) -> Option<&str> {
+pub(super) fn designator_text(value: &Value) -> Option<&str> {
     text(value).filter(|s| {
         s.len() <= 512
             && !s.chars().any(char::is_control)

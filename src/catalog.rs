@@ -460,7 +460,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::eprj::edit::Request>(
             "file.preview",
             Channel::File,
-            "Preview an exact TEXT or ATTR string replacement in one .eprj3 schematic page. Specify the source, new output directory, page and record IDs, old/new values and ATTR key if applicable. No EDA or writes. Returns a ten-minute plan.",
+            "Preview one TEXT or ATTR value revision on an .eprj3 page. Match IDs, old value and ATTR key. Device, Symbol and Footprint changes are excluded. Checks NET groups, same-page Designator uniqueness and attribute locks. No writes. Ten-minute plan.",
             "eprj3 file preview edit attribute text value replace copy revision 文件编辑 文件修改 文件预览 修改副本 文本替换 属性变更",
             &[
                 "request",
@@ -490,7 +490,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::eprj::create::Request>(
             "file.create_preview",
             Channel::File,
-            "Preview a new local .eprj3 folder with one schematic, named sheets, text and individual named wire segments. Supply a new absolute output_dir, schematic and pages. Coordinates in 10 mil. No EDA or writes.",
+            "Preview a new local .eprj3 folder with one schematic, named sheets, text and individual named wire segments. Give a new absolute output_dir, schematic and pages. Wires sharing an endpoint on the same page must agree on the net. Coordinates in 10 mil. No EDA or writes.",
             "file eprj3 create preview design schematic page sheet new wire text 创建文件工程 新建工程预览 创建工程预览 生成原理图 多页 创建图页",
             &[
                 "plan_id",
