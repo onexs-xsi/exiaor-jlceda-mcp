@@ -713,7 +713,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::pcb::audit::Inspect>(
             "pcb.audit",
             Channel::Cli,
-            "Inspect straight signal traces, ordinary through vias, supported round openings and outline distances on the active PCB via CLI. Units in mil. Lists model exclusions including pad copper and pours. No edits, native DRC or manufacturing verdict.",
+            "Inspect straight signal traces, ordinary through vias, supported round openings and outline distances on the active PCB via CLI. Units in mil. Reports whether a requested ID entered the model before filtering. Pad copper and pours are excluded. No edits, native DRC or manufacturing verdict.",
             "pcb audit distance signal trace via edge outline hole net model overlap geometry PCB审查 PCB几何 接触 铜线距离 孔距 孔到板边 板边距 导线接触 过孔 短路候选",
             &[
                 "editor",
@@ -721,6 +721,8 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "view",
                 "units",
                 "coverage",
+                "target_modeled",
+                "pair_search",
                 "numerical_band_mil",
                 "observed_axis_aligned_rectangle_mil",
                 "total",

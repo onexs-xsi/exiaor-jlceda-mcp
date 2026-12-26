@@ -16,15 +16,36 @@ return readPcb(async () => {
     if (![layers,lines,vias,pads,polylines,arcs,pours,outlineArcs,slots,components].every(Array.isArray)) return {issue:"invalid_data"};
     if (lines.length+vias.length+pads.length+polylines.length+slots.length > q.max_inputs) return {issue:"audit_size"};
     const copper = n => n === 1 || n === 2 || (n >= 15 && n <= 44);
-    const enabledCopper=layers.filter(l=>copper(l.id)&&[1,2].includes(l.layerStatus));
-    const activeLayers = enabledCopper.filter(l=>l.type==="SIGNAL").map(l => l.id);
+    // A declared signal/plane outside the known layer IDs is useful coverage
+    // evidence, but does not establish how that layer participates in this stack.
+    const byLayer=new Map(), declaredCopper=new Set();
+    for(const layer of layers){
+        if(!Number.isInteger(layer?.id)) return {issue:"invalid_data"};
+        if(!byLayer.has(layer.id)) byLayer.set(layer.id,[]);
+        byLayer.get(layer.id).push(layer);
+        if(copper(layer.id) || layer.type==="SIGNAL" || layer.type==="PLANE") declaredCopper.add(layer.id);
+    }
+    const activeLayers=[], excludedLayers=[], unknownEnabled=[], unknownStatus=[], ambiguous=[];
+    for(const id of declaredCopper){
+        const entries=byLayer.get(id), first=entries[0];
+        if(entries.some(l=>l.type!==first.type || l.layerStatus!==first.layerStatus)){ambiguous.push(id);continue;}
+        if(![0,1,2].includes(first.layerStatus)){unknownStatus.push(id);continue;}
+        if(first.layerStatus===0) continue;
+        if(!copper(id)) unknownEnabled.push(id);
+        else if(first.type==="SIGNAL") activeLayers.push(id);
+        else excludedLayers.push(id);
+    }
     const activeSet = new Set(activeLayers);
+    const hasOuter=activeSet.has(1)||activeSet.has(2);
     const items = [], drills = [], edges = [];
     const coverage = {native_lines:lines.length, native_vias:vias.length, native_pads:pads.length,
         native_arcs_all_layers:arcs.length, native_pour_regions:pours.length,
         tracks_on_unavailable_layers:0, unsupported_vias:0, excluded_pad_holes:0, skipped_outline_paths:0,
         invalid_geometry:0, native_outline_arcs:outlineArcs.length, lines_without_layer:0,
-        excluded_plane_or_unknown_layers:enabledCopper.filter(l=>l.type!=="SIGNAL").map(l=>l.id),
+        excluded_plane_or_unknown_layers:excludedLayers, unrecognized_enabled_copper_layer_ids:unknownEnabled,
+        unresolved_copper_layer_status_ids:unknownStatus, conflicting_copper_layer_ids:ambiguous,
+        vias_without_modeled_outer_layer:0, unrecognized_round_pad_holes:0,
+        native_slot_pad_holes:0,
         native_multilayer_fills:slots.length, excluded_slot_regions:0,
         footprint_instances:components.length, footprint_embedded_slot_inventory:components.length?"unknown":"no_instances"};
     const valid = (...values) => values.every(n => Number.isFinite(n) && Math.abs(n)<=1e9);
@@ -35,10 +56,10 @@ return readPcb(async () => {
     for (const line of lines) {
         const id=line.getState_PrimitiveId(), layer=line.getState_Layer();
         if (!Number.isInteger(layer)) {coverage.lines_without_layer++;continue;}
-        if (layer!==11 && !copper(layer)) continue;
+        if (layer!==11 && !copper(layer) && !declaredCopper.has(layer)) continue;
+        if (layer!==11 && !activeSet.has(layer)) {coverage.tracks_on_unavailable_layers++;continue;}
         const a=[line.getState_StartX(),line.getState_StartY()], b=[line.getState_EndX(),line.getState_EndY()];
         if (layer===11) {addEdge(id,a,b); continue;}
-        if (!activeSet.has(layer)) {coverage.tracks_on_unavailable_layers++;continue;}
         const width=line.getState_LineWidth();
         if (!valid(...a,...b,width) || width<=0 || (a[0]===b[0] && a[1]===b[1])) {
             coverage.invalid_geometry++; continue;
@@ -50,14 +71,21 @@ return readPcb(async () => {
         const id=via.getState_PrimitiveId(), net=via.getState_Net() ?? "";
         const at=[via.getState_X(),via.getState_Y()], diameter=via.getState_Diameter(), hole=via.getState_HoleDiameter();
         if (!valid(...at,diameter,hole) || hole<=0 || diameter<=hole) {coverage.invalid_geometry++;continue;}
-        items.push({id,net,kind:"via",at,diameter,hole});
+        if(hasOuter) items.push({id,net,kind:"via",at,diameter,hole});
+        else coverage.vias_without_modeled_outer_layer++;
         drills.push({id,net,kind:"through_via",at,diameter:hole});
     }
     for (const pad of pads) {
         const hole=pad.getState_Hole();
         if (hole==null) continue;
+        if(Array.isArray(hole) && hole[0]==="SLOT") coverage.native_slot_pad_holes++;
         if (pad.getState_Layer()!==12 || !Array.isArray(hole) || hole[0]!=="ROUND" ||
             pad.getState_HoleOffsetX()!==0 || pad.getState_HoleOffsetY()!==0) {coverage.excluded_pad_holes++;continue;}
+        if(hole.length!==2 && !(hole.length===3 && hole[1]===hole[2])){
+            coverage.unrecognized_round_pad_holes++;
+            coverage.excluded_pad_holes++;
+            continue;
+        }
         const at=[pad.getState_X(),pad.getState_Y()];
         if (!valid(...at,hole[1]) || hole[1]<=0) {coverage.invalid_geometry++;continue;}
         drills.push({id:pad.getState_PrimitiveId(), net:pad.getState_Net() ?? "", kind:"round_pad_hole", at, diameter:hole[1]});

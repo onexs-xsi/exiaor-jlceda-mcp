@@ -35,13 +35,13 @@ enum View {
     Summary,
     /// Pairs of nominal copper shapes on shared modeled layers. Includes near tangencies, identified separately.
     Contacts,
-    /// One membership row per named modeled object. Equal group IDs identify a connected component within this model.
+    /// One membership row per named modeled object. With an ID, considers all modeled objects on its net, including indirect connections.
     Groups,
     /// Track endpoints and vias with no confirmed same-net neighbor in the model. Other PCB objects can carry the connection.
     Unmatched,
-    /// For each supported round drill, nearest observed straight outline centerline segment minus drill radius, in mil. Center side is classified only for a single four-sided axis-aligned rectangle.
+    /// For each supported round drill, nearest observed straight outline centerline segment minus drill radius, in mil. Center side is classified only for a single four-sided axis-aligned rectangle. A gap inside the numerical band has uncertain sign.
     EdgeDistances,
-    /// For each supported round opening, nearest modeled drill or circular multilayer slot by signed edge gap in the XY plane, in mil. Footprint cutouts can be absent from native enumeration.
+    /// For each supported round opening, nearest modeled drill or circular multilayer slot by nominal signed edge gap in mil. A gap inside the numerical band has uncertain sign. Footprint cutouts can be absent from native enumeration.
     HoleDistances,
 }
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, schemars::JsonSchema)]
@@ -60,7 +60,9 @@ pub struct Inspect {
     pcb_id: Option<String>,
     #[serde(default)]
     view: View,
-    /// Exact primitive ID. For contacts, can match either object. For distances, selects the drill being measured. Not used with summary.
+    /// Exact primitive ID. Contacts match either object. Distances select the opening being measured.
+    /// target_modeled reports membership in the copper or opening model before net, relation and paging filters.
+    /// Unnamed copper has no groups or unmatched rows. Without an ID, target_modeled is null. Summary takes no ID.
     id: Option<String>,
     /// Exact native net name. For contacts, can match either object. For distances, selects the drill being measured. Not used with summary.
     net: Option<String>,
@@ -91,6 +93,10 @@ struct Edge {
     id: String,
     a: Point,
     b: Point,
+}
+
+fn numerical_band(values: impl IntoIterator<Item = f64>) -> f64 {
+    64.0 * f64::EPSILON * values.into_iter().map(f64::abs).fold(1.0, f64::max)
 }
 
 struct Rows<'a> {
@@ -172,7 +178,7 @@ impl Snapshot {
             .filter(|d| q.matches(&d.id, &d.net))
             .collect::<Vec<_>>();
         let candidates = if q.view == View::HoleDistances {
-            self.drills.len()
+            self.drills.len().saturating_sub(1)
         } else {
             self.edges.len()
         };
@@ -195,18 +201,49 @@ impl Snapshot {
         };
         for d in selected {
             let nearest = if q.view == View::HoleDistances {
-                self.drills.iter().filter(|o|o.id!=d.id)
-                    .map(|o|(o,distance(d.at,o.at)-(d.diameter+o.diameter)/2.0))
-                    .min_by(|a,b|a.1.total_cmp(&b.1))
-                    .map(|(o,gap)|json!({"id":o.id,"kind":o.kind,"center":o.at,"diameter":o.diameter,"gap_mil":gap}))
+                self.drills
+                    .iter()
+                    .filter(|o| o.id != d.id)
+                    .map(|o| (o, distance(d.at, o.at) - (d.diameter + o.diameter) / 2.0))
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(o, gap)| {
+                        (
+                            json!({"id":o.id,"kind":o.kind,"center":o.at,"diameter":o.diameter}),
+                            gap,
+                            numerical_band([
+                                d.at[0], d.at[1], d.diameter, o.at[0], o.at[1], o.diameter,
+                            ]),
+                        )
+                    })
             } else {
                 self.edges
                     .iter()
                     .map(|e| (e, point_segment(d.at, e.a, e.b) - d.diameter / 2.0))
                     .min_by(|a, b| a.1.total_cmp(&b.1))
-                    .map(|(e, gap)| json!({"id":e.id,"from":e.a,"to":e.b,"gap_mil":gap}))
+                    .map(|(e, gap)| {
+                        (
+                            json!({"id":e.id,"from":e.a,"to":e.b}),
+                            gap,
+                            numerical_band([
+                                d.at[0], d.at[1], d.diameter, e.a[0], e.a[1], e.b[0], e.b[1],
+                            ]),
+                        )
+                    })
             };
             rows.add(|| {
+                let nearest = nearest.map(|(mut item, gap, band)| {
+                    let relation = if gap < -band {
+                        "negative_gap"
+                    } else if gap > band {
+                        "positive_gap"
+                    } else {
+                        "within_numerical_band"
+                    };
+                    item["gap_mil"] = json!(gap);
+                    item["numerical_band_mil"] = json!(band);
+                    item["gap_relation"] = json!(relation);
+                    item
+                });
                 let mut row=json!({"id":d.id,"kind":d.kind,"net":d.net,"center":d.at,"diameter":d.diameter,"nearest":nearest});
                 if q.view==View::EdgeDistances {
                     row["center_relative_to_rectangle"]=json!(rectangle.map(|[x0,y0,x1,y1]|{
@@ -219,6 +256,10 @@ impl Snapshot {
             });
         }
         let mut result = rows.finish();
+        result["target_modeled"] = json!(
+            q.id.as_deref()
+                .map(|id| self.drills.iter().any(|d| d.id == id))
+        );
         if q.view == View::EdgeDistances {
             result["observed_axis_aligned_rectangle_mil"] = json!(rectangle);
         }
@@ -243,8 +284,8 @@ impl Groups {
 }
 fn mark_endpoints(shape: &Shape, neighbor: &Shape, flags: &mut [bool; 2], epsilon: f64) {
     if let Shape::Track { a, b, width, .. } = *shape {
-        flags[0] |= neighbor.meets_endpoint(a, width, epsilon);
-        flags[1] |= neighbor.meets_endpoint(b, width, epsilon);
+        flags[0] |= neighbor.meets_endpoint(a, b, width, epsilon);
+        flags[1] |= neighbor.meets_endpoint(b, a, width, epsilon);
     }
 }
 impl Snapshot {
@@ -259,15 +300,45 @@ impl Snapshot {
             .filter(|l| self.active_layers.contains(l))
             .collect::<Vec<_>>();
         let bounds = items.iter().map(|i| i.shape.bounds()).collect::<Vec<_>>();
-        let scale = bounds.iter().flatten().map(|x| x.abs()).fold(1.0, f64::max);
-        let epsilon = 64.0 * f64::EPSILON * scale;
+        let epsilon = numerical_band(bounds.iter().flatten().copied());
+        let target =
+            q.id.as_deref()
+                .and_then(|id| items.iter().position(|i| i.id == id));
+        let group_focus = q.view == View::Groups && q.id.is_some();
+        let target_net = target
+            .map(|i| items[i].net.as_str())
+            .filter(|s| !s.is_empty());
         let mut sweep = (0..n).collect::<Vec<_>>();
+        if group_focus {
+            // An entire same-net chain may join the target. Other nets cannot join it.
+            sweep.retain(|&i| {
+                target_net.is_some_and(|net| {
+                    items[i].net == net && q.net.as_deref().is_none_or(|s| s == net)
+                })
+            });
+        }
         sweep.sort_by(|&a, &b| bounds[a][0].total_cmp(&bounds[b][0]));
+        // A contact or unmatched terminal depends only on this object's
+        // immediate neighbors. Group membership can extend through peers.
+        let focus_position =
+            q.id.as_ref()
+                .filter(|_| matches!(q.view, View::Contacts | View::Unmatched))
+                .map(|_| {
+                    target
+                        .and_then(|t| sweep.iter().position(|&i| i == t))
+                        .unwrap_or(n)
+                });
         let mut rows = Rows::new(q);
         let (mut examined, mut overlap, mut uncertain, mut different) =
             (0usize, 0usize, 0usize, 0usize);
         for (pos, &i) in sweep.iter().enumerate() {
-            for &j in &sweep[pos + 1..] {
+            // Keep the full sweep's pair order and first/second identity for pagination.
+            let candidates = match focus_position {
+                Some(p) if p > pos => sweep.get(p..=p).unwrap_or_default(),
+                Some(p) if p < pos => continue,
+                _ => &sweep[pos + 1..],
+            };
+            for &j in candidates {
                 if bounds[j][0] > bounds[i][2] + epsilon {
                     break;
                 }
@@ -361,7 +432,14 @@ impl Snapshot {
                 "different_named_net_overlaps":different,"near_tangencies":uncertain,"unmatched_named_terminals":unmatched}));
         }
         let mut report = rows.finish();
+        report["target_modeled"] = json!(q.id.as_ref().map(|_| target.is_some()));
         report["numerical_band_mil"] = json!(epsilon);
+        report["pair_search"] = if group_focus {
+            json!({"scope":"requested_net","id":q.id,"net":target_net,"x_candidates_examined":examined})
+        } else {
+            json!({"scope":if focus_position.is_some() {"requested_primitive"} else {"all_modeled_objects"},
+                "id":focus_position.and(q.id.as_deref()),"x_candidates_examined":examined})
+        };
         Ok(report)
     }
 }
@@ -432,9 +510,9 @@ impl Action for Inspect {
         report["coverage"] = json!({"native":native.coverage,"modeled_objects":native.items.len(),
             "round_openings":native.drills.len(),"round_drills":native.drills.iter().filter(|d|d.kind!="round_slot_region").count(),
             "straight_outline_segments":native.edges.len(),"active_copper_layers":enabled_layers,"modeled_signal_layers":native.active_layers,
-            "copper_model":"Round-ended straight tracks; through-via annuli on active top/bottom layers only.",
+            "copper_model":"Models round-ended straight tracks on active signal layers and through-via annuli on active top/bottom layers. A third object's drill hole or slot can remove copper at a contact or interrupt a track between two contacts; this is not modeled.",
             "excluded_from_connectivity":["pad copper","arcs","polylines","pours","fills","plane and unclassified layers","blind/stitching vias","inner-layer via copper"],
-            "hole_scope":"Measured native round vias, centered round pad holes and single-circle multilayer FILL cutouts. Nearest distances cover only these openings. Footprint-embedded cutouts are unverified when instances exist; slots and offset holes can be closer.",
+            "hole_scope":"Measured native round vias, centered round pad holes and single-circle multilayer FILL cutouts. Nearest distances cover only these openings. Footprint-embedded cutouts are unverified when instances exist; slots and offset holes can be closer. gap_mil retains the nominal value; its sign inside numerical_band_mil is inconclusive.",
             "outline_scope":"Observed layer-11 lines and straight polyline segments. Center side is reported only for a recognized four-side rectangle; cutout topology is not inferred.",
             "native_drc_run":false,"manufacturing_rules_checked":false});
         Ok(report)
@@ -494,16 +572,310 @@ mod tests {
         assert_eq!(markers["items"][0]["location"], "track_start");
     }
     #[test]
+    fn a_separate_round_hole_does_not_clip_the_pairwise_copper_model() {
+        let mut scene = inputs();
+        scene.drills = serde_json::from_value(json!([
+            {"id":"hole","kind":"round_pad_hole","net":"","at":[3,0],"diameter":4}
+        ]))
+        .unwrap();
+        let report = scene
+            .copper(&request(
+                "contacts",
+                json!({"id":"b","relation":"different_nets"}),
+            ))
+            .unwrap();
+        assert_eq!(report["total"], 1);
+        assert_eq!(report["items"][0]["evidence"], "positive_nominal_overlap");
+        assert_eq!(report["items"][0]["basis"], "crossing_reported_centerlines");
+    }
+    #[test]
+    fn offset_terminals_inside_a_drill_require_an_actual_same_net_path_to_the_ring() {
+        for (start, end, net, layer, expected) in [
+            (-20., 1., "P", 1, vec!["track_start"]),
+            (1., -20., "P", 2, vec!["track_end"]),
+            (0., 1., "P", 1, vec!["track_start", "track_end"]),
+            (0., 5.5, "P", 1, vec!["track_start"]), // only the far cap reaches copper
+            (-20., 1., "N", 1, vec!["track_start", "track_end"]),
+            (-20., 1., "P", 15, vec!["track_start", "track_end"]),
+        ] {
+            let mut scene = inputs();
+            scene.items=serde_json::from_value(json!([
+                {"id":"track","kind":"track","layer":layer,"width":2,"net":net,"a":[start,0],"b":[end,0]},
+                {"id":"via","kind":"via","at":[0,0],"diameter":20,"hole":12,"net":"P"}
+            ])).unwrap();
+            let report = scene
+                .copper(&request("unmatched", json!({"id":"track"})))
+                .unwrap();
+            let locations = report["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["location"].as_str().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(locations, expected, "{start}, {end}, {net}, layer {layer}");
+        }
+    }
+
+    #[test]
+    fn focused_results_match_the_complete_scan_order_and_pagination() {
+        let scene = inputs();
+        for view in ["contacts", "unmatched"] {
+            let all = scene.copper(&request(view, json!({}))).unwrap();
+            for id in ["a", "c", "d", "e", "missing"] {
+                let expected = all["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|row| row["id"] == id || row["first"] == id || row["second"] == id)
+                    .collect::<Vec<_>>();
+                let result = scene.copper(&request(view, json!({"id":id}))).unwrap();
+                assert_eq!(result["items"], json!(expected));
+                assert_eq!(result["numerical_band_mil"], all["numerical_band_mil"]);
+                assert_eq!(result["pair_search"]["scope"], "requested_primitive");
+                let page = scene
+                    .copper(&request(view, json!({"id":id,"offset":1,"limit":1})))
+                    .unwrap();
+                assert_eq!(page["total"], expected.len());
+                assert_eq!(
+                    page["items"],
+                    json!(expected.iter().skip(1).take(1).collect::<Vec<_>>())
+                );
+            }
+        }
+        let subset = scene
+            .copper(&request(
+                "contacts",
+                json!({"id":"a","net":"N","relation":"different_nets"}),
+            ))
+            .unwrap();
+        assert_eq!(subset["items"][0]["second"], "b");
+        let group = scene.copper(&request("groups", json!({"id":"c"}))).unwrap();
+        assert_eq!(group["items"][0]["member_count"], 3);
+        assert_eq!(group["pair_search"]["scope"], "requested_net");
+        assert_eq!(group["pair_search"]["net"], "P");
+        assert_eq!(group["pair_search"]["id"], "c");
+    }
+
+    #[test]
+    fn widely_spaced_parallel_tracks_stay_within_budget_for_an_exact_terminal_or_contact() {
+        let mut scene = inputs();
+        scene.items = (0..2450)
+            .map(|i| {
+                let y = f64::from(i) * 4.;
+                Item {
+                    id: format!("t{i:04}"),
+                    net: "P".into(),
+                    shape: Shape::Track {
+                        layer: 1,
+                        a: [0., y],
+                        b: [20., y],
+                        width: 1.,
+                    },
+                }
+            })
+            .collect();
+        let contacts = scene
+            .copper(&request("contacts", json!({"id":"t1200"})))
+            .unwrap();
+        assert_eq!(contacts["target_modeled"], true);
+        assert_eq!(contacts["total"], 0);
+        assert_eq!(contacts["pair_search"]["x_candidates_examined"], 2449);
+        assert!(contacts.get("positive_overlap_pairs").is_none());
+        let unmatched = scene
+            .copper(&request("unmatched", json!({"id":"t1200"})))
+            .unwrap();
+        assert_eq!(unmatched["total"], 2);
+        assert_eq!(unmatched["pair_search"]["x_candidates_examined"], 2449);
+        assert_eq!(
+            scene.copper(&request("summary", json!({}))).unwrap_err(),
+            TOO_LARGE
+        );
+    }
+    #[test]
     fn distances_use_round_drill_radii_and_finite_outline_segments() {
         let scene = inputs();
         let hole = scene
             .distances(&request("hole_distances", json!({"id":"d"})))
             .unwrap();
         assert_eq!(hole["items"][0]["nearest"]["gap_mil"], -1.0);
+        assert_eq!(hole["items"][0]["nearest"]["gap_relation"], "negative_gap");
         let edge = scene
             .distances(&request("edge_distances", json!({"id":"d"})))
             .unwrap();
         assert_eq!(edge["items"][0]["nearest"]["gap_mil"], 9.0);
+        assert_eq!(edge["items"][0]["nearest"]["gap_relation"], "positive_gap");
+    }
+    #[test]
+    fn target_group_follows_its_net_through_a_chain_despite_many_unrelated_parallel_tracks() {
+        let mut scene = inputs();
+        for i in 0..2450 {
+            let y = 30. + 4. * f64::from(i);
+            scene.items.push(Item {
+                id: format!("other{i}"),
+                net: "other".into(),
+                shape: Shape::Track {
+                    layer: 1,
+                    a: [0., y],
+                    b: [20., y],
+                    width: 1.,
+                },
+            });
+        }
+        scene.prepare().unwrap();
+        let group = scene.copper(&request("groups", json!({"id":"c"}))).unwrap();
+        assert_eq!(group["items"][0]["group_id"], "a");
+        assert_eq!(group["items"][0]["member_count"], 3);
+        assert_eq!(group["target_modeled"], true);
+        assert!(
+            group["pair_search"]["x_candidates_examined"]
+                .as_u64()
+                .unwrap()
+                <= 6
+        );
+        let filtered = scene
+            .copper(&request("groups", json!({"id":"c","net":"N"})))
+            .unwrap();
+        assert_eq!(filtered["target_modeled"], true);
+        assert_eq!(filtered["total"], 0);
+        assert_eq!(filtered["pair_search"]["x_candidates_examined"], 0);
+        let missing = scene
+            .copper(&request("groups", json!({"id":"absent"})))
+            .unwrap();
+        assert_eq!(missing["target_modeled"], false);
+        assert_eq!(missing["pair_search"]["net"], Value::Null);
+        assert_eq!(missing["pair_search"]["x_candidates_examined"], 0);
+        assert_eq!(
+            scene.copper(&request("groups", json!({}))).unwrap_err(),
+            TOO_LARGE
+        );
+    }
+    #[test]
+    fn decimal_tangencies_keep_the_nominal_gap_and_flag_the_numerical_band() {
+        let mut scene = inputs();
+        scene.drills = serde_json::from_value(json!([
+            {"id":"a","net":"","kind":"round_pad_hole","at":[0,0],"diameter":0.2},
+            {"id":"b","net":"","kind":"round_pad_hole","at":[0.3,0],"diameter":0.4}
+        ]))
+        .unwrap();
+        scene.edges = vec![Edge {
+            id: "e".into(),
+            a: [0.1, -1.],
+            b: [0.1, 1.],
+        }];
+        for view in ["edge_distances", "hole_distances"] {
+            let result = scene.distances(&request(view, json!({"id":"a"}))).unwrap();
+            let nearest = &result["items"][0]["nearest"];
+            assert_eq!(nearest["gap_relation"], "within_numerical_band");
+            assert!(
+                nearest["gap_mil"].as_f64().unwrap().abs()
+                    <= nearest["numerical_band_mil"].as_f64().unwrap()
+            );
+            if view == "hole_distances" {
+                assert!(nearest["gap_mil"].as_f64().unwrap() < 0.);
+            }
+        }
+    }
+    #[test]
+    fn target_membership_is_independent_of_filters_and_result_rows() {
+        let mut scene = inputs();
+        let isolated = scene.items.iter_mut().find(|i| i.id == "e").unwrap();
+        isolated.net = String::new();
+        for view in ["contacts", "groups", "unmatched"] {
+            for (id, modeled) in [("e", true), ("f", false), ("missing", false)] {
+                let report = scene.copper(&request(view, json!({"id":id}))).unwrap();
+                assert_eq!(report["target_modeled"], modeled);
+                assert_eq!(report["total"], 0);
+            }
+            let filtered = scene
+                .copper(&request(view, json!({"id":"a","net":"other"})))
+                .unwrap();
+            assert_eq!(filtered["target_modeled"], true);
+            assert_eq!(filtered["total"], 0);
+        }
+        for view in ["contacts", "groups", "unmatched", "summary"] {
+            let report = scene.copper(&request(view, json!({}))).unwrap();
+            assert_eq!(report.get("target_modeled"), Some(&Value::Null));
+        }
+        for view in ["hole_distances", "edge_distances"] {
+            for (id, modeled) in [
+                ("d", true),
+                ("f", true),
+                ("outline", false),
+                ("a", false),
+                ("missing", false),
+            ] {
+                let report = scene
+                    .distances(&request(view, json!({"id":id,"net":"other"})))
+                    .unwrap();
+                assert_eq!(report["target_modeled"], modeled);
+                assert_eq!(report["total"], 0);
+            }
+            let report = scene.distances(&request(view, json!({}))).unwrap();
+            assert_eq!(report.get("target_modeled"), Some(&Value::Null));
+        }
+    }
+    #[test]
+    fn focused_hole_distance_keeps_candidates_on_other_nets() {
+        let mut scene = inputs();
+        scene.drills[1].net = "N".into();
+        scene.drills.push(Drill {
+            id: "same".into(),
+            net: "P".into(),
+            kind: "through_via".into(),
+            at: [10., 4.],
+            diameter: 2.,
+        });
+        let report = scene
+            .distances(&request("hole_distances", json!({"id":"d","net":"P"})))
+            .unwrap();
+        assert_eq!(report["target_modeled"], true);
+        assert_eq!(report["total"], 1);
+        let drill = &report["items"][0];
+        assert_eq!(drill["id"], "d");
+        assert_eq!(drill["nearest"]["id"], "f");
+        assert_eq!(drill["nearest"]["gap_mil"], -1.);
+    }
+    #[test]
+    fn hole_distance_budget_counts_other_drills_only() {
+        let q = request("hole_distances", json!({"net":"selected","limit":1}));
+        for (total, selected, within_budget) in [(15_001, 200, true), (3_518, 853, false)] {
+            let mut scene = inputs();
+            scene.drills = (0..total)
+                .map(|i| Drill {
+                    id: format!("hole{i}"),
+                    net: if i < selected { "selected" } else { "other" }.into(),
+                    kind: "round_pad_hole".into(),
+                    at: [f64::from(i) * 2., 0.],
+                    diameter: 1.,
+                })
+                .collect();
+            let report = scene.distances(&q);
+            if within_budget {
+                assert_eq!(selected * (total - 1), 3_000_000);
+                assert_eq!(report.unwrap()["total"], selected);
+            } else {
+                assert_eq!(selected * (total - 1), 3_000_001);
+                assert_eq!(report.unwrap_err(), TOO_LARGE);
+            }
+        }
+    }
+    #[test]
+    fn a_single_modeled_opening_can_have_no_measurable_neighbor() {
+        let mut scene = inputs();
+        scene.drills.truncate(1);
+        scene.edges.clear();
+        for view in ["hole_distances", "edge_distances"] {
+            let q = request(view, json!({"id":"d"}));
+            let report = scene.distances(&q).unwrap();
+            assert_eq!(report["target_modeled"], true);
+            assert_eq!(report["total"], 1);
+            assert_eq!(report["items"][0].get("nearest"), Some(&Value::Null));
+            let absent = scene
+                .distances(&request(view, json!({"id":"missing"})))
+                .unwrap();
+            assert_eq!(absent["target_modeled"], false);
+            assert_eq!(absent["total"], 0);
+        }
     }
     #[test]
     fn tangency_is_reported_separately_and_does_not_join_groups() {

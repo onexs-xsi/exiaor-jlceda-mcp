@@ -159,16 +159,22 @@ impl Shape {
             }
         }
     }
-    pub fn meets_endpoint(&self, p: Point, width: f64, epsilon: f64) -> bool {
+    pub fn meets_endpoint(&self, p: Point, other_end: Point, width: f64, epsilon: f64) -> bool {
         match *self {
             Self::Track { a, b, width: w, .. } => {
                 (w + width) / 2.0 - point_segment(p, a, b) > epsilon
             }
             Self::Via { at, diameter, hole } => {
                 let d = distance(p, at);
-                // A same-net trace that reaches the drill center can enter the
-                // annulus before its endpoint. The caller established overlap.
-                p == at || ((diameter + width) / 2.0 - d).min(d + (width - hole) / 2.0) > epsilon
+                // The caller already confirmed positive copper overlap on a
+                // shared layer and the same named net. A terminal inside the
+                // drill is reached through the ring if the straight trace's
+                // other end is outside the drill. A trace wholly in the void
+                // gets credit only where its own endpoint cap meets copper.
+                let enters_drill =
+                    d <= hole / 2.0 && distance(other_end, at) > hole / 2.0 + epsilon;
+                enters_drill
+                    || ((diameter + width) / 2.0 - d).min(d + (width - hole) / 2.0) > epsilon
             }
         }
     }

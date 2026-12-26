@@ -59,6 +59,40 @@ test("rectangle primitive paths use the native center and preserve a rotated rec
     const data=await run(h,{input:{max_inputs:100}},"p");
     assert.deepEqual(data.edges.map(e=>e.a),[[2,3],[6,3],[6,13],[2,13]]);
 });
+test("unrecognized or conflicting copper layers are reported; a via without a modeled surface retains its drill",async()=>{
+    const h=host();
+    h.pcb_PrimitiveLine.getAll=async()=>[object({PrimitiveId:"trace80",Layer:80}),object({PrimitiveId:"trace1",Layer:1})];
+    h.pcb_Layer.getAllLayers=async()=>[
+        {id:80,type:"SIGNAL",layerStatus:1},{id:1,type:"SIGNAL",layerStatus:2},{id:1,type:"PLANE",layerStatus:2},
+        {id:2,type:"SIGNAL",layerStatus:0},{id:15,type:"SIGNAL",layerStatus:9}
+    ];
+    h.pcb_PrimitiveVia.getAll=async()=>[object({PrimitiveId:"v",ViaType:0,X:0,Y:0,Diameter:12,HoleDiameter:6,Net:"P"})];
+    const r=await run(h,{input:{max_inputs:100}},"p");
+    assert.deepEqual(r.active_layers,[]);
+    assert.deepEqual(r.items,[]);
+    assert.deepEqual(r.coverage.unrecognized_enabled_copper_layer_ids,[80]);
+    assert.deepEqual(r.coverage.conflicting_copper_layer_ids,[1]);
+    assert.deepEqual(r.coverage.unresolved_copper_layer_status_ids,[15]);
+    assert.equal(r.coverage.tracks_on_unavailable_layers,2);
+    assert.equal(r.coverage.vias_without_modeled_outer_layer,1);
+    assert.deepEqual(r.drills.find(d=>d.id==="v"),{id:"v",net:"P",kind:"through_via",at:[0,0],diameter:6});
+    h.pcb_Layer.getAllLayers=async()=>[{id:2,type:"SIGNAL",layerStatus:2}];
+    const one=await run(h,{input:{max_inputs:100}},"p");
+    assert.equal(one.items.find(i=>i.id==="v").kind,"via");
+    assert.equal(one.coverage.vias_without_modeled_outer_layer,0);
+});
+test("round pad holes need a single diameter or two equal dimensions; slots stay outside round-hole measurements",async()=>{
+    const h=host();
+    h.pcb_PrimitivePad.getAll=async()=>[
+        ["ROUND",4],["ROUND",4,4],["ROUND",4,40],["ROUND",4,4,4],["ROUND",0,0],["SLOT",4,40]
+    ].map((hole,i)=>object({PrimitiveId:"h"+i,Hole:hole,Layer:12,HoleOffsetX:0,HoleOffsetY:0,X:i,Y:0,Net:""}));
+    const r=await run(h,{input:{max_inputs:100}},"p");
+    assert.deepEqual(r.drills.map(d=>[d.id,d.diameter]),[["h0",4],["h1",4]]);
+    assert.equal(r.coverage.invalid_geometry,1);
+    assert.equal(r.coverage.excluded_pad_holes,3);
+    assert.equal(r.coverage.unrecognized_round_pad_holes,2);
+    assert.equal(r.coverage.native_slot_pad_holes,1);
+});
 test("size and changed tab return no partial data", async()=>{
     const limited=await run(host(),{input:{max_inputs:1}},"p");
     assert.equal(limited.issue,"audit_size");
