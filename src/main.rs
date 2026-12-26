@@ -1,4 +1,5 @@
 mod catalog;
+mod edit;
 mod editor;
 mod export;
 mod mcp;

@@ -198,6 +198,23 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "editor", "page", "format", "output", "bytes", "sha256", "verified",
             ],
         ),
+        entry::<crate::edit::Request>(
+            "schematic.preview",
+            Channel::Cli,
+            "Preview a text change or save on the active schematic via CLI. Requires exact project, project ID and page ID. Returns the current target, content revision and ten-minute plan ID. No edits, saves or disk writes.",
+            "schematic edit preview change text save revision 原理图操作预览 文字修改 文本新增 删除文字 计划 保存文档 指纹",
+            &[
+                "editor",
+                "page",
+                "revision",
+                "before",
+                "plan_id",
+                "expires_unix",
+                "request",
+                "units",
+                "applied",
+            ],
+        ),
     ]
 });
 

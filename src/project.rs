@@ -170,6 +170,7 @@ mod tests {
         Info {
             project: "Demo".into(),
             project_id: "test".into(),
+            session: "user-session".into(),
             editor_version: "1.2.3".into(),
             mode: "ONLINE".into(),
         }

@@ -1,0 +1,12 @@
+return readPage(async () => {
+    const change = query.change;
+    let before = null;
+    if (change.kind === "replace_text" || change.kind === "remove_text") {
+        const item = await eda.sch_PrimitiveText.get(change.id);
+        if (item?.primitiveId !== change.id) return {issue:"text_missing"};
+        before = {id:item.primitiveId, text:item.content, x:item.x, y:item.y, rotation:item.rotation};
+    }
+    const source = await eda.sys_FileManager.getDocumentSource();
+    if (!source) return {issue:"no_source"};
+    return {source, tab:current.tabId, before};
+});

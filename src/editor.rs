@@ -25,6 +25,8 @@ pub struct Target {
 
 #[derive(Debug, Serialize)]
 pub struct Info {
+    #[serde(skip)]
+    pub session: String,
     pub editor_version: String,
     pub project: String,
     pub project_id: String,
@@ -132,6 +134,7 @@ fn verify(value: &Value, target: &Target, before: Window, after: Window) -> Resu
         return Err(CHANGED);
     }
     Ok(Info {
+        session: after.id,
         editor_version: required(value, "editor_version")?,
         project,
         project_id,

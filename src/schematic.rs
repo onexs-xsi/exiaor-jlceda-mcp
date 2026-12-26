@@ -182,6 +182,7 @@ mod tests {
     #[test]
     fn tab_changes_are_rejected_even_if_data_is_present() {
         let info = editor::Info {
+            session: "user-session".into(),
             editor_version: "1".into(),
             project: "Demo".into(),
             project_id: "p".into(),

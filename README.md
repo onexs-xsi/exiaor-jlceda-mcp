@@ -147,3 +147,22 @@ cargo run --locked -- inspect --project "示例电源板"
 ```
 
 可选 `png`、`svg` 导出图面，`csv` 导出原生物料表，`json` 导出原生网表。范围由桌面 EDA 的生成接口决定。单个文件上限为 10 MiB，输出目录须已存在，扩展名与格式一致。按宿主原始编码写入，已有文件不会被替换。成功时返回路径、大小和从磁盘复核过的 SHA-256。此操作只创建本机文件，不保存或修改图纸。只读入口拒绝写入能力，写入入口也拒绝只读能力。
+
+## 核对原理图变更
+
+用 `eda_read` 调用 `schematic.preview` 查看变更前的目标、内容指纹 `revision` 和十分钟内有效的 `plan_id`。预览本身不写文件、不修改或保存图纸。参数中的 ID 需来自当次 `project.documents` 查询。
+
+```json
+{
+  "id": "schematic.preview",
+  "args": {
+    "project": "示例电源板",
+    "project_id": "<project-id>",
+    "page_id": "<active-page-id>",
+    "change": {"kind":"add_text","x":100,"y":150,"text":"电源输入"},
+    "save": false
+  }
+}
+```
+
+可预览 `add_text`（坐标单位 10 mil）、`replace_text`（给出文本原语的 `id` 和新 `text`）、`remove_text`（给出 `id`）及 `save_document`（要求 `save: true`）。保存作用于当前原生文档，也可能包含其他待保存的改动。预览绑定本次会话、项目、活动图页、标签、内容与操作参数。内容比较仅忽略每次读取都会变化的文档头客户端、更新时间和序列化版本字段。
