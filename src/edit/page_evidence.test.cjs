@@ -150,6 +150,25 @@ test("a new object with the exact ID still needs the requested pose or wire shap
     }
 });
 
+test("quoted pipe pairs cannot split a native header, object ID or label",()=>{
+    const inspect=new Function("page","source",[load("source_guard"),load("page_evidence"),
+        "return pageEvidence(source);"].join("\n"));
+    const head=JSON.stringify({type:"DOCHEAD",note:'a"||b'})+"||"+
+        JSON.stringify({uuid:"sheet",docType:"SCH_PAGE",title:"A||B"});
+    const primitive=JSON.stringify({type:"COMPONENT",id:"a||b"})+"||"+
+        JSON.stringify({x:8,y:-15,rotation:90,isMirror:true,title:"图页||器件"});
+    const valid=head+"|\r\n"+primitive;
+    for(const raw of [valid,valid+"|",valid+"|\r\n"]){
+        const evidence=inspect({uuid:"sheet"},raw);
+        assert.equal(evidence.hasComponent("a||b",place),true);
+        assert.equal(evidence.emptyAt(place.x,place.y),false);
+    }
+    for(const raw of [head+"|\n",head+"X\n"+primitive,head+"\n"+primitive,valid+"|\n"+head+"|"]){
+        assert.equal(inspect({uuid:"sheet"},raw),null);
+    }
+    assert.equal(inspect({uuid:"elsewhere"},valid),null);
+});
+
 async function expectUnknown(h) {
     const q=await h.prepare(), before=h.source();
     const r=await h.dispatch(q);
@@ -158,6 +177,14 @@ async function expectUnknown(h) {
     assert.equal(r.verified,false);
     assert.deepEqual(h.calls,{create:1,save:0});
 }
+test("a source-only duplicate origin prevents placement verification and saving",async()=>{
+    await expectUnknown(fixture(place,records=>{
+        records.push(component("extra",place.x,place.y));
+    }));
+    const other=fixture(place,null,[component("elsewhere",place.x+1,place.y)]);
+    assert.equal((await other.dispatch(await other.prepare())).state,"verified");
+    assert.deepEqual(other.calls,{create:1,save:1});
+});
 test("unrelated source edits cannot confirm a missing returned ID",async()=>{
     for(const change of [place,wire]) {
         await expectUnknown(fixture(change,records=>{

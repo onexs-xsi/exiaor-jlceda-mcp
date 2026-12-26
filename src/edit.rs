@@ -136,18 +136,26 @@ fn revision(source: &str, id: &str) -> Result<String, Problem> {
 
 pub(crate) fn document_revision(source: &str, id: &str, doc_type: &str) -> Result<String, Problem> {
     let (line, body) = source.split_once('\n').ok_or(INVALID_REPLY)?;
-    let (outer, inner) = line
-        .trim_end()
+    // Read a complete metadata object: a JSON string may itself contain ||.
+    let line = line
+        .trim_end_matches([' ', '\t', '\r'])
         .strip_suffix('|')
-        .ok_or(INVALID_REPLY)?
-        .split_once("||")
         .ok_or(INVALID_REPLY)?;
-    let meta: Value = serde_json::from_str(outer).map_err(|_| INVALID_REPLY)?;
-    let mut header: Value = serde_json::from_str(inner).map_err(|_| INVALID_REPLY)?;
+    let mut fields =
+        serde_json::Deserializer::from_str(line).into_iter::<crate::json_input::Unique>();
+    let meta = fields.next().and_then(Result::ok).ok_or(INVALID_REPLY)?.0;
+    let inner = line[fields.byte_offset()..]
+        .trim_start_matches([' ', '\t', '\r'])
+        .strip_prefix("||")
+        .ok_or(INVALID_REPLY)?;
+    let mut header = serde_json::from_str::<crate::json_input::Unique>(inner)
+        .map_err(|_| INVALID_REPLY)?
+        .0;
     if meta["type"] != "DOCHEAD"
         || header["docType"] != doc_type
         || header["uuid"] != id
-        || body.is_empty()
+        || id.trim().is_empty()
+        || body.trim().is_empty()
     {
         return Err(INVALID_REPLY);
     }
@@ -636,6 +644,36 @@ mod tests {
         assert_eq!(revision(&a, "other"), Err(INVALID_REPLY));
         assert!(revision("malformed", "p").is_err());
     }
+    #[test]
+    fn native_headers_require_a_complete_record_and_an_unambiguous_identity() {
+        let head = r#"{"type":"DOCHEAD","note":"left\"||right"}||{"docType":"SCH_PAGE","uuid":"p","title":"图页||A"}"#;
+        let good = format!("{head}|\ncontent");
+        let digest = revision(&good, "p").unwrap();
+        assert_eq!(
+            revision(&format!("{head}|\r\ncontent"), "p").unwrap(),
+            digest
+        );
+        assert_ne!(
+            revision(&format!("{head}|\ncontent\n"), "p").unwrap(),
+            digest
+        );
+        for raw in [
+            format!("{head}X\ncontent"),
+            format!("{head}\ncontent"),
+            format!("{head}||\ncontent"),
+            format!("{head}|"),
+            format!("{head}|\n"),
+            format!("{head}|\r\n \r\n"),
+            format!("\u{feff}{good}"),
+            good.replace("SCH_PAGE", "PCB"),
+            good.replace("DOCHEAD", "HEADER"),
+            good.replace(r#""uuid":"p""#, r#""uuid":"other","uu\u0069d":"p""#),
+            good.replace(r#""type":"DOCHEAD""#, r#""type":"WIRE","type":"DOCHEAD""#),
+        ] {
+            assert_eq!(revision(&raw, "p"), Err(INVALID_REPLY));
+        }
+    }
+
     #[test]
     fn plan_binds_the_exact_operation_and_entire_session_context() {
         let mut req: Request =

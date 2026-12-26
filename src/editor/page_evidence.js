@@ -3,7 +3,7 @@
 const pageEvidence = source => {
     if (typeof source!=="string" || !source) return null;
     const components=new Map(), wires=new Set(), spans=new Map(), names=new Map();
-    const at=new Set(), ids=new Set(), seen=new Set();
+    const at=new Map(), ids=new Set(), seen=new Set();
     const key=(x,y)=>JSON.stringify([x,y]);
     const add=(map,id,value)=>{
         if(!map.has(id)) map.set(id,[]);
@@ -20,24 +20,19 @@ const pageEvidence = source => {
         }
         return JSON.stringify(rows.sort());
     };
-    let identity=false, unsupportedWire=false;
+    let unsupportedWire=false;
     try {
-        const rows=source.trimEnd().split("\n");
+        const {body}=sourceDocument(source,page.uuid,"SCH_PAGE");
+        const rows=body.trimEnd().split("\n");
         for(const [i,raw] of rows.entries()){
             const line=raw.trimEnd();
             if(!line) continue;
             if(!line.endsWith("|") && i!==rows.length-1) return null;
-            const split=line.indexOf("||");
-            if(split<1) return null;
-            const h=JSON.parse(line.slice(0,split));
-            const d=JSON.parse(line.slice(split+2).replace(/\|$/,""));
+            const [outer,inner]=sourceFields(line);
+            const h=JSON.parse(outer);
+            const d=JSON.parse(inner.replace(/\|$/,""));
             if(!h || typeof h.type!=="string" || !d || typeof d!=="object" || Array.isArray(d))
                 return null;
-            if(!identity){
-                if(h.type!=="DOCHEAD" || d.docType!=="SCH_PAGE" || d.uuid!==page.uuid) return null;
-                identity=true;
-                continue;
-            }
             if(h.type==="DOCHEAD") return null;
             const id=h.id;
             if(typeof id==="string" && id) seen.add(id);
@@ -47,7 +42,8 @@ const pageEvidence = source => {
             if(h.type==="COMPONENT"){
                 if(!Number.isFinite(d.x) || !Number.isFinite(d.y)) return null;
                 components.set(id,d);
-                at.add(key(d.x,-d.y));
+                const origin=key(d.x,-d.y);
+                at.set(origin,(at.get(origin)??0)+1);
             }
             if(h.type==="WIRE"){
                 if(d.dots==null || Array.isArray(d.dots) && d.dots.length===0) wires.add(id);
@@ -61,7 +57,6 @@ const pageEvidence = source => {
                 add(names,d.parentId,d.value);
         }
     } catch { return null; }
-    if(!identity) return null;
     return {
         hasId:id=>seen.has(id),
         emptyAt:(x,y)=>Number.isFinite(x) && Number.isFinite(y) && !at.has(key(x,y)),
@@ -85,7 +80,10 @@ const pageEvidence = source => {
         },
         hasComponent:(id,c)=>{
             const part=components.get(id);
-            return !!part && part.x===c.x && -part.y===c.y && part.rotation===c.rotation &&
+            // A matching ID cannot disambiguate another source object at the
+            // same origin that has not reached the live component list yet.
+            return !!part && at.get(key(c.x,c.y))===1 &&
+                part.x===c.x && -part.y===c.y && part.rotation===c.rotation &&
                 typeof part.isMirror==="boolean" && part.isMirror===c.mirror;
         },
         hasWire:(id,segments,net)=>{

@@ -1,15 +1,58 @@
+// A metadata string may contain the record separator. Only an unquoted
+// double pipe separates the two JSON values.
+const sourceFields = line => {
+    let quoted=false;
+    for(let i=0;i<line.length-1;i++){
+        if(quoted && line[i]==="\\") i++;
+        else if(line[i]==='"') quoted=!quoted;
+        else if(!quoted && line.startsWith("||",i)) return [line.slice(0,i),line.slice(i+2)];
+    }
+    throw Error("Missing record separator");
+};
+
+const sourceHeaderObject = raw => {
+    const value=JSON.parse(raw,(_,v)=>{
+        if(typeof v==="number" && !Number.isFinite(v) || typeof v==="string" && /[\ud800-\udfff]/u.test(v))
+            throw Error("Invalid document header value");
+        return v;
+    });
+    if(!value || typeof value!=="object" || Array.isArray(value)) throw Error("Invalid document header");
+    // JSON.parse keeps only the last repeated key. Check the original keys,
+    // including escaped spellings, before trusting an ID or ignoring metadata.
+    const stack=[];
+    for(const [token] of raw.matchAll(/"(?:\\.|[^"\\])*"[ \t\r]*:?|[{}]/g)){
+        if(token==="{") stack.push(new Set());
+        else if(token==="}") stack.pop();
+        else if(token.endsWith(":")){
+            const key=JSON.parse(token.slice(0,-1)), names=stack[stack.length-1];
+            if(names.has(key)) throw Error("Duplicate document header field");
+            names.add(key);
+        }
+    }
+    return value;
+};
+
+const sourceDocument = (source, documentId, documentType, allowEmpty=false) => {
+    if(typeof source!=="string" || typeof documentId!=="string" || !documentId.trim())
+        throw Error("Document identity unavailable");
+    const line=source.indexOf("\n");
+    let end=line;
+    while(end>0 && " \t\r".includes(source[end-1])) end--;
+    if(end<1 || source[end-1]!=="|") throw Error("Missing document header terminator");
+    const [outer,inner]=sourceFields(source.slice(0,end-1));
+    const meta=sourceHeaderObject(outer), head=sourceHeaderObject(inner);
+    if(meta.type!=="DOCHEAD" || head.uuid!==documentId || head.docType!==documentType)
+        throw Error("Document identity changed");
+    const body=source.slice(line+1);
+    if(!allowEmpty && !body.trim()) throw Error("Document body unavailable");
+    return {meta,head,body};
+};
+
 // The server compares the full canonical SHA-256 before dispatch. Recheck
 // changes during the handoff here using UTF-16 block checksums (not authorization).
-const guardSource = (source, documentId=page.uuid, documentType="SCH_PAGE") => {
-    const line = source.indexOf("\n");
-    const top = source.slice(0,line).trimEnd().slice(0,-1);
-    const split = top.indexOf("||");
-    const meta = JSON.parse(top.slice(0,split));
-    const head = JSON.parse(top.slice(split+2));
-    if (line < 0 || meta.type !== "DOCHEAD" || head.uuid !== documentId || head.docType !== documentType)
-        throw Error("Document identity changed");
+const guardSource = (source, documentId=page.uuid, documentType="SCH_PAGE", allowEmpty=false) => {
+    const {meta,head,body}=sourceDocument(source,documentId,documentType,allowEmpty);
     for(const name of ["client","updateTime","version"]) delete head[name];
-    const body = source.slice(line+1);
     const table = new Uint32Array(256);
     for (let i=0; i<256; i++){
         let r=i;

@@ -52,7 +52,8 @@ try {
         if(!added) return uncertain();
         // Never rename a page unless this call just added it to the intact tree.
         const fresh=await eda.sys_FileManager.getDocumentSource();
-        if(!fresh || !guardSource(fresh,id,"SCH_PAGE") || (await check())?.[2]!==added[2] ||
+        // A newly created empty page can have no primitives yet.
+        if(!fresh || !guardSource(fresh,id,"SCH_PAGE",true) || (await check())?.[2]!==added[2] ||
             expired()) return uncertain();
         if(added[2]!==query.name && await sheets.modifySchematicPageName(id,query.name)!==true)
             return uncertain();
