@@ -38,6 +38,19 @@ cargo test --locked
 
 `--version` 返回程序自身的名称和版本。参数无效时，程序将提示写入标准错误并以退出码 2 结束。
 
+### Windows x64 分发材料
+
+发布 Windows x64 MSVC 构建时，请保留本次构建的依赖声明。运行程序无需 Python。生成随附清单的维护脚本使用 Python 3.11 及以上版本的标准库。请保留 Cargo 的本地依赖源文件，先下载锁定版本，再生成单次构建的记录。
+
+```powershell
+cargo fetch --locked --target x86_64-pc-windows-msvc
+cargo build --release --frozen --target x86_64-pc-windows-msvc --message-format=json > target/build.ndjson
+python -B packaging/notices.py target/build.ndjson target/distribution
+python -B packaging/test_notices.py
+```
+
+将 `THIRD-PARTY-NOTICES.txt` 和 `THIRD-PARTY-COMPONENTS.json` 随同该次构建的程序分发。生成器按构建记录和锁文件核对依赖，包含构建脚本和过程宏。现有同名文件不会被覆盖。原始构建记录含有本机路径，仅供本机核对。
+
 ## 读取已打开的工程
 
 已在 Windows 桌面版 V4.1.140 的在线窗口验证。离线窗口只做过模拟测试。请先在桌面 EDA 中打开目标工程，将命令中的示例名称替换为实际工程名。
