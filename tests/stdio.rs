@@ -325,3 +325,54 @@ async fn execution_tools_do_not_accept_the_other_access_mode() {
     assert_eq!(recent["structuredContent"]["total"], 0);
     c.close().await;
 }
+
+#[tokio::test]
+async fn focus_one_drawing_without_relaxing_apply_or_polluting_history() {
+    let mut c = Client::connect().await;
+    for query in ["画导线", "add wire", "add_wire"] {
+        let found = c
+            .call(
+                "eda_find",
+                json!({"query":query,"channel":"cli","access":"read"}),
+            )
+            .await;
+        let row = &found["structuredContent"]["items"][0];
+        assert_eq!(row["id"], "schematic.preview");
+        assert_eq!(row["kind"], "add_wire");
+        assert!(row.get("inputSchema").is_none());
+    }
+    let full = json!({"id":"schematic.apply"});
+    let original = c.call("eda_schema", full.clone()).await;
+    let brief = c
+        .call(
+            "eda_schema",
+            json!({"id":"schematic.apply","kind":"add_wire"}),
+        )
+        .await;
+    let schema = &brief["structuredContent"]["inputSchema"];
+    assert_eq!(
+        schema["required"],
+        original["structuredContent"]["inputSchema"]["required"]
+    );
+    let defs = &schema["$defs"];
+    assert_eq!(
+        defs["Change"]["oneOf"][0]["properties"]["kind"]["const"],
+        "drawing"
+    );
+    assert_eq!(defs["Drawing"]["oneOf"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        defs["Drawing"]["oneOf"][0]["properties"]["kind"]["const"],
+        "add_wire"
+    );
+    assert!(defs.get("Anchor").is_some() && defs.get("Direction").is_none());
+    assert_eq!(c.call("eda_schema", full).await, original);
+    let missing = c
+        .call("eda_schema", json!({"id":"schematic.apply","kind":"other"}))
+        .await;
+    assert_eq!(missing["structuredContent"]["code"], "unknown_kind");
+    assert_eq!(
+        c.call("eda_find", json!({"recent":true})).await["structuredContent"]["total"],
+        0
+    );
+    c.close().await;
+}

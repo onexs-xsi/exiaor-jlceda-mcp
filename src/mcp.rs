@@ -58,6 +58,8 @@ fn default_limit() -> u32 {
 pub(crate) struct Lookup {
     /// Exact capability ID.
     id: String,
+    /// Optional exact operation from an eda_find result. Keeps outer request fields.
+    kind: Option<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -84,7 +86,7 @@ fn unknown_id() -> CallToolResult {
 #[tool_router]
 impl Server {
     #[tool(
-        description = "Find IDs, summaries and execution tools by keywords or exact ID. Filter by channel or recent=true (this connection). Pass next_offset as offset for more. No EDA access.",
+        description = "Find IDs, summaries and execution tools by keywords, operation or exact ID. Pass a returned kind to eda_schema for focused inputs. Filter by channel or recent=true (this connection). Pass next_offset as offset for more. No EDA access.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     pub(crate) fn eda_find(&self, Parameters(search): Parameters<Search>) -> CallToolResult {
@@ -115,9 +117,13 @@ impl Server {
             .skip(search.offset as usize)
             .take(search.limit as usize)
             .map(|cap| {
-                json!({
+                let mut info = json!({
                   "id":cap.id,"summary":cap.summary,"channel":cap.channel,"tool":cap.access.tool()
-                })
+                });
+                if let Some(kind) = cap.matching_kind(&query) {
+                    info["kind"] = json!(kind);
+                }
+                info
             })
             .collect();
         let end = search.offset as usize + items.len();
@@ -127,7 +133,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Describe one capability, its execution tool, args schema and returned fields. Does not execute it.",
+        description = "Describe one capability, its execution tool, args schema and returned fields. Set kind for just one operation and its required wrappers. Does not execute it.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     pub(crate) fn eda_schema(
@@ -137,11 +143,21 @@ impl Server {
         let Some(cap) = lookup(&lookup_request.id) else {
             return unknown_id();
         };
-        CallToolResult::structured(json!({
-            "id": cap.id, "description": cap.summary,
-            "inputSchema": &*cap.schema, "returns": cap.returns,
+        let mut info = json!({
+            "id": cap.id, "description": cap.summary, "returns": cap.returns,
             "tool":cap.access.tool(), "channel":cap.channel
-        }))
+        });
+        info["inputSchema"] = if let Some(kind) = lookup_request.kind {
+            let focused = match crate::schema::focus(&cap.schema, &kind) {
+                Ok(view) => view,
+                Err(e) => return failure(e.code, e.message),
+            };
+            info["kind"] = json!(kind);
+            focused
+        } else {
+            cap.schema.clone()
+        };
+        CallToolResult::structured(info)
     }
 
     #[tool(

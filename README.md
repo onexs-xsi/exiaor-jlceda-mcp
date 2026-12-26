@@ -43,13 +43,14 @@ cargo run --locked -- inspect --project "示例电源板"
 ```powershell
 cargo run --locked -- find "原理图" --channel cli --access read --limit 3
 cargo run --locked -- schema schematic.page
+cargo run --locked -- schema schematic.preview --kind add_wire
 '{}' | cargo run --locked -- read server.info --stdin
 '{"project":"示例电源板","view":"summary"}' | cargo run --locked -- read schematic.page --stdin
 ```
 
 - `find` 返回候选摘要，`schema` 只查看一项。两者不连接编辑器。命令行进程退出后没有最近使用列表。
 - `read <id>` 和 `write <id>` 分别对应 `eda_read` 和 `eda_write`。只传入示例里的 `args` 对象，使用 `--stdin` 输入 UTF-8 JSON 直到文件结尾，或用 `--json '{}'` 传入内联参数。上限 1 MiB，实际还受操作系统命令行长度限制。私有信息请走标准输入，命令行参数可能留在历史记录和进程列表里。
-- 上述四条命令成功时向标准输出写一行 JSON，失败时向标准错误写一行 JSON。调用失败返回 1，命令或参数格式错误返回 2。执行写入前请阅读相应操作的副作用和核验步骤。
+- 上述命令成功时向标准输出写一行 JSON，失败时向标准错误写一行 JSON。调用失败返回 1，命令或参数格式错误返回 2。执行写入前请阅读相应操作的副作用和核验步骤。
 
 ## 连接 MCP 客户端
 
@@ -89,6 +90,16 @@ cargo run --locked -- schema schematic.page
 ```json
 {"query":"工程","channel":"cli","limit":1,"offset":0}
 ```
+
+### 只查询一个动作的参数
+
+例如，先用 `eda_find` 查 `{"query":"画导线","channel":"cli","access":"read"}`。当一项能力有多个操作且搜索词明确时，结果会包含该动作的 `kind`。把返回的 `id` 与 `kind` 一起交给 `eda_schema`。
+
+```json
+{"id":"schematic.preview","kind":"add_wire"}
+```
+
+返回的参数定义保留工程、图页、保存选项和 `change.kind="drawing"`，`change.edit` 仅展开 `add_wire`。查询 `schematic.apply` 时还会保留预览返回的 `request` 和 `plan_id`。查询参数 `kind` 只控制说明范围，执行时仍按 `inputSchema` 给出完整的 `args`。省略它可查看该能力的全部参数。查询说明不会执行操作或改变最近使用记录。
 
 ## 独立读取 .eprj3 目录工程
 

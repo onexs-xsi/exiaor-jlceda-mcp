@@ -139,3 +139,36 @@ fn malformed_or_oversized_input_never_echoes_arguments() {
     large.resize(1024 * 1024 + 1, b' ');
     run(&large);
 }
+
+#[test]
+fn operation_filter_keeps_the_action_and_required_fields() {
+    let hit = invoke(&["find", "保存图页", "--access", "read"], b"", 0);
+    let row = &hit["items"][0];
+    assert_eq!(row["id"], "schematic.preview");
+    assert_eq!(row["kind"], "save_document");
+    let v = invoke(
+        &["schema", "schematic.preview", "--kind", "save_document"],
+        b"",
+        0,
+    );
+    assert_eq!(
+        v["inputSchema"]["$defs"]["Change"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(!v["inputSchema"].to_string().contains("add_wire"));
+    assert_eq!(
+        invoke(
+            &["schema", "project.page_preview", "--kind", "missing"],
+            b"",
+            1
+        )["code"],
+        "unknown_kind"
+    );
+    assert_eq!(
+        invoke(&["schema", "server.info", "--kind"], b"", 2)["code"],
+        "invalid_arguments"
+    );
+}

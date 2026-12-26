@@ -1,4 +1,6 @@
 //! One entry binds the discovery text, argument schema and typed handler.
+mod hints;
+
 use std::{pin::Pin, sync::LazyLock};
 
 use rmcp::schemars::{self, JsonSchema};
@@ -195,7 +197,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
             "schematic.export",
             Channel::Cli,
             "Export the active JLCEDA drawing (PNG/SVG), BOM (CSV) or netlist (JSON) via CLI to one new local file, up to 10 MiB. Requires exact project, project ID, active page ID and path. Re-reads and hashes the file. Does not save or edit the project.",
-            "schematic export image drawing png svg bom csv json netlist 原理图导出 图面 物料表 导出网表 图片 资料",
+            "schematic export image drawing png svg bom csv json netlist 原理图导出 导出原理图 导出物料表 导出图片 图面 物料表 导出网表 图片 资料",
             &[
                 "editor", "page", "format", "output", "bytes", "sha256", "verified",
             ],
@@ -663,6 +665,7 @@ impl Capability {
         query
             .split_whitespace()
             .all(|part| self.id.contains(part) || words.contains(part))
+            || self.matching_kind(query).is_some()
     }
 }
 

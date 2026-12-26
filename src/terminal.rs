@@ -25,12 +25,13 @@ pub(crate) fn help() {
         "
 Capability diagnostics:
   {NAME} find <query> [--channel <channel>] [--access read|write] [--offset N] [--limit 1..25]
-  {NAME} schema <id>
+  {NAME} schema <id> [--kind <operation>]
   {NAME} read <id> (--stdin | --json <object>)
   {NAME} write <id> (--stdin | --json <object>)
 
 find      Search by keywords or ID. Use next_offset for the next page.
-schema    Show one input schema and its effects. Neither command contacts EDA.
+schema    Show one input schema and its effects. Use --kind for one operation.
+          Neither find nor schema contacts EDA.
 read      Call an eda_read capability. Use {{}} for an empty argument object.
 write     Call an eda_write capability. May create files, edit or save a document.
 
@@ -98,6 +99,9 @@ async fn dispatch(args: &[&str]) -> Result<CallToolResult, Problem> {
             server.eda_find(search(query, options)?)
         }
         ["schema", id] => server.eda_schema(parameters(json!({"id":id}))?),
+        ["schema", id, "--kind", kind] => {
+            server.eda_schema(parameters(json!({"id":id,"kind":kind}))?)
+        }
         [command @ ("read" | "write"), id, source @ ..] => {
             let request = parameters(json!({"id":id, "args":arguments(source)?}))?;
             if *command == "read" {
