@@ -93,13 +93,29 @@
     if (!aliases) return null;
     const seen = v.confirmed.length, left = v.remaining.length, rows = [], warnings = [];
     const facts = [['已绑定并观测', String(seen)], ['待核对步骤', String(left)]];
+    if(v.expanded_parts!=null) {
+      const all=v.confirmed.concat(v.remaining);
+      const a=v.expanded_parts;
+      if (!Array.isArray(a) || a.length!==all.length || !a.length || a.length>64 ||
+          !a.every((p,i)=>object(p) && p.alias===all[i].alias && all[i].kind==='add_part' && coord(p.x) &&
+            coord(p.y) && [0,90,180,270].includes(p.rotation) && typeof p.mirror==='boolean' &&
+            Number.isInteger(p.copy) && p.copy>0 && p.copy<=16 && (i?p.copy-a[i-1].copy===0||p.copy-a[i-1].copy===1:p.copy===1))) return null;
+      const copies=a.at(-1).copy,width=a.length/copies;
+      if(copies<2 || !Number.isInteger(width) || a.some((p,i)=>p.copy!==1+Math.floor(i/width))) return null;
+      facts.push(['重复组数',String(copies)],['每组件数',String(width)]);
+      if (left) {
+        const next=a[seen],change=v.request?.change;
+        if (next.x!==change?.x || next.y!==change?.y || next.rotation!==change?.rotation || next.mirror!==change?.mirror) return null;
+        facts.push(['待放置组',String(next.copy)]);
+      }
+    }
     const notes = ['绑定记录仅核对当前活动图页上的对象。此前是否执行过相应计划、图页是否已保存，均未核实。'];
     if (v.complete) {
       if (v.step !== null || v.request !== null || v.plan_id !== null || v.expires_unix !== null || Object.hasOwn(v, 'before')) return null;
     } else {
       const q = v.request, s = v.remaining[0];
       if (!sameStep(v.step, s) || !object(q) || !object(q.change) || !object(v.before)
-          || q.project !== v.editor.project || q.project_id !== v.editor.project_id || q.page_id !== v.page.id
+          || q.project !== v.editor.project || q.project_id !== v.editor.project_id || (q.window_id!=null && q.window_id!==v.editor.window_id) || q.page_id !== v.page.id
           || typeof q.save !== 'boolean' || !Number.isSafeInteger(v.expires_unix) || v.expires_unix <= 0
           || v.expires_unix > 8640000000000 || typeof v.plan_id !== 'string'
           || !v.plan_id.startsWith(v.expires_unix + '-') || !hash(v.plan_id.slice(String(v.expires_unix).length + 1))) return null;

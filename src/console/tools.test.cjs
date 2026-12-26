@@ -40,6 +40,16 @@ const obj = (properties, required = Object.keys(properties)) => ({ type: 'object
 const info = (id, channel, inputSchema, tool = 'eda_read') => ({ id, channel, inputSchema, tool });
 const start = (entry, args) => prepare(entry.id, '', entry, entry, args, target);
 
+test('page and board read forms request the source revision when available and respect an explicit opt-out',()=>{
+  for(const id of ['schematic.page','pcb.inspect']){
+    const cli=info(id,'cli',obj({view:text,include_revision:{type:'boolean'}},['view']));
+    assert.equal(start(cli,{view:'components'}).args.include_revision,true);
+    assert.equal(start(cli,{view:'components',include_revision:false}).args.include_revision,false);
+    const without=info(id,'cli',obj({view:text}));
+    assert.equal(Object.hasOwn(start(without,{view:'components'}).args,'include_revision'),false);
+  }
+});
+
 test('a verified file copy hands off only its returned directory and fingerprint', () => {
   const plan_id = '123-' + 'a'.repeat(64), path = '/copy', hash = 'b'.repeat(64);
   const result = { plan_id, output_dir: path, output_sha256: hash, verified: true, applied: true };
@@ -250,6 +260,12 @@ test('preview transfer accepts only live, unapplied, matching requests and known
   const sheet = { project: '示意图', project_id: 'p', page_id: 'sheet',
     change: { kind: 'add_text', x: 0, y: 0, text: '说明' } };
   const normalized = { ...result, request: { ...sheet, save: false } };
+  const expected_revision='f'.repeat(64);
+  const stamped={...sheet,expected_revision};
+  const linked={...normalized,revision:expected_revision,request:{...normalized.request,expected_revision}};
+  assert.equal(previewTarget('schematic.preview',false,linked,stamped,stamped,10)?.id,'schematic.apply');
+  for(const patch of [{revision:'e'.repeat(64)},{revision:undefined},{request:normalized.request}])
+    assert.equal(previewTarget('schematic.preview',false,{...linked,...patch},stamped,stamped,10),null);
   assert.deepEqual(previewTarget('schematic.preview', false, normalized, sheet, sheet, 10),
     { id: 'schematic.apply', args: { request: normalized.request, plan_id: 'token' } });
   for (const patch of [
@@ -369,7 +385,151 @@ const browserTools = `
     n.querySelectorAll = selector => window.findAll(n, child => selector.split(',').includes(child.localName));
     return n;
   };
-` + ['module_results.js','module_flow.js','tools.js'].map(file => readFileSync(require.resolve('./' + file),'utf8')).join('\n');
+` + ['module_results.js','module_flow.js','outcomes.js','tools.js'].map(file => readFileSync(require.resolve('./' + file),'utf8')).join('\n');
+
+test('多页核对与保存分别确认，取消任一确认都不派发。读回原页后才可手动带入',async()=>{
+  const source=['desktop_choices.js','save_pages.js'].map(file=>readFileSync(require.resolve('./'+file),'utf8')).join('\n');
+  const {root,window}=createDom(source+'\n'+browserTools,'tools.js');
+  const editor={project:'示例',project_id:'P',window_id:'a'.repeat(64)};
+  const input={...editor,document_id:'p'};
+  const context={...input,page_id:'p',schematic_id:'sch',pcb_id:''};
+  const active={kind:'page',id:'p',tab_id:'tp',name:'控制',schematic_id:'sch',active:true};
+  const docs=[{...active,id:'q',tab_id:'tq',name:'电源',active:false},active];
+  const revision='c'.repeat(64),scope_id='b'.repeat(64),plan_id='600-'+revision;
+  const review_request={...input,page_ids:['p','q'],scope_id};
+  const scope={editor,active,open_documents:docs,related_documents:docs,review_request,scope_id,revision,
+    can_confirm_export_scope:true,after_save:'stay',unresolved_page_tabs:0,unresolved_pcb_tabs:0,
+    can_save:false,all_tabs_identified:true,applied:false,same_document_multiple_tabs:false,
+    isolated:false,other_sources_verified:false,unsaved_changes_known:false,plan_id:null,expires_unix:null,request:null};
+  const request={...review_request,pages_sha256:'d'.repeat(64)};
+  const review={editor,active_restored:true,saved:false,applied:false,sequential:true,request,plan_id,
+    scope_id,expires_unix:600,pages:[{id:'p',tab_id:'tp',revision},{id:'q',tab_id:'tq',revision}]};
+  const saved={plan_id,scope_id,verified_pages:2,operation:'save_pages',page_id:'p',saved:true,
+    state:'verified',verified:true,phase:'complete',active_restored:true,host_accepted:true,
+    independent_persistence_verified:false,before_revision:revision,after_revision:revision};
+  const stages={'editor.save_scope':[input,scope],'editor.review_pages':[review_request,review],
+    'editor.save_pages':[{request,plan_id},saved]};
+  Object.assign(window,{findAll,now:100000,clone:structuredClone,describeTool:()=>'',describeField:()=>null,
+    renderResult:(node,id,v,ui,data,links)=>window.desktopChoices.attach(node,id,v,null,links)});
+  const sends=[],prompts=[],cleared=[];
+  let approved=false;
+  const ui={context:()=>context,preflight:()=>null,icon:()=>'',notify:()=>{},
+    confirm:async(title,message)=>{prompts.push([title,message]);return approved;},
+    invalidateDirectory:r=>cleared.push(structuredClone(r)),
+    call:async(op,q,confirmed)=>{
+      const [args,value]=stages[q.id];
+      if(op==='schema')return {id:q.id,channel:'cli',tool:value===scope?'eda_read':'eda_write',
+        inputSchema:obj(Object.fromEntries(Object.entries(args).map(([key,v])=>[key,{type:Array.isArray(v)?'array':typeof v}])))};
+      sends.push([op,structuredClone(q.args),confirmed]);return {value};
+    }};
+  window.renderTools(root,ui,{id:'editor.save_scope',args:input});
+  await settle();
+  const click=label=>named(root,label).fire();
+  await click('执行读取');
+  await click('逐页核对');
+  assert.equal(cls(root,'tool-json').readOnly,true);
+  await click('确认切换并核对');
+  assert.match(prompts.at(-1)[0],/本步不保存/);
+  assert.equal(sends.length,1);
+  approved=true;
+  await click('确认切换并核对');
+  assert.deepEqual(sends.at(-1),['write',review_request,true]);
+  assert.deepEqual(cleared,[]);
+  await click('带入关联页保存');
+  assert.equal(sends.length,2);
+  approved=false;
+  await click('核对并保存关联页');
+  assert.match(prompts.at(-1)[1],/待保存修改[\s\S]*原活动页 · 控制[\s\S]*关联页 1 · 电源/);
+  assert.equal(sends.length,2);
+  approved=true;
+  await click('核对并保存关联页');
+  assert.deepEqual(sends.at(-1),['write',{request,plan_id},true]);
+  assert.deepEqual(cleared,[request]);
+  assert.equal(named(root,'核对并保存关联页').disabled,true);
+  named(root,'查看操作回执');
+});
+
+function structurePlan() {
+  const hash='1'.repeat(64), expires_unix=Math.floor(Date.now()/1000)+300;
+  const editor={project:'示例',project_id:'P',window_id:hash};
+  const request={...editor,document_id:'pcb',kind:'rename_schematic',target_id:'s',name:'新名称'};
+  const plan_id=expires_unix+'-'+hash;
+  const preview={editor,plan_id,expires_unix,request,applied:false,inventory_sha256:hash,revision:hash,
+    active:{kind:'pcb',name:'底板',id:'pcb',parent_id:'b'},target:{kind:'schematic',name:'原名称',id:'s',parent_id:'b'}};
+  const receipt={plan_id,operation:request.kind,name:request.name,verified:true,state:'verified',
+    before_revision:hash,inventory_sha256:hash,after_inventory_sha256:'2'.repeat(64),
+    page_id:null,pcb_id:'pcb',target_id:'s',target_pcb_id:'pcb',target_schematic_id:'s',board_id:'b',
+    active_document_id:'pcb',active_tab_changed:false,added_pages:0};
+  return {editor,request,preview,receipt,plan_id};
+}
+
+test('结构计划精确匹配工程、窗口、活动图纸和目标，回执跳转只查本计划',()=>{
+  const {request,preview,receipt,plan_id}=structurePlan();
+  const transfer=v=>previewTarget('project.structure_preview',false,v,request,request,Date.now()/1000);
+  const next=transfer(preview);
+  assert.deepEqual(next,{id:'project.structure_apply',args:{request,plan_id}});
+  for(const change of [{target:null},{active:{...preview.active,id:'x'}},{target:{...preview.target,kind:'pcb'}},
+    {editor:{...preview.editor,window_id:'3'.repeat(64)}},{request:{...request,target_id:'wrong'}},
+    {request:{...request,extra:'other'}},{inventory_sha256:null},{applied:true}])
+    assert.equal(transfer({...preview,...change}),null);
+  assert.deepEqual(resultTarget(next.id,next.args,receipt),{view:'records',initial:{plan_id}});
+  assert.equal(resultTarget(next.id,next.args,{...receipt,target_id:'pcb'}),null);
+  assert.deepEqual(resultTarget(next.id,next.args,{code:'outcome_unknown'},true),{view:'records',initial:{plan_id}});
+  assert.equal(resultTarget(next.id,next.args,{code:'outcome_unknown',notSent:true},true),null);
+  const add={...request,kind:'add_board'};
+  delete add.target_id;
+  assert.match(effect(next.id,{request:add}),/新建逻辑板.*\n.*备份锚点[\s\S]*新的原理图和 PCB/);
+});
+
+test('按目标改名只预填聚焦表单，手动核对后派发一次，并使目录缓存失效',async()=>{
+  const {root,window}=createDom(browserTools,'tools.js');
+  Object.assign(window,{findAll,now:Date.now(),clone:structuredClone,describeTool:()=>'',describeField:()=>null});
+  const {editor,request,preview,receipt,plan_id}=structurePlan();
+  const ctx={...editor,document_id:'pcb',pcb_id:'pcb',page_id:''};
+  const calls=[],confirmations=[],invalidations=[],visits=[];
+  const schema=obj({project:text,project_id:text,document_id:text,window_id:text,
+    kind:{type:'string',const:request.kind},target_id:text,name:text});
+  let approve=false;
+  const ui={
+    context:()=>ctx,icon:()=>'',preflight:()=>null,notify:()=>{},
+    invalidateDirectory:r=>invalidations.push(structuredClone(r)),
+    go:(id,args)=>visits.push([id,structuredClone(args)]),
+    confirm:async(_,details)=>{confirmations.push(details);return approve;},
+    call:async(op,payload,confirmed)=>{
+      calls.push([op,structuredClone(payload),confirmed]);
+      if(op==='schema'){
+        const write=payload.id==='project.structure_apply';
+        return {...payload,channel:'cli',tool:write?'eda_write':'eda_read',
+          inputSchema:write?obj({request:schema,plan_id:text}):schema};
+      }
+      return {value:op==='read'?preview:receipt};
+    }
+  };
+  window.renderTools(root,ui,{id:'project.structure_preview',kind:request.kind,args:request});
+  await settle();
+  const click=label=>named(root,label).fire();
+  assert.deepEqual(calls.map(c=>c[0]),['schema']);
+  assert.match(root.textContent,/重命名原理图/);
+  await click('执行读取');
+  assert.match(root.textContent,/备份锚点.*底板.*原名称/);
+  await click('带入写入参数');
+  await settle();
+  assert.deepEqual(calls.map(c=>c[0]),['schema','read','schema']);
+  assert.deepEqual(calls.at(-1)[1],{id:'project.structure_apply',kind:request.kind});
+  await click('核对并写入');
+  assert.match(confirmations[0],/备份锚点 · pcb[\s\S]*改名目标 · s[\s\S]*原名称 · 原名称/);
+  assert.equal(calls.length,3);
+  ctx.pcb_id='other';approve=true;
+  await click('核对并写入');
+  assert.equal(confirmations.length,1);
+  ctx.pcb_id='pcb';
+  await click('核对并写入');
+  assert.deepEqual(calls.at(-1),['write',{id:'project.structure_apply',args:{plan_id,request}},true]);
+  assert.deepEqual(invalidations,[request]);
+  assert.equal(named(root,'核对并写入').disabled,true);
+  await click('查看操作回执');
+  assert.deepEqual(visits,[['records',{plan_id}]]);
+});
 
 test('recent paging keeps the revision through navigation and starts fresh after a change', async () => {
   const {root, window} = createDom(browserTools, 'tools.js');

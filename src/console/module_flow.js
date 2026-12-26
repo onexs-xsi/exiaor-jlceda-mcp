@@ -32,9 +32,25 @@
   // The service echoes aliases and endpoints, not the whole template. Rebuild
   // the expected prefix in input order. Only the current change is actionable.
   function matchesTemplate(t, v) {
-    if (!known(t, ['project','project_id','page_id','origin','parts','wires','placements','wire_ids','save']) ||
+    if (!known(t, ['project','project_id','window_id','page_id','origin','parts','repeat','wires','placements','wire_ids','save']) ||
         !point(t.origin) || !Array.isArray(t.parts) || !t.parts.length) return false;
-    const { parts, wires = [], placements = [], wire_ids = [], save = false } = t;
+    const { wires = [], placements = [], wire_ids = [], save = false } = t;
+    let parts = t.parts;
+    if (t.repeat != null) {
+      const {count,step}=t.repeat;
+      if (!known(t.repeat,['count','step']) || !Number.isInteger(count) || count<2 || count>16 ||
+          !point(step) || !step.some(Boolean) || !Array.isArray(wires) || wires.length ||
+          count*parts.length>64 || parts.some(p=>!exact(p?.alias) || p.alias.includes('@') || !point(p.at))) return false;
+      const expansion=[];
+      parts=Array.from({length:count},(_,index)=>parts.map(p=>{
+        const alias=index?p.alias+'@'+(index+1):p.alias;
+        const at=p.at.map((n,i)=>n+step[i]*index);
+        const [x,y]=absolute(t.origin,at)??[];
+        expansion.push({copy:index+1,alias,x,y,rotation:p.rotation??0,mirror:p.mirror??false});
+        return {...p,alias,at};
+      })).flat();
+      if (!same(expansion,v.expanded_parts)) return false;
+    } else if (v.expanded_parts!=null) return false;
     if (![wires, placements, wire_ids].every(Array.isArray) || typeof save !== 'boolean' ||
         placements.length > parts.length || wire_ids.length > wires.length ||
         (wire_ids.length && placements.length !== parts.length) ||
@@ -81,7 +97,7 @@
       }
     }
     const {project, project_id, page_id} = t;
-    return same(v.step, v.remaining[0]) && same(v.request, {project, project_id, page_id, save, change});
+    return same(v.step, v.remaining[0]) && same(v.request, {project, project_id, ...(t.window_id?{window_id:t.window_id}:{}), page_id, save, change});
   }
 
   // Only an in-memory target produced here can continue. Never recover a

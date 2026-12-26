@@ -8,7 +8,7 @@
   };
   const errors = {
     no_matching_window:"未找到名称完全匹配的可见工程窗口。请核对名称及桌面窗口。",
-    ambiguous_window:"发现多个同名可见窗口，无法唯一确定工程。请保留一个匹配窗口后再连接。",
+    ambiguous_window:"发现多个同名可见窗口，请查找并选择一个窗口。",
     target_mismatch:"窗口、工程身份或工作模式发生变化。请重新核对工程。",
     cli_unavailable:"无法启动桌面客户端的命令行入口。",
     cli_failed:"桌面客户端未完成本次查询。请检查工程窗口。",
@@ -46,9 +46,9 @@
     return row && Object.hasOwn(kinds,row.kind) && typeof row.id === "string" && row.id.length > 0 &&
       typeof row.name === "string" && (row.parent_id == null || typeof row.parent_id === "string");
   }
-  function validate(result,name,id) {
+  function validate(result,name,id,windowId) {
     if (!result || result.editor?.project !== name || !result.editor.project_id ||
-        (id && result.editor.project_id !== id) || !Array.isArray(result.items) || !result.items.every(validRow) ||
+        (windowId && result.editor.window_id !== windowId) || (id && result.editor.project_id !== id) || !Array.isArray(result.items) || !result.items.every(validRow) ||
         (result.active !== null && (!validRow(result.active) || !["page","pcb"].includes(result.active.kind))) ||
         !Number.isSafeInteger(result.total) || result.total < 0 || !Number.isSafeInteger(result.offset) ||
         result.offset < 0 || !Object.values(kinds).every(k => Number.isSafeInteger(result.counts?.[k.count]) && result.counts[k.count] >= 0) ||
@@ -115,6 +115,48 @@
       name.control.required = true;
       const send = button("连接工程","primary",null,"arrow");send.type = "submit";
       const feedback = el("div","pr-feedback");feedback.setAttribute("aria-live","polite");
+      const choose = button("查找同名窗口","pr-quiet",() => listWindows(),"search");
+      const chooser = el("div","pr-chooser");
+      let windowId;
+      const resetChoice=()=>{++requestVersion;windowId=undefined;chooser.replaceChildren();feedback.textContent="";};
+      name.control.addEventListener("input",resetChoice);
+      id.control.addEventListener("input",()=>{ feedback.textContent=""; });
+      const lock = value => {
+        send.disabled=name.control.disabled=id.control.disabled=choose.disabled=value;
+        for (const node of chooser.children) node.disabled=value;
+      };
+      async function listWindows() {
+        const target=name.control.value;
+        if (!target.trim()) {feedback.textContent="请先填写工程的完整名称。";return;}
+        const ticket=++requestVersion;
+        chooser.replaceChildren();windowId=undefined;
+        lock(true);
+        feedback.textContent="正在查找名称完全匹配的可见窗口…";
+        try {
+          const found=await ui.call("read",{id:"editor.windows",args:{project:target}});
+          if (!alive() || ticket!==requestVersion) return;
+          if (found?.project!==target || found.project_verified!==false || !Array.isArray(found.items) ||
+              found.total!==found.items.length ||
+              !found.items.every(w=>typeof w.mode==="string" && /^[a-f0-9]{64}$/.test(w.window_id)) ||
+              new Set(found.items.map(w=>w.window_id)).size!==found.total)
+            throw new Error("窗口列表不完整，请重新查找。");
+          feedback.textContent=found.total ? "找到 "+found.total+" 个匹配窗口。选择后点击连接工程，再核对工程标识和当前文档。" : "没有完全匹配的可见窗口。";
+          for (const w of found.items) {
+            const mode=w.mode==="ONLINE"?"在线":w.mode==="OFFLINE"?"离线":w.mode;
+            const row=button(mode+" · "+w.window_id.slice(0,14),"pr-window",()=>{
+              if (ticket!==requestVersion || name.control.value!==target) return;
+              windowId=w.window_id;
+              for (const other of chooser.children) other.setAttribute("aria-pressed",String(row===other));
+              feedback.textContent="已选择 "+mode+"窗口 · "+windowId.slice(0,14)+"。连接后请核对工程身份。";
+            });
+            row.title=w.window_id;
+            row.setAttribute("aria-pressed","false");
+            chooser.append(row);
+          }
+        } catch (e) {
+          if (alive() && ticket===requestVersion) feedback.replaceChildren(errorBox(e));
+        } finally { if (alive() && ticket===requestVersion) lock(false); }
+      }
       form.append(name.wrap,id.wrap,send);
       form.addEventListener("submit",async e => {
         e.preventDefault();
@@ -123,29 +165,34 @@
         const exact = id.control.value;
         if (!target.trim() || (exact && !exact.trim())) {feedback.replaceChildren(errorBox(new Error("请提供完整的工程名称和有效的工程 ID。")));return;}
         const ticket = ++requestVersion;
-        send.disabled = name.control.disabled = id.control.disabled = true;
+        lock(true);
         feedback.textContent = "正在核对指定窗口及工程身份…";
         try {
-          const data = await ui.connect(target,exact || undefined);
+          const data = await ui.connect(target,exact || undefined,windowId);
           if (!alive() || ticket !== requestVersion) return;
-          validate(data,target,exact);
+          validate(data,target,exact,windowId);
           connected(data.editor.project,data.editor.project_id,data);
         } catch (error) {
-          if (alive() && ticket === requestVersion) feedback.replaceChildren(errorBox(error));
+          if (alive() && ticket === requestVersion) {
+            if (error?.code==="ambiguous_window") await listWindows();
+            else {windowId=undefined;chooser.replaceChildren();feedback.replaceChildren(errorBox(error));}
+          }
         } finally {
-          if (alive() && ticket === requestVersion) send.disabled = name.control.disabled = id.control.disabled = false;
+          if (alive() && ticket === requestVersion) lock(false);
         }
       });
-      card.append(lead,form,feedback);frame.append(card);
+      card.append(lead,form,choose,chooser,feedback);frame.append(card);
+      if (initial.choose && name.control.value.trim()) listWindows();
     }
     function connected(name,id,cache) {
       ++requestVersion;
       frame.replaceChildren();
+      const selectedWindow=cache?.editor?.window_id || ui.context()?.window_id;
       const bound = () => {
         const c = ui.context();
-        return c?.project === name && c?.project_id === id;
+        return c?.project === name && c?.project_id === id && (!selectedWindow || c?.window_id===selectedWindow);
       };
-      const projectArgs = {project:name,project_id:id};
+      const projectArgs = {project:name,project_id:id,...(selectedWindow?{window_id:selectedWindow}:{})};
       const summary = el("section","panel pr-summary");
       const summaryTop = el("div","pr-summary-top"), titleBox = el("div","pr-project-name");
       const mark = el("span","pr-big-icon");mark.append(icon("folder"));
@@ -167,12 +214,13 @@
         }
       });
       disconnect.title = "清除中控台的工程选择，保留 EDA 窗口";
-      actions.append(records,disconnect);summaryTop.append(titleBox,actions);summary.append(summaryTop,meta);
+      actions.append(button("已开标签","",()=>ui.go("tools",{id:"editor.tabs",args:projectArgs}),"file"),records,disconnect);summaryTop.append(titleBox,actions);summary.append(summaryTop,meta);
       const countStrip = el("div","pr-counts");
       summary.append(countStrip);
       const activeBox = el("section","panel pr-active");
       const directory = el("section","panel pr-directory");
       const directoryHead = el("div","pr-directory-head");
+      const structure = el("section","pr-structure");
       const refresh = button("刷新目录","",() => lastQuery ? readDirectory(lastQuery) : query(offset),"refresh");
       directoryHead.append(el("h2","","文档目录"),refresh);
       const breadcrumbs = el("nav","pr-crumbs");breadcrumbs.setAttribute("aria-label","目录范围");
@@ -194,7 +242,7 @@
       const prev = iconButton("上一页",() => query(Math.max(0,offset-Number(size.control.value))),"back");
       const next = iconButton("下一页",() => {if (nextOffset !== null) query(nextOffset);},"arrow");
       footer.append(size.wrap,range,prev,next);
-      directory.append(directoryHead,breadcrumbs,form,feedback,listing,footer);
+      directory.append(directoryHead,structure,breadcrumbs,form,feedback,listing,footer);
       frame.append(summary,activeBox,directory);
       let filters = {}, trail = [], offset = 0, nextOffset = null, lastQuery = null;
       form.addEventListener("submit",e => {
@@ -226,7 +274,7 @@
         if (tool !== "schematic.audit") args.view = "summary";
         ui.go("tools",{id:tool,args});
       }
-      function activeDisplay(active) {
+      function activeDisplay(active,rows) {
         activeBox.replaceChildren();
         const text = el("div","pr-active-info");
         text.append(el("h3","","读取目录时的活动文档"));
@@ -241,9 +289,56 @@
         const pcb = active.kind === "pcb";
         tools.append(button(pcb ? "读取 PCB" : "读取图页","primary",() => openTool(pcb ? "pcb.inspect" : "schematic.page",active),"arrow"),
           button(pcb ? "审查 PCB 几何" : "审查导线与引脚","",() => openTool(pcb ? "pcb.audit" : "schematic.audit",active),"tools"));
+        if (pcb) {
+          const capture=window.boardCompare?.lookup(projectArgs,active.parent_id);
+          tools.append(button("对照原理图网表","",()=>ui.go("tools",{id:"board.compare_netlist",
+            args:{...projectArgs,board_id:active.parent_id,pcb_id:active.id,...(capture?{capture_id:capture}:{})}}),"layers"));
+        } else {
+          const board=rows.find(x=>x.kind==="schematic"&&x.id===active.parent_id)?.parent_id;
+          tools.append(button("采集网表摘要","",()=>ui.go("tools",{id:"board.capture_schematic",
+            args:{...projectArgs,...(board?{board_id:board}:{}),schematic_id:active.parent_id,page_id:active.id}}),"layers"));
+        }
+        tools.append(button("查看图面","",()=>ui.go("map",{read:true}),"diagram"));
+        tools.append(button("选中对象","",()=>ui.go("tools",{id:"editor.selection",args:{...projectArgs,document_id:active.id}}),"search"));
+        tools.append(button("保存范围","",()=>ui.go("tools",{id:"editor.save_scope",args:{...projectArgs,document_id:active.id}}),"file"));
         activeBox.append(text,tools);
       }
-      function list(rows,active) {
+      function structureActions({active,items,editor}) {
+        structure.replaceChildren();
+        if (!active || !active.id.trim() || !active.name.trim()) {
+          structure.append(el("p","muted","新建和改名需要备份活动图纸。请在 EDA 中激活有可读内容的图页或 PCB，再刷新目录。"));
+          return null;
+        }
+        if (!selectedWindow || !/^[0-9a-f]{64}$/.test(selectedWindow) || selectedWindow!==editor.window_id ||
+            new Set(items.map(r=>r.id)).size!==items.length ||
+            items.some(r=>r.id===active.id && (r.kind!==active.kind || r.name!==active.name || r.parent_id!==active.parent_id))) {
+          structure.append(el("p","muted","窗口或目录标识不明确，暂不能新建和改名。请重新核对工程。"));
+          return null;
+        }
+        const ticket=requestVersion;
+        const action=(type,row)=>{
+          const kind=(row?"rename_":"add_")+type;
+          const label=(row?"改名":"新建"+kinds[type].title);
+          const control=button(label,row?"pr-quiet":"",()=>{
+            const context=ui.context();
+            if(!alive() || !bound() || ticket!==requestVersion || !frame.contains(control) ||
+                context.document_id!==active.id || context[active.kind+"_id"]!==active.id) {
+              ui.notify("工程或活动图纸已变化，请刷新目录再操作。","error");return;
+            }
+            const args={...projectArgs,document_id:active.id,kind};
+            if(row) args.target_id=row.id;
+            ui.go("tools",{id:"project.structure_preview",kind,args});
+          });
+          if(row) control.setAttribute("aria-label",kinds[type].title+"改名 · "+row.name+" · "+row.id);
+          control.title=row?"预览改名 · "+row.id:"在工程中"+label+"，不指定已有逻辑板";
+          return control;
+        };
+        const group=el("div","pr-actions");
+        for(const type of ["board","schematic","pcb"]) group.append(action(type));
+        structure.append(group,el("p","muted","以活动图纸为备份锚点。新建不挂到现有板，改名请选下方目标。点击后先填写预览。"));
+        return action;
+      }
+      function list(rows,active,structureAction) {
         listing.replaceChildren();
         if (!rows.length) {listing.append(el("p","pr-empty","当前目录范围与筛选条件下没有文档。"));return;}
         // Nest only relationships present in this exact reply. Across pages
@@ -270,11 +365,18 @@
             body.append(el("span","pr-parent",row.parent_id ? "所属"+kinds[pk].title+" · "+(fromTrail?.name || row.parent_id) : "所属"+kinds[pk].title+"尚未确认"));
           }
           item.append(glyph,body);
+          const controls=el("div","pr-row-controls");
           if (row.kind === "board" || row.kind === "schematic") {
-            item.append(button("查看下级","pr-quiet",() => {
+            controls.append(button("查看下级","pr-quiet",() => {
               trail.push({kind:row.kind,id:row.id,name:row.name});scope(trail.length);
             },"chevron"));
-          } else if (!isActive) item.append(el("span","pr-inventory-only","仅列出"));
+          } else if (!isActive) controls.append(button("打开图纸","pr-quiet",()=>{
+            if(!bound()) {ui.notify("工程选择已变化，请重新核对。","error");return;}
+            ui.go("tools",{id:"editor.navigate",kind:"open_document",args:{...projectArgs,document_id:row.id,change:{kind:"open_document"}}});
+          },"arrow"));
+          if (structureAction && row.kind!=="page" && row.id.trim() && row.name.trim())
+            controls.append(structureAction(row.kind,row));
+          if (controls.children.length) item.append(controls);
           listing.append(item);
           for (const child of children.get(row) || []) add(child,depth+1);
         };
@@ -283,13 +385,13 @@
       function render(data) {
         offset = data.offset;nextOffset = data.next_offset;
         meta.textContent = [data.editor.mode === "ONLINE" ? "在线工程" : data.editor.mode === "OFFLINE" ? "离线工程" : data.editor.mode,
-          data.editor.editor_version && "EDA "+data.editor.editor_version].filter(Boolean).join(" · ");
+          data.editor.editor_version && "EDA "+data.editor.editor_version,selectedWindow && "窗口 "+selectedWindow.slice(0,12)].filter(Boolean).join(" · ");
         countStrip.replaceChildren();
         for (const desc of Object.values(kinds)) {
           const cell = el("div","pr-count");cell.append(icon(desc.icon),el("span","",desc.title),el("strong","",String(data.counts[desc.count])));
           countStrip.append(cell);
         }
-        activeDisplay(data.active);crumbs();list(data.items,data.active);
+        activeDisplay(data.active,data.items);crumbs();list(data.items,data.active,structureActions(data));
         range.textContent = data.items.length ? (offset+1)+"–"+(offset+data.items.length)+" / "+data.total : "0 / "+data.total;
         prev.disabled = offset === 0;next.disabled = nextOffset === null;footer.hidden = false;
         feedback.textContent = "";
@@ -303,14 +405,14 @@
         if (!bound()) {feedback.replaceChildren(errorBox(new Error("工程选择已变化，请重新核对工程。")));return;}
         const ticket = ++requestVersion;
         lastQuery = args;
-        crumbs();listing.replaceChildren();activeBox.replaceChildren();countStrip.replaceChildren();meta.textContent = "";
+        crumbs();listing.replaceChildren();structure.replaceChildren();activeBox.replaceChildren();countStrip.replaceChildren();meta.textContent = "";
         feedback.textContent = "正在读取指定工程的文档目录…";listing.setAttribute("aria-busy","true");
         prev.disabled = next.disabled = true;refresh.disabled = true;footer.hidden = true;
         try {
           const data = await ui.call("read",{id:"project.documents",args});
           if (!alive() || ticket !== requestVersion) return;
           if (!bound() || data?.offset !== args.offset) throw new Error("工程选择或目录分页已变化，请重新查询。");
-          validate(data,name,id);
+          validate(data,name,id,selectedWindow);
           const fullFirstPage = args.offset === 0 && !args.kind && !args.name && !args.id && !args.parent_id;
           ui.syncDirectory(data,fullFirstPage);
           render(data);
@@ -323,7 +425,7 @@
       crumbs();footer.hidden = true;
       if (cache) {
         try {
-          validate(cache,name,id);
+          validate(cache,name,id,selectedWindow);
           if (cache.next_offset !== null) {
             const n = cache.next_offset-cache.offset;
             if (n > 0 && n <= 100) {

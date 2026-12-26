@@ -5,6 +5,15 @@ const assert = require('node:assert/strict');
 const { describeField } = require('./fields.js');
 const tip = (id, path, kind, info = {}) => describeField(id, path.split('.'), info, kind);
 
+test('结构变更区分活动图纸、改名实体与计划请求',()=>{
+  assert.match(tip('project.structure_preview','document_id').hint,/active.id.*只备份/);
+  assert.match(tip('project.structure_preview','target_id','rename_board').hint,/board 行/);
+  assert.match(tip('project.structure_apply','request.target_id','rename_schematic').hint,/schematic 行.*图页/);
+  assert.match(tip('project.structure_apply','request.target_id','rename_pcb').hint,/pcb 行.*逻辑板/);
+  assert.match(tip('project.structure_apply','plan_id').hint,/project.structure_preview/);
+  assert.equal(tip('project.structure_preview','page_id'),null);
+});
+
 test('unknown tools, unrecognized paths and unrelated actions use the original schema', () => {
   for (const [tool, path, kind] of [
     ['file.future', 'path'], ['server.info', 'project'], ['constructor', 'id'],
@@ -155,4 +164,12 @@ test('模块使用相对偏移和图页对象，保存范围仅由下一步确�
   assert.match(field('placements').hint, /primitive_id.*回执/);
   assert.match(field('wire_ids').hint, /顺序.*原语/);
   assert.match(field('save').hint, /仅读取.*整个图页/);
+});
+
+test('修订与异网铜净距的提示限定在对应的桌面请求',()=>{
+  for(const id of ['schematic.page','pcb.inspect'])assert.match(tip(id,'include_revision').hint,/修订/);
+  assert.match(tip('schematic.preview','expected_revision').hint,/schematic\.page/);
+  for(const id of ['pcb.route','pcb.route_pads'])
+    assert.match(tip(id,'min_foreign_copper_gap_mil').hint,/同层.*DRC/);
+  assert.equal(tip('pcb.placement','min_foreign_copper_gap_mil'),null);
 });

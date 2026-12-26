@@ -18,7 +18,7 @@ function docs(overrides = {}) {
     offset:0, next_offset:null, total:4, items:[pcb, page, board, diagram], ...overrides,
   };
 }
-function mount({cached = docs(), connected = true, onCall, onConnect, onCopy, copyFails = false} = {}) {
+function mount({cached = docs(), connected = true, onCall, onConnect, onWindows, onCopy, copyFails = false} = {}) {
   const {root, documentNode, window, selection, clipboard} = createDom(source,"project.js",{onCopy,copyFails});
   const notifications = [], navigation = [], calls = [], connections = [], synced = [];
   const context = connected ? {project:"目录样板",project_id:"project-1"} : {};
@@ -27,16 +27,17 @@ function mount({cached = docs(), connected = true, onCall, onConnect, onCopy, co
     syncDirectory:(data, fullFirstPage) => synced.push({data, fullFirstPage}),
     go:(id, options) => navigation.push([id, structuredClone(options)]),
     notify:(...args) => notifications.push(args),
-    async connect(name,id) {
-      connections.push([name,id]);
-      const result = await onConnect(name,id);
-      Object.assign(context, {project:result.editor.project, project_id:result.editor.project_id});
+    async connect(name,id,window_id) {
+      connections.push(window_id ? [name,id,window_id] : [name,id]);
+      const result = await onConnect(name,id,window_id);
+      Object.assign(context, {project:result.editor.project, project_id:result.editor.project_id, window_id:result.editor.window_id});
       return result;
     },
     disconnect() { delete context.project; delete context.project_id; },
     async call(op, request) {
       calls.push([op,structuredClone(request)]);
       assert.equal(op, "read");
+      if (request.id==="editor.windows" && onWindows) return onWindows(request.args);
       assert.equal(request.id, "project.documents");
       return onCall(request.args);
     },
@@ -44,6 +45,38 @@ function mount({cached = docs(), connected = true, onCall, onConnect, onCopy, co
   window.renderProject(root, ui);
   return {root, documentNode, context, navigation, calls, connections, notifications, clipboard, selection, synced};
 }
+
+test("目录新建和改名只带入当前工程、备份图纸及精确目标，不切换标签或执行预览",async()=>{
+  const window_id="7".repeat(64);
+  const data=docs();
+  data.editor.window_id=window_id;
+  const app=mount({cached:data});
+  const anchor={project:data.editor.project,project_id:data.editor.project_id,window_id,document_id:page.id};
+  Object.assign(app.context,anchor,{page_id:page.id,path:"unused",plan_id:"unused"});
+  for(const [type,label,row] of [["board","逻辑板",board],["schematic","原理图",diagram],["pcb","PCB",pcb]]){
+    const create="add_"+type, rename="rename_"+type;
+    await named(app.root,"新建"+label).fire();
+    assert.deepEqual(app.navigation.pop(),["tools",{id:"project.structure_preview",kind:create,args:{...anchor,kind:create}}]);
+    await named(app.root,label+"改名 · "+row.name+" · "+row.id).fire();
+    assert.deepEqual(app.navigation.pop(),["tools",{id:"project.structure_preview",kind:rename,args:{...anchor,kind:rename,target_id:row.id}}]);
+  }
+  assert.equal(findAll(app.root,n=>n.localName==="button" && n.textContent==="改名").length,3);
+  app.context.document_id="stale";
+  await named(app.root,"新建PCB").fire();
+  assert.equal(app.navigation.length,0);
+  assert.equal(app.calls.length,0);
+  assert.match(app.notifications.at(-1)[0],/刷新目录/);
+});
+
+test("没有活动文档或目录标识冲突时不提供结构变更入口",()=>{
+  for(const changes of [{active:null},{items:[pcb,board,{...diagram,id:pcb.id}]}]){
+    const data=docs(changes);
+    data.editor.window_id="a".repeat(64);
+    const app=mount({cached:data});
+    assert.match(cls(app.root,"pr-structure").textContent,/激活|不明确/);
+    assert.equal(findAll(app.root,n=>n.localName==="button" && /新建|改名/.test(n.textContent)).length,0);
+  }
+});
 
 test("mounting an unconnected page does no I/O; only explicit exact connection shows an empty project", async () => {
   const empty = docs({items:[], active:null, total:0, counts:{boards:0,schematics:0,pages:0,pcbs:0}});
@@ -61,7 +94,34 @@ test("mounting an unconnected page does no I/O; only explicit exact connection s
   assert.match(app.root.textContent,/连接桌面工程/);
 });
 
-test("actual parent IDs determine visible nesting and only the active document offers tools", async () => {
+test("an exact choice of equal titles follows connection into the document form", async () => {
+  const first="a".repeat(64), second="b".repeat(64);
+  const result=docs();
+  result.editor.window_id=second;
+  const app=mount({
+    connected:false, cached:null, onConnect:async () => result,
+    onWindows:async ({project}) => ({
+      project, project_verified:false, total:2,
+      items:[{mode:"ONLINE",window_id:first},{mode:"ONLINE",window_id:second}],
+    }),
+  });
+  const form=cls(app.root,"pr-connect-form");
+  const [name]=findAll(form,n => n.localName === "input");
+  name.value=result.editor.project;
+  await named(app.root,"查找同名窗口").fire();
+  const choices=findAll(app.root,hasClass("pr-window"));
+  assert.equal(choices.length,2);
+  await choices[1].fire();
+  assert.equal(choices[1].attributes.get("aria-pressed"),"true");
+  assert.equal(app.connections.length,0);
+  await form.fire("submit");
+  assert.deepEqual(app.connections,[[result.editor.project,undefined,second]]);
+  await named(app.root,"读取图页").fire();
+  assert.equal(app.navigation[0][1].args.window_id,second);
+  assert.deepEqual(app.calls,[["read",{id:"editor.windows",args:{project:result.editor.project}}]]);
+});
+
+test("actual parent IDs determine nesting and a nonactive document links to its explicit open action", async () => {
   const app = mount();
   assert.equal(app.calls.length, 0);
   const rows = findAll(app.root,hasClass("pr-row"));
@@ -69,8 +129,12 @@ test("actual parent IDs determine visible nesting and only the active document o
     [board.id, pcb.id, diagram.id, page.id]);
   assert.deepEqual(rows.map(r => /pr-depth-(\d)/.exec(r.className)[1]), ["0","1","1","2"]);
   assert.equal(cls(rows[3],"pr-live").textContent, "活动");
-  assert.equal(cls(rows[1],"pr-inventory-only").textContent, "仅列出");
-  assert.equal(findAll(rows[1],n => n.localName === "button").length, 1);
+  assert.equal(findAll(rows[1],n => n.localName === "button").length, 2);
+  await named(rows[1],"打开图纸").fire();
+  assert.deepEqual(app.navigation.pop(),["tools",{id:"editor.navigate",kind:"open_document",args:{
+    project:"目录样板",project_id:"project-1",document_id:pcb.id,change:{kind:"open_document"},
+  }}]);
+  assert.equal(app.calls.length,0);
   await named(rows[1],"复制PCB ID").fire();
   assert.deepEqual(app.clipboard,[pcb.id]);
   await named(app.root,"读取图页").fire();

@@ -11,47 +11,116 @@
     }
   }
   const applies = {
+    'editor.save':'editor.save_scope','editor.save_pages':'editor.review_pages',
     'schematic.apply': 'schematic.preview', 'project.page_apply': 'project.page_preview',
+    'project.structure_apply': 'project.structure_preview',
     'pcb.apply': 'pcb.preview', 'file.apply': 'file.preview', 'file.create': 'file.create_preview',
     'file.design': 'file.design_preview', 'file.wiring': 'file.wiring_preview', 'file.board_apply': 'file.board_preview'
   };
-  const pageTools = 'schematic.page schematic.netlist schematic.drc schematic.audit schematic.interfaces schematic.substitution';
+  const pageTools = 'parts.instance schematic.page schematic.netlist schematic.drc schematic.audit schematic.interfaces schematic.substitution';
   const boardTools = 'pcb.inspect pcb.drc pcb.audit';
   const fileTools = 'file.inspect file.records file.diff file.library file.compare_library file.review file.connections file.board';
-  const paged = [pageTools, boardTools, fileTools, 'parts.inspect project.documents operation.history'].join(' ');
+  const paged = [pageTools, boardTools, fileTools, 'parts.inspect parts.asset parts.compare board.compare_netlist editor.tabs editor.selection project.documents operation.history'].join(' ');
   add(paged, {
     offset: ['跳过条数', '从 0 开始。继续查看同一查询时可填上次返回的 next_offset。'],
     limit: ['每次返回上限', '限制本次返回条数，不改变筛选范围。']
   });
 
   // 桌面目标、查询和导出。
-  add([pageTools, boardTools, 'editor.info project.documents project.page_preview parts.search parts.inspect',
-    'schematic.module schematic.preview schematic.export pcb.preview pcb.export'].join(' '), {
-    project: ['桌面工程名称', '填写用户已打开的可见窗口中的完整工程名。需要唯一匹配的窗口。'],
+  add([pageTools, boardTools, 'editor.info editor.map editor.viewport editor.tabs editor.selection editor.navigate editor.view editor.save_scope editor.review_pages operation.recheck project.documents project.page_preview project.structure_preview parts.search parts.inspect',
+    'schematic.module schematic.preview schematic.export schematic.report pcb.preview pcb.export pcb.route pcb.route_pads pcb.placement board.capture_schematic board.compare_netlist parts.compare parts.libraries parts.assets parts.asset'].join(' '), {
+    project: ['桌面工程名称', '填写用户已打开的可见窗口中的完整工程名。重名时带上窗口标识。'],
+    window_id: ['窗口标识', '从 editor.windows 或上次核验结果复制完整标识。切换窗口或模式后请重新查询。'],
     project_id: ['桌面工程标识', '使用工程文档目录中的工程 UUID，名称与标识须指向同一工程。']
   });
-  add(pageTools + ' schematic.module schematic.preview schematic.export project.page_preview', {
+  add(pageTools + ' schematic.module schematic.preview schematic.export schematic.report project.page_preview', {
     page_id: ['当前图页标识', '填写桌面当前活动原理图页的 UUID，用于核对操作前的目标。']
   });
-  add(boardTools + ' pcb.preview pcb.export', {
+  add(boardTools + ' pcb.preview pcb.export pcb.route pcb.route_pads pcb.placement', {
     pcb_id: ['当前 PCB 标识', '使用活动 PCB 文档的 UUID，注意与逻辑板标识区分。']
   });
+  add('editor.windows',{project:['完整工程名','只列出与名称完全一致的可见用户窗口，列表不会打开工程。']});
+  add('editor.tabs editor.navigate',{expected_revision:['预期标签修订','可填上一次 editor.tabs 返回的 revision，标签列表或焦点变化将停止操作。']});
+  add('editor.navigate editor.map editor.viewport editor.selection editor.view editor.save_scope operation.recheck',{
+    document_id:['图页或 PCB 标识','使用 project.documents 中文档的完整 id。缩放与选中要求该文档已经处于活动状态。'],
+    tab_id:['活动标签标识','填 editor.tabs 中活动文档的 tab_id，同名文档不要通过标题判断。'],
+    'change.tab_id':['切换目标标签','填 editor.tabs 中指定文档的 tab_id。只激活已打开的标签。'],
+    'change.ids':['新选中集合','输入 1 至 100 个不重复的原语标识。选择前可能先清除当前选中项。'],
+    'change.zoom':['同时定位','确认选择准确后再缩放视口。'],
+    expected_ids:['原选中集合','填写原语标识数组，只有集合一致才执行。空数组要求没有选中对象。'],
+    previous_ids:['上一次完整选择','最多 4096 个选中标识，顺序不影响比较。留空时以本次开始时为准。'],
+    wait_ms:['等待变化时长','以毫秒计，0 到 8000。收到变化后提前返回。仅首屏可等候。'],
+    expected_selection:['选择标识','继续翻页时核对上次的 selection_id。']
+  });
+  add('editor.viewport',{
+    mode:['画面来源','native 读取当前画面，geometry 以原生坐标独立生成几何预览。其余选项只用于 geometry。'],
+    bounds:['局部范围','按 [最小 X, 最小 Y, 最大 X, 最大 Y] 截取。图页单位为 10 mil，PCB 为 mil。'],
+    layer:['只看指定板层','仅限 PCB。只显示有该层编号的对象，未标层的对象会被略过。'],
+    highlight_net:['高亮网络','填写准确网名。仅高亮已带该网名的几何对象，其余图形变暗。'],
+    labels:['显示标注','优先显示器件标注。空间不足时自动略过相互遮挡的标注。']
+  });
+  add('editor.map',{
+    view:['结果范围','默认 summary 只读数量和范围，objects 分页查看几何。canvas 可能返回大量数据。'],
+    family:['对象类型','按器件、走线、引脚、板框层图形等几何类别筛选。'],
+    query:['对象关键词','按位号、标注、网络或原语标识片段查找。'],
+    layer:['板层编号','仅用于 PCB。精确匹配原生层编号。'],
+    net:['网络名称','精确匹配图元报告的网络名。'],
+    bounds:['查看区域','按对象范围与 [min_x,min_y,max_x,max_y] 相交筛选。未计入笔画宽度。'],
+    offset:['跳过条数','仅用于 objects。继续时需带回快照。'],
+    limit:['每页条数','仅用于 objects。默认 20 条。'],
+    expected_snapshot:['图面快照','使用上次返回的 snapshot_id，分页时保持活动文档与筛选条件一致。']
+  });
+  add('schematic.report',{
+    format:['报告格式','html 为可离线阅读和打印的报告，json 为结构化报告。'],
+    expected:['预期物料','每个料号一项，例如 [{"supplier_part":"C123","quantity":2,"footprint":"0603"}]。可选 manufacturer_part 和 footprint。'],
+    schematic_id:['所属原理图','指定时须与活动图页的上级标识相符。']
+  });
+  add('parts.instance',{id:['图上器件标识','填原理图组件行的原语 id，不能用系统库器件标识代替。'],
+    view:['实例视图','查看摘要、页面引脚、符号引脚、封装焊盘、精确编号对应关系或直接属性。']});
+  add('parts.search',{filters:['候选筛选','每条填写 key、op 和字符串 value。可对带单位的数值和区间比较，未知项单列。']});
+  add('pcb.inspect',{expected_snapshot:['板级快照','pad_links、netlist、net_objects、component_bounds 和 rules 续页需要首页的 snapshot_id。']});
+  add('editor.review_pages',{
+    document_id:['当前图页标识','以本次 editor.save_scope 核实的活动图页为准。'],
+    scope_id:['已核对的范围','从 editor.save_scope 的 review_request 原样带入。'],
+    page_ids:['所有关联图页标识','当前页在前，按列出的顺序核对同一原理图下全部已开图页。此操作会切换标签。']
+  });
+  add('editor.save_scope',{after_save:['保存后操作','stay 保持标签打开。reopen 保存并关闭后重开同一文档。close 保存后关闭标签。预览不会改变图纸。']});
+  add('operation.recheck',{plan_id:['原计划标识','只读对照本机回执和活动文档。不确定结果不会自动重试或变更为成功。']});
+  add('schematic.export schematic.report',{confirmed_scope:['确认的保存范围','可能触发宿主保存的格式需先查看 editor.save_scope，再填写该次 scope_id。']});
   add('project.documents', {
     id: ['文档或逻辑板标识', '按文档目录中的完整 id 精确筛选，与显示名称区分。'],
     parent_id: ['上级标识', '查图页时填原理图标识，查原理图或 PCB 时填逻辑板标识。'],
     kind: ['文档类别', '仅筛选返回的文档行，工程统计和当前活动文档保持原范围。'],
     name: ['文档名称片段', '按名称包含关系筛选，忽略大小写。同名文档可用标识区分。']
   });
+  add('project.structure_preview', {
+    document_id:['备份锚点 · 活动图纸标识','填写工程目录 active.id。提交前只备份这张图页或 PCB 的源内容。请在 EDA 中保持它处于活动状态。'],
+    kind:['工程目录操作','选择新建或改名。新建不指定已有逻辑板，编辑器可能同时生成默认文档。'],
+    target_id:['改名目标标识','仅改名时填写所选对象的 UUID。请核对目录中同一行的类型和名称。'],
+    name:['新名称','同类名称须唯一，1 至 80 个字符。避免首尾空白、末尾句点、控制字符和文件名保留标点。']
+  });
+  add('project.structure_preview',{target_id:['逻辑板标识','选取目录中 board 行的 UUID。此操作只申请修改逻辑板名称。']},'rename_board');
+  add('project.structure_preview',{target_id:['原理图标识','填写 schematic 行的 UUID，请勿使用其下的图页标识。']},'rename_schematic');
+  add('project.structure_preview',{target_id:['PCB 标识','填写 pcb 行的 UUID，请勿使用所属逻辑板的标识。']},'rename_pcb');
   add('project.page_preview', {
-    kind: ['图页操作', 'add_page 在当前原理图下新建图页。rename_page 只重命名当前页。'],
+    page_ids: ['完整图页顺序','填当前原理图全部图页的标识数组，包含当前页，按新顺序排列且不重复。'],
+    kind: ['图页操作', 'add_page 在当前原理图下新建图页。rename_page 只重命名当前页。reorder_pages 调整同一原理图的全部页序。'],
     schematic_id: ['所属原理图标识', '填写当前图页所属原理图的 UUID。新页会与当前页同属一张原理图。'],
     name: ['新图页名称', '在所属原理图内唯一，最多 80 个字符，首尾不留空白。']
   });
+  add('schematic.page pcb.inspect', {
+    include_revision:['读取文档修订','从活动页源取得本次修订。要从结果打开编辑预览，请勾选；切换目标后重新读取。']
+  });
   add('schematic.page', {
+    parent_id:['标注的所属原语','annotations 需要所属器件或导线的精确 id。'],
+    key:['标注属性名','按 Designator、Name 或 NET 精确筛选。'],
+    marked:['禁连状态','在 no_connect 查禁连标记或未标记的引脚。'],
+    bounds:['待核对区域','placement 视图使用 [min_x,min_y,max_x,max_y]，单位为 10 mil。'],
+    margin:['区域余量','非负整数，单位为 10 mil。不据此判断布置或电气合规。'],
     id: ['图页原语标识', '精确筛选组件、引脚、导线、文字、图形或选中项。查引脚时另填所属组件标识。'],
     designator: ['组件位号', '只在 components 视图按当前图页的完整位号筛选。'],
-    net: ['导线网名', '只用于 wires 和 nets 视图，精确匹配当前图页导线上的网名。'],
-    component_id: ['图页组件标识', '仅在 pins 视图填写，使用同页 components 返回的原语 id。'],
+    net: ['导线网名', '用于 wires、net_markers 和 nets 视图，精确匹配当前图页导线上的网名。'],
+    component_id: ['图页组件标识', '在 pins 或 no_connect 视图使用同页 components 返回的原语 id。'],
     properties: ['包含自定义属性', '仅用于 components 视图。']
   });
   add('schematic.netlist', {
@@ -80,11 +149,13 @@
     grid: ['检查网格步长', '填正整数，单位为 10 mil，原点为 (0,0)。省略时不做偏离网格检查。']
   });
   add('pcb.inspect', {
+    rule_type:['规则类型','仅 rules，使用源规则类型标识。'],
+    rule_name:['规则名称','仅 rules，按规则或选择器的精确名称筛选。'],
     id: ['PCB 原语标识', '按板框、元件、焊盘、走线、圆弧、过孔、覆铜或文字的完整原语标识筛选。'],
     layer: ['桌面板层编号', '按编辑器原生层编号筛选板层、元件、焊盘、走线、圆弧、覆铜或文字。'],
-    designator: ['元件位号', '仅在 components 视图按完整位号筛选 PCB 元件。'],
-    component_id: ['封装实例标识', '仅用于 pads 视图。填写后只查看该实例的焊盘。'],
-    net: ['PCB 网络名', '精确筛选焊盘、走线、圆弧、网络、过孔或覆铜。查空网名时在 JSON 中填空字符串。']
+    designator: ['元件位号', '按完整位号筛选元件、位号、元件外框、网表或焊盘关联。'],
+    component_id: ['封装实例标识', '用于焊盘、焊盘关联或位号。只查看指定封装实例。'],
+    net: ['PCB 网络名', 'net_objects 必填已有的具名网络。其他视图按网络精确筛选，查空网名时在 JSON 中填空字符串。']
   });
   add('pcb.audit', {
     id: ['被查原语标识', '接触视图匹配任一侧，距离视图选择被测孔。分组按目标所在的网络比较。返回目标是否纳入模型，汇总不支持此筛选。'],
@@ -113,14 +184,17 @@
   add('parts.inspect', {
     expected_part: ['核对料号', '可填写器件搜索得到的完整立创商城料号。与指定器件不符时拒绝读取。']
   });
-  add('schematic.export pcb.export', {
+  add('schematic.export schematic.report pcb.export', {
     output: ['新导出文件', '提供带匹配扩展名的本机绝对文件路径。父目录须已存在，不覆盖已有文件。']
   });
   add('schematic.export', {
-    format: ['导出格式', 'PNG 和 SVG 导出图纸。物料 CSV 和网表 JSON 可能包含同一原理图的其他页。']
+    format: ['导出格式', 'PNG、SVG 或 PDF 导出图纸。物料 CSV、XLSX 与网表 JSON 使用原理图上下文。'],
+    scope:['请求范围','PNG 与 SVG 留空使用宿主默认范围。PDF 默认当前页。物料和网表不能限定单页。'],
+    schematic_id:['原理图标识','如提供，须与当前页的上级原理图一致。']
   });
   add('pcb.export', {
-    format: ['导出内容', '可选当前视口 PNG、物料 CSV、贴片坐标 CSV 或 Gerber ZIP。导出不代表制造检查通过。']
+    format: ['导出内容', '可选当前视口 PNG、物料 CSV、贴片坐标 CSV、Gerber ZIP 或原生 PADS 网表（pads_netlist_asc）。导出不代表制造检查通过。'],
+    output: ['新导出文件', '提供带匹配扩展名的本机绝对文件路径，父目录须已存在。PADS 网表使用新的 .asc 文件，按 UTF-8 写入。']
   });
   add('operation.history', {
     project_id: ['工程标识', '按桌面工程 UUID 查询本机操作回执，不访问编辑器。']
@@ -133,13 +207,147 @@
   });
 
   // 桌面编辑。同名动作须按所属工具及嵌套路径分别处理。
+  add('board.capture_schematic board.compare_netlist',{
+    board_id:['逻辑板标识','原理图与 PCB 的共同上级板标识。请从当前工程目录核对。'],
+    page_id:['当前图页标识','选择该逻辑板下的原理图页。'],
+    schematic_id:['所属原理图标识','须与活动页的上级原理图一致。'],
+    pcb_id:['活动 PCB 标识','切换到同一工程的目标 PCB 后再读取。'],
+    capture_id:['原理图采集标识','使用本窗口 15 分钟内采集的原理图摘要。'],
+    designator:['器件位号','按两侧的精确位号查看。'],
+    net:['网络名称','按精确网络名筛选端子或观察行。'],
+    expected_snapshot:['对照快照','续页时使用原查询的 snapshot_id。']
+  });
+  add('parts.compare',{
+    left:['左侧候选','指定系统库 device_id、expected_part 和可选 sub_part。'],
+    right:['右侧候选','指定另一个器件或同器件的另一明确单元。'],
+    'left.device_id':['左侧器件标识','使用系统器件搜索结果的 device_id。'],
+    'right.device_id':['右侧器件标识','使用系统器件搜索结果的 device_id。'],
+    'left.expected_part':['左侧料号','填写 C 开头的完整料号。'],
+    'right.expected_part':['右侧料号','填写 C 开头的完整料号。'],
+    'left.sub_part':['左侧符号单元','多单元符号应填写实际单元名称。'],
+    'right.sub_part':['右侧符号单元','多单元符号应填写实际单元名称。'],
+    attributes:['规格清单','最多 12 个不重复的属性名，保留大小写。']
+  });
+  add('parts.assets parts.asset', {
+    library_id:['库标识','从 parts.libraries 的可用库中选择。对象标识只有在同一个库内才有效。'],
+    asset_type:['对象类型','device 为器件，symbol 为符号，footprint 为封装，model 只返回模型元数据。']
+  });
+  add('parts.assets', {
+    properties:['系统器件属性','仅系统库器件可用，与关键词二选一。可按名称、型号、供应商编号、值、符号名或封装名检索。'],
+    'properties.part_number':['原生型号字段','按宿主 partNumber 查询，核对详情中的制造商型号。'],
+    'properties.supplier_id':['供应商编号','精确查询供应商编号，核对候选的料号。'],
+    query:['库内关键词','在明确指定的库和对象类型中搜索，本次可能联网。'],
+    page:['搜索页码','从 1 开始，沿用原查询、库和对象类型。'],
+    page_size:['每页数量','查询到满页时，可以手动请求下一页。']
+  });
+  add('parts.asset', {
+    id:['库对象标识','使用该库内的对象标识。请区分图页图元、料号和库对象。'],
+    view:['详情范围','summary 查看元数据。pins 用于符号，pads 用于封装。'],
+    sub_part:['符号单元','多单元时按摘要中精确名称选择。仅用于符号引脚查询。']
+  });
+  add('pcb.route pcb.route_pads', {
+    min_foreign_copper_gap_mil:['异网铜最小净距（mil）','可选，填写非负数。逐步核对同层其他网络的当前铜外缘，曲线、焊盘及覆铜按包围范围保守检查。证据不足时停止。仍需原生 DRC。']
+  });
+  add('pcb.route_pads',{
+    path:['路径方向','direct 为直线，x 先横后竖，y 先竖后横。两点对齐时只需一段。'],
+    layer:['铜层','填写两个器件焊盘所在的同一铜层编号。'],
+    net:['网络','两个焊盘必须属于同一具名网络。'],
+    width_mil:['线宽（mil）','每段共用此正数线宽。'],
+    min_outline_gap_mil:['板边最小间距（mil）','可选。要求铜边到已识别直边板框中心线达到指定净距。'],
+    'start_pad.component_id':['起点器件标识','使用 pcb.inspect 的 pad_links 视图中已核实的父器件。'],
+    'start_pad.pad_id':['起点焊盘标识','使用实例焊盘完整 ID。'],
+    'end_pad.component_id':['终点器件标识','使用同板目标焊盘的父器件。'],
+    'end_pad.pad_id':['终点焊盘标识','使用目标实例焊盘完整 ID。']
+  });
+  add('pcb.route', {
+    start:['路径起点','起点用 {"x":10,"y":20}，单位 mil。'],
+    'start.x':['起点 X 坐标','板级绝对坐标，单位 mil。'],
+    'start.y':['起点 Y 坐标','板级绝对坐标，单位 mil。'],
+    layer:['起始铜层','1 为顶层，2 为底层，15～44 为内层。必须是启用的信号层。'],
+    net:['指定网络','已有网络的完整名称。'],line_width:['线宽','所有直线段的线宽，单位为 mil。'],
+    steps:['有序路径','输入 1～32 步。例如 [{"kind":"track","to":{"x":100,"y":20}},{"kind":"via","to_layer":2,"hole_diameter":10,"diameter":22}]。'],
+    min_outline_gap_mil:['到板边的最小距离','可选。检查走线和过孔外缘至闭合直边板框中心线的距离，单位 mil。'],
+    start_pad:['起点焊盘','可选。填 pad_id，器件焊盘另填 component_id。起点需要与焊盘中心、铜层和网络相符。'],
+    end_pad:['终点焊盘','可选。提供目标焊盘及其所属器件的原语标识，并核对终点位置和网络。'],
+    'start_pad.pad_id':['起点焊盘标识','查当前板 pad_links 的精确焊盘标识。'],
+    'start_pad.component_id':['起点器件标识','独立焊盘省略此项，器件焊盘必填。'],
+    'end_pad.pad_id':['终点焊盘标识','查当前板 pad_links 的精确焊盘标识。'],
+    'end_pad.component_id':['终点器件标识','独立焊盘省略此项，器件焊盘必填。'],
+    completed_ids:['已核实的原语标识','连续前几步的标识数组。仅在核对后手动提供，或从刚才的成功回执带回。']
+  });
+  add('pcb.placement', {
+    moves:['摆件顺序','1～64 颗器件，按顺序提供 id、designator、from 和 to。两处均要 at（x、y，单位 mil）和 rotation（绝对角度），from 另需 layer。'],
+    min_component_gap_mil:['器件最小净距','可选。按平面投影比较实例外接框，含异面器件。给定后必须证实净距。'],
+    min_outline_gap_mil:['板边最小净距','可选。比较器件外接框和可确认的矩形板边中心线，不含刀径。']
+  });
+  add('schematic.preview', {
+    'change.edit.wire_id':['关联导线','从网络标记读取同一图页的明确端点记录，核对网名与导线。'],
+    'change.edit.pin':['延伸终点引脚','指定 component_id 和 pin_id 才会连接器件。省略时延伸至悬空点。'],
+    'change.edit.wires':['与器件一起变更的导线','1～16 条。每条给原导线 id、net 和新路径 points，保留原先引脚连接。'],
+    'change.edit.wire_ids':['网络内的导线','按原语标识给出当前页该网所有可改名的导线，不得与已有网络合并。'],
+    'change.edit.marker_ids':['同时改名的标记','完整列出需要随导线改名的同网端口或标记 ID。漏列或碰到其他网络时会停止。'],
+    'change.edit.mirror':['镜像状态','绝对镜像值。带线移动时省略此项保持当前方向，镜像变更需核对符号投影。'],
+    'change.edit.new_net':['新网络名','不可与当前网络、已有网络或端口冲突。'],
+    'change.edit.component_id':['器件原语标识','查当前页器件的原语 id，不能用位号代替。'],
+    'change.edit.pin_id':['引脚标识','取当前图页指定器件的精确引脚标识。'],
+    'change.edit.number':['引脚编号','按字符串填写，与图上编号一致，保留前导零。'],
+    'change.edit.marked':['禁连标志','开启为标记禁连，关闭为撤销。不能代替断开导线。']
+  });
+  add('schematic.preview',{'change.edit.items':['标注清单','每条提供 parent_id、key 和要调整的位置、角度或可见性。坐标 x、y 成对输入。']},'adjust_annotations');
+  add('schematic.preview',{'change.edit.items':['批量添加图形','依次提供 shape 和图形几何。text 要求原文，不提供既有图元标识。每一步均核对读回，部分完成后先复查。']},'add_graphics');
+  add('schematic.preview',{
+    'change.edit.net':['连接网名','核对整条连接的非空网名。相同名称可能影响其他图页。'],
+    'change.edit.from':['起点引脚','提供起点器件 component_id 和字符串脚号 number。'],
+    'change.edit.to':['终点引脚','提供终点器件 component_id 和字符串脚号 number。'],
+    'change.edit.first_axis':['先走方向','斜向两点选择先横向 x 或先竖向 y。不能与中间点同时使用。'],
+    'change.edit.via':['中间拐点','以图页绝对坐标给出有序 [x,y] 拐点，单位 10 mil。仅填中间点。']
+  },'connect_pins');
+  for(const side of ['from','to']){
+    const name=side==='from'?'起点':'终点';
+    add('schematic.preview',{
+      ['change.edit.'+side+'.component_id']:[name+'器件标识','取当前图页的器件原语 id。'],
+      ['change.edit.'+side+'.number']:[name+'脚号','严格使用字符串编号，保留前导零。'],
+      ['change.edit.'+side+'.pin_id']:[name+'引脚标识','可选。给定时须与指定器件和脚号一致。']
+    },'connect_pins');
+  }
+  add('schematic.preview',{'change.edit.items':['图形清单','每条使用 shape、id 和新几何。可处理 text、rectangle、circle、polygon，坐标单位为 10 mil。']},'update_graphics');
+  add('schematic.preview',{'change.edit.items':['位号清单','每项提供器件 id、当前位号 from 和同前缀目标位号 to。不能交换或占用已有位号。']},'renumber_parts');
+  add('pcb.preview',{
+    'change.layer':['目标层','3 为顶层丝印，4 为底层丝印，11 为板框层。单段不代表闭合板框。'],
+    'change.sweep_degrees':['有向扫角','单位为度，非零且绝对值小于 360。'],
+    'change.line_width':['线宽','单位为 mil。']
+  },'add_graphic_line add_graphic_arc');
+  add('pcb.preview',{
+    expected_revision:['预期板修订','从 PCB 路径或摆件清单带回。预览和执行时都需一致。'],
+    'change.placement_limits':['摆件净距要求','按平面投影核对器件外接框和矩形板边。'],
+    'change.expected_pose':['原位姿','指定器件原坐标、角度、层和位号。应与当前活动板一致。'],
+    'change.route_constraints':['路径约束','从 pcb.route 返回的本步请求原样带入。逐步核对已要求的焊盘、板框和异网铜净距条件。'],
+    'change.route_guard':['核对附近铜和焊盘','要求原生对象和源记录能说明邻近物体与接触关系。不代替 DRC。'],
+    'change.points':['多边形轮廓','依次给出 3～128 个 {x,y} 顶点，单位 mil。末点不能重复首点。']
+  });
+  add('pcb.preview', {
+    'change.id':['目标板级原语','取当前 PCB 原语 id。核对归属、层和锁定状态。'],
+    'change.net':['现有网络名','须与原语当前网络一致。无网走线和过孔使用空字符串。'],
+    'change.layer':['当前铜层','指定目标原语所在铜层，不会移动到另一层。']
+  },'modify_track modify_via rebuild_pour');
+  add('pcb.preview',{
+    'change.component_id':['所属器件','精确的已放器件原语 id。'],
+    'change.designator':['当前位号','按位号查询结果精确匹配。仅移动标注位置。'],
+    'change.id':['位号属性标识','读取 PCB 的 designators 视图，取可见位号的属性 id。']
+  },'move_designator');
   add('schematic.module', {
+    repeat:['重复放置','仅重复器件组时填写，例如 {"count":3,"step":[100,0]}。总数含第一组，最多 64 个器件。不同时布线。'],
+    'repeat.count':['总组数','包含初始组，2 到 16 组。别名从第二组起依次追加 @2、@3。'],
+    'repeat.step':['组间位移','连续两组的 [dx,dy]，至少一个非零，单位为 10 mil。'],
     origin: ['模块原点', '当前图页上的绝对坐标 [x, y]，单位 10 mil。器件和拐点使用相对坐标。'],
     parts: ['器件清单', '按放置顺序填写 alias、device_id、expected_part、at。别名和位置各自唯一。多单元器件须填写 sub_part。'],
     wires: ['两脚连线', '用 from 和 to 指定 alias 与 pin_number。编号按字符串填写，保留前导零。via 为相对原点的直角拐点，最多 14 个。'],
     placements: ['已放器件', '从首件开始依次填写 alias 和本页的 primitive_id。结果不明时先核实回执及图页。'],
     wire_ids: ['已接导线', '全部器件核对后才可填写。按连线顺序提供图页上的导线原语 ID。'],
     save: ['执行本步时保存图页', '本次仅读取。确认执行本步时将一并保存整个图页的待保存修改。']
+  });
+  add('schematic.preview', {
+    expected_revision:['原理图页预期修订','来自 schematic.page 的 revision。源内容改变时，请重新读取图页并复核。']
   });
   add('schematic.preview pcb.preview', {
     change: ['单项变更', '可先选定操作以展开字段，或按参数结构填写一项带 kind 的 JSON 对象。'],
@@ -195,6 +403,18 @@
     'change.edit.id': ['网络端口标识', '填写要移除的网络端口原语 id，勿填所在导线的标识。']
   }, 'remove_net_port');
   add('schematic.preview', {
+    'change.edit.net': ['标志网名', '使用导线已有的明确网名。'],
+    'change.edit.wire_id': ['连接导线标识', '填写要核对的独立导线原语 id。']
+  }, 'add_net_flag remove_net_flag');
+  add('schematic.preview', {
+    'change.edit.identification': ['标志样式', 'Power 电源，Ground 地，AnalogGround 模拟地，ProtectGround 保护地。'],
+    'change.edit.rotation': ['旋转角度', '单位为度。'],
+    'change.edit.mirror': ['镜像', '控制标志的镜像方向。']
+  }, 'add_net_flag');
+  add('schematic.preview', {
+    'change.edit.id': ['标志标识', '填写标志本身的原语 id，另填接触它的导线 id。']
+  }, 'remove_net_flag');
+  add('schematic.preview', {
     'change.edit.width': ['矩形宽度', '填正整数，单位为 10 mil。'],
     'change.edit.height': ['矩形高度', '填正整数，单位为 10 mil。']
   }, 'add_rectangle');
@@ -223,7 +443,7 @@
   }, 'add_pour_rect');
   add('pcb.preview', {
     'change.line_width': ['线宽', '填正数，单位为 mil。']
-  }, 'add_track add_text add_outline_rect');
+  }, 'add_track add_text add_outline_rect add_outline_polygon');
   add('pcb.preview', {
     'change.hole_diameter': ['孔径', '单位为 mil，须为正数并小于过孔外径。'],
     'change.diameter': ['过孔外径', '单位为 mil，须大于孔径。']
@@ -234,24 +454,31 @@
     'change.pad_diameter': ['圆形焊盘直径', '单位为 mil，须大于或等于孔径。']
   }, 'add_npth_pad');
   add('pcb.preview', {
+    'change.id': ['独立孔焊盘标识', '须为未锁定、圆焊盘圆孔且无网络的独立非镀通孔。'],
+    'change.hole_diameter': ['目标孔径', '单位为 mil。保留焊盘外径，孔径不可大于外径。']
+  }, 'modify_npth_pad');
+  add('pcb.preview', {
+    'change.points': ['板框顶点', '按顺序填写 3 至 128 个 {x, y}。单位为 mil，末尾不重复首点，边不得相交。']
+  }, 'add_outline_polygon');
+  add('pcb.preview', {
     'change.rotation': ['目标角度', '单位为度。填大于等于 0 且小于 360 的数。']
   }, 'move_component add_text');
   for (const axis of ['x', 'y']) {
     const a = axis.toUpperCase();
     add('schematic.preview', { ['change.' + axis]: [a + ' 坐标', '图页坐标，单位为 10 mil。'] }, 'add_part add_text');
     add('schematic.preview', { ['change.' + axis]: ['目标 ' + a + ' 坐标', '移动时 X 和 Y 须一起填写，单位为 10 mil。'] }, 'update_part');
-    for (const [kind, point] of [['add_rectangle', '左上角'], ['add_circle', '圆心'], ['add_net_port', '端口']]) {
+    for (const [kind, point] of [['add_rectangle', '左上角'], ['add_circle', '圆心'], ['add_net_port', '端口'], ['add_net_flag', '标志']]) {
       add('schematic.preview', { ['change.edit.' + axis]: [point + ' ' + a + ' 坐标', '填整数，单位为 10 mil。'] }, kind);
     }
-    add('pcb.preview', { ['change.at.' + axis]: ['目标 ' + a + ' 坐标', 'PCB 绝对坐标，单位为 mil。'] }, 'add_text add_npth_pad add_via move_component');
+    add('pcb.preview', { ['change.at.' + axis]: ['目标 ' + a + ' 坐标', 'PCB 绝对坐标，单位为 mil。'] }, 'add_text add_npth_pad modify_npth_pad add_via move_component');
     add('pcb.preview', {
       ['change.start.' + axis]: ['起点 ' + a + ' 坐标', 'PCB 绝对坐标，单位为 mil。'],
       ['change.end.' + axis]: ['终点 ' + a + ' 坐标', 'PCB 绝对坐标，单位为 mil。起点和终点须不同。']
-    }, 'add_track');
+    }, 'add_track modify_track add_graphic_line add_graphic_arc');
     add('pcb.preview', {
       ['change.rect.min.' + axis]: ['最小 ' + a + ' 坐标', 'PCB 绝对坐标，单位为 mil。'],
       ['change.rect.max.' + axis]: ['最大 ' + a + ' 坐标', '单位为 mil。须大于同一轴的最小坐标。']
-    }, 'add_outline_rect add_pour_rect');
+    }, 'add_outline_rect add_pour_rect resize_outline_rect');
   }
 
   // 文件渠道。区分入口、源文档、导出文件、新工程目录与副本目录。

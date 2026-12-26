@@ -17,6 +17,12 @@
 .resultspace .rs-part-choices { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 10px; margin-top: 7px; }
 .resultspace .rs-part-choices .btn { margin: 0; padding-inline: 0; min-width: 0; max-width: 100%; }
 .resultspace .rs-part-choices select { max-width: 100%; }
+.resultspace .rs-renumber { width: 100%; }
+.resultspace .rs-renumber summary { cursor: pointer; font-weight: 600; }
+.resultspace .rs-numbers { display: grid; gap: 6px; max-height: 18rem; overflow: auto; margin: 8px 0; }
+.resultspace .rs-numbers label { display: grid; grid-template-columns: minmax(0,1fr) minmax(7em,35%); align-items: center; gap: 8px; }
+.resultspace .rs-numbers span { overflow-wrap: anywhere; font-size: .8rem; }
+.resultspace .rs-numbers input { min-width: 0; width: 100%; }
 .resultspace .rs-warning { margin-top: 8px; padding: 7px 10px; border-left: 3px solid var(--danger); border-radius: 3px; color: var(--danger); background: var(--canvas); font-size: .81rem; }
 .resultspace .rs-facts { display: grid; grid-template-columns: repeat(auto-fit,minmax(105px,1fr)); margin: 12px 0; gap: 7px; }
 .resultspace .rs-facts > div { padding: 10px 12px; background: var(--canvas); border-radius: 8px; }

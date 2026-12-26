@@ -67,6 +67,18 @@
     m.title = '系统器件库';
     m.range = (v.page === null ? '按料号查询' : '第 ' + v.page + ' 页') + ' · 本次 ' + v.items.length + ' 项';
     if (v.may_have_more) m.notes.push('可能还有结果，可手动增加查询页码。');
+    if (v.screening) {
+      if (![v.screening.examined,v.screening.matched,v.screening.unknown,v.screening.rejected].every(count) ||
+          v.screening.matched!==v.items.length ||
+          v.screening.matched+v.screening.unknown+v.screening.rejected!==v.screening.examined) return null;
+      m.facts=[['本批候选',v.screening.examined],['命中',v.screening.matched],['未命中',v.screening.rejected],['无法比较',v.screening.unknown]];
+      m.notes.push('仅筛选本次候选，未入选项和原因见原始结果。');
+    }
+    if (Array.isArray(v.comparison)) for (const r of v.comparison.slice(0,12)){
+      if (!text(r?.key)||!count(r.present)||!count(r.missing_or_unsupported))continue;
+      const bounds=r.bounds&&text(r.bounds.unit)?' · '+show(r.bounds.min)+' 至 '+show(r.bounds.max)+' '+show(r.bounds.unit):'';
+      m.notes.push(show(r.key)+' · 可读 '+r.present+'，缺失或不支持 '+r.missing_or_unsupported+bounds);
+    }
     if (v.missing.length) m.warnings.push('未找到的料号 · ' + list(v.missing));
     m.headers = ['料号 / 型号', '名称 / 封装', '器件标识'];
     m.rows = v.items.map(r => [
@@ -178,6 +190,7 @@
       layers: '层', nets: '原生网络条目', named_nets: '具名网络', components: '元件', pads: '焊盘', vias: '过孔', pour_regions: '覆铜区域',
       lines_all_layers: '全层直线', arcs_all_layers: '全层圆弧', polylines_all_layers: '全层折线', texts: '文字'
     });
+    if (v.view === 'drawing') m.notes.push('仅列丝印和板框层直线、圆弧及折线，未核验轮廓闭合。');
     if (v.view === 'outline') m.notes.push('按板框层列出原语，未核验闭合或挖空。');
     if (v.view === 'pads') {
       m.notes.push('仅显示已核对的板源默认焊盘宽高。原生形状数组可能混用单位。');
@@ -191,6 +204,8 @@
       cell(r.width, label('圆弧角', r.arc_angle), show(r.id))];
     const trackHeaders = ['网络 / 层', '起点 / 终点', '线宽 / 标识'];
     return table(m, v, {
+      designators:['封装位号',['位号 / 显示','位置 / 层','标注 / 器件标识'],['id','component_id','layer','value_visible'],
+        r=>[cell(r.designator,r.value_visible?'可见':'隐藏'),cell(position(r)||null,label('层',r.layer)),cell(r.id,r.component_id)]],
       layers: ['板层', ['层号 / 名称', '类型', '锁定 / 状态码'], ['layer', 'locked'],
         r => [cell(r.layer, label('名称', r.name)), cell(r.type), cell(r.locked, label('状态', r.status))]],
       components: ['元件布局', ['位号 / 名称', '层号 / 标识', '坐标 / 角度'], ['id', 'layer'],
@@ -200,6 +215,8 @@
           pcbPadSize(r)]],
       tracks: ['铜层直线', trackHeaders, ['id', 'width'], track],
       arcs: ['铜层圆弧', trackHeaders, ['id', 'arc_angle'], track],
+      drawing:['板面图形',['类型 / 图层','线宽 / 扫角','标识'],['id','kind','layer'],
+        r=>[cell(r.kind,r.layer),cell(r.width,r.arc_angle),cell(r.id)]],
       outline: ['板框层原语', ['类型', '线宽', '原语标识'], ['id', 'kind'], r => [cell(r.kind), cell(r.width), cell(r.id)]],
       nets: ['网络名称', ['原生网络名'], ['net'], r => [cell(r.net)]],
       vias: ['过孔', ['网络 / 标识', '中心', '外径 / 孔径'], ['id', 'diameter', 'hole_diameter'],
@@ -283,11 +300,21 @@
 
   function model(action, v, submitted) {
     const id = typeof action === 'string' ? action : action?.id;
+    if (id==='board.capture_schematic' || id==='board.compare_netlist') return globalThis.boardCompare?.result(id,v,submitted)??null;
+    if (['parts.libraries','parts.assets','parts.asset','parts.instance','parts.compare'].includes(id))
+      return globalThis.assetResult?.(id,v,submitted) ?? null;
+    if(id==='schematic.page' && ['no_connect','annotations','bbox','placement','net_markers'].includes(v?.view))
+      return globalThis.desktopResult?.(id,v,submitted) ?? null;
+    if (['editor.windows','editor.tabs','editor.selection','editor.save_scope','operation.recheck'].includes(id) || id==='pcb.inspect' &&
+        ['pad_links','netlist','rules','component_bounds','net_objects'].includes(v?.view))
+      return globalThis.desktopResult?.(id,v,submitted) ?? null;
     if (['file.design_preview','file.design','file.wiring_preview','file.wiring'].includes(id)) {
       return globalThis.designEvidence?.(id, v, submitted) ?? null;
     }
     if (id === 'file.library' || id === 'file.compare_library') return globalThis.libraryResult?.(id, v) ?? null;
+    if (id === 'editor.map') return globalThis.nativeMap?.observe(v,submitted)?.model ?? null;
     if (id === 'file.board') return globalThis.boardResult?.(id, v) ?? null;
+    if (id === 'pcb.route_pads' || id === 'pcb.route' || id === 'pcb.placement') return globalThis.pcbSteps?.workflowResult(id,v,submitted) ?? null;
     if (id === 'pcb.audit') return globalThis.auditResult?.(id, v) ?? null;
     if (id === 'pcb.drc') return globalThis.drcResult?.(id, v) ?? null;
     if (id === 'schematic.drc') return globalThis.schematicDrcResult?.(id, v) ?? null;
@@ -381,11 +408,24 @@
     try {
       const m = model(action, value, submitted);
       if (!m) return false;
+      if (action==='editor.save_scope' && value.related_documents?.length>1) {
+        m.facts=m.facts.map(([label,n])=>[label==='可保存'?'可单独保存':label,n]);
+        if (value.review_request) {
+          m.warnings.push('多页保存会向当前原理图发送一次保存请求，可能包含以下关联标签的全部待保存修改。不会关闭或重开标签。');
+        }
+      }
       const block = element('section', 'resultspace');
       const header = element('div', 'rs-top');
       header.append(element('strong', '', m.title), element('span', '', m.range));
       block.append(header);
       if (m.subject) block.append(element('div', 'rs-subject', m.subject));
+      if(['schematic.page','pcb.inspect'].includes(action)&&value?.view!=='summary'&&value?.items?.length){
+        if(submitted?.include_revision===true && /^[a-f0-9]{64}$/.test(value.revision)){
+          const note=element('div','rs-note','修订 '+value.revision.slice(0,12)+'… · 带入编辑后仍需核对目标和参数，手动执行预览。');
+          note.title=value.revision;
+          block.append(note);
+        }else if(choices)block.append(element('div','rs-note','要打开编辑表单，请先带上文档修订重新读取。'));
+      }
       if (m.facts.length) {
         const grid = element('dl', 'rs-facts');
         for (const [title, number] of m.facts) {
@@ -399,9 +439,12 @@
       for (const n of m.notes) block.append(element('div', 'rs-note', n));
       const attach = (container, index) => action === 'file.connections'
         ? window.wiringChoices?.attach(container, action, value, index, choices)
-        : window.partChoices?.attach(container, action, value, index, choices);
-      if (action === 'parts.inspect') attach(block, null);
-      if (m.rows.length) renderTable(block, m, ['parts.search','file.connections'].includes(action) ? attach : null);
+        : ['parts.search','parts.inspect'].includes(action)
+        ? window.partChoices?.attach(container, action, value, index, choices)
+        : window.desktopChoices?.attach(container, action, value, index, choices);
+      if (['parts.inspect','parts.asset','parts.instance','parts.compare','editor.save_scope','editor.selection',
+           'schematic.page','pcb.inspect'].includes(action)) attach(block, null);
+      if (m.rows.length) renderTable(block, m, choices ? attach : null);
       root.replaceChildren(block);
       return true;
     } catch {

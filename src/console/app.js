@@ -124,26 +124,30 @@
   let info=null, probe=null, probing=false, failure='', stamp='';
   const context=()=>({
     project:documents?.editor.project||'', project_id:documents?.editor.project_id||'',
+    window_id:documents?.editor.window_id||'', document_id:documents?.active?.id||'',
     page_id:documents?.active?.kind==='page'?documents.active.id:'',
+    board_id:documents?.active?.kind==='pcb'?documents.active.parent_id:
+      documents?.items?.find(x=>x?.kind==='schematic' && x.id===documents.active?.parent_id)?.parent_id||'',
     schematic_id:documents?.active?.kind==='page'?documents.active.parent_id:'',
     pcb_id:documents?.active?.kind==='pcb'?documents.active.id:'', path:selectedPath
   });
   function disconnect(){ ++requestId; documents=null; }
-  async function connect(project,projectId) {
+  async function connect(project,projectId,windowId) {
     const ticket=++requestId;
     const selection={project,limit:100};
     if (projectId) selection.project_id=projectId;
+    if (windowId) selection.window_id=windowId;
     documents=null;
     try {
       const data=await call('read',{id:'project.documents',args:selection});
       if (ticket!==requestId || data.editor?.project!==project || !data.editor.project_id ||
-          (projectId && data.editor.project_id!==projectId)) throw error('target_changed','工程选择已变化，请重新连接。');
+          (windowId && data.editor.window_id!==windowId) || (projectId && data.editor.project_id!==projectId)) throw error('target_changed','工程选择已变化，请重新连接。');
       documents=data;
       return documents;
     } catch(e) {
       const detail={
         no_matching_window:'没有找到同名的可见窗口。请检查桌面 EDA 中的完整工程名。',
-        ambiguous_window:'多个窗口使用相同工程名，请只保留一个匹配的窗口。',
+        ambiguous_window:'多个窗口使用相同工程名，请在桌面工程页选择窗口。',
         cli_failed:'桌面 EDA 没有完成查询，请检查工程窗口。',
         cli_timeout:'等待桌面 EDA 响应超时，请检查工程窗口。',
         target_mismatch:'工程 ID 和当前窗口不一致，请核对目标。',
@@ -155,7 +159,7 @@
   }
   function syncDirectory(data,fullFirstPage) {
     if (!documents || documents.editor.project_id!==data.editor.project_id ||
-        documents.editor.project!==data.editor.project) {
+        documents.editor.window_id!==data.editor.window_id || documents.editor.project!==data.editor.project) {
       throw error('target_changed','工程选择已变化，请重新连接。');
     }
     // Counts and active always describe the project. A filtered slice must
@@ -163,10 +167,17 @@
     const {editor,counts,active}=data;
     documents=fullFirstPage ? data : {editor,counts,active};
   }
+  function invalidateDirectory(args){
+    if (documents && documents.editor.project_id===args.project_id &&
+        (!args.window_id || args.window_id===documents.editor.window_id)) {
+      ++requestId;
+      documents={editor:documents.editor,active:null,counts:documents.counts};
+    }
+  }
   function setFile(path,result){ selectedPath=path; selectedFile=result; }
   let screen='home';
   const nav=[
-    ['home','工作概览','home','工作区'],['project','桌面工程','computer'],['files','文件工程','folder'],
+    ['home','工作概览','home','工作区'],['project','桌面工程','computer'],['map','图面查看','diagram'],['files','文件工程','folder'],
     ['tools','工具目录','tools','工具与记录'],['records','操作记录','clock'],['setup','客户端接入','plug','设置']
   ];
   const workspace=$('#content');
@@ -183,11 +194,11 @@
     workspace.replaceChildren(page);
     $('#surface').scrollTop=0;
     workspace.focus({preventScroll:true});
-    const render={home,setup,project:window.renderProject,files:window.renderFiles,
+    const render={home,setup,project:window.renderProject,map:window.renderMap,files:window.renderFiles,
                   tools:window.renderTools,records:window.renderRecords}[id];
     render(page,ui,initial);
   }
-  const ui={call,preflight,icon,notify,confirm,go,pickFile,context,connect,disconnect,syncDirectory,setFile,documents:()=>Array.isArray(documents?.items)?documents:null};
+  const ui={call,preflight,icon,notify,confirm,go,pickFile,context,connect,disconnect,syncDirectory,invalidateDirectory,setFile,documents:()=>Array.isArray(documents?.items)?documents:null};
   function mount() {
     for (const [id,title,name,group] of nav) {
       if (group) $('nav').append(element('div','nav-group',group));
@@ -360,6 +371,7 @@
           await connect(field.value);
           if (el.isConnected) {go('home');notify('已核对工程身份和目录。');}
         } catch(e){
+          if (e.code==="ambiguous_window" && el.isConnected) {go("project",{project:field.value,choose:true});return;}
           detail.textContent=e.message;
           detail.hidden=false;
         } finally {

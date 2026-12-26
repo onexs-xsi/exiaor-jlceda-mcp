@@ -1,9 +1,9 @@
 (() => {
   'use strict';
-  const editors = ['project.page_apply', 'schematic.apply', 'pcb.apply'];
+  const editors = ['editor.save','editor.save_pages','project.page_apply','project.structure_apply', 'schematic.apply', 'pcb.apply'];
   const projects = ['file.create', 'file.design', 'file.apply', 'file.wiring', 'file.board_apply'];
-  const exports = ['file.export', 'schematic.export', 'pcb.export'];
-  const supported = [...editors, ...projects, ...exports];
+  const exports = ['schematic.report','file.export', 'schematic.export', 'pcb.export'];
+  const supported = ['editor.review_pages','editor.navigate','editor.view',...editors, ...projects, ...exports];
   const obj = x => x !== null && typeof x === 'object' && !Array.isArray(x);
   const text = x => typeof x === 'string' && x.trim().length > 0;
   const count = x => Number.isSafeInteger(x) && x >= 0;
@@ -20,12 +20,171 @@
     return /^[A-Za-z]:\\/.test(drivePath(a)) && drivePath(a)===drivePath(b);
   };
   const formatNames = {
-    png:'原理图 PNG', svg:'原理图 SVG', csv:'原生物料 CSV', json:'原生网表 JSON',
+    png:'原理图 PNG', svg:'原理图 SVG', pdf:'原理图 PDF', xlsx:'原生物料 XLSX', csv:'原生物料 CSV', json:'原生网表 JSON',
     viewport_png:'PCB 可视区域 PNG', bom_csv:'PCB 原生物料 CSV', pick_place_csv:'贴装坐标 CSV',
-    gerber_zip:'Gerber ZIP', materials_csv:'器件明细 CSV', connections_json:'图页接线证据 JSON'
+    gerber_zip:'Gerber ZIP', pads_netlist_asc:'PCB 原生 PADS 网表 (.asc)', materials_csv:'器件明细 CSV', connections_json:'图页接线证据 JSON'
   };
 
+  const itemTypes={board:'逻辑板',schematic:'原理图',pcb:'PCB',page:'图页'};
+  function structureRequest(r) {
+    if(!obj(r) || ![r.project,r.project_id,r.document_id,r.name,r.kind].every(text) ||
+        r.window_id!=null && !hash(r.window_id) ||
+        !Object.keys(r).every(k=>['project','project_id','window_id','document_id','target_id','name','kind'].includes(k))) return null;
+    const op=/^(add|rename)_(board|schematic|pcb)$/.exec(r.kind);
+    if(!op) return null;
+    const adding=op[1]==='add', type=op[2];
+    if(adding ? r.target_id!=null : !text(r.target_id) || type!=='pcb' && r.target_id===r.document_id) return null;
+    return {adding,type,label:(adding?'新建':'重命名')+itemTypes[type]};
+  }
+  function structurePreview(v,args) {
+    const r=v?.request, action=structureRequest(r), doc=v?.active, target=v?.target;
+    if(!action || !structureRequest(args) || !Object.keys(r).every(k=>r[k]===args[k]) ||
+        !Object.keys(args).every(k=>args[k]===r[k] || args[k]===null && !Object.hasOwn(r,k)) ||
+        v.applied!==false || v.state!=null || v.code || v.error || v.issue || v.ok===false ||
+        !hash(v.revision) || !hash(v.inventory_sha256) || !plan(v.plan_id) ||
+        !count(v.expires_unix) || !v.plan_id.startsWith(v.expires_unix+'-') ||
+        v.editor?.project!==r.project || v.editor.project_id!==r.project_id ||
+        !hash(v.editor.window_id) || r.window_id!=null && r.window_id!==v.editor.window_id ||
+        !['page','pcb'].includes(doc?.kind) || doc.id!==r.document_id || !text(doc.name) ||
+        (doc.kind==='page' ? !text(doc.parent_id) : doc.parent_id!==null && !text(doc.parent_id))) return null;
+    const rows=[['工程',r.project],['备份锚点',itemTypes[doc.kind]+' · '+doc.name],['活动图纸标识',doc.id]];
+    if(action.adding) {
+      if(target!==null) return null;
+    } else {
+      if(target?.kind!==action.type || target.id!==r.target_id || !text(target.name) || target.name===r.name ||
+          (target.id===doc.id && (doc.kind!==target.kind || doc.name!==target.name || doc.parent_id!==target.parent_id))) return null;
+      rows.push(['原名称',target.name],['改名目标标识',target.id]);
+    }
+    rows.push(['新名称',r.name],['计划标识',v.plan_id]);
+    return answer(action.label+' · 仅预览',rows,action.adding?
+      '未写入。提交时可能增加默认文档或切换活动标签，命名失败时可能留下新对象。':
+      '未写入。请核对目标原名和标识。提交前只备份活动图纸。','neutral');
+  }
+  function structureReceipt(v,s,preview) {
+    const r=s?.request, action=structureRequest(r);
+    if(!action || !obj(v) || v.operation!==r.kind || !plan(s.plan_id) || s.plan_id!==v.plan_id ||
+        v.state!=='verified' || v.verified!==true || v.saved===true || v.code || v.issue || v.error ||
+        !hash(v.before_revision) || !hash(v.inventory_sha256) || !hash(v.after_inventory_sha256) ||
+        v.inventory_sha256===v.after_inventory_sha256 || !matching(v.name,r.name) || !text(v.target_id) ||
+        v.project_id!=null && v.project_id!==r.project_id ||
+        !((v.page_id===r.document_id && v.pcb_id===null) || (v.pcb_id===r.document_id && v.page_id===null)) ||
+        !text(v.active_document_id) || v.active_tab_changed!==(v.active_document_id!==r.document_id) || !count(v.added_pages)) return null;
+    if(preview && (!structurePreview(preview,r) || preview.plan_id!==s.plan_id ||
+        preview.revision!==v.before_revision || preview.inventory_sha256!==v.inventory_sha256 ||
+        preview.active.id!==v[preview.active.kind+'_id'])) return null;
+    const links={board:v.board_id,schematic:v.target_schematic_id,pcb:v.target_pcb_id};
+    const ids=Object.values(links).filter(x=>x!==null);
+    if(!ids.every(text) || new Set(ids).size!==ids.length || links[action.type]!==v.target_id ||
+        !links.board && links.schematic && links.pcb || v.added_pages>0 && !links.schematic ||
+        (action.adding ? ids.includes(r.document_id) || action.type==='board' && ids.length!==3 ||
+          v.active_tab_changed && v.active_document_id!==links.pcb && (!v.added_pages || ids.includes(v.active_document_id))
+          : r.target_id!==v.target_id || v.added_pages!==0 || v.active_tab_changed || v.target_id===v.page_id)) return null;
+    const rows=[['工程',r.project],[v.pcb_id?'备份锚点 · PCB':'备份锚点 · 图页',r.document_id],
+      ['核实名称',v.name],[itemTypes[action.type]+'标识',v.target_id]];
+    if(action.adding) {
+      if(!links.board) rows.push(['所属逻辑板','读回时无关联']);
+      for(const [type,id] of Object.entries(links)) if(id && type!==action.type) rows.push(['同时新增的'+itemTypes[type],id]);
+      rows.push(['新增图页数',v.added_pages]);
+    }
+    rows.push([v.active_tab_changed?'切换后活动文档':'活动文档未切换',v.active_document_id],['计划标识',v.plan_id]);
+    return answer(action.label+'已核实',rows,'已核对工程目录中的标识、名称和归属。未主动保存图纸，未验证重开后的结果。');
+  }
+  const structureEvidence={preview:structurePreview,receipt:structureReceipt};
+  if(typeof window==='undefined' && typeof module!=='undefined'){module.exports={structureEvidence};return;}
+  window.structureEvidence=structureEvidence;
+
+  function workspace(id,v,s) {
+    const nav=id==='editor.navigate',change=s.change,doc=nav?v.requested:v.document;
+    if (!matching(v.editor?.project,s.project) || !matching(v.editor?.project_id,s.project_id) ||
+        (s.window_id!=null && v.editor.window_id!==s.window_id) || !matching(v.kind,change?.kind) ||
+        !matching(doc?.id,s.document_id) || !['page','pcb'].includes(doc.kind) ||
+        v.edited!==false || v.saved!==false || typeof v.dispatched!=='boolean') return null;
+    const rows=[['工程',s.project],['目标文档',doc.name || doc.id],['文档标识',doc.id]];
+    if (v.state==='unknown' && v.verified===false) return answer('未能核实编辑器的最终状态',rows,
+      '请重新读取当前标签与所选对象。本次请求没有编辑或保存文档。','warn');
+    if (v.state!=='verified' || v.verified!==true || v.phase!=='complete') return null;
+    if (nav) {
+      if (!['open_document','activate_tab'].includes(v.kind) || !matching(v.active?.id,doc.id) ||
+          v.active.kind!==doc.kind || !matching(v.tab_id,v.active.tab_id) || !v.active.active || v.ready!==true ||
+          v.kind==='activate_tab' && v.tab_id!==change.tab_id) return null;
+      rows.push(['活动标签',v.tab_id]);
+      return answer(v.dispatched?'已切换并核实活动文档':'文档已处于活动状态',rows,'该文档已就绪。未编辑或保存内容。');
+    }
+    const labels={set_selection:'选择已核实',clear_selection:'已清空选择',fit_all:'编辑器已接受全图缩放',
+      fit_selection:'编辑器已接受选择区域缩放',fit_region:'编辑器已接受指定区域缩放'};
+    const zoom=['fit_all','fit_selection','fit_region'].includes(v.kind) || change.zoom===true;
+    if (!Object.hasOwn(labels,v.kind) || !text(doc.tab_id) || (s.tab_id!=null && s.tab_id!==doc.tab_id) ||
+        !count(v.previous_count) || !count(v.selected_count) || v.selection_matches!==true ||
+        (zoom?v.zoom_accepted!==true:v.zoom_accepted!==null) ||
+        (v.kind==='set_selection'?v.selected_count!==change.ids?.length:
+         v.kind==='clear_selection'?v.selected_count!==0:v.selected_count!==v.previous_count)) return null;
+    rows.push(['选中对象数',v.previous_count+' → '+v.selected_count]);
+    if (zoom) rows.push(['缩放','编辑器已接受请求']);
+    return answer(labels[v.kind],rows,'已核对活动标签和选择。未编辑或保存内容。');
+  }
+
+  function saveDocument(v,s) {
+    const r=s.request;
+    const actions={stay:['save_active','当前文档已保存并读回'],close:['save_close','已保存并关闭目标标签'],
+      reopen:['save_reopen','已重开文档，读回内容一致']};
+    if (!obj(r) || !Object.hasOwn(actions,r.after_save) || !text(r.project_id) || !text(r.project) ||
+        !plan(s.plan_id) || v.plan_id!==s.plan_id || !hash(v.scope_id) || !hash(v.before_revision) ||
+        v.before_revision!==v.after_revision || v.state!=='verified' || v.verified!==true || v.phase!=='complete' ||
+        !matching(r.document_id,v.pcb_id??v.page_id) || (text(v.page_id)===text(v.pcb_id)) ||
+        v.operation!==actions[r.after_save][0] || v.saved!==true || v.host_accepted!==true ||
+        v.source_verified_before_close!==true || v.independent_persistence_verified!==false ||
+        v.closed!==(r.after_save!=='stay') || v.reopened!==(r.after_save==='reopen') ||
+        (r.after_save==='close'?v.active_tab_after!==null:!text(v.active_tab_after))) return null;
+    const rows=[['工程',r.project],[text(v.pcb_id)?'PCB 标识':'图页标识',r.document_id],['保存范围',v.scope_id],
+      ['读回修订 SHA-256',v.after_revision],['计划标识',v.plan_id]];
+    return answer(actions[r.after_save][1],rows,
+      '编辑器已接受保存。'+(v.reopened?'同一工程内重开后核对了源内容。':'在目标标签内复核了源内容。')+
+      '未独立核验磁盘或云端持久化。');
+  }
+
+  function groupBinding(edit) {
+    switch (edit?.kind) {
+      case 'move_connected_part':return [edit.id,edit.wires?.length+1];
+      case 'rename_net':return [edit.wire_ids?.[0],edit.wire_ids?.length];
+      case 'move_net_marker':case 'extend_wire':case 'reroute_wire':return [edit.id,1];
+      case 'set_no_connect':return [edit.component_id,1];
+      case 'adjust_annotations':return [edit.items?.[0]?.parent_id,edit.items?.length];
+      case 'renumber_parts':case 'update_graphics':return [edit.items?.[0]?.id,edit.items?.length];
+      default:return null;
+    }
+  }
+
+  function groupReview(v,args) {
+    if(v.applied!==false || v.saved!==false || v.sequential!==true || v.active_restored!==true ||
+        !plan(v.plan_id) || !hash(args.scope_id) || args.scope_id!==v.scope_id ||
+        !matching(v.editor?.project,args.project) || !matching(v.editor?.project_id,args.project_id) ||
+        v.editor?.window_id!==args.window_id || !hash(args.window_id) ||
+        !Array.isArray(v.pages) || v.pages.length<2 || v.pages.length>12 || !Array.isArray(args.page_ids) ||
+        args.page_ids.length!==v.pages.length || new Set(args.page_ids).size!==args.page_ids.length ||
+        args.page_ids[0]!==args.document_id || !v.pages.every((p,i)=>matching(p?.id,args.page_ids[i]) &&
+          text(p.tab_id) && hash(p.revision)))return null;
+    const rows=[['原理图窗口',args.project],['图页数',v.pages.length],['原活动页',v.pages[0].id],
+      ...v.pages.map((p,i)=>['图页 '+(i+1),p.id+' · '+p.revision]),['计划标识',v.plan_id]];
+    return answer('关联图页已逐页核对，尚未保存',rows,
+      '已切回原页。核对范围与所有待保存内容后，再带入计划手动确认。','neutral');
+  }
+
+  function groupSave(v,s) {
+    const req=s.request;
+    if(!req || !plan(s.plan_id)||s.plan_id!==v.plan_id || v.operation!=='save_pages' ||
+       !matching(req.document_id,v.page_id) || !hash(req.scope_id) || v.scope_id!==req.scope_id ||
+       v.state!=='verified'||v.verified!==true||v.saved!==true ||v.host_accepted!==true ||
+       v.phase!=='complete'||v.active_restored!==true||v.independent_persistence_verified!==false ||
+       !Array.isArray(req.page_ids) || req.page_ids[0]!==v.page_id || req.page_ids.length!==v.verified_pages ||
+       req.page_ids.length<2 || req.page_ids.length>12 || !req.page_ids.every(text) ||
+       new Set(req.page_ids).size!==req.page_ids.length || !hash(v.before_revision) || v.after_revision!==v.before_revision)return null;
+    return answer('编辑器已应答，关联图页读回一致',[['工程',req.project],['图页数',v.verified_pages],
+      ['活动页',v.page_id],['计划标识',s.plan_id]],'只核对已列图页的当前内容。磁盘持久化和同步需单独确认。');
+  }
+
   function desktop(id, v, submitted) {
+    if (id==='editor.save_pages') return groupSave(v,submitted);
+    if (id==='editor.save') return saveDocument(v,submitted);
     const r = submitted.request;
     const pcb = id === 'pcb.apply', field = pcb ? 'pcb_id' : 'page_id';
     if (!plan(submitted.plan_id) || v.plan_id !== submitted.plan_id || !obj(r) ||
@@ -33,6 +192,16 @@
         v.state !== 'verified' || v.verified !== true || !hash(v.before_revision)) return null;
     const rows = [['工程',r.project], [pcb ? 'PCB 标识' : '原图页标识',v[field]]];
     if (id === 'project.page_apply') {
+      if (r.kind==='reorder_pages') {
+        const order=r.page_ids;
+        if (v.operation!==r.kind || !matching(v.schematic_id,r.schematic_id) || !matching(v.target_page_id,r.page_id) ||
+            !Array.isArray(order) || order.length<2 || order.length>256 || !order.every(text) || !order.includes(r.page_id) ||
+            new Set(order).size!==order.length || v.ordered_pages!==order.length || !hash(v.order_sha256) ||
+            v.opened_new_tab!==false) return null;
+        rows.push(['原理图标识',v.schematic_id],['图页数',v.ordered_pages],['原图页的新顺序',order.indexOf(r.page_id)+1],
+          ['顺序 SHA-256',v.order_sha256],['计划标识',v.plan_id]);
+        return answer('图页顺序已读回核实',rows,'已在原理图内按完整标识列表复核顺序。');
+      }
       const adding = r.kind === 'add_page';
       if ((!adding && r.kind !== 'rename_page') || v.operation !== r.kind ||
           !matching(v.schematic_id,r.schematic_id) || !matching(v.name,r.name) ||
@@ -43,8 +212,9 @@
         adding ? '编辑器已打开新图页。按目标图页标识可在工程目录中复核。' : '工程目录已按原图页标识读回新名称。');
     }
     const op = r.change?.kind === 'drawing' ? r.change.edit?.kind : r.change?.kind;
-    const known=pcb ? ['add_outline_rect','add_text','add_npth_pad','move_component','add_track','add_via','add_pour_rect','remove'] :
-      r.change?.kind==='drawing' ? ['add_wire','rename_wire','remove_wire','add_net_port','remove_net_port','add_rectangle','add_circle','add_polygon','remove_rectangle','remove_circle','remove_polygon'] :
+    const known=pcb ? ['add_graphic_line','add_graphic_arc','add_outline_rect','add_outline_polygon','add_text','add_npth_pad','modify_npth_pad','move_component','add_track','add_via','add_pour_rect','add_pour_polygon','rebuild_pour','modify_track','modify_via','modify_text','move_designator','resize_outline_rect','remove'] :
+      r.change?.kind==='drawing' ? ['add_wire','connect_pins','add_graphics','rename_wire','remove_wire','add_net_port','remove_net_port','add_net_flag','remove_net_flag','add_rectangle','add_circle','add_polygon','remove_rectangle','remove_circle','remove_polygon',
+        'move_connected_part','rename_net','adjust_annotations','update_graphics','move_net_marker','extend_wire','reroute_wire','set_no_connect','renumber_parts'] :
         ['add_text','replace_text','remove_text','add_part','replace_part','update_part','remove_part','save_document'];
     if (!known.includes(op) || !matching(v.operation,op) || typeof v.saved !== 'boolean' || v.saved !== (r.save ?? false)) return null;
     const saveOnly = op === 'save_document' && !pcb;
@@ -54,9 +224,17 @@
       const init = op === 'add_npth_pad' || (['add_track','add_via'].includes(op) && r.change.net === '');
       const clear = op === 'remove' && ['npth_pad','copper_line','through_via'].includes(r.change.primitive);
       if (v.accepted !== true || v.applied !== true || v.phase !== 'complete' || !obj(d) ||
-          Object.keys(d).length !== 3 || [d.initialized_unassigned_net,d.removed_unused_unassigned_net,d.sequential_tickets].some(x=>typeof x !== 'boolean') ||
+          Object.keys(d).length !== (op==='rebuild_pour'?4:3) || [d.initialized_unassigned_net,d.removed_unused_unassigned_net,d.sequential_tickets].some(x=>typeof x !== 'boolean') ||
           (d.initialized_unassigned_net && !init) || (d.removed_unused_unassigned_net && !clear) ||
           ((d.initialized_unassigned_net || d.removed_unused_unassigned_net) && !d.sequential_tickets)) return null;
+      if (op==='rebuild_pour') {
+        const p=d.rebuilt_fill;
+        if (!obj(p) || !text(p.id) || p.id===r.change.id || !(p.previous_id===null || text(p.previous_id)) ||
+            typeof p.derived_record_changed!=='boolean' || p.previous_id!==p.id && !p.derived_record_changed ||
+            ![0,1].includes(p.native_fill_count) || p.source_path_nonempty!==(p.native_fill_count===1)) return null;
+        rows.push(['重铺结果标识',p.id],['填充路径',p.source_path_nonempty?'非空':'为空'],
+          ['派生记录',p.derived_record_changed?'已更新':'内容保持一致']);
+      }
       rows.push(['文档差异','已核对目标及其他源记录']);
       if (d.initialized_unassigned_net) rows.push(['空网记录','新增默认网络及规则选择器']);
       if (d.removed_unused_unassigned_net) rows.push(['空网记录','移除未使用的默认网络及规则选择器']);
@@ -65,6 +243,19 @@
           (saveOnly && (!v.saved || v.after_revision !== v.before_revision))) return null;
       rows.push(['读回修订 SHA-256',v.after_revision]);
     }
+    if (op==='add_graphics') {
+      const n=r.change.edit.items?.length;
+      if(!count(n) || !n || v.planned_steps!==n || v.confirmed_steps!==n ||
+         !Array.isArray(v.primitive_ids) || v.primitive_ids.length!==n ||
+         v.primitive_ids[0]!==v.primitive_id || !v.primitive_ids.every(text) || new Set(v.primitive_ids).size!==n) return null;
+      rows.push(['新增图形',n],['已核实标识',v.primitive_ids.join('、')]);
+    }
+    const group=r.change.kind==='drawing'?groupBinding(r.change.edit):null;
+    if(group) {
+      if (!matching(v.primitive_id,group[0]) || !count(group[1]) || !group[1] ||
+          v.planned_steps!==group[1] || v.confirmed_steps!==group[1]) return null;
+      rows.push(['已核实步骤',v.confirmed_steps+' / '+v.planned_steps]);
+    }
     if (op==='replace_part') {
       if (!matching(v.previous_primitive_id,r.change.id) || v.source_accepted!==true || !v.saved) return null;
       rows.push(['原器件原语',v.previous_primitive_id]);
@@ -72,10 +263,11 @@
       const oldId=r.change.kind==='drawing'?r.change.edit?.id:r.change.id;
       if (oldId!==undefined && !matching(v.primitive_id,oldId)) return null;
     }
-    if (text(v.primitive_id)) rows.push(['原语标识',v.primitive_id]);
+    if (text(v.primitive_id)) rows.push([group?'核对起点标识':'原语标识',v.primitive_id]);
     rows.push(['计划标识',v.plan_id]);
     return answer(saveOnly ? '图页保存已核实' : (v.saved ? '编辑已核实并保存' : '编辑已核实，尚未保存'), rows,
       op==='replace_part' ? '源接口已接受换件。请核对器件属性、网表及对应的 PCB。' :
+      op==='rebuild_pour' ? '已核实当前覆铜派生记录，填充面积和电气连接需另行检查。' :
       v.saved ? '已从当前文档读回。' : '变更已在当前文档中读回，本次请求未保存文档。');
   }
 
@@ -198,10 +390,95 @@
       c.ambiguous_component_ids),note};
   }
 
+  function drawingExport(v,s,rows,report=false) {
+    const formats={csv:'text_encoding_only',json:'jlceda_project_and_components',pdf:'pdf_header_xref_eof',
+      xlsx:'xlsx_package_and_sheet_links',png:'png_structure_and_chunk_checksums',svg:'svg_tags'};
+    const f=report?'json':v.format,c=v.format_check,stable=v.source_stability,e=v.save_effect;
+    if (!Object.hasOwn(formats,f) || v.verified!==true || (!report && c?.check!==formats[f]) ||
+        !text(v.schematic_id) || (s.schematic_id!=null && v.schematic_id!==s.schematic_id) ||
+        stable?.body_equal!==true || stable.canonical_header_equal!==true || stable.inventory_equal!==true ||
+        v.coverage_verified!==false || e?.explicit_save_requested!==false || e.other_sources_verified!==false ||
+        e.host_saved!==null) return null;
+    const parent=['csv','xlsx','json'].includes(f);
+    const basis=parent?'schematic_context':s.scope!=null||f==='pdf'?'explicit':'host_default';
+    const scope=parent?'schematic':basis==='explicit'?s.scope??'page':'native';
+    const guarded=['svg','json','pdf'].includes(f) || f==='png' && basis==='explicit';
+    if (v.scope_basis!==basis || scope!==v.scope || (parent && s.scope==='page') ||
+        (scope==='native'?v.page_ids!==null:!Array.isArray(v.page_ids) || !v.page_ids.every(text) ||
+          !v.page_ids.includes(s.page_id) || new Set(v.page_ids).size!==v.page_ids.length ||
+          (scope==='page' && v.page_ids.length!==1)) ||
+        e.confirmation_required!==guarded ||
+        (guarded?!hash(s.confirmed_scope) || s.confirmed_scope!==v.save_scope?.scope_id ||
+         s.page_id!==v.save_scope?.active?.id : s.confirmed_scope!=null || v.save_scope!==null)) return null;
+    if(report)return true;
+    rows.push(['导出范围',scope==='page'?'指定图页':scope==='schematic'?'原理图上下文，目录共 '+v.page_ids.length+' 页':'编辑器默认范围'],
+      ['原理图标识',v.schematic_id],['导出前后','活动图页源内容与目录一致']);
+    if (f==='pdf') rows.push(['PDF 结构','文件头、交叉引用及结束标记']);
+    if (f==='xlsx') rows.push(['工作表',c.worksheets],['完整性检查','工作簿、工作表关联及包内校验']);
+    if (f==='csv') rows.push(['文本编码',c.encoding]);
+    if (f==='json') rows.push(['网表器件数',c.components]);
+    if (guarded) rows.push(['原生保存','已确认范围，是否触发保存未知']);
+    return (parent?'原生物料表或网表可能包含同一原理图的其他图页。':'请核对图面范围。')+
+      '文件已读回，未核验全部图页及器件的覆盖情况。'+(guarded?'编辑器可能同时保存待处理改动。':'');
+  }
+
+  function reportOutcome(v,s) {
+    if (!['html','json'].includes(s.format) || v.format!==s.format || !localPath(s.output) || !sameOutput(v.output,s.output) ||
+        !matching(v.editor?.project_id,s.project_id) || !matching(v.editor.project,s.project) ||
+        s.window_id!=null && v.editor.window_id!==s.window_id || !matching(v.page?.id,s.page_id) || !hash(v.netlist_sha256) ||
+        !hash(v.sha256) || !count(v.bytes) || !v.bytes || !obj(v.summary) ||
+        !drawingExport(v,s,[],true))return null;
+    const summary=v.summary;
+    const fields={components:'网表器件',bom_parts:'明确加入 BOM',bom_groups:'物料组',supplier_part_conflicts:'料号冲突',
+      missing_designators:'缺失位号',repeated_designators:'重复位号',expected:'核对的预期项',
+      expected_differences:'数量或规格差异',expected_not_observed:'未观察到',expected_unresolved:'无法判定',review_items:'观察项'};
+    if(!Object.keys(fields).every(k=>count(summary[k])) || summary.expected!==(s.expected?.length??0))return null;
+    const rows=[['报告文件',v.output],['格式',s.format.toUpperCase()],['工程',s.project],
+      ...Object.entries(fields).map(([key,label])=>[label,summary[key]]),['网表 SHA-256',v.netlist_sha256],['报告 SHA-256',v.sha256]];
+    return answer('核查报告已写出并读回',rows,
+      '用量来自原生网表中明确加入物料表的记录。未独立验证图页覆盖、采购库存或装配情况。编辑器可能同时保存待处理修改。','warn');
+  }
+
+  function padsExport(v,s,rows) {
+    const c=v.format_check, source=v.source_stability, captured=v.captured_at_unix_ms;
+    if (!obj(c) || !obj(source) || !/\.asc$/i.test(v.output) || v.bytes>10*1024*1024 ||
+        !matching(v.editor?.project_id,s.project_id) || !matching(v.editor.project,s.project) ||
+        !matching(v.pcb?.id,s.pcb_id) || !hash(v.editor.window_id) ||
+        (s.window_id!=null && s.window_id!==v.editor.window_id) ||
+        !text(source.active_tab_id) || source.body_equal!==true || source.canonical_header_equal!==true ||
+        !count(source.body_utf16_units) || v.readback_verified!==true || v.saved!==false ||
+        !count(captured) || captured<1 || captured>8640000000000000 || captured!==c.captured_at_unix_ms ||
+        !text(source.started_at) || !text(source.finished_at) ||
+        !(Date.parse(source.started_at)<=captured && captured<=Date.parse(source.finished_at))) return null;
+    const power=c.dialect==='PADS-POWERPCB-V9.0';
+    if (!(power || ['PADS-PCB','PADS2000'].includes(c.dialect)) || c.header_declared_encoding!==(power?'CP936':null) ||
+        c.host_return_type!=='string' || c.file_encoding!=='UTF-8' || typeof c.utf8_bom!=='boolean' ||
+        c.original_byte_encoding_known!==false || c.original_text_preserved!==true || c.declarations_repeat_equal!==true ||
+        c.embedded_pcb_id!==null || c.electrical_connectivity_checked!==false || c.persisted_board_state_checked!==false ||
+        typeof c.part_section_present!=='boolean' ||
+        ![c.signals,c.declared_terminals,c.empty_signals,c.opaque_terminals,c.recognized_part_rows,c.opaque_part_rows].every(count) ||
+        c.signals+c.declared_terminals>60000 || c.recognized_part_rows+c.opaque_part_rows>60000 ||
+        c.empty_signals>c.signals || c.opaque_terminals>c.declared_terminals ||
+        c.declared_terminals<c.signals-c.empty_signals || (c.signals===c.empty_signals && c.declared_terminals>0) ||
+        (!c.part_section_present && c.recognized_part_rows+c.opaque_part_rows!==0)) return null;
+    rows.push(['工程',v.editor.project],['工程标识',v.editor.project_id],['PCB 标识',v.pcb.id],
+      ['窗口标识',v.editor.window_id],['活动标签',source.active_tab_id],['首次采集时间（UTC）',new Date(captured).toISOString()],
+      ['PADS 格式',c.dialect],['文件编码','UTF-8（'+(c.utf8_bom?'含 BOM':'无 BOM')+'）'],
+      ['标头编码声明',power?'CP936':'未声明'],['信号数',c.signals],['零端子信号',c.empty_signals],
+      ['声明端子',c.declared_terminals],['归属未拆分的端子',c.opaque_terminals],['器件段',c.part_section_present?'有':'未提供']);
+    if (c.part_section_present) rows.push(['已识别器件行',c.recognized_part_rows],['未解析器件行',c.opaque_part_rows]);
+    rows.push(['文件 SHA-256',v.sha256]);
+    return answer('PADS 网表已写出并读回',rows,(power?'读取此文件时请选择 UTF-8，按标头 CP936 解码可能使中文失真。':'')+
+      '文件保留首次读取的原生文本，宿主未提供原始字节编码。两次读取的逻辑声明一致，活动 PCB 身份由编辑器核对。导出未调用保存，此前的板保存状态与实际电气连通仍需另行核对。',
+      power || c.opaque_terminals || c.opaque_part_rows?'warn':'good');
+  }
+
   function exported(id,v,s) {
+    if (id==='schematic.report')return reportOutcome(v,s);
     if (!matching(v.format,s.format) || !Object.hasOwn(formatNames,v.format) ||
         !localPath(s.output) || !sameOutput(v.output,s.output) || !hash(v.sha256) || !count(v.bytes) || v.bytes===0) return null;
     const rows=[['输出文件',v.output],['格式',formatNames[v.format]],['文件字节数',v.bytes]];
+    if (v.format==='pads_netlist_asc') return id==='pcb.export'?padsExport(v,s,rows):null;
     let note='', tone='good';
     if (id==='file.export') {
       if (!['connections_json','materials_csv'].includes(v.format) || !['project','page'].includes(s.scope) ||
@@ -220,7 +497,7 @@
     } else {
       const pcb=id==='pcb.export', target=pcb?v.pcb:v.page;
       if (!matching(v.editor?.project_id,s.project_id) || !matching(v.editor.project,s.project) ||
-          !matching(target?.id,pcb?s.pcb_id:s.page_id)) return null;
+          (s.window_id!=null && v.editor.window_id!==s.window_id) || !matching(target?.id,pcb?s.pcb_id:s.page_id)) return null;
       rows.push(['工程',v.editor.project],[pcb?'PCB 标识':'图页标识',target.id]);
       if (pcb) {
         const checked=pcbFormat(v.format,v.format_check);
@@ -235,8 +512,9 @@
           note+='金属化及非金属化钻孔覆盖、钻孔坐标格式与孔位、图形几何及层叠完整性均未核查。';
         } else note=v.format==='viewport_png'?'仅导出当前可视区域。请在图像中复核缩放范围和绘图内容。':'已解析文件记录。物料或贴装数据仍需与板上器件清单核对。';
       } else {
-        if (!['png','svg','csv','json'].includes(v.format) || v.verified!==true) return null;
-        note=['csv','json'].includes(v.format)?'原生物料表或网表可能包含同一原理图的其他图页，请核对导出范围。':'文件已通过基本格式检查及磁盘读回，请核对图面范围。';
+        note=drawingExport(v,s,rows);
+        if (!note) return null;
+        if (v.save_effect.confirmation_required) tone='warn';
       }
     }
     rows.push(['文件 SHA-256',v.sha256]);
@@ -250,18 +528,42 @@
     if (e.notSent===true && ['no_host','busy','message_too_large','bridge_unavailable'].includes(e.code))
       return answer('请求未派发',[['返回代码',e.code]],'中控台未将本次操作交给执行工具。','neutral');
     if (e.notSent!==undefined) return null;
-    if (native && (!obj(r) || !plan(s.plan_id) || !text(r.project_id) || !text(r.project) || !text(id==='pcb.apply'?r.pcb_id:r.page_id))) return null;
+    if (native && (!obj(r) || !plan(s.plan_id) || !text(r.project_id) || !text(r.project) || !text(['editor.save','editor.save_pages','project.structure_apply'].includes(id)?r.document_id:id==='pcb.apply'?r.pcb_id:r.page_id))) return null;
     if (file && (!obj(r) || !plan(s.plan_id))) return null;
     if ((file||exporting) && !localPath(output)) return null;
     if (exporting && (id==='file.export' ? !localPath(s.path) || !['materials_csv','connections_json'].includes(s.format) :
         !text(s.project) || !text(s.project_id) || (id==='pcb.export' ?
-          !text(s.pcb_id) || !['viewport_png','bom_csv','pick_place_csv','gerber_zip'].includes(s.format) :
-          !text(s.page_id) || !['png','svg','csv','json'].includes(s.format)))) return null;
+          !text(s.pcb_id) || !['viewport_png','bom_csv','pick_place_csv','gerber_zip','pads_netlist_asc'].includes(s.format) :
+          !text(s.page_id) || !(id==='schematic.report'?['html','json']:['png','svg','csv','xlsx','pdf','json']).includes(s.format)))) return null;
     const rows=[['返回代码',e.code]];
     if (native || file) rows.push(['请求计划',s.plan_id]);
     if (file || exporting) rows.push(['请求输出位置',output]);
+    if (id==='pcb.export' && s.format==='pads_netlist_asc') {
+      if ((s.window_id!=null && !hash(s.window_id)) || (e.code!=='invalid_output' && !/\.asc$/i.test(output))) return null;
+      if (['editor','pcb','format','output','saved','captured_at_unix_ms','format_check'].some(k=>Object.hasOwn(e,k))) return null;
+      rows.push(['请求工程',s.project],['请求工程标识',s.project_id],['请求 PCB 标识',s.pcb_id]);
+      if (s.window_id!=null) rows.push(['请求窗口',s.window_id]);
+      if (e.code==='verify_failed') return answer('PADS 文件已发布，读回未通过',rows,'请先在请求位置核对已有文件。','warn');
+      if (e.code==='output_exists') return answer('输出位置已存在',rows,'请为 .asc 选择新文件名。','neutral');
+      const reasons={
+        invalid_output:'请选择已有目录中的新 .asc 文件，使用本机绝对路径。',write_failed:'本机文件发布失败，请检查输出目录权限和剩余空间。',
+        no_file:'编辑器未返回 PADS 网表正文。',unexpected_format:'输出字节与 PADS 声明或格式不符。',
+        pcb_netlist_format:'原生 PADS 文本格式不受支持或内容不完整。',pads_export_changed:'两次原生读取的声明不一致。',
+        pads_export_unavailable:'无法读取或核对编辑器返回的 PADS 文本。',
+        pads_export_size:'原生文本、声明数量或文件大小超过导出上限。',too_large:'网表超过导出容量。',
+        export_revision_changed:'导出期间活动 PCB 源内容发生变化。',pcb_changed:'读取期间无法持续核对活动 PCB。',
+        no_active_pcb:'请求的 PCB 未处于活动状态。',target_mismatch:'无法持续核对指定窗口或工程身份。',
+        ambiguous_window:'同名窗口有多个，请指定窗口标识。',no_matching_window:'没有找到请求工程的可见窗口。'
+      };
+      return Object.hasOwn(reasons,e.code)?answer('PADS 网表未发布',rows,reasons[e.code],'warn'):null;
+    }
+    if (e.code==='structure_partial' && id==='project.structure_apply' && structureRequest(r)?.adding)
+      return answer('新建结果尚未完整核实',rows,'已观察到新对象标识，请先查操作回执和工程目录。名称、归属或活动图纸可能与预期不同，不要再次创建。','warn');
     if (e.code==='page_partial' && id==='project.page_apply' && r.kind==='add_page')
       return answer('新建图页部分完成',rows,'编辑器返回了新页标识，后续步骤未核实。请在该计划的操作记录中查找标识，再核对页名、标签页及工程目录。','warn');
+    if(e.code==='page_review_interrupted' && ['editor.review_pages','editor.save_pages'].includes(id))
+      return answer('关联页核对未完成',rows,'核对期间没有请求保存。请查看活动文档、标签列表和现场状态。','warn');
+    if (e.code==='save_failed' && ['editor.save','editor.save_pages'].includes(id))return answer('编辑器未完成保存',rows,'未请求关闭标签。请先核对活动文档和本步回执。','warn');
     if (e.code==='save_failed' && ['pcb.apply','schematic.apply'].includes(id) && r.save===true)
       return answer(id==='pcb.apply'?'PCB 变更已读回，保存失败':'图页保存失败',rows,
         '请核对当前文档与该计划的操作记录，保留已经发生的改动。','warn');
@@ -271,6 +573,10 @@
       return answer('导出文件未发布',rows,'没有可用于本次导出的图页。请核对文档、冲突状态及图页坐标轴。','warn');
     if (id==='file.export' && e.code==='unsafe_csv_identity' && s.format==='materials_csv')
       return answer('物料明细未发布',rows,'无法原样保留图页、组件或源文件标识，请核对原始记录。','warn');
+    if (['schematic.export','schematic.report'].includes(id) && ['save_scope_required','save_scope_changed'].includes(e.code))
+      return answer('请重新核对原生保存范围',rows,'先读取目标图页的保存范围，核对关联标签后带入范围标识。','neutral');
+    if (['schematic.export','schematic.report'].includes(id) && ['unexpected_format','export_revision_changed','drawing_archive','export_context_unavailable','invalid_netlist','report_too_large','unsupported_export'].includes(e.code))
+      return answer('原理图文件未发布',rows,'请核对原生格式、导出范围和当前文档。原生接口可能已保存改动。','warn');
     if (e.code==='no_file' && exporting && id!=='file.export')
       return answer('桌面编辑器未生成导出文件',rows,'本次调用未收到可发布的文件。','neutral');
     if (id==='pcb.export' && ['unexpected_format','export_revision_changed','gerber_settings_mismatch','gerber_unit_mismatch',
@@ -296,9 +602,12 @@
     if (cls) node.className=cls;
     return node;
   }
-  window.renderOutcome=(root,id,value,submitted)=>{
-    if (!supported.includes(id) || !obj(submitted) || !obj(value)) return false;
-    const card=text(value.code) ? failure(id,value,submitted) : editors.includes(id) ? desktop(id,value,submitted) :
+  window.renderOutcome=(root,id,value,submitted,preview)=>{
+    if ((!supported.includes(id) && id!=='project.structure_preview') || !obj(submitted) || !obj(value)) return false;
+    const card=id==='project.structure_preview'?structurePreview(value,submitted):
+      text(value.code) ? failure(id,value,submitted) : id==='project.structure_apply'?structureReceipt(value,submitted,preview):
+      id==='editor.review_pages' ? groupReview(value,submitted) : ['editor.navigate','editor.view'].includes(id) ?
+      workspace(id,value,submitted) : editors.includes(id) ? desktop(id,value,submitted) :
       projects.includes(id) ? fileProject(id,value,submitted) : exported(id,value,submitted);
     if (!card) return false;
     const section=element('section',null,'outcomespace is-'+card.tone);

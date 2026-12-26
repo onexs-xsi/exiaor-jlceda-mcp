@@ -18,6 +18,36 @@ function show(id,data,submitted,expected) {
   assert.equal(findAll(root,n=>["a","button","script","img"].includes(n.localName)).length,0);
   return root;
 }
+test("结构预览、改名回执和创建中断只展示精确目标与备份锚点",()=>{
+  const request={project:editor.project,project_id:editor.project_id,window_id:digest,document_id:"p",
+    target_id:"b",kind:"rename_board",name:"主板"};
+  const preview={editor:{...editor,window_id:digest},plan_id,expires_unix:123456,request,
+    active:{kind:"page",id:"p",name:"输入",parent_id:"sch"},
+    target:{kind:"board",id:"b",name:"原板",parent_id:null},revision:digest,inventory_sha256:digest,applied:false};
+  show("project.structure_preview",preview,request,["仅预览","原板","主板","输入"]);
+  const result={plan_id,operation:request.kind,page_id:"p",pcb_id:null,state:"verified",verified:true,
+    before_revision:digest,inventory_sha256:digest,after_inventory_sha256:"b".repeat(64),
+    target_id:"b",name:"主板",board_id:"b",target_pcb_id:"peerPCB",target_schematic_id:"peerSch",
+    active_document_id:"p",active_tab_changed:false,added_pages:0};
+  const shown=show("project.structure_apply",result,apply(request),["重命名逻辑板","主板","备份锚点","未主动保存"]);
+  assert.doesNotMatch(shown.textContent,/peerPCB|peerSch/);
+  const {structureEvidence}=require("./outcomes.js");
+  assert.ok(structureEvidence.receipt(result,apply(request),preview));
+  assert.equal(structureEvidence.receipt(result,apply(request),{...preview,revision:"c".repeat(64)}),null);
+  assert.equal(structureEvidence.receipt(result,apply(request),{...preview,inventory_sha256:"d".repeat(64)}),null);
+  for(const change of [{page_id:"other"},{target_id:"other"},{active_tab_changed:true},{added_pages:1},
+    {state:"partial"},{name:"different"},{after_inventory_sha256:digest},{saved:true}])
+    show("project.structure_apply",{...result,...change},apply(request),null);
+  const create={...request,kind:"add_board"};
+  delete create.target_id;
+  const added={...result,operation:create.kind,active_document_id:"new-page",active_tab_changed:true,added_pages:1};
+  show("project.structure_apply",added,apply(create),["同时新增的原理图","peerSch","peerPCB","new-page"]);
+  show("project.structure_apply",{...added,target_pcb_id:null},apply(create),null);
+  const partial={code:"structure_partial",message:"partial"};
+  show("project.structure_apply",partial,apply(create),["尚未完整核实","不要再次创建"]);
+  show("project.structure_apply",partial,apply(request),null);
+});
+
 test("schematic readback distinguishes saved, unsaved and save-only, with exact plan and original page",()=>{
   const req={...editor,page_id:"p",change:{kind:"replace_text",id:"t"}};
   const receipt={plan_id,page_id:"p",before_revision:digest,after_revision:digest,primitive_id:"t",
@@ -105,9 +135,60 @@ test("local exports expose omitted pages, native CSVs distinguish requested and 
   show("pcb.export",csv,request,["文件中缺少单位证据","UTF-8"]);
   show("pcb.export",{...csv,format_check:{...csv.format_check,coordinate_units_evidence:"file_confirms_mm"}},request,["文件确认毫米"]);
   show("pcb.export",{...csv,editor:{...editor,project_id:"wrong"}},request,null);
-  const schematic={editor,page:{id:"p"},bytes:12,sha256:digest,verified:true,output,format:"csv"};
+  const schematic={editor,page:{id:"p"},bytes:12,sha256:digest,verified:true,output,format:"csv",
+    scope:"schematic",scope_basis:"schematic_context",schematic_id:"sch",page_ids:["p"],coverage_verified:false,
+    source_stability:{body_equal:true,canonical_header_equal:true,inventory_equal:true},
+    format_check:{check:"text_encoding_only",encoding:"UTF-8"},save_scope:null,
+    save_effect:{confirmation_required:false,explicit_save_requested:false,host_saved:null,other_sources_verified:false}};
   show("schematic.export",schematic,{...request,page_id:"p",format:"csv"},["其他图页"]);
   show("schematic.export",{...schematic,format:"gerber_zip"},{...request,page_id:"p",format:"gerber_zip"},null);
+});
+test("PADS 回执按请求绑定窗口、PCB 与新文件，分别展示 UTF-8、原生标头、观察时间及声明范围",()=>{
+  const s={project:editor.project,project_id:editor.project_id,window_id:digest,pcb_id:"board-b",
+    format:"pads_netlist_asc",output:drive+"\\out\\电路.ASC"};
+  const time=Date.UTC(2026,0,2,3,4,5), stamp=new Date(time).toISOString();
+  const c={dialect:"PADS-POWERPCB-V9.0",host_return_type:"string",file_encoding:"UTF-8",header_declared_encoding:"CP936",
+    utf8_bom:false,original_byte_encoding_known:false,original_text_preserved:true,captured_at_unix_ms:time,
+    declarations_repeat_equal:true,embedded_pcb_id:null,part_section_present:true,recognized_part_rows:2,opaque_part_rows:1,
+    signals:2,declared_terminals:3,opaque_terminals:1,empty_signals:1,electrical_connectivity_checked:false,persisted_board_state_checked:false};
+  const stability={body_equal:true,canonical_header_equal:true,body_utf16_units:35,started_at:stamp,finished_at:stamp,active_tab_id:"tab-one"};
+  const v={editor:{...editor,window_id:digest},pcb:{id:s.pcb_id},bytes:130,format:s.format,format_check:c,readback_verified:true,
+    saved:false,output:s.output,sha256:digest,source_stability:stability,captured_at_unix_ms:time};
+  const display=show("pcb.export",v,s,["已写出并读回","UTF-8（无 BOM）","CP936","中文失真",stamp,"tab-one",
+    "归属未拆分的端子1","未解析器件行1","零端子信号1","未调用保存","实际电气连通"]);
+  assert.match(display.children[0].className,/is-warn/);
+  const plain={...c,dialect:"PADS2000",header_declared_encoding:null,utf8_bom:true,part_section_present:false,
+    recognized_part_rows:0,opaque_part_rows:0,signals:0,declared_terminals:0,opaque_terminals:0,empty_signals:0};
+  const optional={...s}; delete optional.window_id;
+  show("pcb.export",{...v,format_check:plain},optional,["器件段未提供","信号数0","UTF-8（含 BOM）","标头编码声明未声明"]);
+  for (const change of [{header_declared_encoding:null},{file_encoding:"CP936"},{declarations_repeat_equal:false},
+    {opaque_terminals:4},{signals:1},{part_section_present:false},{empty_signals:3},{signals:60000},
+    {captured_at_unix_ms:time+1},{embedded_pcb_id:s.pcb_id},{original_text_preserved:false},
+    {original_byte_encoding_known:true},{electrical_connectivity_checked:true},{persisted_board_state_checked:true}])
+    show("pcb.export",{...v,format_check:{...c,...change}},s,null);
+  for (const change of [{readback_verified:false},{saved:true},{saved:undefined},{bytes:10*1024*1024+1},
+    {editor:{...v.editor,window_id:"b".repeat(64)}},{pcb:{id:"elsewhere"}},{output:s.output+".bak"},
+    {source_stability:{...stability,started_at:new Date(time+1).toISOString()}},
+    {source_stability:{...stability,active_tab_id:""}}]) show("pcb.export",{...v,...change},s,null);
+  const badPath=drive+"\\out\\board.txt";
+  show("pcb.export",{...v,output:badPath},{...s,output:badPath},null);
+});
+test("PADS 失败回执保留请求目标，区分发布前拒绝、磁盘读回失败与不明回包",()=>{
+  const s={project:"甲",project_id:"a",pcb_id:"b",format:"pads_netlist_asc",window_id:digest,output:drive+"\\out\\net.asc"};
+  const error=code=>({code,message:"诊断未展示 <private>"});
+  for (const [code,meaning] of [["pcb_netlist_format","格式不受支持"],["no_file","未返回 PADS"],
+    ["pads_export_changed","声明不一致"],["export_revision_changed","源内容发生变化"],["pcb_changed","活动 PCB"],
+    ["pads_export_size","上限"],["pads_export_unavailable","无法读取"],["no_active_pcb","未处于活动"]]) {
+    const view=show("pcb.export",error(code),s,["未发布",meaning,"请求工程","请求 PCB 标识","请求窗口"]);
+    assert.doesNotMatch(view.textContent,/private/);
+  }
+  show("pcb.export",error("verify_failed"),s,["已发布，读回未通过"]);
+  show("pcb.export",error("output_exists"),s,["输出位置已存在","新文件名"]);
+  show("pcb.export",error("invalid_output"),{...s,output:drive+"\\out\\net.txt"},["新 .asc 文件"]);
+  show("pcb.export",{...error("pcb_changed"),pcb:{id:"other"}},s,null);
+  for(const code of ["cli_failed","gerber_unit_mismatch","outcome_unknown"]) show("pcb.export",error(code),s,null);
+  for(const change of [{project_id:""},{pcb_id:""},{output:"net.asc"},{window_id:"bad"}])
+    show("pcb.export",error("pads_export_changed"),{...s,...change},null);
 });
 test("manufacturing summary requires file unit counts and format evidence, including archives with no recognized drill",()=>{
   const s={...editor,pcb_id:"b",format:"gerber_zip",output:drive+"\\out\\m.zip"};

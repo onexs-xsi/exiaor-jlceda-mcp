@@ -4,7 +4,7 @@
   const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
   const text = s => typeof s === 'string' && !!s.trim() && !/[\x00-\x1f\x7f-\x9f]/.test(s);
   const code = s => typeof s === 'string' && /^C[0-9]+$/.test(s);
-  const scope = ['project','project_id','page_id','pcb_id'];
+  const scope = ['project','project_id','window_id','page_id','pcb_id'];
 
   // Search rows contain no active-page evidence. Pin the page selected when
   // the query was dispatched; never take a page ID from a different project.
@@ -13,6 +13,8 @@
     if (!object(args) || !object(context) || !object(value) || value.ok === false || value.issue || value.error ||
         !text(args.project) || args.project !== editor?.project || !text(editor.project_id) ||
         (args.project_id != null && args.project_id !== editor.project_id) ||
+        (args.window_id && args.window_id!==editor.window_id) ||
+        (context.window_id && context.window_id!==editor.window_id) ||
         (context.project && context.project !== editor.project) ||
         (context.project_id && context.project_id !== editor.project_id) ||
         !Array.isArray(value.items) || !value.items.length) return null;
@@ -43,7 +45,7 @@
     } else return null;
     if (!text(device_id) || (context.page_id && context.pcb_id)) return null;
     const target = Object.fromEntries(scope.map(k => [k,context[k]]));
-    return Object.freeze({id, project:editor.project, project_id:editor.project_id, device_id,
+    return Object.freeze({id, project:editor.project, project_id:editor.project_id,...(editor.window_id?{window_id:editor.window_id}:{}),device_id,
       part:code(part) ? part : null, units:Object.freeze(units), target:Object.freeze(target)});
   }
 
@@ -57,9 +59,13 @@
     if (!object(choice?.target) || !Array.isArray(choice.units) || !object(current)
         || typeof unit !== 'string' || scope.some(k => current[k] !== choice.target[k])) return null;
     const {project,project_id,device_id,part,units,target} = choice;
-    const args = {project,project_id};
+    const args = {project,project_id,...(choice.window_id?{window_id:choice.window_id}:{})};
     if (tool === 'parts.inspect' && choice.id === 'parts.search') {
       return { id:tool, args:{ ...args, device_id, ...(part ? {expected_part:part} : {}), view:'summary' } };
+    }
+    if (tool==='parts.compare' && code(part) && (!unit || units.includes(unit))) {
+      const sub_part=unit || (units.length===1 ? units[0] : null);
+      return {id:tool,args:{...args,left:{device_id,expected_part:part,...(sub_part?{sub_part}:{})},view:'summary'}};
     }
     if (!placementAllowed(choice) || (units.length > 1 && !unit) || (unit && !units.includes(unit))) return null;
     const sub_part = unit || units[0];
@@ -96,7 +102,7 @@
         const next = partTarget(choice,tool,current,select?.value);
         if (!next) return bridge.notify?.('参数、工程或活动图页已变化。请核对目标后重新查询。');
         bridge.open(next);
-        if (search && tool !== 'parts.inspect') bridge.notify?.('已带入器件参数。多单元器件须先查看详情，选定后再预览。');
+        if (search && tool !== 'parts.inspect' && tool !== 'parts.compare') bridge.notify?.('已带入器件参数。多单元器件须先查看详情，选定后再预览。');
       });
       group.append(button);
       return button;
@@ -130,6 +136,7 @@
         update();
       }
     }
+    if (code(choice.part)) link('选作左侧候选','parts.compare','保留当前器件和选定的符号单元，核对另一侧参数后再比较。');
     container.append(group);
     return true;
   }

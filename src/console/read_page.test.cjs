@@ -13,6 +13,19 @@ function check(id, args, result, extra={}) {
   assert.deepEqual(args, snapshot);
 }
 
+test('keep the explicit revision request across ordinary desktop pages without treating a snapshot as a revision',()=>{
+  for(const [id,doc,view] of [['schematic.page',{page},'components'],['pcb.inspect',{pcb},'tracks']]){
+    const a={project:'Demo',view,limit:1,include_revision:true};
+    const v=rows({id:'p'},{editor,...doc,view,revision:'f'.repeat(64)});
+    const r=boundReadPage(id,a,v);
+    assert.equal(r.include_revision,true);
+    assert.equal(r.offset,1);
+    assert.ok(!Object.hasOwn(r,'expected_revision'));
+    assert.equal(boundReadPage(id,a,{...v,revision:undefined,snapshot_id:v.revision}),null);
+    assert.equal(boundReadPage(id,{...a,include_revision:'yes'},v),null);
+  }
+});
+
 test('ordinary desktop continuation binds the observed project and document, including an initially unbound read', () => {
   const base = { project:'Demo', limit:1 };
   check('project.documents', {...base,kind:'page',name:'AMP'}, rows({kind:'page',name:'Amp 1',id:'a'}, {editor}), {project_id:'pr'});

@@ -1,0 +1,409 @@
+(() => {
+  'use strict';
+
+  // A workflow reads observations. Its next item must be reconstructible from
+  // user input before we offer to carry that single object to the preview.
+  const obj=v=>v!==null && typeof v==='object' && !Array.isArray(v);
+  const precise=v=>typeof v==='string' && !!v.trim() && v===v.trim() && !/[\x00-\x1f\x7f-\x9f]/.test(v);
+  const hash=v=>typeof v==='string' && /^[a-f0-9]{64}$/.test(v);
+  const pos=p=>obj(p) && Number.isFinite(p.x) && Number.isFinite(p.y);
+  const xy=p=>pos(p)&&Object.keys(p).length===2;
+  const uint=n=>Number.isSafeInteger(n) && n>=0;
+  const positive=n=>Number.isFinite(n) && n>0;
+  const copper=n=>[1,2].includes(n) || Number.isInteger(n) && n>=15 && n<=44;
+  const show=s=>s.length>104 ? s.slice(0,102)+'…' : s;
+  const point=p=>p.x+', '+p.y;
+  const pose=p=>point(p.at)+' · '+p.rotation+'°';
+  const same=(a,b)=>Array.isArray(a)?Array.isArray(b) && a.length===b.length && a.every((x,i)=>same(x,b[i])):
+    obj(a)?obj(b) && Object.keys(a).length===Object.keys(b).length && Object.keys(a).every(k=>Object.hasOwn(b,k) && same(a[k],b[k])):a===b;
+  const deepFreeze=v=>{
+    if ((obj(v)||Array.isArray(v)) && !Object.isFrozen(v)) {
+      Object.values(v).forEach(deepFreeze);
+      Object.freeze(v);
+    }
+    return v;
+  };
+  const labels={pending:'待处理',bound:'已绑定',at_target:'已在目标位置',blocked:'需复核',needs_binding:'待核实标识'};
+  const title={ready:'可预览下一步',complete:'本次清单已与现场一致',blocked:'清单含冲突或证据不足',needs_binding:'已有重合对象，需先核实'};
+  const reasons={
+    requested_route_constraint_not_met:'焊盘或板边条件不满足',
+    single_outline_unverified:'无法确认唯一闭合直边板框',outside_supported_grid:'超出支持的坐标精度',
+    center_outside_or_on_outline:'端点在板外或板边',centerline_touches_or_crosses_outline:'线路接触或穿过板边',
+    copper_edge_below_requested_gap:'铜边距不足',missing_or_ambiguous_owner_pad:'焊盘归属不明',
+    pad_center_or_membership_unverified:'缺少可靠焊盘中心或归属',net_mismatch:'网络不一致',
+    layer_mismatch_or_unverified:'铜层不符或未知',coordinate_mismatch:'焊盘中心不符',
+    route_layer_unavailable:'所在铜层不可用',
+    bound_id_missing_or_geometry_mismatch:'指定图元缺失或形状不符',
+    existing_contact_or_unresolved_geometry:'碰到已有对象或无法核实附近图形',
+    planned_step_overlap_crossing_or_nonadjacent_contact:'路径重叠、交叉或非相邻步骤接触'
+  };
+
+  const copperGap='min_foreign_copper_gap_mil';
+  const validGap=x=>Number.isFinite(x)&&x>=0;
+  function foreignGap(gap,requested,detail) {
+    const count=n=>uint(n)&&n<=30001;
+    if(!obj(gap)||gap.requested_gap_mil!==requested||gap.basis!=='current_copper_outer_envelopes'||
+      ![gap.below_minimum,gap.unverified_candidates,gap.modeled_pairs,gap.envelope_exclusions,
+        gap.examples_omitted].every(count)||!Array.isArray(gap.examples))return false;
+    const below=gap.below_minimum,unknown=gap.unverified_candidates,total=below+unknown;
+    const state=below?'blocked':unknown?'unverified':'met';
+    const reason=below?'foreign_copper_below_minimum':unknown?'foreign_copper_gap_unverified':null;
+    if(gap.modeled_pairs<below||total>30001||gap.state!==state||gap.reason!==reason||gap.examples.length!==Math.min(total,8)||
+        gap.examples_omitted!==total-gap.examples.length)return false;
+    let failed=0;
+    for(const r of gap.examples){
+      if(!obj(r)||![r.id,r.type,r.net].every(s=>s===null||typeof s==='string')||
+        r.layer!==null&&!Number.isSafeInteger(r.layer)||
+        r.nominal_gap_mil!==null&&!validGap(r.nominal_gap_mil))return false;
+      // The host compares exact squared distances. A nominal zero can
+      // represent an overlap, even with a requested minimum of zero.
+      if(r.reason==='foreign_copper_below_minimum'){
+        if(r.nominal_gap_mil===null)return false;
+        failed++;
+      }
+      else if(r.nominal_gap_mil!==null||!['unverified_net_or_source','unsupported_geometry_or_grid',
+        'possible_copper_in_envelope','layer_span_unverified'].includes(r.reason))return false;
+    }
+    if(failed>below||gap.examples.length-failed>unknown)return false;
+    detail.push('异网净距 '+requested+' mil · '+(total?'不足 '+below+' · 未核实 '+unknown:'本步通过'));
+    for(const r of gap.examples.slice(0,2)) {
+      const label=r.id?show(r.id):'对象待核对';
+      detail.push(label+' · '+(r.reason==='foreign_copper_below_minimum'?'净距不足':'无法核实')+
+        (r.nominal_gap_mil===null?'':' · '+Number(r.nominal_gap_mil.toFixed(4))+' mil'));
+    }
+    if(total>2)detail.push('其余 '+(total-2)+' 项请查原始结果');
+    return true;
+  }
+
+  function path(a,v) {
+    const ids=a.completed_ids??[];
+    if (!precise(a.net) || !pos(a.start) || !copper(a.layer) || !positive(a.line_width) ||
+        !Array.isArray(a.steps) || a.steps.length!==v.steps.length || a.steps.length>32 ||
+        !Array.isArray(ids) || ids.length>a.steps.length || !ids.every(precise) || new Set(ids).size!==ids.length ||
+        v.coverage?.explicit_prefix!==ids.length || v.coverage.manufacturing_clearance_checked!==false) return null;
+    let start=a.start,layer=a.layer;
+    const changes=[],rows=[];
+    for (const [i,step] of a.steps.entries()) {
+      const row=v.steps[i],via=step?.kind==='via';
+      if (!obj(step) || !obj(row) || row.index!==i || row.from_layer!==layer || row.net!==a.net ||
+          row.bound_id!==(ids[i]??null) || !['pending','needs_binding','blocked','bound'].includes(row.status) ||
+          !Array.isArray(row.matching_ids) || !row.matching_ids.every(precise) || !uint(row.relation_count) ||
+          !Array.isArray(row.relations) || row.relations.length>row.relation_count ||
+          row.status==='bound' && !ids[i] || row.status==='needs_binding' && row.matching_ids.length!==1) return null;
+      let change,geometry,info;
+      if (via) {
+        if (!copper(step.to_layer) || layer===step.to_layer || !positive(step.hole_diameter) ||
+            !positive(step.diameter) || step.diameter<=step.hole_diameter) return null;
+        geometry={at:start,hole_diameter:step.hole_diameter,diameter:step.diameter};
+        change={kind:'add_via',net:a.net,...geometry,route_guard:true};
+        info=['贯穿过孔 · '+layer+' → '+step.to_layer,point(start),'孔 '+step.hole_diameter+' · 外径 '+step.diameter];
+        layer=step.to_layer;
+      } else {
+        if(step.kind!=='track' || !pos(step.to) || same(step.to,start)) return null;
+        geometry={start,end:step.to,line_width:a.line_width};
+        change={kind:'add_track',layer,net:a.net,...geometry,route_guard:true};
+        info=['走线 · 层 '+layer,point(start)+' → '+point(step.to),'宽 '+a.line_width];
+        start=step.to;
+      }
+      if (row.kind!==change.kind || row.to_layer!==layer || !same(row.geometry,geometry)) return null;
+      const detail=['邻近关系 '+row.relation_count];
+      if(row.bound_id) detail.push('已绑定 '+show(row.bound_id));
+      if(row.status==='needs_binding') detail.push('待核实 '+show(row.matching_ids[0]));
+      if(row.reason) detail.push(reasons[row.reason]??show(String(row.reason)));
+      changes.push(change);
+      rows.push([[String(i+1),labels[row.status]],info,detail]);
+    }
+    const restrictions={};
+    if(a.min_outline_gap_mil!=null) {
+      if(!Number.isFinite(a.min_outline_gap_mil) || a.min_outline_gap_mil<0)return null;
+      restrictions.min_outline_gap_mil=a.min_outline_gap_mil;
+    }
+    if(a[copperGap]!=null){
+      if(!validGap(a[copperGap]))return null;
+      restrictions[copperGap]=a[copperGap];
+    }
+    for(const name of ['start_pad','end_pad']) {
+      const ref=a[name];
+      if(ref==null)continue;
+      if(!precise(ref.pad_id) || (ref.component_id!=null && !precise(ref.component_id)))return null;
+      const target=name==='start_pad'?{at:a.start,layer:a.layer}:{at:start,layer};
+      restrictions[name]={pad_id:ref.pad_id,...(ref.component_id?{component_id:ref.component_id}:{}),...target};
+    }
+    for(const [i,c] of changes.entries()) {
+      const step=v.steps[i],e=step.route_constraints,detail=rows[i][2];
+      if(!Object.keys(restrictions).length) {
+        if(e!=null)return null;
+        continue;
+      }
+      if(!same(restrictions,e?.requested))return null;
+      c.route_constraints=restrictions;
+      let met=true;
+      for(const [key,tag] of [['start_pad','起点'],['end_pad','终点']]) {
+        const ref=restrictions[key],pad=e[key];
+        if(!ref){if(pad!=null)return null;continue;}
+        if(!obj(pad) || pad.pad_id!==ref.pad_id || pad.component_id!==(ref.component_id??null) ||
+          !same(pad.requested_at,ref.at) || pad.requested_layer!==ref.layer || pad.requested_net!==a.net)return null;
+        if(pad.state==='met') {
+          if(pad.candidate_count!==1 || pad.observed_net!==a.net || pad.observed_layer!==ref.layer ||
+              !same(pad.observed_at,ref.at))return null;
+        } else met=false;
+        if(i===(key==='start_pad'?0:changes.length-1) || pad.state!=='met')
+          detail.push(tag+'焊盘 '+show(ref.pad_id)+(pad.state==='met'?' 已核对':' · '+(reasons[pad.reason]??'未核实')));
+      }
+      const edge=e.outline;
+      if(restrictions.min_outline_gap_mil!=null){
+        if(!obj(edge) || edge.requested_gap_mil!==restrictions.min_outline_gap_mil)return null;
+        if(edge.state==='met') {
+          if(!precise(edge.outline_id) || !Number.isFinite(edge.nominal_gap_mil) ||
+             edge.nominal_gap_mil+1e-8<edge.requested_gap_mil)return null;
+        }else met=false;
+        const dist=Number.isFinite(edge.nominal_gap_mil)?Number(edge.nominal_gap_mil.toFixed(4))+' mil':'未核实';
+        detail.push('板边净距 '+dist+(edge.state==='met'?'':' · '+(reasons[edge.reason]??'未通过')));
+      }else if(edge!=null)return null;
+      if(restrictions[copperGap]!=null){
+        if(!foreignGap(e.foreign_copper,restrictions[copperGap],detail))return null;
+        if(e.foreign_copper.state!=='met')met=false;
+      }else if(Object.hasOwn(e,'foreign_copper'))return null;
+      if(e.met!==met || !met && step.status!=='blocked')return null;
+    }
+    return {changes,rows};
+  }
+
+  function positions(a,v) {
+    const limits={};
+    for (const k of ['min_component_gap_mil','min_outline_gap_mil']) {
+      if(a[k]!=null) {
+        if(!Number.isFinite(a[k]) || a[k]<0) return null;
+        limits[k]=a[k];
+      }
+    }
+    if(!Array.isArray(a.moves) || a.moves.length!==v.steps.length || a.moves.length>64 ||
+       new Set(a.moves.map(x=>x?.id)).size!==a.moves.length) return null;
+    const changes=[],rows=[];
+    for (const [i,m] of a.moves.entries()) {
+      const row=v.steps[i];
+      if (!precise(m?.id) || !precise(m.designator) || !pos(m.from?.at) || !pos(m.to?.at) ||
+          ![1,2].includes(m.from.layer) || !Number.isFinite(m.from.rotation) || !Number.isFinite(m.to.rotation) ||
+          !obj(row) || row.index!==i || row.id!==m.id || row.designator!==m.designator ||
+          !['at_target','blocked','pending'].includes(row.status)) return null;
+      const expected_pose={...m.from,designator:m.designator};
+      if(!same(expected_pose,row.from) || !same(m.to,row.to))return null;
+      const c={kind:'move_component',id:m.id,at:m.to.at,rotation:m.to.rotation,expected_pose};
+      if (Object.keys(limits).length) c.placement_limits=limits;
+      const detail=[];
+      if (row.observed && pos(row.observed.at) && Number.isFinite(row.observed.rotation)) detail.push('现场 '+pose(row.observed));
+      if (row.reason) detail.push(show(String(row.reason)));
+      if (row.clearance) {
+        const gap=row.clearance;
+        if(row.status==='pending' && gap.blocks_preview!==false)return null;
+        const gapText=n=>Number.isFinite(n)?String(Number(n.toFixed(4)))+' mil':'未核实';
+        if(gap.target_basis==='rotation_envelope_unverified')detail.push('旋转后外框未核实');
+        if(!gap.inventory_complete) detail.push('器件清单证据不完整');
+        for(const phase of gap.phases??[]) {
+          const tag=phase.phase==='final'?'最终':'本步';
+          detail.push(tag+'已知最小间距 '+gapText(phase.minimum_known_gap_mil));
+          if(phase.overlaps || phase.unverified)detail.push(tag+'重叠 '+phase.overlaps+' · 未核实 '+phase.unverified);
+          if(phase.result==='violated')detail.push(tag+'违反指定限值');
+        }
+        detail.push('矩形板边 '+gapText(gap.outline?.signed_margin_mil));
+      }
+      changes.push(c);
+      rows.push([[String(i+1),labels[row.status]],[show(m.designator)+' · '+show(m.id),'从 '+pose(m.from),'至 '+pose(m.to)],detail]);
+    }
+    return {changes,rows};
+  }
+
+  function read(id,v,a,padDraft=false) {
+    const route=id==='pcb.route';
+    if (!route && id!=='pcb.placement' || !obj(v) || !obj(a) || v.issue || v.error || v.code ||
+        ![a.project,a.project_id,a.pcb_id].every(precise) || a.project!==v.editor?.project ||
+        a.project_id!==v.editor.project_id || a.pcb_id!==v.pcb?.id || !hash(v.editor.window_id) ||
+        a.window_id!=null && v.editor.window_id!==a.window_id || v.workflow!==(route?'route':'placement') ||
+        !hash(v.revision) || !precise(v.tab) || v.applied!==false || v.saved!==false || v.electrical_verified!==false ||
+        !Array.isArray(v.steps) || !v.steps.length || !Object.hasOwn(title,v.state) ||
+        (padDraft?v.position_unit!=='mil':v.units?.position!=='mil' || v.units.rotation!=='degree')) return null;
+    const facts=route?path(a,v):positions(a,v);
+    if (!facts) return null;
+    const done=route?'bound':'at_target';
+    const first=v.steps.findIndex(x=>x.status!==done);
+    const state=v.steps.some(x=>x.status==='blocked')?'blocked':first<0?'complete':
+      v.steps[first].status==='needs_binding'?'needs_binding':'ready';
+    if(state!==v.state) return null;
+    let args=null;
+    if (state==='ready') {
+      if(route && first!==(a.completed_ids?.length??0))return null;
+      const {project,project_id,pcb_id}=a;
+      const proposed={project,project_id,pcb_id,...(a.window_id?{window_id:a.window_id}:{}),
+        save:false,expected_revision:v.revision,change:facts.changes[first]};
+      if(!same(v.next,{id:'pcb.preview',index:first,args:proposed}))return null;
+      args={...proposed,window_id:v.editor.window_id};
+    } else if(v.next!==null) return null;
+    const matched=v.steps.filter(x=>x.status===done).length;
+    const m={title:(route?'手动路径':'摆件清单')+' · '+title[state],
+      range:matched+' / '+v.steps.length+' 项与现场一致',subject:[a.project,v.pcb.name||a.pcb_id,route?a.net:null].filter(Boolean).map(show).join(' · '),
+      facts:[['总步骤',v.steps.length],['已核对',matched],['需复核',v.steps.filter(x=>x.status==='blocked'||x.status==='needs_binding').length]],
+      notes:['本次只读取活动板，未写入或保存。坐标和距离单位为 mil，角度单位为度。','现场状态不能证明历史执行或保存结果。走线连通性和制造间距请另做原生检查。'],
+      warnings:[],headers:['步骤 / 状态',route?'路径和尺寸':'位号和位姿','现场依据'],rows:facts.rows};
+    if(route && a.min_outline_gap_mil!=null)m.notes.push('要求铜边至板框中心线最少 '+a.min_outline_gap_mil+' mil。净距不含加工公差。');
+    if(route && a[copperGap]!=null) {
+      m.notes.push('异网铜净距下限 '+a[copperGap]+' mil。按当前同层铜外缘保守复核，曲线、焊盘和覆铜使用包围范围，仍需原生 DRC。');
+      if(v.steps.some(s=>s.route_constraints.foreign_copper.state!=='met'))
+        m.warnings.push('存在净距不足或无法核实的步骤，已停止交接。请核对异网铜和未识别图形。');
+    }
+    if(!route) {
+      m.notes.push('按平面投影比较同面及异面器件框，矩形板边按中心线计算。框间距不包含三维机械干涉。');
+      if(v.steps.some(x=>x.clearance?.phases?.some(p=>p.overlaps>0)))
+        m.warnings.push('发现器件外接框重叠。请核对中间移动过程与最终摆放。');
+      if(v.steps.some(x=>x.clearance?.outline?.signed_margin_mil<0))
+        m.warnings.push('有外接框超出矩形板框层中心线。');
+    }
+    if(args) m.facts.push(['下一步',first+1]);
+    if(state==='needs_binding') m.warnings.push('请先核实重合的原语和历史记录。只有确认归属后，才可把对应标识加入已完成清单。');
+    if(state==='blocked') m.warnings.push('清单中存在冲突或无法核实的步骤，未提供下一步预览。');
+    if(state==='complete') m.notes.push('如需保存，请另行核对当前板的保存范围。');
+    return {m,args,first};
+  }
+  const created=new WeakSet(),reviewed=new WeakSet();
+  function check(target,context,args) {
+    return created.has(target) && obj(context) && !context.page_id &&
+      ['project','project_id','window_id','pcb_id'].every(k=>!context[k]||context[k]===target.template[k]) && same(target.args,args);
+  }
+  function target(id,v,submitted,current,context) {
+    if(!same(submitted,current))return null;
+    const r=read(id,v,submitted);
+    if(!r?.args)return null;
+    const model=deepFreeze(structuredClone({id,template:{...submitted,window_id:v.editor.window_id},
+       index:r.first,args:r.args,kind:r.args.change.kind,description:v.steps[r.first]}));
+    created.add(model);
+    return check(model,context,r.args)?model:null;
+  }
+  function copperReadback(request,evidence) {
+    if(request?.[copperGap]==null)return evidence?.foreign_copper==null;
+    return validGap(request[copperGap]) && evidence?.met===true && same(evidence.requested,request) &&
+      foreignGap(evidence.foreign_copper,request[copperGap],[]) && evidence.foreign_copper.state==='met';
+  }
+  function apply(target,context,preview,next,now) {
+    if(!check(target,context,preview?.request) || next?.id!=='pcb.apply' ||
+        !copperReadback(target.args.change.route_constraints,preview.route_constraints) ||
+        !same(next.args,{request:target.args,plan_id:preview.plan_id}) || preview.revision!==target.args.expected_revision ||
+        preview.editor?.window_id!==target.args.window_id || preview.applied!==false || !Number.isSafeInteger(preview.expires_unix) ||
+        preview.expires_unix<=Math.floor(now) || preview.expires_unix>Math.floor(now)+600 ||
+        !preview.plan_id?.startsWith(preview.expires_unix+'-') || !hash(preview.plan_id.split('-')[1])) return null;
+    const step=deepFreeze({workflow:target,kind:target.kind,template:target.template,id:next.id,
+      args:structuredClone(next.args),preview:{step:target.description,expires_unix:preview.expires_unix}});
+    reviewed.add(step);
+    return step;
+  }
+  function valid(step,context,data,now=Date.now()/1000) {
+    return reviewed.has(step) && same(step.args,data) && Number.isFinite(now) && now<step.preview.expires_unix &&
+      check(step.workflow,context,data.request);
+  }
+  function resume(step,submitted,v) {
+    if (!reviewed.has(step) || !same(step.args,submitted) || v?.state!=='verified' || v.verified!==true ||
+        v.accepted!==true || v.applied!==true || v.saved!==false || v.phase!=='complete' ||
+        v.plan_id!==step.args.plan_id || v.pcb_id!==step.template.pcb_id || !precise(v.primitive_id) ||
+        v.operation!==step.kind || v.before_revision!==step.args.request.expected_revision ||
+        !hash(v.after_revision) || v.after_revision===v.before_revision ||
+        !same(v.source_delta,{initialized_unassigned_net:false,removed_unused_unassigned_net:false,sequential_tickets:true}) &&
+        !same(v.source_delta,{initialized_unassigned_net:false,removed_unused_unassigned_net:false,sequential_tickets:false})) return null;
+    const a=structuredClone(step.template);
+    if (step.workflow.id==='pcb.route') {
+      const prefix=a.completed_ids??=[];
+      if(prefix.length!==step.workflow.index || prefix.includes(v.primitive_id))return null;
+      prefix.push(v.primitive_id);
+    } else if(v.primitive_id!==a.moves[step.workflow.index].id)return null;
+    return a;
+  }
+  function padDraft(v,a) {
+    const directions={direct:'直线',x:'先横后竖',y:'先竖后横'};
+    if(!obj(a)||!obj(v)||v.issue||v.error||v.code||v.workflow!=='route_pads'||v.position_unit!=='mil'||
+      v.applied!==false||v.saved!==false||v.electrical_verified!==false||!hash(v.revision)||!precise(v.tab)||
+      ![a.project,a.project_id,a.pcb_id,a.net].every(precise)||v.editor?.project!==a.project||
+      v.editor.project_id!==a.project_id||v.pcb?.id!==a.pcb_id||!hash(v.editor.window_id)||
+      a.window_id!=null&&a.window_id!==v.editor.window_id||a.net!==v.net||a.layer!==v.layer||!copper(v.layer)||
+      v.width_mil!==a.width_mil||!positive(a.width_mil)||v.path!==a.path||!Object.hasOwn(directions,a.path)||
+      a[copperGap]!=null&&!validGap(a[copperGap])||
+      a.min_outline_gap_mil!=null&&(!Number.isFinite(a.min_outline_gap_mil)||a.min_outline_gap_mil<0)||
+      !obj(v.coverage)||v.coverage.manufacturing_clearance_checked!==false||v.coverage.explicit_prefix!==0)return null;
+    const ends=[],details=[];
+    for(const [key,label] of [['start_pad','起点'],['end_pad','终点']]) {
+      const ref=a[key],r=v.endpoints?.[key];
+      if(!obj(ref)||Object.keys(ref).length!==2||!precise(ref.pad_id)||!precise(ref.component_id)||!obj(r)||ref.component_id!==r.component_id||
+        ref.pad_id!==r.pad_id||r.requested_net!==a.net||r.requested_layer!==a.layer||!xy(r.requested_at)||
+        !uint(r.candidate_count))return null;
+      if(r.state==='met'){
+        if(r.reason!==null||r.candidate_count!==1||r.observed_layer!==a.layer||r.observed_net!==a.net||
+          !same(r.observed_at,r.requested_at)||!precise(r.source_local_id)||r.component_id+r.source_local_id!==r.pad_id||
+          !precise(r.pad_number))return null;
+      }else if(!['blocked','unverified'].includes(r.state)||!precise(r.reason))return null;
+      ends.push(r);
+      details.push([[label,show(ref.component_id)],[show(ref.pad_id),point(r.requested_at)],
+        [r.state==='met'?'已核对 · 焊盘 '+show(r.pad_number):reasons[r.reason]??show(r.reason)]]);
+    }
+    const [start,end]=ends.map(r=>r.requested_at);
+    if(a.start_pad.pad_id===a.end_pad.pad_id||same(start,end))return null;
+    if(ends.some(r=>r.state!=='met')){
+      if(v.state!=='endpoints_unverified'||v.route!==null||v.draft!==null||v.next!==null)return null;
+      return {m:{title:'双焊盘路径 · 端点未核实',range:'同层 '+a.layer+' · '+show(a.net),subject:show(a.project),
+        facts:[['方向',directions[a.path]],['线宽',a.width_mil+' mil']],headers:['端点 / 器件','实例标识 / 请求中心（mil）','核对结果'],
+        rows:details,notes:['本次只读。端点证据不足，无法带入路径表单。'],warnings:[]},handoff:null};
+    }
+    const points=templatePoints(start,end,a.path);
+    const args={project:a.project,project_id:a.project_id,pcb_id:a.pcb_id,window_id:v.editor.window_id,
+      layer:a.layer,line_width:a.width_mil,start,net:a.net,start_pad:a.start_pad,end_pad:a.end_pad,
+      steps:points.slice(1).map(to=>({kind:'track',to}))};
+    if(a.min_outline_gap_mil!=null)args.min_outline_gap_mil=a.min_outline_gap_mil;
+    const handoff={id:'pcb.route',args};
+    if(a[copperGap]!=null)args[copperGap]=a[copperGap];
+    if(!same(v.draft?.points,points)||!Array.isArray(v.draft.steps)||
+      !['ready','blocked','needs_binding'].includes(v.state)||!v.draft.steps.every(s=>obj(s)&&
+        ends.every((r,i)=>same(r,s.route_constraints?.[i?'end_pad':'start_pad']))))return null;
+    const check=read('pcb.route',{...v,workflow:'route',steps:v.draft.steps},args,true);
+    if(!check)return null;
+    const blocked=a[copperGap]!=null&&v.draft.steps.some(s=>s.route_constraints.foreign_copper.state!=='met');
+    if(blocked?v.route!==null:!same(v.route,handoff))return null;
+    const m=check.m;
+    m.title='双焊盘路径 · '+(v.state==='ready'?'草稿可复核':title[v.state]);
+    m.facts.unshift(['方向',directions[a.path]],['线宽',a.width_mil+' mil']);
+    if(blocked)return {m,handoff:null};
+    m.notes.push('可将这些端点和拐点带入手动路径表单重新读取。打开表单不会派发预览或写入。');
+    return {m,handoff};
+  }
+  function padRouteTarget(id,v,submitted,current,context){
+    if(id!=='pcb.route_pads'||!same(submitted,current)||!obj(context)||context.page_id)return null;
+    const target=padDraft(v,submitted)?.handoff;
+    if(!target||['project','project_id','window_id','pcb_id'].some(k=>context[k]&&context[k]!==target.args[k]))return null;
+    return deepFreeze(structuredClone(target));
+  }
+  function templatePoints(start,end,direction){
+    const points=[start];
+    if(start.x!==end.x&&start.y!==end.y&&direction!=='direct')
+      points.push(direction==='x'?{x:end.x,y:start.y}:{x:start.x,y:end.y});
+    points.push(end);
+    return points;
+  }
+  // Use only a route already constructed by mapLinks.prepare from its selected
+  // canvas rows. Standalone pads remain supported by the ordinary route form.
+  function padRouteFromMap(next,direction){
+    if(next?.id!=='pcb.route')return null;
+    const a=next.args;
+    if(!obj(a)||![a.project,a.project_id,a.pcb_id,a.net].every(precise)||!hash(a.window_id)||
+      a[copperGap]!==undefined&&!validGap(a[copperGap])||
+      !copper(a.layer)||!positive(a.line_width)||!xy(a.start)||!Array.isArray(a.steps)||
+      a.steps.length<1||a.steps.length>2||!a.steps.every(s=>s?.kind==='track'&&xy(s.to))||
+      ![a.start_pad,a.end_pad].every(p=>obj(p)&&Object.keys(p).length===2&&precise(p.component_id)&&precise(p.pad_id))||
+      a.start_pad.pad_id===a.end_pad.pad_id||Object.keys(a).some(k=>!['project','project_id','pcb_id','window_id','net','layer','line_width','start','steps','start_pad','end_pad',copperGap].includes(k)))return null;
+    const end=a.steps.at(-1).to;
+    if(same(a.start,end))return null;
+    if(!direction&&(a.start.x===end.x||a.start.y===end.y))direction='direct';
+    if(!['direct','x','y'].includes(direction)||!same(templatePoints(a.start,end,direction).slice(1),a.steps.map(s=>s.to)))return null;
+    const {project,project_id,pcb_id,window_id,net,layer,start_pad,end_pad}=a;
+    return {id:'pcb.route_pads',args:{project,project_id,pcb_id,window_id,net,layer,start_pad:{...start_pad},
+      end_pad:{...end_pad},width_mil:a.line_width,path:direction,
+      ...(a[copperGap]!==undefined?{[copperGap]:a[copperGap]}:{})}};
+  }
+  const workflowResult=(id,v,args)=>(id==='pcb.route_pads'?padDraft(v,args):read(id,v,args))?.m??null;
+  const api={workflowResult,padRouteTarget,padRouteFromMap,target,check,apply,valid,resume,copperReadback};
+  if(typeof window==='undefined')module.exports=api;
+  else window.pcbSteps=Object.freeze(api);
+})();

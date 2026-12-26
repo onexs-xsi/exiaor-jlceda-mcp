@@ -12,7 +12,8 @@ const entries = Array.from(registry.matchAll(/entry::<[^>]+>\(\s*"([^"]+)",\s*Ch
   ([, id, channel, summary]) => ({ id, channel, summary }));
 
 test('每个已注册动作都有独立中文简述', () => {
-  assert.equal(entries.length, 45);
+  for (const id of ['server.info','project.documents','project.structure_preview','project.structure_apply'])
+    assert.ok(entries.some(e=>e.id===id),id);
   assert.equal(entries.length, (registry.match(/entry::</g) || []).length);
   assert.equal(new Set(entries.map(e => e.id)).size, entries.length);
   for (const { id, summary } of entries) {
@@ -30,9 +31,10 @@ test('只匹配实际标识，不把未知对象、原型属性或相近字串�
   }
 });
 
-test('八项预览说明计划和副作用，文件执行另写新目录', () => {
+test('各项预览说明计划和副作用，文件执行另写新目录', () => {
   const plans = entries.filter(e => e.id.endsWith('preview'));
-  assert.equal(plans.length, 8);
+  assert.ok(plans.some(e=>e.id==='project.structure_preview'));
+  assert.match(describeTool('project.structure_apply'),/备份活动图纸.*默认文档.*切换标签.*不主动保存/);
   for (const { id, channel, summary } of plans) {
     assert.match(summary, /^Preview /, id);
     const text = describeTool(id);

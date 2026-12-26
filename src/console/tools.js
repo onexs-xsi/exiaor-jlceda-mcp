@@ -1,10 +1,32 @@
 (() => {
   'use strict';
+  const structure = typeof window==='undefined' ? require('./outcomes.js').structureEvidence : window.structureEvidence;
+  const pageSave = typeof window==='undefined' ? require('./save_pages.js') : window.savePages;
 
   // 文字只用于展示。执行入口、参数结构和操作类型以服务返回为准。
   const titles = {
+    'pcb.route_pads':'按焊盘生成走线草稿', 'pcb.route':'核对手动布线路径', 'pcb.placement':'核对摆件清单',
+    'board.capture_schematic':'采集原理图网表摘要',
+    'board.compare_netlist':'对照原理图与 PCB 网表',
+    'parts.compare':'比较系统库候选器件',
+    'editor.save_scope': '检查保存范围',
+    'editor.save': '保存并核对文档',
+    'editor.review_pages':'核对关联图页', 'editor.save_pages':'保存并复核关联页',
+    'operation.recheck': '对照回执复核现场',
+    'editor.windows': '列出同名窗口',
+    'editor.viewport':'读取画面或几何预览',
+    'editor.map': '读取图面坐标索引','schematic.report':'导出原理图核查报告',
+    'editor.tabs': '查看已开标签',
+    'editor.navigate': '打开或切换图纸',
+    'editor.selection': '查看选中对象与鼠标',
+    'editor.view': '选择对象与缩放',
+    'parts.libraries': '查工程库与系统库',
+    'parts.assets': '在指定库搜索',
+    'parts.asset': '查看库对象',
+    'parts.instance': '核对图上器件与封装',
     'server.info': '本机服务信息', 'editor.info': '编辑器与工程信息',
     'project.documents': '工程文档目录', 'project.page_preview': '预览图页变更',
+    'project.structure_preview':'预览逻辑板与图纸的新建或改名','project.structure_apply':'应用逻辑板与图纸的新建或改名',
     'project.page_apply': '应用图页变更', 'schematic.page': '读取原理图页',
     'schematic.netlist': '原理图网表与物料', 'schematic.drc': '原理图规则检查',
     'schematic.export': '导出原理图资料', 'schematic.preview': '预览原理图编辑',
@@ -29,26 +51,62 @@
   };
   const channels = { cli: '桌面 EDA', file: '文件工程', local: '本机服务' };
   const destinations = {
+    'editor.save_scope':'editor.save', 'editor.review_pages':'editor.save_pages',
     'schematic.preview': 'schematic.apply', 'pcb.preview': 'pcb.apply',
     'project.page_preview': 'project.page_apply', 'file.preview': 'file.apply',
+    'project.structure_preview':'project.structure_apply',
     'file.create_preview': 'file.create', 'file.design_preview': 'file.design',
     'file.wiring_preview': 'file.wiring', 'file.board_preview': 'file.board_apply'
   };
   const operations = {
+    add_board:'新建逻辑板',add_schematic:'新建原理图',add_pcb:'新建 PCB',
+    rename_board:'重命名逻辑板',rename_schematic:'重命名原理图',rename_pcb:'重命名 PCB',
+    move_net_marker:'移动网络标记',extend_wire:'延伸导线',
+    add_graphic_line:'添加板面直线',add_graphic_arc:'添加板面圆弧',
+    reroute_wire: "重走导线",
+    set_no_connect: "设置禁连",
+    renumber_parts: "批量修改位号",
+    modify_text: "修改丝印文字",
+    resize_outline_rect: "调整矩形板框",
+    activate_tab: '激活标签',
+    open_document: '打开文档',
+    set_selection: '选中图元',
+    clear_selection: '清空选择',
+    fit_selection: '缩放到选中对象',
+    fit_all: '缩放到全部',
+    fit_region: '缩放到区域',
+    connect_pins: '按脚号接线', add_graphics:'批量添加图形',
+    move_connected_part: '带线移动器件',
+    rename_net: '整网改名',
+    adjust_annotations: '调整标注',
+    update_graphics: '批量修改图形',
+    modify_track: '修改走线',
+    modify_via: '修改过孔',
+    add_pour_polygon: '添加多边形覆铜',
+    move_designator: '移动位号',
+    rebuild_pour: '重铺覆铜',
+    reorder_pages: '调整图页顺序',
     add_text: '添加文字', replace_text: '修改文字', remove_text: '移除文字',
     add_part: '放置器件', update_part: '调整器件', remove_part: '移除器件',
     replace_part: '替换器件', drawing: '图形操作', save_document: '保存文档',
     add_wire: '添加导线', rename_wire: '修改网络名', remove_wire: '移除导线',
     add_net_port: '添加网络端口', remove_net_port: '移除网络端口',
+    add_net_flag: '添加电源标志', remove_net_flag: '移除电源标志',
     add_rectangle: '添加矩形', add_circle: '添加圆', add_polygon: '添加多边形',
     remove_rectangle: '移除矩形', remove_circle: '移除圆', remove_polygon: '移除多边形',
     add_outline_rect: '添加矩形板框', add_npth_pad: '添加非金属化孔',
+    add_outline_polygon: '添加多边形板框', modify_npth_pad: '修改非金属化孔',
     move_component: '移动封装', add_track: '添加走线', add_via: '添加过孔',
     add_pour_rect: '添加矩形覆铜', remove: '移除原语', line_width: '修改线宽',
     via_size: '修改过孔尺寸', silk_text: '修改丝印', add_page: '新建图页',
     rename_page: '重命名图页'
   };
   const labels = {
+    asset_type:'库对象类型', library_id:'库标识',repeat:'重复阵列',rule_name:'规则名',rule_type:'规则类型',
+    after_save:'保存后操作',confirmed_scope:'确认的保存范围',window_id: '窗口标识', tab_id: '标签标识', expected_revision: '预期标签修订',
+    expected_selection: '预期选中集合标识', expected_snapshot: '预期板级快照',
+    previous_ids: '上次选中标识', wait_ms: '等候毫秒数', expected_ids: '预期选中标识',
+    page_ids: '图页顺序', filters: '筛选条件', ids: '图元标识列表', zoom: '缩放至选中内容',
     project: '工程名称', project_id: '工程标识', page_id: '图页标识', pcb_id: 'PCB 标识',
     schematic_id: '原理图标识', path: '工程路径', other_path: '比较工程路径',
     document_id: '文档标识', record_id: '记录标识', record_type: '记录类型',
@@ -94,6 +152,13 @@
   function pcbNotice(c, before) {
     const note = [];
     if (c.kind === 'add_npth_pad') note.push('新增带编号的无网络多层焊盘，含居中的非金属化圆孔。孔径和焊盘直径均以 mil 填写。');
+    if (['add_graphic_line','add_graphic_arc'].includes(c.kind)) note.push('只新增一条无网络图形。板框层图形不代表封闭板框。');
+    if (c.kind==='add_pour_polygon') note.push('创建一个多边形覆铜定义。点序隐式闭合，不会自动重新铺铜。');
+    if (c.kind==='rebuild_pour') note.push('仅请求重铺此区域。重铺可能改动派生图元，核对回执后再判断结果。');
+    if (c.kind==='modify_track'||c.kind==='modify_via') note.push('保留原网络归属。不会自动避障或修复连通性，变更后请运行 DRC。');
+    if (c.kind==='add_outline_polygon') note.push('创建单个闭合直边轮廓。请核对板内间距以及与其他板框或切口的关系。');
+    if (c.kind==='modify_npth_pad') note.push('只修改独立、无网络的非金属化孔，保留原焊盘直径和编号。请核对机械间距。');
+    if (c.kind==='resize_outline_rect') note.push('仅调整选定矩形原语，核实用途及板内间距后再应用。');
     if (c.kind === 'add_pour_rect') note.push('只在已有具名网络上添加矩形覆铜定义，不重新铺铜。');
     if (c.kind === 'add_via' || (c.kind === 'remove' && c.primitive === 'through_via')) {
       note.push('仅支持普通贯通过孔。顶底信号层必须启用，活动铜层均须未锁定。');
@@ -118,8 +183,35 @@
         '运行并刷新原生结果。只在首页执行，续页请使用 last 和上次返回的批次标识。';
     }
     if (id === 'schematic.drc') return '运行当前原理图原生检查，前后核对明细和活动页内容，不保存原理图。续页将重新检查并比对批次。';
+    if(id==='schematic.report') return '生成原生网表可能同时保存编辑器中待处理的修改。请核对保存范围和报告中的工程信息。';
+    if(id==='schematic.export' && (['pdf','svg','json'].includes(args?.format) || args?.format==='png' && args.scope!=null))
+      return '该宿主接口可能触发保存，确认已核对 editor.save_scope 中的文档和待保存修改。';
     if (id === 'pcb.export' && args?.format === 'gerber_zip') {
       return '请求毫米制 Gerber 图形及金属化、非金属化钻孔资料。导出成功也可能没有识别到钻孔文件。';
+    }
+    if (id === 'pcb.export' && args?.format === 'pads_netlist_asc')
+      return '两次读取当前 PCB 的 PADS 声明，将首次原文按 UTF-8 写入指定的新 .asc 文件并读回。此操作不保存 PCB，也不检查实际电气连通。';
+    if (id === 'editor.review_pages') return '仅在当前原理图的已开标签之间逐页切换并读取源码，最后核实是否回到原页。不会调用保存或关闭标签。';
+    if (id === 'editor.save_pages') return '将切换并备份以下图页，向活动原理图发送一次保存请求，可能包含所有关联的待保存修改。之后逐页复核，不关闭标签。';
+    if (id === 'editor.save') {
+      const effect={stay:'保存后保留当前标签。',reopen:'保存并核对后会关闭此标签、重开同一文档并比对原文。',close:'保存并核对后会关闭此标签。'};
+      return '保存整个活动文档，包含所有待保存修改。'+(effect[args?.request?.after_save] || '');
+    }
+    if (id === 'editor.view' && args?.change?.kind==='set_selection') return '将替换当前选中集合，现有选择可能先被清空。';
+    if (id === 'editor.navigate') return '更改桌面 EDA 的活动标签，打开文档时可能增加标签。';
+    if (id === 'project.page_apply' && args?.request?.kind==='reorder_pages') return '将按所列的完整顺序调整图页。';
+    if (id==='project.structure_apply') {
+      const r=args?.request;
+      if (!r || !/^(add|rename)_(board|schematic|pcb)$/.test(r.kind)) return '';
+      const details=[kindLabel(r.kind),'备份锚点 · '+r.document_id];
+      if (before?.active) details.push('活动图纸 · '+before.active.name);
+      if (r.target_id) details.push('改名目标 · '+r.target_id);
+      if (before?.target) details.push('原名称 · '+before.target.name);
+      details.push('新名称 · '+r.name);
+      if (r.kind==='add_board') details.push('将同时创建新的原理图和 PCB。');
+      else if (r.kind.startsWith('add_')) details.push('不指定已有板。编辑器可能自动创建逻辑板及配套文档。');
+      details.push('只备份活动图纸，无法凭此恢复整个工程树。');
+      return details.join('\n');
     }
     if (id === 'pcb.preview') return pcbNotice(args?.change || {}, before);
     if (!['pcb.apply', 'schematic.apply'].includes(id)) return '';
@@ -128,11 +220,27 @@
     const change = request.change;
     const note = [kindLabel(change.kind)];
     if (id === 'pcb.apply') note.push(pcbNotice(change));
+    if (change.kind==='drawing' && change.edit?.kind) {
+      note.push(kindLabel(change.edit.kind));
+      if (['move_connected_part','rename_net','adjust_annotations','update_graphics','add_graphics','renumber_parts'].includes(change.edit.kind))
+        note.push('按清单顺序处理，异常时可能已有部分操作生效。请核对回执和活动页。');
+    }
     if (change.kind === 'replace_part') note.push('换件可能重置属性或影响连接。');
     note.push(request.save ? '将保存整份当前文档，包含其他待保存修改。' : '本次修改保留在编辑器中，不自动保存。');
     return note.filter(Boolean).join(' ');
   }
   function errorText(error) {
+    if (error.code==='save_scope_changed') return '活动图纸、标签或源内容已变化，请重新检查保存范围。';
+    if (error.code==='page_review_interrupted') return '未能完成逐页核对，请先检查当前标签和选区。本轮核对未请求保存。';
+    const treeErrors={
+      structure_ambiguous:'板名、标识或父子关系无法唯一核对。请在工程页刷新目录。',
+      structure_name_conflict:'该类型已有同名对象，请检查大小写或全角字符后使用新名称。',
+      structure_unavailable:'编辑器未提供所需的新建或改名方法。',
+      missing_anchor:'需要可读取源内容的活动图纸。请在 EDA 激活一张图页或 PCB，刷新目录后重新预览。',
+      reuse_block:'该操作可能影响复用模块及关联文档，已停止。',
+      structure_partial:'新建后未能核实最终状态。请按计划编号查回执，核对目录，切勿重复新建。'
+    };
+    if(Object.hasOwn(treeErrors,error.code))return error.code+' · '+treeErrors[error.code];
     if (error.code === 'stale_source') return '来源工程与读取时的指纹不同，请重新读取引脚与连接证据，核对变更后再预览。';
     if (error.code === 'preview_too_large') return '补齐默认值和计划号后，写入请求超过 2 MiB。请缩小范围后重新预览。';
     return (error.code ? error.code + ' · ' : '') + error.message;
@@ -236,7 +344,7 @@
 
   function fillTarget(args, keys, target, blanks = false) {
     // 不把一个工程的页面或板号拼进另一个工程的初值。
-    if (['project', 'project_id', 'page_id', 'schematic_id', 'pcb_id'].some(
+    if (['project', 'project_id', 'window_id','board_id', 'page_id', 'schematic_id', 'pcb_id','document_id','tab_id'].some(
       k => keys.includes(k) && args[k] && target[k] !== args[k])) return 0;
     let count = 0;
     for (const k of keys) {
@@ -296,7 +404,9 @@
       }
     }
     const args = object(seed) ? parse(pretty(seed)) : {};
-    const scopes = { cli: ['project', 'project_id', 'page_id', 'schematic_id', 'pcb_id'], local: ['project_id'], file: ['path'] };
+    if (['schematic.page','pcb.inspect'].includes(id) && !Object.hasOwn(args,'include_revision') &&
+        active.some(f=>f.keys.length===1&&f.key==='include_revision')) args.include_revision=true;
+    const scopes = { cli: ['project', 'project_id', 'window_id','board_id', 'page_id', 'schematic_id', 'pcb_id','document_id','tab_id'], local: ['project_id'], file: ['path'] };
     const contextKeys = scopes[info.channel].filter(k => active.some(f => f.keys.length === 1 && f.key === k));
     fillTarget(args, contextKeys, target);
     const planned = writing && object(args.request) && typeof args.plan_id === 'string';
@@ -334,33 +444,57 @@
     return Object.is(a, b);
   }
 
-  // PCB 计划只会补入一个默认字段 save。独立回显的工程、板、单位和原语状态须一致。
+  // 独立核对工程、板、单位、修订和原语状态。默认关闭的路径复核字段可省略。
   function matchesPcbPreview(v, submitted) {
     const r = v.request, c = r.change, b = v.before;
     const hash = s => typeof s === 'string' && /^[0-9a-f]{64}$/.test(s);
     const text = s => typeof s === 'string' && s.trim().length > 0;
     const prefix = v.expires_unix + '-';
-    if (!object(submitted) || !object(c) || !sameValues({save: false, ...submitted}, r)
+    const effective={save:false,...submitted};
+    if (effective.change?.route_guard===false && ['add_track','add_via'].includes(effective.change.kind)) {
+      effective.change={...effective.change};
+      delete effective.change.route_guard;
+    }
+    if (!object(submitted) || !object(c) || !sameValues(effective,r)
+        || (r.expected_revision!=null && r.expected_revision!==v.revision)
+        || (c.route_constraints?.min_foreign_copper_gap_mil!=null || v.route_constraints?.foreign_copper!=null) &&
+           !window.pcbSteps?.copperReadback(c.route_constraints,v.route_constraints)
         || v.issue || v.error || v.code || v.ok === false || Object.hasOwn(v, 'state')
         || !hash(v.revision) || !v.plan_id.startsWith(prefix) || !hash(v.plan_id.slice(prefix.length))
         || ![r.project, r.project_id, r.pcb_id].every(text) || r.project !== v.editor?.project
-        || r.project_id !== v.editor.project_id || r.pcb_id !== v.pcb?.id
+        || r.project_id !== v.editor.project_id || r.window_id!=null && r.window_id!==v.editor.window_id || r.pcb_id !== v.pcb?.id
         || v.units?.length !== 'mil' || v.units.rotation !== 'degree'
         || typeof r.save !== 'boolean' || v.save_scope !== (r.save ? 'entire_active_pcb_including_pending_edits' : 'none')
         || v.may_initialize_unassigned_net !== createsEmptyNet(c)) return false;
+    if (c.kind==='move_designator') return b?.id===c.id && b.locked===false && b.type==='Attribute' &&
+      [3,4].includes(b.layer) && b.component_id===c.component_id && b.designator===c.designator && b.value_visible===true;
+    const changed={modify_npth_pad:'Pad',modify_track:'Line',modify_via:'Via',rebuild_pour:'Pour',resize_outline_rect:'Polyline',modify_text:'String'};
+    if (Object.hasOwn(changed,c.kind)) {
+      if (!text(c.id) || b?.id!==c.id || b.scope!=='direct_pcb' || b.locked!==false || b.type!==changed[c.kind]) return false;
+      if (c.kind==='resize_outline_rect') return b.layer===11 && b.net==='';
+      if (c.kind==='modify_text') return [3,4].includes(b.layer);
+      if (c.kind==='modify_npth_pad') return b.layer===12 && b.net==='' && b.plated===false &&
+        b.hole?.[0]==='ROUND' && b.shape_units==='raw_native_unverified' &&
+        b.default_pad_mil?.width>0 && b.default_pad_mil.width===b.default_pad_mil.height &&
+        (c.hole_diameter==null || c.hole_diameter>0 && c.hole_diameter<=b.default_pad_mil.width);
+      if(typeof c.net!=='string'||b.net!==c.net) return false;
+      if(c.kind==='modify_via')return b.via_type===0;
+      return b.layer===c.layer && (c.kind!=='rebuild_pour'||Object.hasOwn(b,'derived'));
+    }
     if (c.kind !== 'remove' && c.kind !== 'move_component') {
-      return ['add_outline_rect', 'add_text', 'add_npth_pad', 'add_track', 'add_via', 'add_pour_rect'].includes(c.kind)
+      return ['add_graphic_line','add_graphic_arc','add_outline_rect','add_outline_polygon', 'add_text', 'add_npth_pad', 'add_track', 'add_via', 'add_pour_rect','add_pour_polygon'].includes(c.kind)
         && b === null;
     }
     if (!text(c.id) || b?.id !== c.id || b.locked !== false) return false;
     if (c.kind === 'move_component') return b.type === 'Component' && [1, 2].includes(b.layer);
-    const types = {outline_polyline:'Polyline', silkscreen_text:'String', npth_pad:'Pad',
+    const types = {graphic_line:'Line',graphic_arc:'Arc',outline_polyline:'Polyline', silkscreen_text:'String', npth_pad:'Pad',
       copper_line:'Line', through_via:'Via', copper_pour:'Pour'};
     if (b.scope !== 'direct_pcb' || !text(c.primitive) || !Object.hasOwn(types, c.primitive) || b.type !== types[c.primitive]
         || (mayClearEmptyNet(c) && typeof b.net !== 'string')
         || b.may_remove_unused_unassigned_net !== (mayClearEmptyNet(c) && b.net === '')) return false;
     if (c.primitive === 'npth_pad') return b.layer === 12 && b.net === '' && b.plated === false &&
       b.hole?.[0] === 'ROUND' && b.shape_units === 'raw_native_unverified';
+    if (['graphic_line','graphic_arc'].includes(c.primitive))return [3,4,11].includes(b.layer)&&b.net==='';
     if (c.primitive === 'through_via') return b.via_type === 0;
     if (c.primitive === 'outline_polyline') return b.layer === 11;
     if (c.primitive === 'silkscreen_text') return [3, 4].includes(b.layer);
@@ -368,12 +502,18 @@
   }
 
   function previewTarget(id, writing, result, submitted, current, now) {
-    if (writing || !Object.hasOwn(destinations, id) || result?.applied !== false
+    if (id==='editor.save_scope' && (result?.can_save!==true || result.isolated!==true || result.review_request!=null)) return null;
+    if (id==='editor.review_pages' && (!writing || !pageSave?.review(result,submitted,{},null,now))) return null;
+    if (writing && id!=='editor.review_pages' || !Object.hasOwn(destinations, id) || result?.applied !== false
         || !object(result.request) || !Object.keys(result.request).length
         || typeof result.plan_id !== 'string' || !result.plan_id.trim()
         || !Number.isSafeInteger(result.expires_unix) || result.expires_unix <= now
         || !sameValues(submitted, current)) return null;
     // 预览可补入服务默认值，或省略空的可选项，但不能改动已指定的目标或操作。
+    if (id==='project.structure_preview' && !structure?.preview(result,submitted)) return null;
+    if (id==='schematic.preview' && submitted?.expected_revision!=null &&
+        (typeof submitted.expected_revision!=='string' || !/^[a-f0-9]{64}$/.test(submitted.expected_revision) ||
+          result.revision!==submitted.expected_revision))return null;
     if (id === 'pcb.preview' ? !matchesPcbPreview(result, submitted) : !sameValues(submitted, result.request, true)) return null;
     return { id: destinations[id], args: { request: result.request, plan_id: result.plan_id } };
   }
@@ -398,13 +538,15 @@
         typeof batch !== 'string' || !/^[a-f0-9]{64}$/.test(batch) ||
         ![project, board, args.project].every(s => typeof s === 'string' && s.trim()) ||
         result.editor.project !== args.project || (args.project_id != null && project !== args.project_id) ||
+        (args.window_id!=null && args.window_id!==result.editor.window_id) ||
+        (result.editor.window_id!=null && !/^[a-f0-9]{64}$/.test(result.editor.window_id)) ||
         (args.pcb_id != null && board !== args.pcb_id) || (args.batch_id != null && batch !== args.batch_id) ||
         !['run','last'].includes(result.mode) || (args.mode ?? 'run') !== result.mode ||
         result.offset !== (args.offset ?? 0) || !Number.isSafeInteger(result.offset) || result.offset < 0 ||
         !Array.isArray(result.items) || !result.items.length || !Number.isSafeInteger(result.next_offset) ||
         result.next_offset !== result.offset + result.items.length ||
         !Number.isSafeInteger(result.total) || result.next_offset >= result.total) return null;
-    return { ...args, project_id:project, pcb_id:board, mode:'last', batch_id:batch, offset:result.next_offset };
+    return { ...args, project_id:project, ...(result.editor.window_id?{window_id:result.editor.window_id}:{}), pcb_id:board, mode:'last', batch_id:batch, offset:result.next_offset };
   }
 
   // A receipt lookup uses the submitted plan, never a target from a different tab.
@@ -414,7 +556,17 @@
         BigInt(plan.split('-')[0]) > 18446744073709551615n || !object(result)) return null;
     const request = submitted.request;
     const initial = { plan_id: plan };
-    const desktop = ['project.page_apply', 'schematic.apply', 'pcb.apply'].includes(id);
+    if (id==='editor.save_pages') {
+      const ok=failed ? !result.notSent && (!result.code || ['outcome_unknown','save_failed','plan_consumed','cli_timeout'].includes(result.code))
+        : pageSave?.receipt(result,submitted);
+      return ok?{view:'records',initial}:null;
+    }
+    if (id==='project.structure_apply') {
+      const ok=failed ? !result.notSent && (!result.code || ['structure_partial','outcome_unknown','plan_consumed','cli_timeout'].includes(result.code))
+        : structure?.receipt(result,submitted);
+      return ok ? {view:'records',initial} : null;
+    }
+    const desktop = ['editor.save','editor.save_pages','project.page_apply', 'schematic.apply', 'pcb.apply'].includes(id);
     if (failed) {
       if ((!desktop && id !== 'operation.cancel') || result.notSent ||
           !['outcome_unknown', 'save_failed', 'page_partial', 'plan_consumed', 'replacement_rejected',
@@ -428,8 +580,9 @@
     }
     if (!object(request) || result.verified !== true) return null;
     if (desktop) {
-      const key = id === 'pcb.apply' ? 'pcb_id' : 'page_id';
-      if (result.state !== 'verified' || !request[key] || request[key] !== result[key] ||
+      const key = id === 'pcb.apply' || (id==='editor.save' && result.pcb_id) ? 'pcb_id' : 'page_id';
+      const target=['editor.save','editor.save_pages'].includes(id)?request.document_id:request[key];
+      if (result.state !== 'verified' || !target || target !== result[key] ||
           (result.project_id != null && result.project_id !== request.project_id)) return null;
       if (typeof request.project_id === 'string' && request.project_id.trim()) {
         initial.project_id = request.project_id;
@@ -627,18 +780,24 @@
     }
 
     function stepLabel(step) {
+      if (step.workflow) return 'PCB 清单第 '+(step.workflow.index+1)+' 步 · '+kindLabel(step.kind);
       return '模块第 ' + (step.preview.confirmed.length + 1) + ' 步 · ' + kindLabel(step.kind);
     }
 
     function moduleContext() {
-      const {project, project_id, page_id, pcb_id} = ui.context();
-      return {project, project_id, page_id, pcb_id};
+      const {project, project_id, window_id, page_id, pcb_id} = ui.context();
+      return {project, project_id, ...(window_id?{window_id}:{}),page_id, pcb_id};
     }
 
     // 仅由当前读取结果进入。其他入口即使提供相同计划号也不能续接模板。
     function checkStep(step, context, data) {
+      if (step.workflow) {
+        if (!sameValues(context,moduleContext()) || !window.pcbSteps.valid(step,context,data))
+          throw new Error('PCB 目标或本步计划已改变，请返回清单重新读取。');
+        return;
+      }
       if (!sameValues(context, moduleContext()) || context.pcb_id ||
-          ['project', 'project_id', 'page_id'].some(k => context[k] && context[k] !== step.template[k])) {
+          ['project', 'project_id', 'window_id','page_id'].some(k => context[k] && context[k] !== step.template[k])) {
         throw new Error('当前目标已改变或与模块不符，请核对活动图页后重新读取。');
       }
       if (!sameValues(step.args, data) || !window.moduleFlow.moduleTarget(step.template, step.preview, step.template)) {
@@ -651,7 +810,11 @@
       ui.notify('已重置本步保存选择。请重新核对图页、模板和绑定，再手动执行读取。');
     }
 
-    async function detail(id, kind = '', seed, base, binding) {
+    function openList(item,source) {
+      detail(item.id,'',source??item.template);
+      ui.notify('已带入清单。请重新读取现场，核对后再决定是否继续。');
+    }
+    async function detail(id, kind = '', seed, base, binding, treePlan) {
       clearTimeout(timer);
       const rev = ++generation;
       const back = action('工具列表', 'back', () => list(true), 'tool-link');
@@ -662,7 +825,50 @@
         const { full, info } = await loadDefinition(ui, id, kind, base);
         if (!valid()) return;
         const { writing, kinds, active, args, contextKeys, planned } = prepare(id, kind, full, info, seed, ui.context());
-        const step = binding?.step;
+        const step = binding?.step, flow=binding?.flow, group=binding?.pages;
+        const origin=binding?.origin;
+        function checkOrigin(data) {
+          if(!origin)return;
+          if(writing)data=data.request;
+          if(!object(data?.change))throw new Error('来源对象已丢失，请重新读取。');
+          const keys=['project','project_id','window_id','page_id','pcb_id','expected_revision'];
+          const selected=c=>c.edit?.items?.map?.(p=>[p?.id,p?.parent_id,p?.key,p?.from]);
+          const fixed=c=>[c.id,c.current_part,c.component_id,c.net,c.edit?.id,c.edit?.kind,
+            c.edit?.component_id,c.edit?.pin_id,c.edit?.wire_id,selected(c)];
+          if(!sameValues(origin.context,moduleContext()) ||
+              keys.some(key=>data[key]!==origin.args[key]) || data.change?.kind!==origin.args.change.kind ||
+              !sameValues(fixed(data.change),fixed(origin.args.change)))
+
+            throw new Error('来源工程、图纸、修订或图元已改变。请回到目标图纸重新读取，再选择要编辑的对象。');
+        }
+        checkOrigin(args);
+        const reviewing=id==='editor.review_pages', savingPages=id==='editor.save_pages';
+        const pageContext=()=>pageSave.context(ui.context());
+        function checkPages(input) {
+          if ((group || reviewing || savingPages) && (!writing || info.channel!=='cli' ||
+              !pageSave?.canSend(group,id,input,ui.context())))
+            throw new Error('关联页、活动图纸、窗口或计划已变化。请重新检查保存范围，再逐页核对。');
+        }
+        if (group) checkPages(args);
+        function expire(node,expires) {
+          if(!expires || typeof setTimeout!=='function') return;
+          timer=setTimeout(()=>{
+            if(!valid() || !node.isConnected || node.disabled) return;
+            node.disabled=true;
+            message.textContent='逐页计划已过期，请重新检查保存范围。';
+          },Math.max(0,expires*1000-Date.now()));
+        }
+        function checkTree(data) {
+          if (!treePlan) return;
+          const {preview,submitted,context}=treePlan;
+          const next=previewTarget('project.structure_preview',false,preview,submitted,submitted,Date.now()/1000);
+          if (!next || !writing || id!==next.id || !sameValues(next.args,data) || !sameValues(context,moduleContext()))
+            throw new Error('预览计划已过期，或工程、活动图纸与参数发生变化。请重新预览。');
+        }
+        if (flow && (id!=='pcb.preview' || writing || kind!==flow.kind || info.channel!=='cli' ||
+            !sameValues(binding.context,moduleContext()) || !window.pcbSteps.check(flow,binding.context,args))) {
+          throw new Error('无法核对要预览的 PCB 步骤，请返回清单。');
+        }
         if (step && (!planned || id !== step.id || kind !== step.kind || info.channel !== 'cli' || !sameValues(args, step.args))) {
           throw new Error('无法核对本步写入结构，请返回模块模板。');
         }
@@ -695,20 +901,32 @@
         const form = el('div', 'tool-form');
         const message = el('div', 'tool-message');
         message.setAttribute('role', 'alert');
-        let structured = !planned, dirty = Boolean(seed), busy = false;
+        let structured = !planned && !flow && !group, dirty = Boolean(seed), busy = false;
         const showForm = button('表单', () => switchMode(true));
         const showJson = button('JSON', () => switchMode(false));
-        if (!step) panel.append(el('div', 'tool-row', el('h3', '', '调用参数'), el('div', 'tool-tabs', showForm, showJson)));
+        if (flow) {
+          raw.readOnly=true;
+          panel.append(el('h3','','PCB 清单第 '+(flow.index+1)+' 步 · 只读预览'),
+            el('p','muted','参数来自刚才读取的板和步骤。完成预览后仍需单独确认写入。'),
+            button('返回清单',()=>{if(valid()&&!busy)openList(flow);},'tool-link'));
+        }
+        if (group) {
+          raw.readOnly=true;
+          panel.append(el('section','outcomespace is-neutral',
+            el('h3','',(reviewing?'核对这些标签':'确认保存范围')+' · '+group.pages.length+' 页'),
+            ...pageSave.summary(group).map(line=>el('p','',line))));
+        }
+        if (!step && !flow && !group) panel.append(el('div', 'tool-row', el('h3', '', '调用参数'), el('div', 'tool-tabs', showForm, showJson)));
         if (step) {
           raw.readOnly = true;
           const label = stepLabel(step);
           panel.append(el('h3', '', label), el('pre', 'mono', pretty(step.preview.step)));
-          panel.append(el('p', 'muted', '本步参数只读。返回模板可重新核对，原计划不会自动取消。'),
-            button('返回原模板', () => {
-              if (valid() && !busy) openTemplate(step.template);
+          panel.append(el('p', 'muted', step.workflow?'只会提交本步，其他步骤未提交。返回清单不会撤销本计划。':'本步参数只读。返回模板可重新核对，原计划不会自动取消。'),
+            button(step.workflow?'返回清单':'返回原模板', () => {
+              if (valid() && !busy) step.workflow?openList(step.workflow):openTemplate(step.template);
             }, 'tool-link'));
         }
-        if (!step && kinds.length) {
+        if (!step && !flow && kinds.length) {
           const picker = select('操作类型', [['', '全部操作 · 完整结构'], ...kinds.map(k => [k, kindLabel(k)])], kind);
           panel.append(el('label', 'tool-field', el('span', 'label', '聚焦操作'), picker));
           picker.addEventListener('change', async () => {
@@ -727,7 +945,7 @@
             if (valid() && !busy) detail(id, next, keep, full);
           });
         }
-        if (!step && contextKeys.length) {
+        if (!step && !flow && !group && contextKeys.length) {
           panel.append(button('从当前目标填入空项', () => {
             const target = ui.context();
             try {
@@ -768,8 +986,9 @@
           }
         }
         const drc = ['pcb.drc', 'schematic.drc'].includes(id);
-        const run = action(writing ? '核对并写入' : drc ? '执行检查' : '执行读取', 'play', execute, writing ? 'tool-write' : 'primary');
-        const runHint = el('span', 'muted', writing ? '写入前将展示完整参数并请求确认。' : '仅在点击执行时调用工具。');
+        const run = action(reviewing?'确认切换并核对':savingPages?'核对并保存关联页':writing ? '核对并写入' : drc ? '执行检查' : '执行读取', 'play', execute, writing ? 'tool-write' : 'primary');
+        const runHint = el('span', 'muted', reviewing?'本步切换标签，不会保存图纸。':writing ? '写入前将展示完整参数并请求确认。' : '仅在点击执行时调用工具。');
+        if(group?.expires) expire(run,group.expires);
         function updateHint() {
           if (!drc && id !== 'pcb.preview') return;
           let args;
@@ -841,7 +1060,7 @@
           message.textContent = '';
         }
         function switchMode(useForm) {
-          if (step || structured === useForm) return;
+          if (step || flow || structured === useForm) return;
           try { replace(readArgs(), useForm); }
           catch (e) { message.textContent = errorText(e); }
         }
@@ -850,6 +1069,10 @@
           replace(args, false);
           message.textContent = errorText(e);
         }
+        if (origin && !writing) panel.append(el('p','muted','从查询结果带入 · '+(args.page_id??args.pcb_id)+
+          ' · 修订 '+args.expected_revision.slice(0,12)+'…。请核对图元和拟改参数，手动执行预览。'+
+          (kind==='replace_part'?' 换件需另填目标器件和料号，必须手选保存整页，将一并保存此页的其他待保存修改。':
+            kind==='update_part'?' 仅填写要修改的字段，省略其他属性。':'')));
         if (planned) message.textContent = '已带入请求与计划标识，请核对后手动执行。';
         updateHint();
 
@@ -859,25 +1082,50 @@
           try {
             data = readArgs();
             validateArgs(active, data);
+            checkOrigin(data);
+            checkTree(data);
+            checkPages(data);
             if (step) checkStep(step, binding.context, data);
+            if (flow && (!sameValues(binding.context,moduleContext()) || !window.pcbSteps.check(flow,binding.context,data)))
+              throw new Error('清单、参数或工程已改变，请重新读取。');
           } catch (e) {
             message.textContent = errorText(e);
             return;
           }
           const payload = { id, args: step?.args ?? data };
+          const treeContext=id==='project.structure_preview'?moduleContext():null;
           const context = id === 'schematic.module' ? moduleContext() : null;
-          const choiceContext = id === 'file.connections' ? () => ({path:ui.context().path || ''}) : moduleContext;
-          const choices = ['parts.search', 'parts.inspect', 'file.connections'].includes(id) ? {
+          const padContext=id==='pcb.route_pads'?moduleContext():null;
+          const listContext = ['pcb.route','pcb.placement'].includes(id) ? moduleContext() : null;
+          const choiceContext = id === 'file.connections' ? () => ({path:ui.context().path || ''}) :
+            id==='editor.save_scope'?pageContext:moduleContext;
+          const selected=(reviewing || savingPages)?pageContext():null;
+          let offered=null, reviewedPlan=null;
+          const choices = ['parts.search','parts.inspect','parts.libraries','parts.assets','parts.asset','parts.instance','parts.compare','file.connections','schematic.page','pcb.inspect','editor.tabs','editor.windows','editor.selection','editor.save_scope'].includes(id) ? {
             args:data, context:choiceContext(),
             current:() => valid() && !busy && sameValues(readArgs(false),data) ? choiceContext() : null,
-            open:next => detail(next.id,next.kind,next.args),
+            open:next => {
+              if (['schematic.page','pcb.inspect'].includes(id) && ['schematic.preview','pcb.preview'].includes(next.id)) {
+                const origin={context:choiceContext(),args:parse(pretty(next.args))};
+                return detail(next.id,next.kind,next.args,undefined,{origin});
+              }
+              if (next.id!=='editor.review_pages') return detail(next.id,next.kind,next.args);
+              if (!offered || !pageSave.canSend(offered,next.id,next.args,ui.context()))
+                return ui.notify('活动文档或保存范围已变化，请重新读取。','error');
+              detail(next.id,'',offered.args,undefined,{pages:offered});
+            },
             notify:ui.notify
           } : null;
           function summarize(node, value) {
             // A display failure must not hide the actual response or change its dispatch state.
             try {
-              if (writing && (value?.code || !['file.design', 'file.wiring'].includes(id))) {
-                return window.renderOutcome(node, id, value, data);
+              if (id==='editor.save_scope' && value?.review_request) {
+                offered=pageSave.scope(value,data,choices.context);
+                if(!offered) value={...value,review_request:null};
+              }
+              if (!value?.code && (reviewing && !reviewedPlan || savingPages && !pageSave.receipt(value,data,group))) return false;
+              if (treeContext || writing && (value?.code || !['file.design', 'file.wiring'].includes(id))) {
+                return window.renderOutcome(node, id, value, data,treePlan?.preview);
               }
               return window.renderResult(node, id, value, ui, data, choices);
             } catch {
@@ -910,11 +1158,17 @@
             if (writing) {
               const scope = step && '只提交' + stepLabel(step) +
                 '\n' + pretty(step.preview.step);
-              const description = [channels[info.channel] + ' · ' + id, scope, effect(id, data), explanation].filter(Boolean).join('\n') +
-                '\n\n请核对本次操作、目标与完整参数。确认后立即提交一次写入请求。\n\n' + pretty(payload);
-              const confirmed = await ui.confirm('确认写入 · ' + title(id), description);
+              const pageList=group && pageSave.summary(group).join('\n');
+              const description = [channels[info.channel] + ' · ' + id, scope, pageList, effect(id, data,treePlan?.preview), explanation].filter(Boolean).join('\n') +
+                (reviewing?'\n\n请核对清单和参数。确认后立即切换标签并读取各页。\n\n':
+                  '\n\n请核对本次操作、目标与完整参数。确认后立即提交一次写入请求。\n\n') + pretty(payload);
+              const confirmed = await ui.confirm(reviewing?'确认切换标签 · 本步不保存':'确认写入 · ' + title(id), description);
               if (confirmed !== true || !valid()) return;
               const reviewed = readArgs();
+              checkOrigin(reviewed);
+              checkTree(reviewed);
+              if(selected && !sameValues(selected,pageContext())) throw new Error('当前工程或活动页已变化，未发送请求。');
+              checkPages(reviewed);
               if (step) checkStep(step, binding.context, reviewed);
               else if (!sameValues(reviewed, data)) {
                 message.textContent = '确认期间参数已改变，未提交写入。';
@@ -922,10 +1176,25 @@
               }
             }
             actions.replaceChildren();
-            output.replaceChildren(el('div', 'empty', writing ? '已提交写入，正在等待结果…' : '正在读取…'));
+            output.replaceChildren(el('div', 'empty', reviewing?'正在逐页切换并核对，请勿操作编辑器…':writing ? '已提交写入，正在等待结果…' : '正在读取…'));
             sent = true;
             const {value:response, exact} = await ui.call(writing ? 'write' : 'read', payload, writing, true);
             if (!valid()) return;
+            if(reviewing && exact===undefined && sameValues(selected,pageContext()) && sameValues(data,readArgs(false)))
+              reviewedPlan=pageSave.review(response,data,selected,group);
+            if (id==='editor.viewport' && exact===undefined) {
+              const capture=window.nativeMap.viewport(response,data);
+              if(!capture) {
+                output.replaceChildren(el('p','tool-error','当前视口与文档或图像信息不符，请核对文档。'));
+                return;
+              }
+              window.showViewport(output,capture);
+              const copyInfo=action('复制图像信息','copy',()=>
+                copy(pretty(capture.info),output,()=>valid()&&!busy&&copyInfo.parentNode===actions));
+              copyInfo.title='仅复制元数据，不含图片。';
+              actions.append(copyInfo);
+              return;
+            }
             const content = exact ?? pretty(response);
             const rawResult = el('pre', 'mono', content);
             const summary = el('div');
@@ -936,12 +1205,78 @@
               output.replaceChildren(summary, original);
             } else {
               output.replaceChildren(rawResult);
+              if (id==='project.structure_apply')
+                output.prepend(el('p','muted','无法把本次回执与提交的工程目标核对一致。请先按原计划编号查询操作记录，避免重复写入。'));
+              if (reviewing || savingPages) output.prepend(el('p','muted',reviewing?
+                '无法核对完整页序、窗口、原页或计划。未带入保存，请重新检查全部相关标签。':
+                '未能核对多页保存回执，请按原计划号查询操作记录，勿重复保存。'));
             }
             const copyResult = action('复制完整结果', 'copy', () =>
               copy(content, output, () => valid() && !busy && copyResult.parentNode === actions));
             copyResult.title = '复制完整结果，可能包含本机路径、工程内容和计划标识。';
             actions.append(copyResult);
             if (exact !== undefined) return;
+            if (id==='editor.save_scope' && response?.review_request && !offered)
+              output.prepend(el('p','muted','无法一致核对窗口、原理图、标签和关联页序。请刷新桌面工程并重新检查保存范围。'));
+            if (reviewing) {
+              if(reviewedPlan) {
+                const take=button('带入关联页保存',()=>{
+                  if(!valid() || busy || take.parentNode!==actions) return;
+                  try {
+                    if(!sameValues(data,readArgs()) || !pageSave.canSend(reviewedPlan,reviewedPlan.id,reviewedPlan.args,ui.context()))
+                      throw new Error('计划已过期或工程与页序已变化，请重新检查保存范围。');
+                    detail(reviewedPlan.id,'',reviewedPlan.args,undefined,{pages:reviewedPlan});
+                  } catch(e){ take.disabled=true;message.textContent=errorText(e); }
+                },'primary');
+                actions.append(take);
+                expire(take,reviewedPlan.expires);
+              }
+              return;
+            }
+            if(id==='board.capture_schematic') window.boardCompare?.remember(response,data);
+            if (padContext) {
+              const toRoute=()=>window.pcbSteps?.padRouteTarget(id,response,data,readArgs(),moduleContext());
+              if (window.pcbSteps?.padRouteTarget(id,response,data,data,padContext)) {
+                const take=button('带入手动布线清单',()=>{
+                  if(!valid()||busy||take.parentNode!==actions)return;
+                  try {
+                    const route=toRoute();
+                    if(!route || !sameValues(padContext,moduleContext()) || !sameValues(data,readArgs()))
+                      throw new Error('焊盘参数或工程已改变，请重新读取。');
+                    detail(route.id,undefined,route.args);
+                  } catch(e){message.textContent=errorText(e);}
+                },'primary');
+                actions.append(take);
+              }
+              return;
+            }
+            if (listContext) {
+              const proposed=window.pcbSteps?.target(id,response,data,data,listContext);
+              if (proposed) {
+                const take=button('带入本步预览',()=>{
+                  if(!valid()||busy||take.parentNode!==actions)return;
+                  try {
+                    if(!sameValues(listContext,moduleContext()) || !sameValues(readArgs(),data))
+                      throw new Error('清单或工程已改变，请重新读取。');
+                    detail('pcb.preview',proposed.kind,proposed.args,undefined,{flow:proposed,context:listContext});
+                  } catch(e){message.textContent=errorText(e);}
+                },'primary');
+                actions.append(take);
+              } else if(response?.state==='ready') output.prepend(el('p','muted','本步与清单或当前工程不一致，请核对完整结果。'));
+              return;
+            }
+            if (step?.workflow) {
+              const next=sameValues(readArgs(false),data) && window.pcbSteps.resume(step,payload.args,response);
+              if (!next) {
+                output.prepend(el('p','muted','无法核对写入结果，请先复核本步回执与原板。'));
+                return;
+              }
+              const resume=button('带回清单复查',()=>{
+                if (valid() && !busy && resume.parentNode===actions) openList(step.workflow,next);
+              },'primary');
+              actions.append(resume);
+              return;
+            }
             if (step) {
               const next = sameValues(readArgs(false), data) && window.moduleFlow.moduleContinue(step, payload.args, response);
               if (!next) {
@@ -981,19 +1316,32 @@
               }
               actions.append(button('带入写入参数', () => {
                 try {
-                  const next = transfer(readArgs());
+                  if (!valid() || busy) return;
+                  const reviewed=readArgs();
+                  checkOrigin(reviewed);
+                  const next = transfer(reviewed);
                   if (!next) throw new Error('计划已过期或参数已变更，请重新预览。');
-                  detail(next.id, kind, next.args);
+                  if (treeContext) {
+                    if(!sameValues(treeContext,moduleContext())) throw new Error('当前工程或活动图纸已变化，请重新预览。');
+                    detail(next.id,next.args.request.kind,next.args,undefined,undefined,{preview:response,submitted:data,context:treeContext});
+                  } else if (flow) {
+                    const nextStep=window.pcbSteps.apply(flow,moduleContext(),response,next,Date.now()/1000);
+                    if (!nextStep || !sameValues(moduleContext(),binding.context)) throw new Error('PCB 清单与预览信息不符，请回到清单重新读取。');
+                    detail(next.id, kind, next.args, undefined,{step:nextStep,context:binding.context});
+                  } else detail(next.id, kind, next.args,undefined,origin?{origin}:undefined);
                 } catch (e) { message.textContent = errorText(e); }
               }));
+            } else if (treeContext) {
+              output.prepend(el('p','muted','无法核对工程预览或计划已过期，请核对原始结果后重新预览。'));
             } else if (id === 'pcb.preview') {
               output.prepend(el('p', 'muted', '无法核对当前 PCB 预览或计划已过期，未带入写入参数。请核对原始结果后重新预览。'));
             }
             const nextPage = () => id === 'pcb.drc' ? drcPage(data, response) :
               id === 'schematic.drc' ? window.nextSchematicDrc?.(data, response) :
                 window.boundReadPage?.(id, data, response);
-            if (!writing && Number.isSafeInteger(response?.next_offset) && response.next_offset >= 0
-                && active.some(f => f.keys.length === 1 && f.key === 'offset') && nextPage()) {
+            const keywordPage=id==='parts.assets';
+            if (!writing && (keywordPage || Number.isSafeInteger(response?.next_offset) && response.next_offset >= 0)
+                && active.some(f => f.keys.length === 1 && f.key === (keywordPage?'page':'offset')) && nextPage()) {
               actions.append(button('带入下一页', () => {
                 try {
                   const args = readArgs();
@@ -1005,7 +1353,7 @@
                   updateHint();
                   dirty = true;
                   ui.notify(id === 'pcb.drc' ? '已带入同一批次，请手动读取上次结果。' :
-                    id === 'schematic.drc' ? '已带入检查批次，执行检查后复核下一页。' : '已带入原目标和偏移量。内容和顺序可能变化，请手动读取下一页。');
+                    id === 'schematic.drc' ? '已带入检查批次，执行检查后复核下一页。' : keywordPage ? '已保留库和关键字，请手动查下一页。结果可能为空。' : '已带入原目标和偏移量。内容和顺序可能变化，请手动读取下一页。');
                 } catch (e) { message.textContent = errorText(e); }
               }));
             }
@@ -1030,13 +1378,33 @@
             back.disabled = false;
             // 每次提交后锁住该页写入口，避免重复提交或盲目重试。
             if (writing && sent) {
+              if(id==='editor.save' && ui.context().project_id===data.request?.project_id && data.request.after_save!=='stay') {
+                ui.invalidateDirectory?.(data.request);
+                ui.notify('保存并关闭或重开后，请在桌面工程页核对活动文档。');
+              }
+              if (savingPages || (reviewing && !reviewedPlan)) {
+                const request=data.request??data;
+                if(ui.context().project_id===request.project_id)ui.invalidateDirectory?.(request);
+                ui.notify('已提交逐页操作。标签可能已切换，请核实结果与当前文档。');
+              }
+              if (id === 'editor.navigate' && ui.context().project_id === data.project_id) {
+                ui.invalidateDirectory?.(data);
+                ui.notify('切换文档后请在桌面工程页核对新的活动文档。');
+              }
               if (id === 'project.page_apply' && ui.context().project_id === data.request?.project_id) {
                 ui.disconnect();
                 ui.notify('图页操作已提交，请重新读取工程目录核对当前活动页。');
               }
+              if (id==='project.structure_apply' && ui.context().project_id===data.request?.project_id) {
+                ui.invalidateDirectory?.(data.request);
+                ui.notify('工程操作已提交，请先核对回执，再到桌面工程页刷新目录和活动图纸。');
+              }
               run.disabled = true;
               for (const node of panel.querySelectorAll('input,select,textarea,button')) node.disabled = true;
-              message.textContent = step ? '本步已提交。请核对结果，回到模板后仍需手动读取。' :
+              if(reviewing) message.textContent=reviewedPlan?
+                '已确认切回原活动页，尚未保存。请核对结果，再手动带入关联页保存。':
+                '未能完整核对关联页。请检查当前文档和活动标签，不要直接重试。';
+              else message.textContent = step?.workflow ? '本步已提交。请核对结果，回到清单后仍需手动读取。' : step ? '本步已提交。请核对结果，回到模板后仍需手动读取。' :
                 '本页已提交写入。请核对结果，如需新操作请从工具列表重新进入。';
               if (step && valid()) {
                 const lookup = button('查看本步回执', () => {
@@ -1050,6 +1418,8 @@
       } catch (e) {
         if (!valid()) return;
         area.replaceChildren(el('div', 'panel empty', errorText(e),
+          binding?.pages ? button('重新检查保存范围',()=>detail('editor.save_scope')) :
+          binding?.flow || binding?.step?.workflow ? button('返回清单',()=>openList(binding.flow??binding.step.workflow)) :
           binding ? button('返回原模板', () => openTemplate(binding.step.template)) :
             button(kind ? '查看完整参数' : '重新获取参数', () => detail(id, '', seed))));
       }

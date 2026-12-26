@@ -4,14 +4,22 @@
   // Each entry lists the default view first. A missing view list means the
   // capability has no view argument. DRC has its own batch protocol.
   const queries = {
+    'editor.tabs': [null,'expected_revision'],
+    'editor.map':['summary objects canvas','document_id tab_id family layer net query bounds expected_snapshot'],
+    'editor.selection':[null,'document_id tab_id previous_ids wait_ms expected_selection'],
+    'parts.instance':['summary pins symbol_pins pads numbers attributes','id'],
+    'board.compare_netlist':['findings all components terminals','board_id pcb_id capture_id net designator expected_snapshot'],
+    'parts.compare':['summary specs terminals','left right attributes'],
+    'parts.asset':['summary pins pads','library_id asset_type id sub_part'],
+    'parts.assets':[null,'library_id asset_type query properties page page_size'],
     'project.documents': [null, 'kind name id parent_id'],
     'parts.inspect': ['summary pins pads attributes', 'device_id expected_part sub_part'],
-    'schematic.page': ['summary components wires texts pins nets graphics selection', 'component_id id designator net properties'],
+    'schematic.page': ['summary components wires texts pins nets graphics selection no_connect annotations bbox placement net_markers', 'component_id id designator net properties parent_id key marked bounds margin include_revision'],
     'schematic.netlist': ['summary components pins nets bom findings', 'designator net'],
     'schematic.audit': [null, 'issue id net grid'],
     'schematic.interfaces': ['summary pages net_names markers designators aliases parts source source_pins source_properties', 'net id designator unique_id target_page repeated_only'],
     'schematic.substitution': ['summary fields pins terminals contacts units', 'id device_id expected_part sub_part pin_number'],
-    'pcb.inspect': ['summary layers outline components pads tracks arcs nets vias copper texts', 'id layer net designator component_id'],
+    'pcb.inspect': ['summary layers outline components pads tracks arcs nets vias copper texts pad_links designators netlist net_objects rules component_bounds drawing', 'id layer net designator component_id expected_snapshot rule_type rule_name include_revision'],
     'pcb.audit': ['summary contacts groups unmatched edge_distances hole_distances', 'id net relation'],
     'operation.history': [null, 'project_id'],
     'file.inspect': ['documents profile files', 'doc_type document_id'],
@@ -54,9 +62,19 @@
   // verbatim: counts such as summary.parts can describe the whole document.
   function rowMatches(id, a, v, r) {
     if (id === 'schematic.substitution' && v.view === 'units') return typeof r === 'string';
+    if (id==='editor.selection') return text(r);
     if (!object(r)) return false;
+    if (id==='editor.tabs') return text(r.id) && text(r.tab_id) && ['page','pcb'].includes(r.kind);
+    if (id==='pcb.inspect' && v.view==='pad_links') return ['component_id','designator'].every(k=>optional(a[k],r[k])) &&
+      (a.id==null || [r.id,r.source_local_id].includes(a.id)) && (a.net==null || [r.native_net,r.source_net].includes(a.net));
+    if (id==='pcb.inspect' && v.view==='net_objects') return same(a.net,v.net) && optional(a.id,r.id) &&
+      (a.layer==null || [r.native_layer,r.source_layer].includes(a.layer));
+    if (id==='pcb.inspect' && v.view==='rules') return ['id','rule_type','rule_name','net'].every(k=>optional(a[k],r[k]));
+    if (id==='pcb.inspect' && v.view==='designators' && !optional(a.component_id,r.component_id)) return false;
     if (id === 'project.documents') return ['kind','id','parent_id'].every(k => optional(a[k], r[k])) &&
       (a.name == null || text(a.name) && text(r.name) && r.name.toLowerCase().includes(a.name.toLowerCase()));
+    if(id==='schematic.page' && v.view==='annotations')return same(a.parent_id,r.parent_id) && optional(a.key,r.key) && optional(a.id,r.id);
+    if(id==='schematic.page' && v.view==='no_connect' && !optional(a.marked,r.no_connect))return false;
     if (id === 'schematic.page') return ['id','designator','net','component_id'].every(k => optional(a[k], r[k]));
     if (id === 'pcb.inspect') return ['id','designator','net','layer'].every(k => optional(a[k], r[k]));
     if (id === 'schematic.netlist') return optional(a.designator, r.designator) &&
@@ -74,9 +92,28 @@
     return true;
   }
 
+  function assetMatches(a,v) {
+    return same(a.library_id,v.library_id) && same(a.asset_type,v.asset_type) &&
+      ['project','system'].includes(v.role) && ['device','symbol','footprint','model'].includes(a.asset_type);
+  }
+
+  function nextAssetPage(a,v) {
+    const page=a.page??1,size=a.page_size??10,e=v.editor;
+    if (!Object.keys(a).every(k=>['project','project_id','window_id','library_id','asset_type','query','properties','page','page_size'].includes(k))
+        || !assetMatches(a,v) ||
+        !(v.search_mode==='keyword' && text(a.query) && a.properties==null ||
+          v.search_mode==='properties' && a.query==null && v.role==='system' && a.asset_type==='device' &&
+          object(a.properties) && Object.values(a.properties).some(text)) || !same(a.project,e?.project) || !same(a.project_id,e?.project_id) ||
+        !hash(e?.window_id) || !optional(a.window_id,e.window_id) || v.may_have_more!==true || v.page!==page ||
+        !Number.isInteger(page) || page<1 || page>=0xffffffff || !Number.isInteger(size) || size<1 || size>50 ||
+        v.page_size!==size || !Array.isArray(v.items) || v.items.length!==size || !v.items.every(r=>text(r?.id))) return null;
+    return {...a,window_id:e.window_id,page:page+1};
+  }
+
   function boundReadPage(id, args, result) {
     if (typeof id !== 'string' || !Object.hasOwn(queries, id) || !object(args) || !object(result) ||
         result.issue != null || result.error != null || result.code != null || result.ok === false) return null;
+    if (id==='parts.assets') return nextAssetPage(args,result);
     const offset = args.offset === undefined ? 0 : args.offset;
     const limit = args.limit === undefined ? 20 : args.limit;
     const {total, items, next_offset:next} = result;
@@ -87,11 +124,11 @@
 
     const [views, filters] = queries[id];
     const file = id.startsWith('file.'), local = id === 'operation.history';
-    const page = id.startsWith('schematic.'), pcb = id.startsWith('pcb.');
+    const page = id.startsWith('schematic.') || id==='parts.instance', pcb = id.startsWith('pcb.');
     const docKey = page ? 'page_id' : pcb ? 'pcb_id' : null;
     const keys = ['limit', 'offset', ...filters.split(' ')];
     if (file) keys.push('path');
-    else if (!local) keys.push('project', 'project_id');
+    else if (!local) keys.push('project', 'project_id','window_id');
     if (docKey) keys.push(docKey);
     if (views) {
       keys.push('view');
@@ -107,6 +144,53 @@
     const editor = result.editor;
     if (!same(args.project, editor?.project) || !text(editor.project_id) || !optional(args.project_id, editor.project_id)) return null;
     following.project_id = editor.project_id;
+    if (!optional(args.window_id,editor.window_id)) return null;
+    if (editor.window_id!=null) {
+      if (!hash(editor.window_id)) return null;
+      following.window_id=editor.window_id;
+    }
+    if (id==='editor.tabs') {
+      if (!hash(result.revision) || !optional(args.expected_revision,result.revision)) return null;
+      following.expected_revision=result.revision;
+    }
+    if (id==='board.compare_netlist') {
+      if (!same(args.board_id,result.board_id)||!same(args.pcb_id,result.pcb_id)||!same(args.capture_id,result.capture_id)||
+          !hash(result.snapshot_id)||!optional(args.expected_snapshot,result.snapshot_id)||
+          result.simultaneous!==false || result.electrical_verified!==false)return null;
+      following.expected_snapshot=result.snapshot_id;
+    }
+    if (id==='parts.compare') {
+      if (result.source!=='system' || !['left','right'].every(k=>same(args[k]?.device_id,result[k]?.device_id) &&
+          text(args[k].expected_part) && result[k].part===args[k].expected_part.toUpperCase() &&
+          optional(args[k].sub_part,result[k].selected_sub_part)) ||
+          JSON.stringify(args.attributes??[])!==JSON.stringify(result.attributes)) return null;
+    }
+    if (id==='editor.map') {
+      if (result.view!=='objects' || result.source_stable!==true || !hash(result.snapshot_id) ||
+          !optional(args.expected_snapshot,result.snapshot_id) || !same(args.document_id,result.document?.id) ||
+          !text(result.document.tab_id) || !optional(args.tab_id,result.document.tab_id) ||
+          !['query','family','bounds','layer','net'].every(k=>JSON.stringify(args[k]??null)===JSON.stringify(result.filters?.[k]??null))) return null;
+      following.expected_snapshot=result.snapshot_id;following.tab_id=result.document.tab_id;
+    }
+    if (id==='editor.selection') {
+      if (!hash(result.selection_id) || !optional(args.expected_selection,result.selection_id) ||
+          !text(result.document?.id) || !text(result.document.tab_id) ||
+          !optional(args.document_id,result.document.id) || !optional(args.tab_id,result.document.tab_id)) return null;
+      following.tab_id=result.document.tab_id;following.document_id=result.document.id;
+      following.expected_selection=result.selection_id;following.wait_ms=0;
+      delete following.previous_ids;
+    }
+    if (id==='parts.instance' && !same(args.id,result.instance?.id)) return null;
+    if (id==='parts.asset' && (!same(args.project_id,editor.project_id) || !assetMatches(args,result) ||
+        !same(args.id,result.asset?.id) || !optional(args.sub_part,result.asset?.selected_sub_part))) return null;
+    if (id==='pcb.inspect' && ['pad_links','netlist','net_objects','rules','component_bounds'].includes(result.view)) {
+      if (!hash(result.snapshot_id) || !optional(args.expected_snapshot,result.snapshot_id)) return null;
+      following.expected_snapshot=result.snapshot_id;
+    }
+    if (id==='schematic.page'||id==='pcb.inspect') {
+      if((args.include_revision!=null && typeof args.include_revision!=='boolean') ||
+          args.include_revision===true && !hash(result.revision))return null;
+    }
     if (docKey) {
       const observed = (page ? result.page : result.pcb)?.id;
       if (!text(observed) || !optional(args[docKey], observed)) return null;

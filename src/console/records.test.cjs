@@ -99,6 +99,19 @@ test("an explicit project and plan start independent, read-only lookups even in 
   assert.deepEqual(writes(app),[]);
 });
 
+test("结构变更的未知新对象与备份图纸分开展示，不列出无关文档",async()=>{
+  const status=receipt(id,"partial");
+  Object.assign(status.intent,{save:false,operation:"add_schematic",name:"电源"});
+  status.result={state:"partial",verified:false,plan_id:id,operation:"add_schematic",target_id:"fresh",
+    target_pcb_id:"unrelated",name:null,pcb_id:"board",page_id:null};
+  const app=await mount({initial:{plan_id:id},status:async()=>status});
+  const details=cls(app.root,"rec-details");
+  assert.match(details.textContent,/新建原理图.*部分完成.*备份锚点 · PCB ID.*请求名称.*电源.*待核实对象 ID.*fresh/);
+  assert.doesNotMatch(details.textContent,/unrelated|回读名称/);
+  named(details,"对照备份锚点");
+  assert.deepEqual(app.calls,[["read","operation.status",{plan_id:id},false]]);
+});
+
 test("a plan-only handoff never selects an unrelated project or writes on a missing receipt",async()=>{
   const app=await mount({project:"A",initial:{plan_id:id},confirm:()=>true});
   assert.deepEqual(app.calls,[["read","operation.status",{plan_id:id},false]]);
@@ -236,6 +249,50 @@ test("a changed selection during confirmation discards the write; a consumed pla
   assert.equal(findAll(consumed.root,hasClass("rec-cancel")).length,0);
 });
 
+test("取消回包期间切到另一个计划，完成、未知与未派发的提示保留原编号，只读核对",async()=>{
+  for (const outcome of ["cancelled","unknown","unsent","wrong_id"]) {
+    const pending=deferred();
+    let completed=false;
+    const app=await mount({initial:{plan_id:id},confirm:()=>true,cancel:()=>pending.promise,
+      status:key=>key===other?receipt(other,"verified"):completed && outcome==="cancelled"?cancelled(id):noRecord()});
+    const form=await enterCancel(app,id), submitted=form.fire("submit");
+    await settle();
+    assert.equal(writes(app).length,1);
+    await lookup(app,other);
+    completed=true;
+    if (outcome==="cancelled" || outcome==="wrong_id") pending.resolve(cancelled(outcome==="cancelled"?id:other).result);
+    else pending.reject(outcome==="unsent"?{code:"busy",notSent:true,message:"队列已满"}:{code:"outcome_unknown"});
+    await submitted;
+    const notice=cls(app.root,"rec-cancel-notice");
+    assert.match(notice.textContent,new RegExp(id));
+    assert.ok(!notice.textContent.includes(other));
+    assert.match(notice.textContent,{cancelled:/已确认取消/,unknown:/没有确认本次操作的最终结果/,
+      unsent:/未派发.*队列已满/,wrong_id:/取消结果尚未确认/}[outcome]);
+    assert.equal(fieldIn(cls(app.root,"rec-lookup")).value,other);
+    assert.ok(cls(app.root,"rec-details").textContent.includes(other));
+    assert.equal(app.calls.length,3);
+    await named(notice,"核对此次取消的计划号").fire();
+    assert.deepEqual(app.calls.at(-1),["read","operation.status",{plan_id:id},false]);
+    assert.equal(fieldIn(cls(app.root,"rec-lookup")).value,id);
+    assert.equal(writes(app).length,1);
+  }
+});
+
+test("队列拒绝且未派发时保留原表单，下一次点击仍需单独确认",async()=>{
+  let approve=true;
+  const app=await mount({initial:{plan_id:id},confirm:()=>approve,
+    cancel:()=>{throw {code:"busy",notSent:true,message:"队列已满"};}});
+  const form=await enterCancel(app,id);
+  await form.fire("submit");
+  assert.match(cls(app.root,"rec-cancel-notice").textContent,/此次取消请求未派发/);
+  assert.equal(named(form,"取消此计划").disabled,false);
+  assert.equal(app.calls.length,2);
+  approve=false;
+  await form.fire("submit");
+  assert.equal(app.prompts.length,2);
+  assert.equal(writes(app).length,1);
+});
+
 test("the local cancel window uses the same inclusive and exclusive whole-second boundaries as the backend",async()=>{
   const seconds=2_000_000_000;
   const app=await mount({clock:()=>seconds*1000+999});
@@ -267,15 +324,59 @@ test("a plan expiring before or during confirmation never dispatches a cancel re
   }
 });
 
-test("native rejection labels do not claim the request was never dispatched",async()=>{
+function replacementReceipt(plan_id,state) {
+  const data=receipt(plan_id,state);
+  data.intent={project_id:"A",operation:"replace_part",page_id:"sheet",save:true,time_unix:now,
+    backup_sha256:"2".repeat(64),revision:"1".repeat(64)};
+  data.result={plan_id,operation:"replace_part",page_id:"sheet",state,saved:false,
+    verified:false,before_revision:data.intent.revision,primitive_id:null,
+    previous_primitive_id:"old-part",source_accepted:null};
+  return data;
+}
+
+test("换件源接口已接受且保存应答成功时，读回未核实仍按结果未知显示",async()=>{
   const app=await mount({initial:{plan_id:id},status:key=>{
-    const data=receipt(key,"rejected");
-    data.intent={project_id:"A",operation:"replace_part",page_id:"sheet",save:true,time_unix:now,
-      backup_sha256:"2".repeat(64),revision:"1".repeat(64)};
-    data.result={plan_id:key,operation:"replace_part",page_id:"sheet",state:"rejected",saved:false,
-      verified:false,before_revision:data.intent.revision,primitive_id:null,source_accepted:null};
+    const data=replacementReceipt(key,"unknown");
+    Object.assign(data.result,{primitive_id:"candidate",source_accepted:true,saved:true,phase:"after_save"});
     return data;
   }});
+  const text=cls(app.root,"rec-details").textContent;
+  assert.match(text,/执行结果未知/);
+  assert.match(text,/换件前图元 IDold-part/);
+  assert.match(text,/源接口返回的图元 IDcandidate/);
+  assert.match(text,/源接口已接受换件是/);
+  assert.match(text,/宿主报告保存成功是/);
+  assert.match(text,/执行阶段保存后读回/);
+  assert.match(text,/最终结果仍未核实.*勿重复换件/);
+  assert.doesNotMatch(text,/执行时已核实|已保存是|变更已应用是/);
+  assert.deepEqual(writes(app),[]);
+});
+
+test("换件接收证据只属于同页换件回执，切换目标或取消后清除",async()=>{
+  const app=await mount({initial:{plan_id:id},status:key=>{
+    if (key===id) return replacementReceipt(key,"unknown");
+    if (key===plan("d")) {
+      const mismatched=replacementReceipt(key,"unknown");
+      Object.assign(mismatched.result,{page_id:"another-sheet",primitive_id:"foreign",source_accepted:true});
+      return mismatched;
+    }
+    const data=key===other?receipt(key,"verified"):cancelled(key);
+    Object.assign(data.result,{previous_primitive_id:"foreign",source_accepted:true});
+    return data;
+  }});
+  const detail=()=>cls(app.root,"rec-details").textContent;
+  assert.match(detail(),/源接口已接受换件未记录/);
+  assert.doesNotMatch(detail(),/源接口已接受换件请求/);
+  for (const key of [other,plan("d"),plan("c")]) {
+    await lookup(app,key);
+    assert.doesNotMatch(detail(),/源接口|换件前图元|old-part|foreign/);
+  }
+  assert.match(detail(),/已取消 · 未派发/);
+  assert.deepEqual(writes(app),[]);
+});
+
+test("native rejection labels do not claim the request was never dispatched",async()=>{
+  const app=await mount({initial:{plan_id:id},status:key=>replacementReceipt(key,"rejected")});
   assert.match(cls(app.root,"rec-details").textContent,/变更已拒绝/);
   assert.doesNotMatch(cls(app.root,"rec-details").textContent,/执行前已拒绝|未派发/);
 });

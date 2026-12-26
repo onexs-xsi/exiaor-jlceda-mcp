@@ -35,12 +35,14 @@
   // this dispatch reruns the native checks; there is no cached-result mode.
   function nextSchematicDrc(args, v) {
     if (!object(args) || !valid(v) || v.next_offset === null ||
-        Object.keys(args).some(k => !['project','project_id','page_id','batch_id','offset','limit'].includes(k)) ||
+        Object.keys(args).some(k => !['project','project_id','window_id','page_id','batch_id','offset','limit'].includes(k)) ||
         args.project !== v.editor.project || (args.project_id != null && args.project_id !== v.editor.project_id) ||
+        (args.window_id!=null && args.window_id!==v.editor.window_id) ||
+        (v.editor.window_id!=null && !digest(v.editor.window_id)) ||
         (args.page_id != null && args.page_id !== v.page.id) || (args.batch_id != null && args.batch_id !== v.batch_id) ||
         (v.offset && args.batch_id == null) || (args.offset === undefined ? 0 : args.offset) !== v.offset ||
         (args.limit === undefined ? 20 : args.limit) !== v.items.length) return null;
-    return { ...args, project_id:v.editor.project_id, page_id:v.page.id, batch_id:v.batch_id, offset:v.next_offset };
+    return { ...args, project_id:v.editor.project_id, ...(v.editor.window_id?{window_id:v.editor.window_id}:{}), page_id:v.page.id, batch_id:v.batch_id, offset:v.next_offset };
   }
 
   const issues = {
