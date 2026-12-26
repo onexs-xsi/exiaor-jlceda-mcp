@@ -424,6 +424,18 @@ cargo run --locked -- schema schematic.preview --kind add_wire
 
 默认 `run` 启动宿主规则检查，刷新上次结果。翻页可使用 `last` 读取已有结果，核对 `checked_at`，旧结果可能早于当前修改。`reported_violations` 为原生报告数量，`total` 为可返回的明细行数。未运行、进行中或不完整的检查不能据此判为通过。
 
+### 按几何核对走线和孔距
+
+```json
+{"id":"pcb.audit","args":{"project":"示例电源板","view":"contacts","relation":"different_nets","limit":10}}
+```
+
+`summary` 给出建模数量和覆盖范围。`contacts` 区分铜面正交叠与接近相切的对象对，可按 `same_net`、`different_nets` 或 `unnamed` 筛选。`groups` 给出同名网络中有正交叠的几何分组。`unmatched` 列出未观察到同网接触的线端和过孔，连接也可能由模型外的焊盘等对象提供。
+
+`hole_distances` 和 `edge_distances` 分别查圆孔之间、孔边到板框直线中心线的最近距离，单位为 mil。负值表示建模的几何范围交叠。只识别受支持的过孔、居中圆形焊盘孔及独立圆形槽区。没有可用板框时最近边为 `null`。孔心内外判断仅适用于单个与坐标轴平行的四边矩形。
+
+检查对象包括启用信号层上的直线和普通通孔的表层铜环。焊盘铜面、弧线、铺铜、填充、平面层和内层过孔连接均未加入连接计算。按 `coverage` 复核缺失范围，需电气规则结果时另用 `pcb.drc`。
+
 ## 导出原生图面或资料
 
 使用 `eda_write` 指定当前工程名、工程 ID、活动原理图页 ID 和一个新文件的绝对路径。可先用 `project.documents` 核对 `editor.project_id` 和 `active.id`。示例中的两个 ID 和路径需要替换。

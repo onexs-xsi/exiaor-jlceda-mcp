@@ -1,4 +1,5 @@
 //! Read the selected project's active PCB without navigating the editor.
+pub mod audit;
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
