@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use crate::catalog::Problem;
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -28,12 +29,6 @@ pub struct Info {
     pub project: String,
     pub project_id: String,
     pub mode: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Problem {
-    pub code: &'static str,
-    pub message: &'static str,
 }
 
 const INVALID_TARGET: Problem = Problem {

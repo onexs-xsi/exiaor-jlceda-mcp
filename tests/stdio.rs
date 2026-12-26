@@ -254,3 +254,48 @@ async fn document_filters_have_a_schema_and_reject_invalid_requests() {
     }
     c.close().await;
 }
+
+#[tokio::test]
+async fn discovery_pages_are_stable_and_channel_filters_do_not_execute() {
+    let mut c = Client::connect().await;
+    let first = c
+        .call(
+            "eda_find",
+            json!({"query":"工程","channel":"cli","limit":1}),
+        )
+        .await;
+    let data = &first["structuredContent"];
+    assert_eq!(data["items"].as_array().unwrap().len(), 1);
+    assert_eq!(data["next_offset"], 1);
+    let next = c
+        .call(
+            "eda_find",
+            json!({"query":"工程","channel":"cli","limit":1,"offset":1}),
+        )
+        .await;
+    assert_ne!(
+        next["structuredContent"]["items"][0]["id"],
+        data["items"][0]["id"]
+    );
+    let filtered = c
+        .call(
+            "eda_find",
+            json!({"query":"project.documents","channel":"local"}),
+        )
+        .await;
+    assert_eq!(filtered["structuredContent"]["total"], 0);
+    let exact = c.call("eda_find", json!({"query":"EDITOR.INFO"})).await;
+    let items = &exact["structuredContent"]["items"];
+    assert_eq!(items.as_array().unwrap().len(), 1);
+    assert_eq!(items[0]["channel"], "cli");
+    assert_eq!(items[0]["tool"], "eda_read");
+    assert_eq!(
+        c.call("eda_find", json!({"recent":true})).await["structuredContent"]["total"],
+        0
+    );
+    assert_eq!(
+        c.call("eda_find", json!({"query":"工程","limit":0})).await["structuredContent"]["code"],
+        "invalid_limit"
+    );
+    c.close().await;
+}

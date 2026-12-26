@@ -5,7 +5,8 @@ use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::editor::{self, CHANGED, INVALID_REPLY, Info, Problem, Target};
+use crate::catalog::Problem;
+use crate::editor::{self, CHANGED, INVALID_REPLY, Info, Target};
 
 const TREE: &str = r#"
 const active = () => eda.dmt_SelectControl.getCurrentDocumentInfo();

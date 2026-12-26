@@ -1,0 +1,157 @@
+//! One entry binds the discovery text, argument schema and typed handler.
+use std::{pin::Pin, sync::LazyLock};
+
+use rmcp::schemars::{self, JsonSchema};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+
+use crate::{NAME, VERSION, editor, project};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Problem {
+    pub code: &'static str,
+    pub message: &'static str,
+}
+
+pub type Outcome = Result<Value, Problem>;
+type Task = Pin<Box<dyn Future<Output = Outcome> + Send>>;
+
+pub trait Action: DeserializeOwned + JsonSchema + Send + 'static {
+    fn run(self) -> impl Future<Output = Outcome> + Send;
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Channel {
+    /// Local server only.
+    Local,
+    /// User-opened JLCEDA Pro window via the official CLI.
+    Cli,
+}
+
+pub struct Capability {
+    pub id: &'static str,
+    pub summary: &'static str,
+    keywords: &'static str,
+    pub channel: Channel,
+    pub returns: &'static [&'static str],
+    pub schema: LazyLock<Value>,
+    pub execute: fn(Value) -> Task,
+}
+
+fn input_schema<T: Action>() -> Value {
+    json!(schemars::schema_for!(T))
+}
+
+fn execute<T: Action>(input: Value) -> Task {
+    Box::pin(async move {
+        let action:T=serde_json::from_value(input).map_err(|_|Problem{
+            code:"invalid_args",
+            message:"Arguments do not match this capability. Check required fields, types and unknown keys with eda_schema.",
+        })?;
+        action.run().await
+    })
+}
+
+const fn read<T: Action>(
+    id: &'static str,
+    channel: Channel,
+    summary: &'static str,
+    keywords: &'static str,
+    returns: &'static [&'static str],
+) -> Capability {
+    Capability {
+        id,
+        summary,
+        channel,
+        keywords,
+        returns,
+        schema: LazyLock::new(input_schema::<T>),
+        execute: execute::<T>,
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ServerInfo {}
+
+impl Action for ServerInfo {
+    async fn run(self) -> Outcome {
+        Ok(json!({"name":NAME,"version":VERSION}))
+    }
+}
+
+impl Action for editor::Target {
+    async fn run(self) -> Outcome {
+        Ok(json!(editor::inspect(&self).await?))
+    }
+}
+
+impl Action for project::Documents {
+    async fn run(self) -> Outcome {
+        self.read().await
+    }
+}
+
+pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
+    vec![
+        read::<ServerInfo>(
+            "server.info",
+            Channel::Local,
+            "Read the local MCP server name and version. Does not contact EDA.",
+            "server service mcp local version name 服务 本机 版本 服务版本",
+            &["name", "version"],
+        ),
+        read::<editor::Target>(
+            "editor.info",
+            Channel::Cli,
+            "Read JLCEDA Pro version, project name, ID and window mode via CLI. Requires an exact project name and one matching visible user window. No opening, editing or saving.",
+            "project name id uuid mode version current desktop window jlceda cli info 读取当前工程信息 读取当前项目信息 读取工程信息 读取当前EDA版本 编辑器版本 桌面 客户端 窗口 模式 工程名称 工程ID 嘉立创 立创EDA",
+            &["editor_version", "project", "project_id", "mode"],
+        ),
+        read::<project::Documents>(
+            "project.documents",
+            Channel::Cli,
+            "List boards, schematics, pages and PCBs in one open JLCEDA Pro project via CLI. Requires its exact name. Counts and the active page or PCB (null if neither) ignore row filters. No tab changes.",
+            "documents tree list hierarchy board schematic pages pcb active tab cli current 工程目录 工程结构 图页列表 原理图列表 电路板 当前图页 活动文档",
+            &[
+                "editor",
+                "active",
+                "counts",
+                "total",
+                "offset",
+                "next_offset",
+                "items",
+            ],
+        ),
+    ]
+});
+
+pub fn lookup(id: &str) -> Option<&'static Capability> {
+    CATALOG.iter().find(|cap| cap.id == id)
+}
+
+impl Capability {
+    pub fn matches(&self, query: &str) -> bool {
+        let words = self.keywords.to_lowercase();
+        query
+            .split_whitespace()
+            .all(|part| self.id.contains(part) || words.contains(part))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn registry_has_unique_searchable_ids_with_closed_schemas() {
+        let mut ids = std::collections::HashSet::new();
+        for cap in CATALOG.iter() {
+            assert!(ids.insert(cap.id));
+            assert!(cap.matches(cap.id));
+            assert!(!cap.summary.is_empty() && !cap.returns.is_empty());
+            assert_eq!(cap.schema["type"], "object", "{}", cap.id);
+            assert_eq!(cap.schema["additionalProperties"], false, "{}", cap.id);
+        }
+    }
+}

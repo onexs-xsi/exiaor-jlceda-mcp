@@ -1,3 +1,4 @@
+mod catalog;
 mod editor;
 mod mcp;
 mod project;
