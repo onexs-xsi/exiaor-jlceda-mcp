@@ -60,7 +60,7 @@ impl<'de> Visitor<'de> for Decode {
     }
 }
 
-pub(super) fn parse(bytes: &[u8]) -> Option<Value> {
+pub(crate) fn parse(bytes: &[u8]) -> Option<Value> {
     let value = serde_json::from_slice::<Unique>(bytes).ok()?.0;
     value.is_object().then_some(value)
 }

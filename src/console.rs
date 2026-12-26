@@ -1,0 +1,296 @@
+//! Windows desktop host. All pages and assets are compiled into the program.
+//! Only this local WebView receives the private, in-process tool bridge.
+mod bridge;
+mod picker;
+
+use std::{collections::VecDeque, io::IsTerminal, path::PathBuf, process::ExitCode, sync::mpsc};
+
+use serde_json::{Value, json};
+use tao::{
+    dpi::LogicalSize,
+    event::{Event, WindowEvent},
+    event_loop::{ControlFlow, EventLoopBuilder},
+    platform::{run_return::EventLoopExtRunReturn, windows::WindowExtWindows},
+    window::{Icon, WindowBuilder},
+};
+use windows_sys::Win32::{
+    System::Console::{FreeConsole, GetConsoleProcessList},
+    UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW},
+};
+use wry::{NewWindowResponse, WebContext, WebViewBuilder, WebViewBuilderExtWindows};
+
+use crate::{NAME, mcp::Server};
+
+pub fn standalone() -> bool {
+    let mut processes = [0; 2];
+    // SAFETY: the buffer is writable for the entire declared length.
+    let count = unsafe { GetConsoleProcessList(processes.as_mut_ptr(), 2) };
+    count == 1 && std::io::stdout().is_terminal()
+}
+
+pub fn open() -> ExitCode {
+    let own_console = standalone();
+    if own_console {
+        // SAFETY: relinquish only our own console association.
+        unsafe { FreeConsole() };
+    }
+    match launch() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            if own_console {
+                let message = wide(
+                    "中控台未能启动。请检查 Microsoft Edge WebView2 运行时和本机应用数据目录。仍可使用命令行或 MCP。",
+                );
+                let title = wide("JLCEDA MCP");
+                // SAFETY: both strings are NUL terminated and live through the call.
+                unsafe {
+                    MessageBoxW(
+                        std::ptr::null_mut(),
+                        message.as_ptr(),
+                        title.as_ptr(),
+                        MB_OK | MB_ICONERROR,
+                    );
+                }
+            } else {
+                eprintln!("Cannot open the desktop console: {e}");
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
+fn markup() -> String {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use sha2::{Digest, Sha256};
+    let js = [
+        include_str!("console/tools.js"),
+        include_str!("console/records.js"),
+        include_str!("console/files.js"),
+        include_str!("console/project.js"),
+        include_str!("console/app.js"),
+    ]
+    .join("\n;\n")
+    .replace("\r\n", "\n");
+    let css = [
+        include_str!("console/app.css"),
+        include_str!("console/tools.css"),
+        include_str!("console/records.css"),
+        include_str!("console/files.css"),
+        include_str!("console/project.css"),
+    ]
+    .join("\n");
+    let digest = STANDARD.encode(Sha256::digest(js.as_bytes()));
+    include_str!("console/index.html")
+        .replace("__SCRIPT_HASH__", &digest)
+        .replace("__CSS__", &css)
+        .replace("__APP__", &js)
+}
+
+fn window_icon() -> Option<Icon> {
+    let mut data = Vec::with_capacity(64 * 64 * 4);
+    for y in 0..64i32 {
+        for x in 0..64i32 {
+            let round = (x - x.clamp(13, 50)).pow(2) + (y - y.clamp(13, 50)).pow(2) <= 169;
+            let trace = [(18, 19, 44), (32, 19, 40), (46, 19, 44)]
+                .iter()
+                .any(|&(a, b, c)| {
+                    ((a - 2)..=(a + 2)).contains(&x) && (b..=c).contains(&y)
+                        || (x - a).pow(2) + (y - b).pow(2) <= 20
+                })
+                || ((18..=46).contains(&x) && (41..=45).contains(&y));
+            let rgba = if !round {
+                [0, 0, 0, 0]
+            } else if trace {
+                [242, 255, 250, 255]
+            } else {
+                [0, 115, 91, 255]
+            };
+            data.extend_from_slice(&rgba);
+        }
+    }
+    Icon::from_rgba(data, 64, 64).ok()
+}
+
+enum EventMessage {
+    Request(String),
+    Response(Value),
+    Pick,
+}
+
+// Never interpolate user data into executable JavaScript. Parse a quoted JSON
+// string so keys such as __proto__ remain own data properties in the reply.
+fn deliver(topic: &str, value: &Value) -> String {
+    let encoded = Value::String(value.to_string());
+    format!("window.{topic}(JSON.parse({encoded}))")
+}
+
+fn launch() -> Result<(), Box<dyn std::error::Error>> {
+    let mut events = EventLoopBuilder::<EventMessage>::with_user_event().build();
+    let mut width = 1320.;
+    let mut height = 864.;
+    if let Some(screen) = events.primary_monitor() {
+        let size = screen.size().to_logical::<f64>(screen.scale_factor());
+        width = (size.width * 0.9).clamp(780., width);
+        height = (size.height * 0.87).clamp(560., height);
+    }
+    let window = WindowBuilder::new()
+        .with_title("JLCEDA MCP · 中控台")
+        .with_window_icon(window_icon())
+        .with_inner_size(LogicalSize::new(width, height))
+        .with_min_inner_size(LogicalSize::new(740., 520.))
+        .with_visible(false)
+        .build(&events)?;
+    let data = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or("Missing local application data directory")?
+        .join(NAME)
+        .join("webview");
+    let mut context = WebContext::new(Some(data));
+    let sender = events.create_proxy();
+    let web = WebViewBuilder::new_with_web_context(&mut context)
+        .with_html(markup())
+        .with_background_color((245, 247, 248, 255))
+        .with_incognito(true)
+        .with_devtools(false)
+        .with_browser_extensions_enabled(false)
+        .with_general_autofill_enabled(false)
+        .with_default_context_menus(false)
+        .with_browser_accelerator_keys(false)
+        .with_navigation_handler({
+            let initial = std::cell::Cell::new(true);
+            move |url| {
+                let first = initial.replace(false);
+                first && (url == "about:blank" || url.starts_with("data:text/html"))
+            }
+        })
+        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        .with_download_started_handler(|_, _| false)
+        .with_ipc_handler(move |req| {
+            let raw = req.into_body();
+            let msg = if raw == "pick-file" {
+                EventMessage::Pick
+            } else {
+                EventMessage::Request(raw)
+            };
+            let _ = sender.send_event(msg);
+        })
+        .build(&window)?;
+    let replies = events.create_proxy();
+    let (tx, rx) = mpsc::sync_channel::<String>(12);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let thread = std::thread::Builder::new()
+        .name("console-tools".into())
+        .spawn(move || {
+            let server = Server::default();
+            while let Ok(input) = rx.recv() {
+                let value = runtime.block_on(bridge::dispatch(&server, &input));
+                if replies.send_event(EventMessage::Response(value)).is_err() {
+                    break;
+                }
+            }
+        })?;
+    window.set_visible(true);
+    window.set_focus();
+    let mut pending = VecDeque::new();
+    let mut closing = false;
+    events.run_return(|event, _, flow| {
+        *flow = ControlFlow::Wait;
+        match event {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                if pending.is_empty() {
+                    *flow = ControlFlow::Exit;
+                } else if pending.contains(&true) {
+                    let _ = web.evaluate_script("window.consoleBusy()");
+                } else {
+                    closing = true;
+                    let _ = web.evaluate_script("window.consoleClosing()");
+                }
+            }
+            Event::UserEvent(EventMessage::Pick | EventMessage::Request(_)) if closing => {}
+            Event::UserEvent(EventMessage::Pick) => {
+                let result = picker::choose(window.hwnd());
+                let _ = web.evaluate_script(&deliver("receiveFile", &result));
+            }
+            Event::UserEvent(EventMessage::Request(raw)) => {
+                // A single worker replies in FIFO order. Leave completed changes
+                // visible for review, even when the user has asked to close.
+                let message = serde_json::from_str::<Value>(&raw).ok();
+                let writing = message.as_ref().is_some_and(|v| v["op"] == "write");
+                match tx.try_send(raw) {
+                    Ok(()) => pending.push_back(writing),
+                    Err(_) => {
+                        let seq = message
+                            .as_ref()
+                            .and_then(|v| v["seq"].as_u64())
+                            .unwrap_or(0);
+                        let value = json!({
+                            "seq": seq, "ok": false,
+                            "error": {
+                                "code": "busy",
+                                "message": "The local worker is not available. No call was started."
+                            }
+                        });
+                        let _ = web.evaluate_script(&deliver("receiveMcp", &value));
+                    }
+                }
+            }
+            Event::UserEvent(EventMessage::Response(result)) => {
+                pending.pop_front();
+                if closing {
+                    if pending.is_empty() {
+                        *flow = ControlFlow::Exit;
+                    }
+                } else {
+                    let _ = web.evaluate_script(&deliver("receiveMcp", &result));
+                }
+            }
+            _ => (),
+        }
+    });
+    drop(tx);
+    thread.join().map_err(|_| "Console worker terminated")?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn embedded_page_has_one_script_bound_to_its_content() {
+        let page = markup().replace("\r\n", "\n");
+        let (head, body) = page.split_once("<script>").unwrap();
+        let (script, tail) = body.split_once("</script>").unwrap();
+        let digest = STANDARD.encode(Sha256::digest(script));
+        assert!(head.contains(&format!("script-src 'sha256-{digest}'")));
+        assert!(head.contains("default-src 'none'"));
+        assert!(!head.contains("<script"));
+        assert_eq!(tail.trim(), "</body></html>");
+        assert!(page.len() < 2 * 1024 * 1024);
+    }
+
+    #[test]
+    fn delivery_preserves_quotes_control_characters_and_arbitrary_keys() {
+        let data = json!({"__proto__":{"answer":123},"id":"\n\");window.close();//\\🎛"});
+        let script = deliver("receiveMcp", &data);
+        let text = script
+            .strip_prefix("window.receiveMcp(JSON.parse(")
+            .unwrap()
+            .strip_suffix("))")
+            .unwrap();
+        let text: String = serde_json::from_str(text).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), data);
+    }
+}

@@ -1,0 +1,315 @@
+(() => {
+  "use strict";
+
+  const types = {
+    SCH_PAGE: "原理图页", PCB: "电路板", DEVICE: "器件", SYMBOL: "符号",
+    FOOTPRINT: "封装", BLOB: "资源", PANEL: "拼板",
+  };
+  const errors = {
+    unsafe_project_path: "请使用本机绝对路径，避开链接、重解析点、特殊文件和上级目录跳转。",
+    project_io: "无法读取工程，或读取期间文件发生变化。请核对路径和访问权限后重试。",
+    project_entry: "请选择工程唯一的 .eprj3 入口，或包含该入口的目录。",
+    project_limit: "工程超过读取上限，最多 8192 个目录项、64 兆字节已识别文件、25 万条日志。",
+    project_encoding: "工程入口或已识别的源文件并非有效的 UTF-8 文本。",
+    invalid_project_index: "工程入口结构异常，请确认这是目录格式的工程。",
+    invalid_project_record: "工程日志中的记录不完整，请检查源文件的记录头和分隔符。",
+    invalid_project_document: "文档头缺失或同一文档编号对应了不同类型，请检查源文件。",
+    project_read_failed: "读取过程意外结束，请核对文件后重新读取。",
+    message_too_large: "路径或请求过长，请检查输入。",
+    changed: "翻页期间工程内容已变化。请重新读取，从第一页开始核对。",
+  };
+  const count = n => Number.isSafeInteger(n) ? n.toLocaleString("zh-CN") : "未提供";
+  function el(tag, cls, text) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+  function row(cls, ...nodes) {
+    const div = el("div", cls);
+    div.append(...nodes);
+    return div;
+  }
+
+  // 仅在当前窗口保留一个工程的工作状态。
+  let session;
+  window.renderFiles = (root, ui, initial = {}) => {
+    const current = ui.context().path || "";
+    if (!session || session.path !== current) {
+      session = { path: current, draft: current, result: null, filter: "", limit: 10 };
+    }
+    const state = session;
+    const frame = el("section", "filespace");
+    const attached = root.isConnected;
+    root.replaceChildren(frame);
+    const live = () => frame.parentNode === root && (!attached || root.isConnected);
+    let generation = 0, busy = false;
+
+    function icon(name) {
+      const svg = new DOMParser().parseFromString(ui.icon(name), "text/html").querySelector("svg");
+      const span = el("span", "fs-icon");
+      span.setAttribute("aria-hidden", "true");
+      if (svg) span.append(document.importNode(svg, true));
+      return span;
+    }
+    function button(text, handler, glyph, style = "") {
+      const b = el("button", "btn " + style);
+      b.type = "button";
+      if (glyph) b.append(icon(glyph));
+      if (text) b.append(document.createTextNode(text));
+      b.addEventListener("click", handler);
+      return b;
+    }
+    function copy(text, caption) {
+      const b = button("", async () => {
+        try {
+          await navigator.clipboard.writeText(text.textContent);
+          if (live()) ui.notify(caption + "已复制。");
+        } catch {
+          if (!live() || !text.isConnected || !frame.contains(text)) return;
+          const selection = window.getSelection();
+          if (!selection) return;
+          const range = document.createRange();
+          range.selectNodeContents(text);
+          selection.removeAllRanges();
+          selection.addRange(range);
+          ui.notify("请按 Ctrl+C 复制已选内容。");
+        }
+      }, "copy", "icon fs-copy");
+      b.title = "复制" + caption;
+      b.setAttribute("aria-label", b.title);
+      return b;
+    }
+    function open(id, args = {}) {
+      if (busy || !live()) return;
+      if (state.result && id !== "file.create_preview") args = { path: state.path, ...args };
+      ui.go("tools", { id, channel: "file", args });
+    }
+    function example() {
+      open("file.create_preview", {
+        schematic: "示例原理图",
+        pages: [{
+          title: "输入信号",
+          texts: [{ x: 80, y: 200, value: "信号输入" }],
+          wires: [{ start: [80, 180], end: [200, 180], net: "INPUT_SIG" }],
+        }],
+      });
+    }
+
+    const path = el("input", "input fs-path");
+    path.type = "text";
+    path.value = state.draft;
+    path.spellcheck = false;
+    path.autocomplete = "off";
+    path.placeholder = "粘贴 .eprj3 入口文件或工程目录的绝对路径";
+    path.setAttribute("aria-label", "工程路径");
+    const clear = button("", () => { change(""); path.focus(); }, "close", "icon fs-clear");
+    clear.title = "清除工程路径";
+    clear.setAttribute("aria-label", clear.title);
+    const browse = button("选择文件", pick, "folder");
+    const read = button("读取工程", () => inspect(), "search", "primary");
+    const message = el("div", "fs-message");
+    message.setAttribute("role", "status");
+    const details = el("div", "fs-details");
+    const sample = button("构建示例", example, "play");
+    frame.append(
+      row("fs-heading", row("fs-title", el("h1", "", "文件工程"),
+        el("p", "", "直接读取本机目录工程，无需启动桌面编辑器。")), sample),
+      row("panel fs-source", row("fs-form", row("fs-location", path, clear), browse, read), message),
+      details
+    );
+
+    function controls(working) {
+      busy = working;
+      browse.disabled = working;
+      read.disabled = working || !path.value.trim();
+      clear.hidden = !path.value;
+      sample.disabled = working;
+      details.inert = working;
+      details.setAttribute("aria-busy", String(working));
+    }
+    function status(text, error = false) {
+      message.textContent = text;
+      message.classList.toggle("fs-error", error);
+    }
+    function reset() {
+      state.result = null;
+      state.filter = "";
+      if (state.path) {
+        state.path = "";
+        ui.setFile("", null);
+      }
+    }
+    function change(value) {
+      ++generation;
+      state.draft = value;
+      if (path.value !== value) path.value = value;
+      if (value !== state.path) reset();
+      status("");
+      controls(false);
+      render();
+    }
+    path.addEventListener("input", () => change(path.value));
+    path.addEventListener("keydown", event => {
+      if (event.key === "Enter" && !event.isComposing && !read.disabled) inspect();
+    });
+
+    async function pick() {
+      const ticket = ++generation;
+      controls(true);
+      try {
+        const value = await ui.pickFile();
+        if (!live() || ticket !== generation || !value) return;
+        change(value);
+        await inspect();
+      } catch {
+        if (live() && ticket === generation) status("选择文件失败，请手动粘贴完整路径。", true);
+      } finally {
+        if (live() && ticket === generation) controls(false);
+      }
+    }
+    async function inspect(offset = 0, filter = "", limit = state.limit) {
+      if (busy || !path.value.trim()) return;
+      const ticket = ++generation;
+      const target = path.value;
+      const args = { path: target, view: "documents", offset, limit };
+      if (filter) args.doc_type = filter;
+      controls(true);
+      status("正在读取工程索引与文档…");
+      try {
+        const result = await ui.call("read", { id: "file.inspect", args });
+        if (!live() || ticket !== generation) return;
+        if (!result?.project?.sha256 || !Array.isArray(result.items) ||
+            result.view !== "documents" || result.offset !== offset ||
+            !Number.isSafeInteger(result.total)) throw new Error();
+        if (offset && state.result?.project.sha256 !== result.project.sha256) {
+          throw { code: "changed" };
+        }
+        Object.assign(state, { path: target, result, filter, limit });
+        ui.setFile(target, result);
+        status("");
+      } catch (err) {
+        if (!live() || ticket !== generation) return;
+        reset();
+        status(Object.hasOwn(errors, err?.code) ? errors[err.code] :
+          "工程读取未完成，请核对路径与文件状态后重试。", true);
+      } finally {
+        if (live() && ticket === generation) {
+          controls(false);
+          render();
+        }
+      }
+    }
+
+    function summary(project) {
+      const digest = el("span", "mono fs-cut", project.sha256);
+      const header = row("fs-heading", row("fs-title",
+        el("h2", "", project.name), el("p", "", project.entry)),
+        row("fs-hash", el("span", "", "工程指纹"), digest, copy(digest, "完整工程指纹")));
+      const counts = el("dl", "fs-metrics");
+      for (const [label, key] of [["已识别文件", "files"], ["文档总数", "documents"],
+        ["有效记录", "effective_records"], ["冲突记录", "conflicts"]]) {
+        counts.append(row(key === "conflicts" && project.conflicts ? "fs-alert" : "",
+          el("dt", "", label), el("dd", "", count(project[key]))));
+      }
+      const note = "共读取 " + count(project.log_rows) + " 条日志，忽略 " +
+        count(project.ignored_entries) + " 个目录项。";
+      const footer = row("fs-summary-links", el("p", "fs-note", note),
+        button("查看来源文件", () => open("file.inspect", { view: "files" }), null, "fs-link"),
+        button("核对索引声明", () => open("file.inspect", { view: "profile" }), null, "fs-link"));
+      return row("panel fs-summary", header, counts, footer);
+    }
+    function documentRow(doc) {
+      const tr = el("tr");
+      const name = el("td");
+      const id = el("span", "mono fs-cut", doc.id);
+      name.append(el("strong", "fs-cut", doc.title || "未命名文档"),
+        row("fs-id", id, copy(id, "文档标识")));
+      const kind = Object.hasOwn(types, doc.doc_type) ? types[doc.doc_type] : doc.doc_type;
+      const stateText = doc.deleted === null ? "删除状态待核" : doc.deleted ? "已删除" : "未删除";
+      const status = el("td");
+      status.append(el("span", doc.deleted === false ? "fs-live" : "muted", stateText));
+      if (doc.conflicts) status.append(el("span", "fs-alert", "冲突 " + count(doc.conflicts)));
+      const link = el("td");
+      const history = doc.deleted !== false || doc.conflicts > 0;
+      link.append(button(history ? "查看历史" : "查看记录", () =>
+        open("file.records", { document_id: doc.id, history }), null, "fs-link"));
+      tr.append(name, el("td", "", kind), el("td", "fs-number", count(doc.effective_records)), status, link);
+      return tr;
+    }
+    function documents(data) {
+      const filter = el("select", "select");
+      filter.setAttribute("aria-label", "按文档类型筛选");
+      for (const [key, label] of Object.entries({ "": "全部类型", ...types })) {
+        filter.add(new Option(label, key));
+      }
+      filter.value = state.filter;
+      filter.addEventListener("change", () => inspect(0, filter.value));
+      const panel = row("panel fs-documents", row("fs-heading",
+        el("h2", "", "工程文档"), filter));
+      if (!data.items.length) {
+        panel.append(el("div", "empty", state.filter ? "当前类型没有文档，请切换筛选条件。" :
+          "已读取入口，未找到来源文档。"));
+        return panel;
+      }
+      const table = el("table");
+      const head = table.createTHead().insertRow();
+      for (const label of ["文档名称与标识", "类型", "有效记录", "状态", "操作"]) {
+        const cell = el("th", "", label);
+        cell.scope = "col";
+        head.append(cell);
+      }
+      const body = table.createTBody();
+      for (const item of data.items) body.append(documentRow(item));
+      const previous = button("上一页", () => inspect(Math.max(data.offset - state.limit, 0), state.filter));
+      const next = button("下一页", () => inspect(data.next_offset, state.filter));
+      previous.disabled = data.offset === 0;
+      next.disabled = data.next_offset == null;
+      const range = count(data.offset + 1) + "–" + count(data.offset + data.items.length) +
+        " 条，共 " + count(data.total) + " 条";
+      const size = el("select", "select");
+      size.setAttribute("aria-label", "每页显示条数");
+      for (const n of [10, 20, 50]) size.add(new Option("每页 " + n + " 条", String(n)));
+      size.value = String(state.limit);
+      size.addEventListener("change", () => inspect(0, state.filter, Number(size.value)));
+      panel.append(table, row("fs-pager", el("span", "muted", range), size, previous, next));
+      return panel;
+    }
+    function actions() {
+      const panel = row("panel fs-actions", el("h2", "", "常用工具"),
+        el("p", "fs-note", "已填入当前路径，请在工具页核对参数。"));
+      for (const [label, id, args] of [
+        ["查看物料明细", "file.review", { view: "materials" }],
+        ["检查引脚连接", "file.connections"],
+        ["查看内嵌器件库", "file.library"],
+        ["查看电路板", "file.board"],
+        ["对比两份工程", "file.diff"],
+        ["预览文字替换", "file.preview"],
+      ]) {
+        const b = button(label, () => open(id, args), null, "fs-action");
+        b.append(icon("chevron"));
+        panel.append(b);
+      }
+      panel.append(button("全部文件工具", () => ui.go("tools", { channel: "file" }), "tools", "fs-more"));
+      return panel;
+    }
+    function render() {
+      if (!state.result) {
+        details.replaceChildren(row("panel fs-start",
+          row("fs-intro", icon("folder"), row("fs-title", el("h2", "", "读取已有工程"),
+            el("p", "", "选择本机 .eprj3 文件，或粘贴只含一个入口文件的工程目录路径后按回车。读取不会修改源工程。"))),
+          row("fs-intro", icon("file"), row("fs-title", el("h2", "", "从示例开始"),
+            el("p", "", "点击“构建示例”查看带文字和导线的单页原理图参数。填写新目录后可先预览，再决定是否写出。")))));
+        return;
+      }
+      details.replaceChildren(summary(state.result.project),
+        row("fs-grid", documents(state.result), actions()));
+    }
+    if (typeof initial.path === "string" && initial.path !== state.draft) {
+      change(initial.path);
+    } else {
+      controls(false);
+      render();
+    }
+  };
+})();

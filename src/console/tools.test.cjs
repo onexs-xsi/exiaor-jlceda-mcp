@@ -1,0 +1,133 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {
+  prepare, fillTarget, previewTarget, validateArgs, parse, formValue, setPath, sameValues
+} = require('./tools.js');
+
+// Only schema fragments and synthetic values. No host, DOM, files or transport.
+const target = { project: '示意图', project_id: 'p', page_id: 'sheet', pcb_id: 'board', path: 'source' };
+const text = { type: 'string' };
+const obj = (properties, required = Object.keys(properties)) => ({ type: 'object', properties, required });
+const info = (id, channel, inputSchema, tool = 'eda_read') => ({ id, channel, inputSchema, tool });
+const start = (entry, args) => prepare(entry.id, '', entry, entry, args, target);
+
+test('execution follows the returned tool, refusing mismatched schemas', () => {
+  const entry = info('server.info', 'local', obj({}));
+  assert.equal(start(entry).writing, false);
+  assert.equal(start(info('file.export', 'file', obj({ path: text }), 'eda_write')).writing, true);
+  assert.throws(() => start({ ...entry, tool: 'write' }), /不一致/);
+  for (const mismatch of [{ id: 'file.inspect' }, { channel: 'file' }, { tool: 'eda_write' }]) {
+    assert.throws(() => prepare(entry.id, '', entry, { ...entry, ...mismatch }, {}, {}), /不一致/);
+  }
+  assert.throws(() => prepare(entry.id, 'add_wire', entry, entry, {}, {}), /不一致/);
+});
+
+test('prefill is limited to declared top-level fields of the selected channel', () => {
+  const records = info('file.records', 'file', obj({ path: text, document_id: text }, ['path']));
+  assert.deepEqual(start(records, { document_id: 'doc' }).args, { path: 'source', document_id: 'doc' });
+  assert.deepEqual(start(records, { path: 'override' }).args, { path: 'override' });
+  const local = info('operation.history', 'local', obj({ project_id: text }));
+  assert.deepEqual(start(local).args, { project_id: 'p' });
+  const cli = info('schematic.preview', 'cli', obj({ project: text, project_id: text, page_id: text }));
+  assert.deepEqual(start(cli).args, { project: '示意图', project_id: 'p', page_id: 'sheet' });
+  assert.deepEqual(start(cli, { project: '另一个示意图' }).args, { project: '另一个示意图' });
+  assert.deepEqual(start(cli, { project_id: 'other' }).args, { project_id: 'other' });
+  const { args, contextKeys } = start(cli, { page_id: '' });
+  assert.equal(args.page_id, '');
+  assert.equal(fillTarget(args, contextKeys, target, true), 1);
+  assert.equal(args.page_id, 'sheet');
+  assert.deepEqual(prepare(cli.id, '', cli, cli, {}, {}).args, {});
+});
+
+test('optional kind filters are not operations, required enum alternatives are', () => {
+  const kind = { oneOf: [{ const: 'add_page' }, { const: 'rename_page' }] };
+  const documents = info('project.documents', 'cli', obj({ kind: { enum: ['page', 'pcb'] } }, []));
+  assert.deepEqual(start(documents).kinds, []);
+  const pages = info('project.page_preview', 'cli', obj({ kind }));
+  assert.deepEqual(start(pages).kinds, ['add_page', 'rename_page']);
+  const focus = { ...pages, kind: 'add_page', inputSchema: obj({ kind: { oneOf: [kind.oneOf[0]] } }) };
+  assert.deepEqual(prepare(pages.id, focus.kind, pages, focus, {}, {}).args, { kind: 'add_page' });
+});
+
+test('focused drawing preserves both discriminators and required nested fields', () => {
+  const add = obj({ kind: { const: 'add_wire' }, points: { type: 'array' }, net: text });
+  const remove = obj({ kind: { const: 'remove_wire' }, id: text });
+  const drawing = obj({ kind: { const: 'drawing' }, edit: { $ref: '#/$defs/Drawing' } });
+  const schema = choices => ({
+    ...obj({ project: text, change: { $ref: '#/$defs/Change' } }),
+    $defs: { Change: { oneOf: [drawing] }, Drawing: { oneOf: choices } }
+  });
+  const full = info('schematic.preview', 'cli', schema([add, remove]));
+  const focus = { ...full, kind: 'add_wire', inputSchema: schema([add]) };
+  const seed = { change: { edit: { net: 'N1' } } };
+  const { active, args, kinds } = prepare(full.id, focus.kind, full, focus, seed, target);
+  assert.deepEqual(kinds, ['drawing', 'add_wire', 'remove_wire']);
+  assert.deepEqual(args.change, { kind: 'drawing', edit: { kind: 'add_wire', net: 'N1' } });
+  assert.deepEqual(seed, { change: { edit: { net: 'N1' } } });
+  assert.throws(() => validateArgs(active, args), /change\.edit\.points/);
+  setPath(args, ['change', 'edit', 'points'], [[0, 0], [3, 0]]);
+  validateArgs(active, args);
+  args.change.edit.kind = 'remove_wire';
+  assert.throws(() => validateArgs(active, args), /聚焦操作/);
+});
+
+test('existing apply requests stay intact, even with incomplete nested fields', () => {
+  const request = obj({ path: text, change: obj({ kind: { const: 'silk_text' } }) });
+  const apply = info('file.board_apply', 'file', obj({ request, plan_id: text }), 'eda_write');
+  const seed = { request: { change: {} }, plan_id: 'token' };
+  const state = start(apply, seed);
+  assert.equal(state.planned, true);
+  assert.deepEqual(state.contextKeys, []);
+  assert.deepEqual(state.args, seed);
+  assert.throws(() => validateArgs(state.active, state.args), /request\.path/);
+});
+
+test('preview transfer accepts only live, unapplied, matching requests and known destinations', () => {
+  const request = { path: 'source', document_id: 'doc', output_dir: 'out',
+    change: { kind: 'add_wire', start: [0, 0], end: [5, 0], net: 'N1' } };
+  const result = { request, plan_id: 'token', expires_unix: 60, applied: false };
+  const transfer = (patch, current = request) =>
+    previewTarget('file.wiring_preview', false, { ...result, ...patch }, request, current, 10);
+  assert.deepEqual(transfer({}), { id: 'file.wiring', args: { request, plan_id: 'token' } });
+  const sheet = { project: '示意图', project_id: 'p', page_id: 'sheet',
+    change: { kind: 'add_text', x: 0, y: 0, text: '说明' } };
+  const normalized = { ...result, request: { ...sheet, save: false } };
+  assert.deepEqual(previewTarget('schematic.preview', false, normalized, sheet, sheet, 10),
+    { id: 'schematic.apply', args: { request: normalized.request, plan_id: 'token' } });
+  for (const patch of [
+    { request: [] }, { request: { ...request, path: 'other' } }, { plan_id: ' ' },
+    { request: { ...request, change: { kind: 'remove_wire' } } },
+    { expires_unix: 10 }, { expires_unix: undefined }, { applied: true }, { applied: undefined }
+  ]) assert.equal(transfer(patch), null);
+  assert.equal(transfer({}, { ...request, change: { kind: 'remove_wire' } }), null);
+  assert.equal(previewTarget('file.wiring_preview', true, result, request, request, 10), null);
+  assert.equal(previewTarget('file.inspect', false, result, request, request, 10), null);
+});
+
+test('JSON rejects duplicate decoded keys and numbers that would change in transit', () => {
+  assert.throws(() => parse('{"x":[{"a":0,"\\u0061":1}]}'), /重复/);
+  assert.deepEqual(parse('[{"x":"{ } : 1e900"},{"x":0.01230e+1}]'), [{ x: '{ } : 1e900' }, { x: .123 }]);
+  for (const number of ['1e400', '9007199254740993', '0.10000000000000001', '1e-900', '-0']) {
+    assert.throws(() => parse(number), /数字/);
+  }
+});
+
+test('form round trips preserve typed values and refuse hidden or coerced parameters', () => {
+  const field = type => ({ type, info: {} });
+  assert.equal(formValue(field('boolean'), 'false'), false);
+  assert.equal(formValue(field('integer'), '0'), 0);
+  assert.equal(formValue(field('string'), '001'), '001');
+  assert.equal(formValue(field('string'), ''), undefined);
+  assert.throws(() => formValue(field('integer'), '1.5'), /数值/);
+  assert.equal(formValue({ type: 'string', info: { enum: ['a'] } }, '"a"'), 'a');
+  const a = { x: 0, y: [false, '001', { z: '原值' }] };
+  assert.ok(sameValues(a, { y: [false, '001', { z: '原值' }], x: 0 }));
+  for (const b of [{ ...a, extra: null }, { ...a, x: '0' }, { ...a, y: [false, 1] }]) {
+    assert.equal(sameValues(a, b), false);
+  }
+  assert.equal(sameValues({}, { text: '' }), false);
+  assert.equal(sameValues({ text: 'ab' }, { text: 'a\nb' }), false);
+  assert.throws(() => setPath({ change: [] }, ['change', 'kind'], 'add_wire'), /对象结构/);
+});

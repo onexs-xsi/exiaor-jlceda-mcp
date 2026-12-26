@@ -158,7 +158,7 @@ fn verify(value: &Value, target: &Target, before: Window, after: Window) -> Resu
     })
 }
 
-fn executable() -> Result<PathBuf, Problem> {
+pub(crate) fn executable() -> Result<PathBuf, Problem> {
     let path = std::env::var_os("EXIAOR_JLCEDA_CLI")
         .map(PathBuf::from)
         .or_else(|| {

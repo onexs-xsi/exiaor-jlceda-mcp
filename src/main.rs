@@ -1,5 +1,7 @@
 mod audit;
 mod catalog;
+#[cfg(all(windows, feature = "desktop"))]
+mod console;
 mod edit;
 mod editor;
 mod eprj;
@@ -32,6 +34,10 @@ async fn main() -> ExitCode {
         return usage_error();
     };
     match args.as_slice() {
+        #[cfg(all(windows, feature = "desktop"))]
+        ["console"] => return console::open(),
+        #[cfg(all(windows, feature = "desktop"))]
+        [] if console::standalone() => return console::open(),
         [] | ["--help" | "-h"] => help(),
         ["--version" | "-V"] => println!("{NAME} {VERSION}"),
         ["inspect", "--project", project] => return inspect(project, None).await,
@@ -86,5 +92,7 @@ inspect   Read the editor version and project identity from a user-opened window
           Match the exact project name. Optionally require a known project ID.
           Set EXIAOR_JLCEDA_CLI to an absolute, trusted executable path if needed."
     );
+    #[cfg(all(windows, feature = "desktop"))]
+    println!("\n  {NAME} console\n\nconsole   Open the local Windows control panel.");
     terminal::help();
 }

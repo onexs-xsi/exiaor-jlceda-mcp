@@ -1,0 +1,450 @@
+// The native window only loads this bundled document. No HTTP listener,
+// environment credentials, browser storage or desktop discovery on startup.
+(() => {
+  'use strict';
+  const $ = s => document.querySelector(s);
+  const paths = {
+    home:'M3 4h7v7H3zM14 4h7v4h-7zM3 15h7v5H3zM14 12h7v8h-7z',
+    menu:'M4 5h16v14H4zM10 5v14',
+    tools:'M4 6h4m4 0h8M4 12h10m4 0h2M4 18h2m4 0h10M8 4v4h4V4zM14 10v4h4v-4zM6 16v4h4v-4z',
+    search:'M20 20l-5-5M17 10A7 7 0 1 1 3 10a7 7 0 1 1 14 0',
+    clock:'M12 6v6l3.5 2M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0',
+    file:'M6 3h8l5 5v13H5V3zM14 3v6h5M8 13h8M8 17h5',
+    folder:'M2 6a2 2 0 0 1 2-2h6l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2zM2 10h20',
+    computer:'M3 4h18v13H3zM12 17v3M8 20h8',
+    chip:'M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3',
+    board:'M3 3h18v18H3zM7 7v3l3 3h4l3-3V7M7 17h3l2-2v-2M16 17h1',
+    layers:'M2 8l10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5',
+    diagram:'M3 5h7v6H3zM14 14h7v6h-7zM6 11v6h8M10 8h8v6',
+    plug:'M8 3v5m8-5v5M5 8h14M6 8v4a6 6 0 0 0 12 0V8M12 18v4',
+    copy:'M9 9h12v12H9zM5 15H3V3h12v2',
+    check:'M4 12l5 5L20 6', play:'M6 4l14 8-14 8z', close:'M6 6l12 12M18 6L6 18',
+    arrow:'M4 12h16m-7-7 7 7-7 7', back:'M20 12H4m7-7-7 7 7 7',
+    chevron:'M9 5l7 7-7 7',
+    refresh:'M20 5v5h-5M4 19v-5h5M4 10a8 8 0 0 1 15-2l1 2M4 14l1 2a8 8 0 0 0 15-2',
+    help:'M12 18v-1M9 9a3 3 0 1 1 5 2.3c-1.5 1.2-2 1.4-2 2.7M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 1 1 19 0',
+    activity:'M2 12h5l3-8 4 16 3-8h5',
+    lock:'M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3M12 14v3',
+    list:'M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1'
+  };
+  const icon = name => '<svg viewBox="0 0 24 24" class="glyph" aria-hidden="true"><path d="' +
+    (Object.hasOwn(paths,name) ? paths[name] : paths.arrow) + '"/></svg>';
+  const glyph = name => new DOMParser().parseFromString(icon(name),'text/html').querySelector('svg');
+  const element = (tag, css, text) => {
+    const el=document.createElement(tag);
+    if (css) el.className=css;
+    if (text!==undefined) el.textContent=text;
+    return el;
+  };
+  const button = (caption, action, symbol, css='btn') => {
+    const el=element('button',css);
+    el.type='button';
+    if (symbol) el.append(glyph(symbol));
+    if (caption) el.append(element('span','',caption));
+    el.addEventListener('click',action);
+    return el;
+  };
+  function notify(message, kind='info') {
+    const el=element('div','toast '+(kind==='error'?'error':''),message);
+    const holder=$('.toasts');
+    if (holder.children.length>2) holder.firstChild.remove();
+    holder.append(el);
+    setTimeout(()=>el.remove(),4500);
+  }
+  const dialog=$('#question');
+  function confirm(title, message) {
+    if (dialog.open) return Promise.resolve(false);
+    $('#question-title').textContent=title;
+    $('#details').textContent=message;
+    dialog.returnValue='';
+    dialog.showModal();
+    $('#details').scrollTop=0;
+    return new Promise(resolve=>dialog.addEventListener('close',()=>{
+      $('#details').textContent='';
+      resolve(dialog.returnValue==='yes');
+    },{once:true}));
+  }
+  $('#no').onclick=()=>dialog.close('no');
+  $('#yes').onclick=()=>dialog.close('yes');
+  const pending=new Map();
+  let seq=0, fileAnswer=null;
+  const error=(code,message)=>Object.assign(new Error(message),{code});
+  function call(op,args={},confirmed=false) {
+    return new Promise((resolve,reject)=>{
+      if (!window.ipc) return reject(error('no_host','请从本机应用启动中控台。'));
+      const id=++seq, request=JSON.stringify({seq:id,op,args,confirmed});
+      if (new TextEncoder().encode(request).length>1024*1024)
+        return reject(error('message_too_large','请求超过 1 MiB，请缩小范围。'));
+      pending.set(id,{resolve,reject,op});
+      try { window.ipc.postMessage(request); }
+      catch (e) { pending.delete(id); reject(e); }
+    });
+  }
+  window.receiveMcp=msg=>{
+    const cb=pending.get(msg.seq);
+    if (!cb) return;
+    pending.delete(msg.seq);
+    if (msg.ok) cb.resolve(msg.data);
+    else cb.reject(error(msg.error.code,msg.error.message));
+  };
+  window.consoleBusy=()=>notify('本机仍有操作在执行，请等结果返回后再关闭。');
+  window.consoleClosing=()=>{ $('#shell').inert=true; notify('正在等待本机读取结束，随后自动关闭。'); };
+  const pickFile=()=>new Promise((resolve,reject)=>{
+    if (fileAnswer || !window.ipc) return resolve('');
+    fileAnswer={resolve,reject};
+    try { window.ipc.postMessage('pick-file'); } catch(e) {fileAnswer=null;reject(e);}
+  });
+  window.receiveFile=result=>{
+    const answer=fileAnswer; fileAnswer=null;
+    if (answer) {
+      if (result===null) answer.reject(error('dialog_failed','无法显示文件选择窗口，请手动输入路径。'));
+      else answer.resolve(result);
+    }
+  };
+  let documents=null, requestId=0, selectedPath='', selectedFile=null;
+  let info=null, probe=null, probing=false, failure='', stamp='';
+  const context=()=>({
+    project:documents?.editor.project||'', project_id:documents?.editor.project_id||'',
+    page_id:documents?.active?.kind==='page'?documents.active.id:'',
+    pcb_id:documents?.active?.kind==='pcb'?documents.active.id:'', path:selectedPath
+  });
+  function disconnect(){ ++requestId; documents=null; }
+  async function connect(project,projectId) {
+    const ticket=++requestId;
+    const selection={project,limit:100};
+    if (projectId) selection.project_id=projectId;
+    documents=null;
+    try {
+      const data=await call('read',{id:'project.documents',args:selection});
+      if (ticket!==requestId || data.editor?.project!==project || !data.editor.project_id ||
+          (projectId && data.editor.project_id!==projectId)) throw error('target_changed','工程选择已变化，请重新连接。');
+      documents=data;
+      return documents;
+    } catch(e) {
+      const detail={
+        no_matching_window:'没有找到同名的可见窗口。请检查桌面 EDA 中的完整工程名。',
+        ambiguous_window:'多个窗口使用相同工程名，请只保留一个匹配的窗口。',
+        cli_failed:'桌面 EDA 没有完成查询，请检查工程窗口。',
+        cli_timeout:'等待桌面 EDA 响应超时，请检查工程窗口。',
+        target_mismatch:'工程 ID 和当前窗口不一致，请核对目标。',
+        cli_unavailable:'未找到桌面 EDA 客户端，请检查接入页中的 CLI 路径。'
+      }[e.code];
+      if (detail) throw error(e.code,detail);
+      throw e;
+    }
+  }
+  function syncDirectory(data,fullFirstPage) {
+    if (!documents || documents.editor.project_id!==data.editor.project_id ||
+        documents.editor.project!==data.editor.project) {
+      throw error('target_changed','工程选择已变化，请重新连接。');
+    }
+    // Counts and active always describe the project. A filtered slice must
+    // never be shown as the complete first page when the user comes back.
+    const {editor,counts,active}=data;
+    documents=fullFirstPage ? data : {...documents,editor,counts,active};
+  }
+  function setFile(path,result){ selectedPath=path; selectedFile=result; }
+  let screen='home';
+  const nav=[
+    ['home','工作概览','home','工作区'],['project','桌面工程','computer'],['files','文件工程','folder'],
+    ['tools','工具目录','tools','工具与记录'],['records','操作记录','clock'],['setup','客户端接入','plug','设置']
+  ];
+  const workspace=$('#content');
+  function go(id,initial={}) {
+    const entry=nav.find(x=>x[0]===id);
+    if (!entry||dialog.open) return;
+    if ([...pending.values()].some(p=>p.op==='write')) {window.consoleBusy();return;}
+    ++requestId;
+    screen=id;
+    $('nav [aria-current]')?.removeAttribute('aria-current');
+    $('nav [data-view="'+id+'"]').setAttribute('aria-current','page');
+    $('#place').textContent=entry[1];
+    const page=element('div','page-'+id);
+    workspace.replaceChildren(page);
+    $('#surface').scrollTop=0;
+    workspace.focus({preventScroll:true});
+    const render={home,setup,project:window.renderProject,files:window.renderFiles,
+                  tools:window.renderTools,records:window.renderRecords}[id];
+    render(page,ui,initial);
+  }
+  const ui={call,icon,notify,confirm,go,pickFile,context,connect,disconnect,syncDirectory,setFile,documents:()=>documents};
+  function mount() {
+    for (const [id,title,name,group] of nav) {
+      if (group) $('nav').append(element('div','nav-group',group));
+      const item=button(title,()=>go(id),name,'nav-item');
+      item.dataset.view=id; item.title=title; item.setAttribute('aria-label',title);
+      $('nav').append(item);
+    }
+    const narrow=matchMedia('(max-width:1060px)');
+    const compact=flag=>{
+      $('#shell').classList.toggle('compact',flag);
+      const label=flag?'展开导航':'折叠导航';
+      $('#collapse').title=label;
+      $('#collapse').setAttribute('aria-label',label);
+    };
+    compact(narrow.matches);
+    narrow.addEventListener('change',()=>compact(narrow.matches));
+    $('#collapse').append(glyph('menu'));
+    $('#collapse').onclick=()=>compact(!$('#shell').classList.contains('compact'));
+    $('.local-mark').append(glyph('computer'));
+    $('#search').prepend(glyph('search'));
+    $('#search').onclick=()=>{
+      go('tools');
+      $('.page-tools input[type=search],.page-tools input[placeholder]')?.focus();
+    };
+    $('#link-state').onclick=()=>go('setup');
+    $('#about').append(glyph('help'));
+    $('#about').onclick=()=>go('setup');
+    document.addEventListener('keydown',evt=>{
+      if (dialog.open || !evt.ctrlKey || evt.shiftKey || evt.altKey) return;
+      if (evt.key.toLowerCase()==='k') {evt.preventDefault();$('#search').click();}
+      else if (evt.key.toLowerCase()==='b') {evt.preventDefault();$('#collapse').click();}
+    });
+  }
+  function panel(caption,action) {
+    const section=element('section','panel home-block');
+    const bar=element('div','block-heading');
+    bar.append(element('h2','',caption));
+    if (action) bar.append(action);
+    section.append(bar);
+    return section;
+  }
+  function line(label,value,style='') {
+    const el=element('div','info-line');
+    el.append(element('span','',label),element('b',style,value));
+    return el;
+  }
+  function titlebar(caption,text,control) {
+    const header=element('div','page-title'),copy=element('div');
+    copy.append(element('h1','',caption));
+    if (text) copy.append(element('p','',text));
+    header.append(copy); if(control) header.append(control);
+    return header;
+  }
+  function status() {
+    const state=probing?'wait':failure?'bad':probe?'ok':'';
+    const label=probing?'自检中':failure?'自检未通过':probe?'自检通过':'未检查';
+    const chip=element('span','mini-status '+state);
+    chip.append(element('i','signal '+state),document.createTextNode(label));
+    $('#link-state').replaceChildren(element('i','signal '+state),document.createTextNode('MCP '+label));
+    const box=$('[data-health]');
+    if (!box) return;
+    const p=panel('运行状态',chip);
+    p.append(line('本机程序',info?'v'+info.version:'正在读取'),
+        line('传输方式',info?.transport||'—','mono'),
+        line('MCP 协议',probe?.protocol||'—','mono'),
+        line('桌面客户端',documents?'V'+documents.editor.editor_version:!info?'—':info.cli_available?'已找到程序':'未找到程序',info?.cli_available?'good':''),
+        line('文件渠道','独立可用','good'));
+    if (failure) p.append(element('p','tip',failure));
+    const action=button(probing?'正在检查连接':'重新自检',check,'refresh','btn wide');
+    action.disabled=probing;
+    if (stamp) action.title='最近检查 '+stamp;
+    p.append(action);
+    box.replaceChildren(p);
+  }
+  async function check() {
+    if (probing) return;
+    probing=true; failure=''; probe=null; status();
+    try {
+      info=await call('hello');
+      $('#build').textContent='v'+info.version+' · Windows';
+      probe=await call('connection');
+    } catch(e) { failure=e.message; }
+    finally {
+      probing=false;
+      stamp=new Date().toLocaleTimeString('zh-CN',{hour12:false});
+      status();
+      if (screen==='setup') showDetails();
+    }
+  }
+  // Decorative circuit motif. This never represents the user's drawing.
+  function boardArt() {
+    const ns='http://www.w3.org/2000/svg';
+    function add(parent,tag,attrs) {
+      const shape=document.createElementNS(ns,tag);
+      for(const [key,value] of Object.entries(attrs)) shape.setAttribute(key,value);
+      parent?.append(shape);
+      return shape;
+    }
+    const svg=add(null,'svg',{class:'board-art',viewBox:'0 0 340 288','aria-hidden':'true'});
+    const board=add(svg,'g',{transform:'matrix(.95 -.48 .91 .54 198 142)'});
+    const path=(p,d,stroke,width,fill='none')=>add(p,'path',{d,stroke,'stroke-width':width,fill,'stroke-linejoin':'round'});
+    const outline='M -102 -105 H 102 L 114 -93 V 90 L 99 105 H -97 L -114 88 V -93 Z';
+    for (let i=8;i>=0;i-=4) {
+      const layer=add(board,'g',{transform:'translate('+(-i)+' '+i+')'});
+      path(layer,outline,i?'#308575':'#4daa95',1.2,i?'#103f3c':'#125046');
+    }
+    for(let side=0;side<4;side++) {
+      const g=add(board,'g',{transform:'rotate('+(90*side)+')'});
+      const hole=(x,y,r)=>add(g,'circle',{cx:x,cy:y,r,fill:'#12403b',stroke:'#71bca4','stroke-width':1.35});
+      hole(-91,-88,5); hole(-91,-88,8);
+      for (let n=0;n<9;n++) {
+        const y=-32+n*8, end=y+(n-4)*9, step=60+((side+n)%3)*5;
+        path(g,'M40 '+y+'H'+(step-5)+'L'+(step-5+Math.abs(y-end)*.62)+' '+end+' H97',
+             n%3===2?'#8ad8b0':'#3f907e',n%3===2?1.7:1.1);
+        hole(97,end,2.25);
+        add(g,'rect',{x:39,y:y-2,width:12,height:4,rx:1,fill:'#adceb9'});
+      }
+      path(g,'M-50 -20H-60L-72 -32V-47L-82 -57V-78','#aeddb1',1.3);
+      for(let k=0;k<3;k++) {
+        const x=54+10*k;
+        add(g,'rect',{x,y:-80,width:5,height:11,rx:1.25,fill:'#b5d1b6'});
+        add(g,'rect',{x:x-.5,y:-77,width:6,height:5,rx:.8,fill:'#183f3a'});
+      }
+    }
+    for(let z=0;z<7;z++) add(board,'rect',{x:-42+z,y:-42-z,width:84,height:84,rx:6,stroke:z===6?'#9dd3bc':'#092a2b','stroke-width':1,fill:z===6?'#193838':'#092b2d'});
+    const die=add(board,'g',{transform:'translate(6 -6)'});
+    add(die,'rect',{x:-32,y:-32,width:64,height:64,rx:3,stroke:'#47746a',fill:'none'});
+    add(die,'circle',{cx:-25,cy:-25,r:2.4,fill:'#a2d6bd'});
+    for(const x of [-15,0,15]) {
+      path(die,'M'+x+' -13 V12','#91efc8',3);
+      add(die,'circle',{cx:x,cy:-13,r:3.3,fill:'#a4f8ce'});
+    }
+    path(die,'M-15 12H15','#91efc8',3);
+    return svg;
+  }
+  function hero(parent) {
+    const el=element('section','hero');
+    el.append(boardArt());
+    const badge=element('div','status-line');
+    badge.append(glyph('chip'),document.createTextNode(documents?
+      ('桌面 EDA · '+(documents.editor.mode==='ONLINE'?'在线工程':documents.editor.mode==='OFFLINE'?'离线工程':documents.editor.mode)):'桌面 EDA'));
+    el.append(badge);
+    if (documents) {
+      const {editor,active,counts}=documents;
+      el.append(element('h2','',editor.project),
+        element('p','',counts.boards+' 块逻辑板  ·  '+counts.pages+' 个图页  ·  '+counts.pcbs+' 个 PCB'));
+      const actions=element('div','actions');
+      actions.append(button('查看工程',()=>go('project'),'layers','btn primary'),
+        button('切换目标',()=>{disconnect();go('project');},'refresh','btn ghost'));
+      el.append(actions,element('span','hint',active?'读取时的活动文档 · '+active.name:'未识别到活动图页或 PCB'));
+    } else {
+      el.append(element('h2','','连接已打开的工程'),element('p','','输入完整工程名，读取当前图页与 PCB 信息。'));
+      const form=element('form'),field=element('input','input');
+      field.placeholder='桌面 EDA 工程名称';
+      field.autocomplete='off'; field.spellcheck=false;
+      field.setAttribute('aria-label','桌面 EDA 工程名称');
+      field.required=true;
+      const submit=button('连接工程',()=>{},'arrow','btn primary');
+      submit.type='submit';
+      const detail=element('div','failure');
+      detail.setAttribute('role','alert');
+      detail.hidden=true;
+      form.append(field,submit);
+      form.onsubmit=async event=>{
+        event.preventDefault();
+        if (submit.disabled || !field.value.trim()) return;
+        submit.disabled=true;field.disabled=true;detail.hidden=true;
+        submit.querySelector('span').textContent='连接中';
+        try {
+          await connect(field.value);
+          if (el.isConnected) {go('home');notify('已核对工程身份和目录。');}
+        } catch(e){
+          detail.textContent=e.message;
+          detail.hidden=false;
+        } finally {
+          submit.disabled=false;field.disabled=false;
+          submit.querySelector('span').textContent='连接工程';
+        }
+      };
+      el.append(form,detail);
+    }
+    parent.append(el);
+  }
+  function recent(parent) {
+    const section=panel('最近使用',button('操作记录',()=>go('records'),'clock','text-button'));
+    parent.append(section);
+    const holder=element('div');
+    section.append(holder);
+    call('find',{recent:true,limit:4}).then(({items})=>{
+      if (!holder.isConnected) return;
+      if (!items.length) {
+        const empty=element('div','empty-note'),stamp=element('div','symbol');
+        stamp.append(glyph('clock'));
+        const copy=element('div');
+        copy.append(element('b','','本次会话还没有调用工具'),element('p','','调用成功后，可以在这里重新打开工具。'));
+        empty.append(stamp,copy);holder.append(empty);
+      }
+      for(const item of items){
+        const row=button('',()=>go('tools',{id:item.id}),null,'recent-tool');
+        row.append(glyph(item.channel==='file'?'file':item.channel==='cli'?'chip':'activity'),
+          element('span','mono',item.id),element('small','muted',item.tool==='eda_read'?'读取':'写入'),glyph('chevron'));
+        holder.append(row);
+      }
+    }).catch(e=>holder.append(element('p','tip',e.message)));
+  }
+  function home(root) {
+    const client=button('客户端接入',()=>go('setup'),'plug');
+    root.append(titlebar('工作概览','',client));
+    const grid=element('div','home-grid'),main=element('div','home-column'),side=element('div','home-column');
+    grid.append(main,side);root.append(grid);
+    hero(main);
+    const quick=panel('常用操作',button('工具目录',()=>go('tools'),'tools','text-button'));
+    const entries=element('div','quick-grid');
+    const shortcuts=[
+      ['chip','器件搜索','按料号与规格查找','',()=>go('tools',{id:'parts.search'})],
+      ['diagram','原理图','元件、引脚和网络','blue',()=>go('tools',{id:'schematic.page'})],
+      ['board','PCB 检查','板层、走线与间距','purple',()=>go('tools',{id:'pcb.audit'})],
+      ['folder','文件工程','独立处理 .eprj3','amber',()=>go('files')]
+    ];
+    for (const [name,title,description,tone,action] of shortcuts) {
+      const row=button('',action,null,'quick'),symbol=element('span','symbol '+tone);
+      symbol.append(glyph(name));
+      const text=element('div');
+      text.append(element('b','',title),element('small','',description));
+      row.append(symbol,text,glyph('chevron')); entries.append(row);
+    }
+    quick.append(entries);main.append(quick);
+    const health=element('div');
+    health.dataset.health='';
+    side.append(health);
+    const files=panel('文件渠道',button('打开',()=>go('files'),'folder','text-button'));
+    files.append(element('p','tip',selectedFile?selectedPath:'选择已有的 .eprj3 目录工程，或从空白原理图开始。无需安装桌面 EDA。'));
+    side.append(files);
+    recent(main);
+    status();
+  }
+  async function copyText(value,source) {
+    try {await navigator.clipboard.writeText(value);notify('配置已复制。');}
+    catch {
+      const range=document.createRange();range.selectNodeContents(source);
+      const selection=getSelection();selection.removeAllRanges();selection.addRange(range);
+      if (document.execCommand('copy')) notify('配置已复制。');
+      else notify('已选中配置，请按 Ctrl+C 复制。');
+    }
+  }
+  function showDetails(){
+    const box=$('[data-setup]');
+    if (!box) return;
+    const items=panel('接入本机客户端');
+    items.append(element('p','tip','将这一项合并到支持 stdio 的 MCP 客户端配置。保留已有配置和其他服务。'));
+    if (info?.executable) {
+      const config=JSON.stringify({mcpServers:{[info.name]:{command:info.executable,args:['serve']}}},null,2);
+      const view=element('pre','',config);
+      items.append(view,button('复制配置',()=>copyText(config,view),'copy','btn primary'));
+    }
+    const steps=element('ol');
+    for (const s of ['把可执行文件放在固定位置，使用最终路径。','保存客户端配置，重新加载对应的 MCP 服务。','在客户端调用 eda_read，输入 {"id":"server.info","args":{}}，核对版本。']) steps.append(element('li','',s));
+    items.append(steps);
+    const aside=element('div','home-column'),health=element('div');
+    health.dataset.health='';aside.append(health);
+    const block=panel('本机自检');
+    if (probe) {
+      block.append(element('p','tip','已核对 MCP 握手、响应、四个入口和程序版本。测试进程已正常退出。'));
+      for (const id of probe.entries) block.append(element('span','tag',id));
+    }
+    block.append(element('p','tip','自检确认本机程序可以启动，不表示其他客户端已接入。'));
+    if (info?.cli_path) block.append(element('p','tip','桌面 CLI · '+info.cli_path));
+    else block.append(element('p','tip','非默认安装目录可设置进程环境变量 EXIAOR_JLCEDA_CLI，指向可信的客户端可执行文件。'));
+    if (stamp) block.append(element('p','tip','最近自检 · '+stamp));
+    aside.append(block);
+    box.replaceChildren(items,aside);
+    status();
+  }
+  function setup(root) {
+    root.append(titlebar('客户端接入','中控台和外部客户端分别管理会话。配置只在点击复制时写入剪贴板。'));
+    const box=element('div','setup');box.dataset.setup='';
+    root.append(box);showDetails();
+  }
+  mount();go('home');check();
+})();

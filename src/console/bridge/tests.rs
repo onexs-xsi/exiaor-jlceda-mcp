@@ -1,0 +1,143 @@
+use super::*;
+
+#[tokio::test]
+async fn hello_reports_local_metadata_without_using_the_recent_list() {
+    let server = Server::default();
+    let packet = dispatch(&server, r#"{"seq":1,"op":"hello","args":{}}"#).await;
+    assert_eq!(packet["seq"], 1);
+    assert_eq!(packet["ok"], true);
+    let info = &packet["data"];
+    assert_eq!(info["name"], NAME);
+    assert_eq!(info["version"], VERSION);
+    assert!(info["executable"].is_string());
+    assert_eq!(info["cli_path"].is_string(), info["cli_available"]);
+    assert_eq!(info["transport"], "stdio");
+    assert!(info["platform"].is_string());
+    let recent = dispatch(&server, r#"{"seq":2,"op":"find","args":{"recent":true}}"#).await;
+    assert_eq!(recent["data"]["total"], 0);
+}
+
+#[tokio::test]
+async fn one_server_shares_focus_and_remembers_only_successful_calls() {
+    let server = Server::default();
+    let found = dispatch(
+        &server,
+        r#"{"seq":1,"op":"find","args":{"query":"画导线","access":"read","channel":"cli"}}"#,
+    )
+    .await;
+    let row = &found["data"]["items"][0];
+    assert_eq!(row["id"], "schematic.preview");
+    assert_eq!(row["kind"], "add_wire");
+    let schema = dispatch(
+        &server,
+        r#"{"seq":2,"op":"schema","args":{"id":"schematic.preview","kind":"add_wire"}}"#,
+    )
+    .await;
+    assert_eq!(schema["data"]["kind"], "add_wire");
+    assert!(schema["data"]["inputSchema"]["properties"]["change"].is_object());
+    for seq in [3, 4] {
+        let raw = json!({"seq":seq,"op":"read","args":{"id":"server.info"}}).to_string();
+        assert_eq!(
+            dispatch(&server, &raw).await,
+            json!({"seq":seq,"ok":true,"data":{"name":NAME,"version":VERSION}})
+        );
+    }
+    let query = r#"{"seq":5,"op":"find","args":{"recent":true}}"#;
+    let recent = dispatch(&server, query).await;
+    assert_eq!(recent["data"]["total"], 1);
+    assert_eq!(recent["data"]["items"][0]["id"], "server.info");
+    assert_eq!(
+        dispatch(&Server::default(), query).await["data"]["total"],
+        0
+    );
+}
+
+#[tokio::test]
+async fn confirmation_is_an_explicit_top_level_boolean_and_never_bypasses_access_checks() {
+    let server = Server::default();
+    for raw in [
+        r#"{"seq":1,"op":"write","args":{"id":"server.info"}}"#,
+        r#"{"seq":1,"op":"write","args":{"id":"server.info"},"confirmed":false}"#,
+        r#"{"seq":1,"op":"write","args":{"id":"server.info","args":{"confirmed":true}}}"#,
+    ] {
+        assert_eq!(
+            dispatch(&server, raw).await["error"]["code"],
+            "confirmation_required"
+        );
+    }
+    for (raw, code) in [
+        (
+            r#"{"seq":2,"op":"write","args":{"id":"server.info"},"confirmed":"true"}"#,
+            "invalid_request",
+        ),
+        (
+            r#"{"seq":2,"op":"write","args":{"id":"server.info"},"confirmed":true}"#,
+            "wrong_tool",
+        ),
+        (
+            r#"{"seq":2,"op":"read","args":{"id":"schematic.apply"},"confirmed":true}"#,
+            "wrong_tool",
+        ),
+        (
+            r#"{"seq":2,"op":"write","args":{"id":"schematic.apply"},"confirmed":true}"#,
+            "invalid_args",
+        ),
+        (
+            r#"{"seq":2,"op":"schema","args":{"id":"server.info","kind":"unknown"}}"#,
+            "unknown_kind",
+        ),
+        (r#"{"seq":2,"op":"find","args":{}}"#, "missing_query"),
+    ] {
+        let result = dispatch(&server, raw).await;
+        assert_eq!(result["seq"], 2);
+        assert_eq!(result["ok"], false);
+        assert_eq!(result["error"]["code"], code);
+        assert!(result.get("data").is_none());
+    }
+}
+
+#[tokio::test]
+async fn malformed_and_duplicate_messages_never_echo_the_arguments() {
+    let server = Server::default();
+    for raw in [
+        r#"{"seq":1,"op":"write","confirmed":false,"confirmed":true,"args":{"id":"private-input"}}"#,
+        r#"{"seq":1,"op":"find","args":{"query":"private-input","qu\u0065ry":"q"}}"#,
+        r#"{"seq":1,"op":"read","args":{"id":"server.info","args":{"a":[{"x":"private-input","x":true}]}}}"#,
+        r#"{"seq":1,"op":"hello","args":{}}{"private-input":1}"#,
+    ] {
+        let result = dispatch(&server, raw).await;
+        assert_eq!(result["seq"], 0);
+        assert_eq!(result["error"]["code"], "invalid_json");
+        assert!(!result.to_string().contains("private-input"));
+    }
+    for raw in [
+        r#"{"seq":1,"op":"private-input","args":{}}"#,
+        r#"{"seq":1,"op":"hello","args":[]}"#,
+        r#"{"seq":1,"op":"hello","extra":"private-input","args":{}}"#,
+        r#"{"seq":1,"op":"connection","args":{"executable":"private-input"}}"#,
+        r#"{"seq":1,"op":"find","args":{"private-input":true}}"#,
+        r#"{"seq":1,"op":"read","args":{"id":"server.info","args":{"private-input":true}}}"#,
+    ] {
+        let result = dispatch(&server, raw).await;
+        assert_eq!(result["seq"], 1);
+        assert_eq!(result["ok"], false);
+        assert!(!result.to_string().contains("private-input"));
+    }
+}
+
+#[tokio::test]
+async fn limits_apply_to_utf8_bytes_and_js_safe_integer_sequences() {
+    let server = Server::default();
+    for seq in ["null", "0", "-1", "1.25", "9007199254740992", r#""1""#] {
+        let raw = format!(r#"{{"seq":{seq},"op":"read","args":{{"id":"server.info"}}}}"#);
+        assert_eq!(dispatch(&server, &raw).await["seq"], 0);
+    }
+    let mut raw = json!({"seq":MAX_SEQ,"op":"find","args":{"query":"中文"}}).to_string();
+    raw.push_str(&" ".repeat(MAX_INPUT - raw.len()));
+    assert_eq!(dispatch(&server, &raw).await["seq"], MAX_SEQ);
+    raw.push(' ');
+    assert_eq!(
+        dispatch(&server, &raw).await["error"]["code"],
+        "message_too_large"
+    );
+}

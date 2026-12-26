@@ -1,5 +1,5 @@
 //! One explicit tool invocation per process, without a stdio protocol session.
-mod input;
+pub(crate) mod input;
 use std::{
     io::{self, Read},
     process::ExitCode,

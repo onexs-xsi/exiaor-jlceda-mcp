@@ -1,0 +1,123 @@
+//! Local console messages use the same typed tools and recent list as one MCP session.
+mod connection;
+
+use rmcp::{handler::server::wrapper::Parameters, model::CallToolResult};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Map, Value, json};
+
+use crate::{
+    NAME, VERSION,
+    catalog::{Outcome, Problem},
+    editor,
+    mcp::Server,
+    terminal::input,
+};
+
+const MAX_INPUT: usize = 1024 * 1024;
+// Correlation IDs must make the round trip through a JavaScript number.
+const MAX_SEQ: u64 = (1 << 53) - 1;
+const INVALID: Problem = Problem {
+    code: "invalid_request",
+    message: "Use a positive safe integer seq, a supported op and an args object.",
+};
+const BAD_ARGS: Problem = Problem {
+    code: "invalid_args",
+    message: "Check the arguments for the selected operation.",
+};
+const UNCONFIRMED: Problem = Problem {
+    code: "confirmation_required",
+    message: "Review the exact write and confirm it explicitly before execution.",
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Message {
+    op: String,
+    args: Map<String, Value>,
+    #[serde(default)]
+    confirmed: bool,
+}
+
+fn hello() -> Value {
+    let executable = std::env::current_exe().ok();
+    let cli = editor::executable().ok();
+    json!({
+        "name":NAME, "version":VERSION, "platform":std::env::consts::OS,
+        "executable":executable.as_ref().map(|p|p.to_string_lossy()),
+        "cli_path":cli.as_ref().map(|p|p.to_string_lossy()),
+        "cli_available":cli.is_some(), "transport":"stdio"
+    })
+}
+
+fn parameters<T: DeserializeOwned>(args: Value) -> Result<Parameters<T>, Problem> {
+    serde_json::from_value(args)
+        .map(Parameters)
+        .map_err(|_| BAD_ARGS)
+}
+
+async fn invoke(server: &Server, envelope: Value) -> Result<CallToolResult, Problem> {
+    let Message {
+        op,
+        args,
+        confirmed,
+    } = serde_json::from_value(envelope).map_err(|_| INVALID)?;
+    let args = Value::Object(args);
+    Ok(match op.as_str() {
+        "hello" | "connection" if args != json!({}) => return Err(BAD_ARGS),
+        "hello" => CallToolResult::structured(hello()),
+        "connection" => CallToolResult::structured(connection::check().await?),
+        "find" => server.eda_find(parameters(args)?),
+        "schema" => server.eda_schema(parameters(args)?),
+        "read" => server.eda_read(parameters(args)?).await,
+        "write" if confirmed => server.eda_write(parameters(args)?).await,
+        "write" => return Err(UNCONFIRMED),
+        _ => return Err(INVALID),
+    })
+}
+
+fn failure(seq: u64, code: &str, message: &str) -> Value {
+    json!({"seq":seq,"ok":false,"error":{"code":code,"message":message}})
+}
+
+fn reply(seq: u64, result: Result<CallToolResult, Problem>) -> Value {
+    let result = match result {
+        Ok(result) => result,
+        Err(problem) => return failure(seq, problem.code, problem.message),
+    };
+    if let Some(value) = result.structured_content {
+        if result.is_error != Some(true) {
+            return json!({"seq":seq,"ok":true,"data":value});
+        }
+        if let (Some(code), Some(message)) = (value["code"].as_str(), value["message"].as_str()) {
+            return failure(seq, code, message);
+        }
+    }
+    failure(seq, "missing_result", "Check the outcome before retrying.")
+}
+
+pub(super) async fn dispatch(server: &Server, raw: &str) -> Value {
+    if raw.len() > MAX_INPUT {
+        return failure(0, "message_too_large", "Provide a message of up to 1 MiB.");
+    }
+    let Some(mut envelope) = input::parse(raw.as_bytes()) else {
+        return failure(
+            0,
+            "invalid_json",
+            "Provide one JSON object with unique keys.",
+        );
+    };
+    // Reserve zero for an uncorrelatable message. Keep the caller's sequence
+    // on all argument, capability and transport errors.
+    let Some(seq) = envelope
+        .as_object_mut()
+        .and_then(|o| o.remove("seq"))
+        .and_then(|v| v.as_u64())
+        .filter(|s| (1..=MAX_SEQ).contains(s))
+    else {
+        return failure(0, INVALID.code, INVALID.message);
+    };
+    reply(seq, invoke(server, envelope).await)
+}
+
+#[cfg(test)]
+mod tests;

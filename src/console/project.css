@@ -1,0 +1,88 @@
+.projectspace { width: 100%; max-width: 1500px; min-width: 0; margin-inline: auto; display: grid; gap: 16px; container-type: inline-size; color: var(--ink); }
+.projectspace [hidden] { display: none !important; }
+.projectspace .panel { min-width: 0; background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); }
+.projectspace .pr-connect, .projectspace .pr-summary, .projectspace .pr-active, .projectspace .pr-directory { padding: clamp(16px, 2vw, 27px); }
+.projectspace h2, .projectspace h3, .projectspace p { margin: 0; }
+.projectspace h2 { font-size: 1.16rem; line-height: 1.45; letter-spacing: -.02em; }
+.projectspace h3 { font-size: .84rem; font-weight: 600; line-height: 1.55; }
+.projectspace .pr-icon { display: inline-flex; flex: none; align-items: center; justify-content: center; line-height: 0; }
+.projectspace .pr-icon svg { width: 16px; height: 16px; }
+.projectspace .pr-big-icon, .projectspace .pr-doc-icon { display: grid; place-items: center; flex: none; color: var(--accent-dark); background: var(--tint); border-radius: 9px; }
+.projectspace .pr-big-icon { width: 45px; height: 45px; }
+.projectspace .pr-big-icon svg { width: 22px; height: 22px; }
+.projectspace .pr-connect { max-width: 850px; }
+.projectspace .pr-connect-lead, .projectspace .pr-project-name, .projectspace .pr-active-name { display: flex; align-items: center; gap: 13px; min-width: 0; }
+.projectspace .pr-connect-lead p, .projectspace .pr-active-info p { margin-top: 4px; color: var(--muted); font-size: .86rem; line-height: 1.65; }
+.projectspace .pr-connect-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: end; gap: 11px; margin-top: 21px; }
+.projectspace .pr-field { display: grid; min-width: 0; gap: 5px; }
+.projectspace .pr-field > .label { color: var(--muted); font-size: .77rem; font-weight: 600; }
+.projectspace .pr-field > .input, .projectspace .pr-field > .select { box-sizing: border-box; width: 100%; min-width: 0; }
+.projectspace .pr-summary-top, .projectspace .pr-active, .projectspace .pr-directory-head { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.projectspace .pr-project-name > div { min-width: 0; }
+.projectspace .pr-project-name h2 { font-size: 1.35rem; overflow-wrap: anywhere; }
+.projectspace .pr-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.projectspace .pr-identifier { display: flex; min-width: 0; align-items: flex-start; gap: 4px; color: var(--muted); }
+.projectspace .pr-identifier code { min-width: 0; font-size: .76rem; line-height: 1.65; overflow-wrap: anywhere; user-select: text; }
+.projectspace .pr-identifier .btn.icon { flex: none; height: 21px; width: 21px; min-height: 21px; border: 0; padding: 0; background: transparent; box-shadow: none; color: var(--muted); }
+.projectspace .pr-identifier .pr-icon svg { width: 12px; height: 12px; }
+.projectspace .pr-quiet { padding: 4px 6px; min-height: 29px; box-shadow: none; background: transparent; border: 0; color: var(--accent-dark); font-size: .82rem; }
+.projectspace .pr-quiet:hover { text-decoration: underline; }
+.projectspace .pr-meta { margin: 8px 0 0 58px; color: var(--muted); font-size: .77rem; }
+.projectspace .pr-meta:empty { display: none; }
+.projectspace .pr-counts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 18px; border-top: 1px solid var(--line); }
+.projectspace .pr-counts:empty, .projectspace .pr-active:empty { display: none; }
+.projectspace .pr-count { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 14px 12px 0 0; color: var(--muted); font-size: .81rem; }
+.projectspace .pr-count strong { font-size: 1rem; color: var(--ink); font-variant-numeric: tabular-nums; }
+.projectspace .pr-active { border-left: 3px solid var(--accent); }
+.projectspace .pr-active-info { min-width: 0; }
+.projectspace .pr-active-info h3 { color: var(--muted); font-weight: 500; font-size: .76rem; }
+.projectspace .pr-active-name { gap: 7px; margin: 5px 0; }
+.projectspace .pr-active-name > .pr-icon { color: var(--accent-dark); }
+.projectspace .pr-active-name > strong { overflow-wrap: anywhere; }
+.projectspace .pr-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 13px; font-size: .81rem; }
+.projectspace .pr-crumbs .pr-quiet { min-height: 22px; padding: 1px 0; }
+.projectspace .pr-crumbs .pr-icon { color: var(--muted); }
+.projectspace .pr-crumbs .pr-icon svg { width: 12px; height: 12px; }
+.projectspace .pr-crumb-current { color: var(--muted); overflow-wrap: anywhere; }
+.projectspace .pr-filters { display: grid; grid-template-columns: minmax(96px, .6fr) minmax(93px, .55fr) minmax(130px, 1.7fr) auto auto; gap: 9px; align-items: end; margin: 14px 0 18px; }
+.projectspace .pr-feedback { font-size: .83rem; color: var(--muted); line-height: 1.6; }
+.projectspace .pr-feedback:not(:empty) { margin-top: 9px; }
+.projectspace .pr-error { display: grid; gap: 3px; padding: 9px 13px; color: var(--danger); border-left: 2px solid var(--danger); background: var(--canvas); overflow-wrap: anywhere; }
+.projectspace .pr-error code { font-size: .75rem; }
+.projectspace .pr-list { min-width: 0; }
+.projectspace .pr-row { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; gap: 11px; align-items: center; min-width: 0; padding: 11px 7px; border-top: 1px solid var(--line); }
+.projectspace .pr-depth-1 { padding-left: 30px; }
+.projectspace .pr-depth-2 { padding-left: 54px; }
+.projectspace .pr-doc-icon { width: 31px; height: 32px; color: var(--muted); background: var(--canvas); border: 1px solid var(--line); border-radius: 7px; }
+.projectspace .pr-row-body, .projectspace .pr-row-title { min-width: 0; }
+.projectspace .pr-row-title { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.projectspace .pr-row-title strong { font-size: .9rem; font-weight: 600; overflow-wrap: anywhere; }
+.projectspace .pr-kind, .projectspace .pr-inventory-only, .projectspace .pr-parent { color: var(--muted); font-size: .73rem; }
+.projectspace .pr-parent { display: block; overflow-wrap: anywhere; }
+.projectspace .pr-live { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 5px; background: var(--tint); color: var(--accent-dark); font-size: .7rem; font-weight: 600; }
+.projectspace .pr-live::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.projectspace .pr-empty { padding: 17px 0; color: var(--muted); font-size: .84rem; }
+.projectspace .pr-pager { display: flex; align-items: center; gap: 8px; border-top: 1px solid var(--line); padding-top: 12px; }
+.projectspace .pr-pager .pr-field { display: flex; align-items: center; gap: 6px; }
+.projectspace .pr-pager .select { width: auto; min-height: 30px; padding-block: 3px; font-size: .78rem; }
+.projectspace .pr-range { margin-left: auto; font-size: .78rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.projectspace .pr-pager > .btn.icon { width: 31px; height: 31px; min-height: 31px; padding: 0; }
+.projectspace :is(button, input, select):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.projectspace button:disabled { cursor: default; opacity: .52; }
+@container (max-width: 680px) {
+  .projectspace .pr-active, .projectspace .pr-summary-top { align-items: flex-start; flex-direction: column; gap: 12px; }
+  .projectspace .pr-meta { margin-left: 0; }
+  .projectspace .pr-filters { grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto; }
+  .projectspace .pr-filters > .pr-field:nth-child(3) { grid-column: 1 / 3; grid-row: 2; }
+  .projectspace .pr-filters > button[type=submit] { grid-column: 3; grid-row: 2; }
+  .projectspace .pr-filters > .pr-quiet { grid-column: 3; grid-row: 1; }
+  .projectspace .pr-connect-form { grid-template-columns: minmax(0, 1fr); }
+  .projectspace .pr-connect-form > button { justify-self: start; }
+}
+@container (max-width: 420px) {
+  .projectspace .pr-counts { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .projectspace .pr-depth-1 { padding-left: 16px; }
+  .projectspace .pr-depth-2 { padding-left: 25px; }
+  .projectspace .pr-row { grid-template-columns: 22px minmax(0,1fr) auto; gap: 6px; }
+  .projectspace .pr-doc-icon { width: 22px; height: 27px; }
+}

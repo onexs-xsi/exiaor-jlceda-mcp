@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-__SCRIPT_HASH__'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-src 'none'">
+<title>JLCEDA MCP · 中控台</title>
+<style>__CSS__</style>
+</head>
+<body>
+<div id="shell">
+  <aside>
+    <div class="brand">
+      <svg aria-hidden="true" viewBox="0 0 40 40">
+        <rect x="1" y="1" width="38" height="38" rx="10" fill="#08775e"/>
+        <path d="M11 13v10a4 4 0 0 0 4 4h10a4 4 0 0 0 4-4V13m-9-2v16" stroke="#fff" stroke-width="2.4" fill="none"/>
+        <circle cx="11" cy="13" r="2.8" fill="#fff"/><circle cx="20" cy="11" r="2.8" fill="#b1ffcf"/><circle cx="29" cy="13" r="2.8" fill="#fff"/>
+      </svg>
+      <div><b>JLCEDA <span>MCP</span></b><small>本机中控台</small></div>
+    </div>
+    <nav aria-label="主导航"></nav>
+    <div class="local">
+      <span class="local-mark"></span>
+      <div><strong>本机运行</strong><small id="build"></small></div>
+    </div>
+  </aside>
+  <div class="workspace">
+    <header class="topbar">
+      <button id="collapse" class="btn icon" title="折叠导航" aria-label="折叠导航"></button>
+      <div class="crumb">工作区<span>/</span><strong id="place">工作概览</strong></div>
+      <button id="search" class="btn search-bar" aria-label="查找工具"><span>查找工具</span><kbd>Ctrl K</kbd></button>
+      <button class="btn connection-state" id="link-state" title="查看客户端接入和自检结果"></button>
+      <button id="about" class="btn icon" aria-label="接入说明" title="接入说明"></button>
+    </header>
+    <div id="surface"><main id="content" tabindex="-1" aria-label="工作区内容"></main></div>
+  </div>
+</div>
+<dialog id="question" aria-labelledby="question-title">
+  <div class="dialog-inner">
+    <h2 id="question-title"></h2>
+    <pre id="details"></pre>
+    <div class="actions">
+      <button class="btn" id="no" autofocus>取消</button>
+      <button class="btn primary" id="yes">确认</button>
+    </div>
+  </div>
+</dialog>
+<div class="toasts" role="status" aria-live="polite"></div>
+<script>__APP__</script>
+</body></html>
