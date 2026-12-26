@@ -23,6 +23,8 @@ const PREPARE: &str = concat!(
     "\n",
     include_str!("editor/components.js"),
     "\n",
+    include_str!("editor/replace_part.js"),
+    "\n",
     include_str!("editor/prepare.js")
 );
 pub(crate) const VALID_SECONDS: u64 = 600;
@@ -65,6 +67,19 @@ enum Change {
         rotation: u16,
         #[serde(default)]
         mirror: bool,
+    },
+    /// Replace one ordinary part through the native source API. Requires save=true.
+    /// Only a single-unit candidate with matching footprint name and unique, coincident pins.
+    /// The editor may change instance properties. Recheck the netlist and PCB after replacement.
+    ReplacePart {
+        /// Exact existing component primitive ID.
+        id: String,
+        /// Current supplier code from the placed component.
+        current_part: String,
+        /// New system device ID from parts.search.
+        device_id: String,
+        /// Exact new supplier code of that device.
+        expected_part: String,
     },
     /// Change only the given fields of one part. Moving pins can change connections.
     UpdatePart {
@@ -171,6 +186,24 @@ impl Request {
                 {
                     return Err(invalid(
                         "Specify device_id, an exact uppercase supplier code and a quarter-turn rotation.",
+                    ));
+                }
+            }
+            Change::ReplacePart {
+                id,
+                current_part,
+                device_id,
+                expected_part,
+            } => {
+                if !self.save
+                    || id.trim().is_empty()
+                    || device_id.trim().is_empty()
+                    || current_part == expected_part
+                    || !crate::parts::part(current_part)
+                    || !crate::parts::part(expected_part)
+                {
+                    return Err(invalid(
+                        "Use save=true, a primitive ID, a new device ID and two distinct uppercase supplier codes.",
                     ));
                 }
             }
@@ -282,6 +315,14 @@ impl Request {
                     code: "designator_used",
                     message: "Another part on the active page has this designator.",
                 },
+                "replacement_conflict" => Problem {
+                    code: "replacement_conflict",
+                    message: "Cannot reconcile the active part and native source or resolve a unique system device. Check the designator, IDs and original code. No-connect pins and uncertain wire geometry are unsupported.",
+                },
+                "replacement_geometry" => Problem {
+                    code: "replacement_geometry",
+                    message: "Candidate footprint label or numbered pin positions differ. Review schematic.substitution.",
+                },
                 "wire_missing" => Problem {
                     code: "wire_missing",
                     message: "No unique native wire with this ID on the active page.",
@@ -374,6 +415,8 @@ const APPLY: &str = concat!(
     "\n",
     include_str!("editor/components.js"),
     "\n",
+    include_str!("editor/replace_part.js"),
+    "\n",
     include_str!("editor/apply.js")
 );
 pub(crate) const STALE: Problem = Problem {
@@ -422,6 +465,7 @@ impl Action for Apply {
         let payload = json!({
             "change":req.change,"page_id":req.page_id,"tab":snapshot.tab,"guard":snapshot.guard,
             "save":req.save,"version":snapshot.info.editor_version,"expires":expires,
+            "replacement":if matches!(&req.change,Change::ReplacePart{..}){Some(&snapshot.before)}else{None},
             "drawing_before":if matches!(&req.change,Change::Drawing{..}){Some(&snapshot.before)}else{None},
             "part_binding": {
                 "device_id": snapshot.before["device_id"], "part":snapshot.before["part"],
@@ -453,14 +497,22 @@ impl Action for Apply {
         {
             state = "unknown";
         }
-        let result = json!({
+        let mut result = json!({
             "plan_id":self.plan_id,"page_id":req.page_id,"state":state,
             "primitive_id":status["id"],"verified":status["verified"],"saved":status["saved"],
             "before_revision":snapshot.revision,"operation":operation
         });
+        if let Change::ReplacePart { id, .. } = &req.change {
+            result["previous_primitive_id"] = json!(id);
+            result["source_accepted"] = status["source_accepted"].clone();
+        }
         lease.finish(&result)?;
         match state {
             "verified" => Ok(result),
+            "rejected" if status["declined"] == true => Err(Problem {
+                code: "replacement_rejected",
+                message: "The editor declined the replacement. Review the original part and candidate before another preview.",
+            }),
             "rejected" => Err(STALE),
             "save_failed" => Err(Problem {
                 code: "save_failed",
@@ -572,6 +624,21 @@ mod tests {
             "Manufacturer",
         ] {
             input["change"]["properties"] = json!({(key):"value"});
+            assert!(!valid(&input));
+        }
+    }
+    #[test]
+    fn replacement_needs_a_distinct_part_and_explicit_save() {
+        let mut input = json!({"project":"demo","project_id":"id","page_id":"p",
+            "change":{"kind":"replace_part","id":"r","device_id":"d","current_part":"C1","expected_part":"C2"}});
+        let valid = |v: &Value| {
+            serde_json::from_value::<Request>(v.clone()).is_ok_and(|req| req.validate().is_ok())
+        };
+        assert!(!valid(&input));
+        input["save"] = json!(true);
+        assert!(valid(&input));
+        for code in ["C1", "c2", "C", ""] {
+            input["change"]["expected_part"] = json!(code);
             assert!(!valid(&input));
         }
     }

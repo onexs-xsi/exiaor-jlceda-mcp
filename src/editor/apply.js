@@ -21,14 +21,19 @@ return readPage(async () => {
     const texts = eda.sch_PrimitiveText;
     let id = c.id ?? null;
     let accepted = false;
+    const confirmDispatch=async (before=true)=>{
+        if(!await matches()) return false;
+        if(!before) return true;
+        const now=await eda.sys_FileManager.getDocumentSource();
+        return !!now && guardSource(now)===query.guard && await matches() &&
+            Date.now()<query.expires*1000;
+    };
     switch(c.kind){
+        case "replace_part":
+            if(query.save!==true) return reject();
+            return replacePart(c,query.replacement,confirmDispatch);
         case "drawing": {
-            const r=await applyDrawing(c.edit,query.drawing_before,async()=>{
-                if(!await matches()) return false;
-                const now=await eda.sys_FileManager.getDocumentSource();
-                return !!now && guardSource(now)===query.guard && await matches() &&
-                    Date.now()<query.expires*1000;
-            });
+            const r=await applyDrawing(c.edit,query.drawing_before,confirmDispatch);
             id=r?.id;
             accepted=!!id;
             break;

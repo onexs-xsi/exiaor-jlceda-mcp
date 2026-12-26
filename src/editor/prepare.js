@@ -11,6 +11,11 @@ return readPage(async () => {
         if (result.issue) return result;
         before=result.before;
     }
+    if (change.kind==="replace_part") {
+        const result=await inspectReplacement(change);
+        if(result.issue) return result;
+        before=result.before;
+    }
     if (isPartChange(change)) {
         const result=await inspectPart(change);
         if (result.issue) return result;

@@ -203,8 +203,8 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::edit::Request>(
             "schematic.preview",
             Channel::Cli,
-            "Preview an edit to text, system parts, wires, net ports or graphics, or a save via CLI on the active schematic. Changes can affect connections. Requires exact project, project ID and page ID. Returns the current target, content revision and ten-minute plan ID. No edits, saves or disk writes.",
-            "schematic edit preview change text save revision 原理图操作预览 文字修改 文本新增 删除文字 计划 保存文档 指纹 器件放置 器件变换 旋转镜像 修改位号 删除器件 元件属性 add_part update_part remove_part placement drawing wire connection pin net port rectangle polygon circle 导线连线 改网络名 网络端口 画图 圆 矩形 多边形",
+            "Preview an edit to text, system parts, wires, net ports or graphics, or a save via CLI on the active schematic. Native replace_part requires save=true and can reset properties. Changes can affect connections. Requires exact project, project ID and page ID. Returns the current target, content revision and ten-minute plan ID. No edits, saves or disk writes.",
+            "schematic edit preview change text save revision 原理图操作预览 文字修改 文本新增 删除文字 计划 保存文档 指纹 器件放置 器件变换 旋转镜像 修改位号 删除器件 元件属性 add_part update_part replace_part remove_part placement 器件替换 换件 drawing wire connection pin net port rectangle polygon circle 导线连线 改网络名 网络端口 画图 圆 矩形 多边形",
             &[
                 "editor",
                 "page",
@@ -220,13 +220,15 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::edit::Apply>(
             "schematic.apply",
             Channel::Cli,
-            "Apply a single ten-minute schematic.preview result via desktop CLI. Backs up the active page locally, then edits text, ordinary parts, wiring, ports or graphics, or saves. save=true includes any pending document edits. Verifies the live page, not remote persistence. Never replay an unknown result.",
-            "schematic apply edit text save 原理图执行 应用变更 文字修改 文本新增 删除文字 保存文档 器件放置 器件变换 器件属性 删除器件 接线 导线 网络端口 图形 drawing wire port graphic",
+            "Apply a single ten-minute schematic.preview result via desktop CLI. Backs up the active page locally, then edits text, ordinary parts, wiring, ports or graphics, or saves. replace_part writes source asynchronously. save=true includes any pending document edits. Verifies the live page, not remote persistence. Never replay an unknown result.",
+            "schematic apply edit text save 原理图执行 应用变更 文字修改 文本新增 删除文字 保存文档 器件放置 器件变换 器件属性 删除器件 换件 器件替换 接线 导线 网络端口 图形 drawing wire port graphic",
             &[
                 "plan_id",
                 "page_id",
                 "state",
                 "primitive_id",
+                "previous_primitive_id",
+                "source_accepted",
                 "verified",
                 "saved",
                 "before_revision",

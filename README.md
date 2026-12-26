@@ -419,6 +419,16 @@ cargo run --locked -- schema schematic.page
 - `update_part` 和 `remove_part` 使用当前页上普通器件的原语 `id`。更新至少一个字段，坐标成对传入。位号只查当前页重名。自定义属性仅接受字符串，禁止通过属性覆盖器件、符号、封装等受管字段。删除只传 `kind` 和 `id`。
 - 移动或删除器件可能改变电气连接。请在保存前复查引脚、导线、物料和原生网表。仅修改名称或自定义值不会替换系统库器件。
 
+要实际换件，先用 `schematic.substitution` 检查差异，再用 `schematic.preview` 预览下列操作。将 `save` 设为 `true` 会同时保存这张图页上的其他待保存改动。请先确认当前页状态。
+
+```json
+{"id":"schematic.preview","args":{"project":"示例电源板","project_id":"<project-id>","page_id":"<page-id>","save":true,"change":{"kind":"replace_part","id":"<primitive-id>","current_part":"C25804","device_id":"<new-system-device-id>","expected_part":"C22775"}}}
+```
+
+- 仅接受可唯一定位的普通器件和仅含一个单元的系统库候选，要求新旧料号不同、封装名相同、针号唯一且投影坐标一致。现有引脚必须能确认未设禁连。核对 `before.instance`、`before.candidate` 和 `before.contacts` 后再调用 `schematic.apply`。
+- 替换走编辑器原生异步接口。执行后检查当前页和源记录，核对位号、唯一标识、位置、方向、BOM 和转 PCB 设置、引脚与接触导线。检查通过才请求保存并复查。若回执显示 `source_accepted` 为真而结果未确认，先复查现场，切勿自动重试。
+- 编辑器可能重置自定义属性。保存后请核实物料参数、属性、网表和 PCB 关联，封装同名与接触一致无法保证可互换。
+
 ### 导线、端口与图形
 
 `schematic.preview` 的 `change` 也可以使用 `drawing`，在 `edit` 中给出一项明确的操作。以下示例用实际引脚 ID 连接两个端点。整数坐标和长度的单位为 10 mil。
