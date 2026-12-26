@@ -633,6 +633,23 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "next_offset",
             ],
         ),
+        entry::<crate::eprj::connections::Inspect>(
+            "file.connections",
+            Channel::File,
+            "Trace schematic wire endpoints, pin positions, pad numbers and ambiguous contacts in a local .eprj3 directory. Groups use exact endpoints on one page, in 10 mil. Read-only geometry evidence, no desktop or electrical validation.",
+            "file eprj3 connections wires nets pins mapping ambiguous endpoints contacts geometry 文件连线 文件网络 端点 引脚位置 连接检查 连通性 碰接 歧义",
+            &[
+                "project",
+                "view",
+                "summary",
+                "units",
+                "rules",
+                "total",
+                "items",
+                "offset",
+                "next_offset",
+            ],
+        ),
     ]
 });
 

@@ -1,4 +1,5 @@
 //! Local folder-format projects. No desktop editor is needed.
+pub mod connections;
 pub mod create;
 pub mod diff;
 pub mod edit;

@@ -1,0 +1,167 @@
+use super::*;
+use std::fs;
+use tempfile::TempDir;
+
+const HEAD: &str = r#"{"type":"DOCHEAD"}||{"docType":"SCH_PAGE","uuid":"sheet"}|"#;
+
+fn project(rows: &str) -> TempDir {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("demo.eprj3"), r#"{"format":"folder"}"#).unwrap();
+    fs::create_dir_all(root.path().join("sch/s")).unwrap();
+    fs::write(root.path().join("sch/s/a.esch2"), format!("{HEAD}\n{rows}")).unwrap();
+    root
+}
+
+fn query(path: &std::path::Path, mut args: Value) -> Outcome {
+    args["path"] = json!(path);
+    serde_json::from_value::<Inspect>(args).unwrap().read()
+}
+
+#[tokio::test]
+async fn generated_component_and_wire_match_only_at_an_endpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test");
+    let request = json!({
+        "project":{"output_dir":path,"schematic":"S","pages":[{"title":"A","wires":[
+            {"start":[0,100],"end":[40,100],"net":"SIG"},
+            {"start":[160,90],"end":[160,110],"net":"OTHER"}
+        ]}]},
+        "name":"pair","page":"A","designator":"U1","value":"sample","x":100,"y":100,
+        "body_width":80,"body_height":40,"pin_length":20,
+        "terminals":[
+            {"number":"1","name":"A","side":"left","pin_y":0,"pad_x":-50,"pad_y":0,"pad_width":30,"pad_height":40},
+            {"number":"2","name":"B","side":"right","pin_y":0,"pad_x":50,"pad_y":0,"pad_width":30,"pad_height":40}
+        ]
+    });
+    let plan = serde_json::from_value::<crate::eprj::create::design::Request>(request)
+        .unwrap()
+        .run()
+        .await
+        .unwrap();
+    let result = serde_json::from_value::<crate::eprj::create::design::Apply>(
+        json!({"request":plan["request"],"plan_id":plan["plan_id"]}),
+    )
+    .unwrap()
+    .run()
+    .await
+    .unwrap();
+    let pins = query(&path, json!({"view":"pins","designator":"U1","net":"SIG"})).unwrap();
+    assert_eq!(pins["summary"]["pins"], 2);
+    assert_eq!(pins["summary"]["pins_without_endpoint"], 1);
+    assert_eq!(pins["total"], 1);
+    assert_eq!(pins["items"][0]["pin_id"], result["terminals"][0]["pin_id"]);
+    assert_eq!(pins["items"][0]["pad_mapping"], "number_match");
+    assert_eq!(pins["items"][0]["point"], json!([40, 100]));
+    let contacts = query(&path, json!({"view":"contacts"})).unwrap();
+    assert_eq!(contacts["items"][0]["kind"], "pin_on_interior");
+    assert_eq!(contacts["items"][0]["joins"], false);
+}
+
+#[test]
+fn crossed_touching_and_overlapping_interiors_do_not_join() {
+    let rows = r#"{"type":"WIRE","ticket":1,"id":"a"}||{"dots":[[0,0,100,0]]}|
+{"type":"WIRE","ticket":2,"id":"b"}||{"dots":[[10,-5,10,5]]}|
+{"type":"WIRE","ticket":3,"id":"c"}||{"dots":[[20,0,20,9]]}|
+{"type":"WIRE","ticket":4,"id":"d"}||{"dots":[[40,0,60,0]]}|"#;
+    let root = project(rows);
+    let page = query(root.path(), json!({"view":"contacts"})).unwrap();
+    assert_eq!(page["summary"]["groups"], 4);
+    assert_eq!(page["total"], 3);
+    for (n, kind) in ["crossing", "endpoint_on_interior", "overlap"]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(page["items"][n]["kind"], kind);
+        assert_eq!(page["items"][n]["joins"], false);
+    }
+}
+
+#[test]
+fn shared_endpoints_chain_but_duplicate_labels_and_pages_stay_separate() {
+    let rows = r#"{"type":"WIRE","ticket":1,"id":"w"}||{"dots":[[0,0,5,0,10,0],[20,0,30,0]]}|
+{"type":"ATTR","ticket":2,"id":"a"}||{"parentId":"w","key":"NET","value":"A"}|
+{"type":"DOCHEAD"}||{"docType":"SCH_PAGE","uuid":"other"}|
+{"type":"WIRE","ticket":1,"id":"w"}||{"dots":[[0,0,5,0]]}|
+{"type":"ATTR","ticket":2,"id":"a"}||{"parentId":"w","key":"NET","value":"A"}|"#;
+    let root = project(rows);
+    let page = query(root.path(), json!({"net":"A","limit":1})).unwrap();
+    assert_eq!(page["total"], 3);
+    assert_eq!(page["next_offset"], 1);
+    assert_eq!(page["items"][0]["same_name_groups"], 3);
+    let selected = query(root.path(), json!({"document_id":"sheet"})).unwrap();
+    assert_eq!(selected["total"], 2);
+    assert_eq!(selected["items"][0]["segments"], 2);
+    assert_eq!(selected["summary"]["issues"], 1);
+    assert!(query(root.path(), json!({"document_id":"missing"})).is_err());
+}
+
+#[test]
+fn competing_names_are_not_resolved_by_record_order() {
+    let root = project(
+        r#"{"type":"WIRE","ticket":1,"id":"a"}||{"dots":[[0,0,10,0]]}|
+{"type":"WIRE","ticket":2,"id":"b"}||{"dots":[[10,0,10,5]]}|
+{"type":"ATTR","ticket":3,"id":"a1"}||{"parentId":"a","key":"NET","value":"A"}|
+{"type":"ATTR","ticket":4,"id":"a2"}||{"parentId":"b","key":"NET","value":"B"}|"#,
+    );
+    let result = query(root.path(), json!({})).unwrap();
+    assert_eq!(result["total"], 1);
+    assert_eq!(result["items"][0]["names"], json!(["A", "B"]));
+    assert!(result["items"][0]["net"].is_null());
+    assert_eq!(result["items"][0]["name_status"], "ambiguous");
+    assert_eq!(result["summary"]["issues"], 1);
+}
+
+#[test]
+fn part_selection_rotate_then_mirror_and_report_duplicate_numbers() {
+    let root = project(
+        r#"{"type":"COMPONENT","ticket":1,"id":"c"}||{"x":20,"y":50,"rotation":90,"isMirror":true,"partId":"a"}|
+{"type":"ATTR","ticket":2,"id":"s"}||{"parentId":"c","key":"Symbol","value":"sym"}|
+{"type":"DOCHEAD"}||{"docType":"SYMBOL","uuid":"sym"}|
+{"type":"PART","ticket":3,"id":"a"}||{}|
+{"type":"PART","ticket":4,"id":"b"}||{}|
+{"type":"PIN","ticket":5,"id":"one"}||{"partId":"a","dotX":3.5,"dotY":-4}|
+{"type":"PIN","ticket":6,"id":"two"}||{"partId":"a","dotX":4,"dotY":5}|
+{"type":"PIN","ticket":7,"id":"three"}||{"partId":"b","dotX":3,"dotY":9}|
+{"type":"ATTR","ticket":8,"id":"n1"}||{"parentId":"one","key":"Pin Number","value":"01"}|
+{"type":"ATTR","ticket":9,"id":"n2"}||{"parentId":"two","key":"NUMBER","value":"01"}|"#,
+    );
+    let page = query(root.path(), json!({"view":"pins"})).unwrap();
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["items"][0]["point"], json!([16, 53.5]));
+    assert_eq!(page["items"][0]["pad_mapping"], "duplicate_pin_number");
+    let issues = query(root.path(), json!({"view":"issues"})).unwrap();
+    assert!(
+        issues["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["reason"] == "unresolved_footprint")
+    );
+}
+
+#[test]
+fn unsupported_positions_conflicts_and_work_bounds_are_visible() {
+    let bad = project(
+        r#"{"type":"WIRE","ticket":1,"id":"w"}||{"dots":[[0,0,1.0001,2]]}|
+{"type":"COMPONENT","ticket":2,"id":"c"}||{"rotation":45,"isMirror":false,"x":1,"y":2}|"#,
+    );
+    let report = query(bad.path(), json!({"view":"issues"})).unwrap();
+    assert!(
+        report["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["reason"] == "unsupported_transform")
+    );
+    assert_eq!(report["summary"]["groups"], 0);
+    let conflict = project(
+        r#"{"type":"WIRE","ticket":1,"id":"w"}||{"dots":[[0,0,10,0]]}|
+{"type":"WIRE","ticket":1,"id":"w"}||{"dots":[[0,0,20,0]]}|"#,
+    );
+    assert_eq!(
+        query(conflict.path(), json!({"view":"issues"})).unwrap()["items"][0]["reason"],
+        "page_log_conflict_skipped"
+    );
+    let mut budget = Report::default();
+    assert_eq!(budget.charge(2_000_001), Err(LIMIT));
+}

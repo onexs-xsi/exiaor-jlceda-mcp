@@ -140,6 +140,18 @@ cargo run --locked -- schema schematic.page
 - `symbols`、`footprints` 列出文档与端子摘要。`pins` 和 `pads` 可按所属 `document_id`、编号 `number` 筛选。局部引脚坐标单位为 10 mil，焊盘坐标及名义尺寸单位为 mil，角度单位为度。
 - `attributes` 查看器件元数据和来源位置，`models` 查看显式的模型引用及变换字段。`nine_numbers` 仅表示读到九个有限数值。没有下载或加载模型，也没有核对装配位置。
 
+### 核对图页中导线的端点和针号
+
+用 `eda_read` 调用 `file.connections`。传入已有目录或其入口文件的绝对路径。可指定 `document_id` 只查一页。每次返回所选页的汇总和一个视图的分页明细。
+
+```json
+{"id":"file.connections","args":{"path":"<absolute-project-dir>","view":"pins","designator":"J1","limit":10}}
+```
+
+- 默认 `nets` 返回各图页内的几何分组。用 `segments` 查看原始线段、位置和文件行号，用 `pins` 对照针号、焊盘编号、页面位置和端点。三种视图都支持按无歧义的 `net` 精确过滤。
+- 只按同一页完全重合的导线端点分组。坐标单位为 10 mil，最多三位小数。引脚先按 90° 的整数倍逆时针旋转，再按镜像标记绕 Y 轴反射，最后平移。
+- `contacts` 列出端点重合、交叉、重叠和内部碰接等观察。`issues` 列出引用缺失、歧义及不支持的几何。内部碰接、同名网络和跨页引用不会自动连接，不能据此判定电气连通。
+
 ### 把文件变更写入新副本
 
 用 `eda_read` 调用 `file.preview`。这个入口只替换原理图页上现有、未锁定的 `TEXT` 或 `ATTR` 的字符串 `value`。先用 `file.records` 确认原语 ID、原值和属性键。
