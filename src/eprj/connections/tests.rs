@@ -165,3 +165,83 @@ fn unsupported_positions_conflicts_and_work_bounds_are_visible() {
     let mut budget = Report::default();
     assert_eq!(budget.charge(2_000_001), Err(LIMIT));
 }
+
+const PLACEMENT: &str = r#"{"type":"COMPONENT","ticket":1,"id":"c"}||{"x":10,"y":30,"rotation":0,"isMirror":false,"partId":"A"}|
+{"type":"ATTR","ticket":2,"id":"d"}||{"parentId":"c","key":"Device","value":"device"}|
+{"type":"ATTR","ticket":3,"id":"ref"}||{"parentId":"c","key":"Designator","value":"J1"}|
+{"type":"DOCHEAD"}||{"docType":"DEVICE","uuid":"device"}|
+{"type":"META","ticket":4}||{"attributes":{"Symbol":"sym","Footprint":"fp"}}|
+{"type":"DOCHEAD"}||{"docType":"FOOTPRINT","uuid":"fp"}|
+{"type":"PAD","ticket":5,"id":"pad"}||{"num":"01"}|
+{"type":"DOCHEAD"}||{"docType":"SYMBOL","uuid":"sym"}|
+{"type":"PART","ticket":6,"id":"A"}||{}|
+{"type":"PIN","ticket":7,"id":"p"}||{"x":5,"y":-10,"partId":"A"}|
+{"type":"ATTR","ticket":8,"id":"n"}||{"parentId":"p","key":"Pin Number","value":" 01 ","partId":"A"}|"#;
+
+#[test]
+fn device_defaults_and_terminal_fields_share_library_semantics() {
+    let root = project(PLACEMENT);
+    let page = query(root.path(), json!({"view":"pins"})).unwrap();
+    let pin = &page["items"][0];
+    assert_eq!(pin["point"], json!([15, 20]));
+    assert_eq!(pin["number"], "01");
+    assert_eq!(pin["pad_mapping"], "number_match");
+    assert_eq!(page["summary"]["issues"], 0);
+    let wrong_part = project(&PLACEMENT.replace(r#"" 01 ","partId":"A""#, r#""01","partId":"B""#));
+    let pins = query(wrong_part.path(), json!({"view":"pins"})).unwrap();
+    assert!(pins["items"][0]["number"].is_null());
+    assert_eq!(pins["items"][0]["pad_mapping"], "unavailable");
+    let wrong_type = project(&PLACEMENT.replace(r#""J1""#, "123"));
+    let pins = query(wrong_type.path(), json!({"view":"pins"})).unwrap();
+    assert!(pins["items"][0]["designator"].is_null());
+    assert_eq!(pins["summary"]["issues"], 1);
+    let override_ref = project(&format!(
+        "{}\n{}",
+        r#"{"type":"ATTR","ticket":9,"id":"s"}||{"parentId":"c","key":"Symbol","value":"unknown"}|"#,
+        PLACEMENT
+    ));
+    let result = query(override_ref.path(), json!({"view":"issues"})).unwrap();
+    assert_eq!(result["items"][0]["reason"], "unresolved_symbol");
+}
+
+#[test]
+fn contradictory_or_unknown_coordinate_frames_never_create_contacts() {
+    let lines = r#"{"type":"WIRE","ticket":1,"id":"w1"}||{}|
+{"type":"WIRE","ticket":2,"id":"w2"}||{}|
+{"type":"LINE","ticket":3,"id":"l1"}||{"lineGroup":"w1","startX":0,"startY":10,"endX":20,"endY":10,"yAxisDirection":"up"}|
+{"type":"LINE","ticket":4,"id":"l2"}||{"lineGroup":"w2","startX":20,"startY":10,"endX":20,"endY":30,"yAxisDirection":"down"}|"#;
+    for direction in ["down", "other"] {
+        let root = project(&lines.replace("down", direction));
+        let result = query(root.path(), json!({"view":"issues"})).unwrap();
+        assert_eq!(result["summary"]["groups"], 0);
+        assert_eq!(result["summary"]["contacts"], 0);
+        assert_eq!(result["items"][0]["reason"], "unsupported_sheet_axis");
+    }
+    let up = project(&lines.replace("down", "up"));
+    let result = query(up.path(), json!({"view":"contacts"})).unwrap();
+    assert_eq!(result["summary"]["groups"], 1);
+    assert_eq!(result["items"][0]["joins"], true);
+    for (extra, expected) in [
+        (r#""dotX":1,"dotY":0"#, "unsupported_pin_position"),
+        (r#""yAxisDirection":"down""#, "unsupported_symbol_axis"),
+    ] {
+        let root = project(&PLACEMENT.replace(r#""x":5"#, &format!(r#""x":5,{extra}"#)));
+        let result = query(root.path(), json!({"view":"issues"})).unwrap();
+        assert_eq!(result["summary"]["pins"], 0);
+        assert_eq!(result["items"][0]["reason"], expected);
+    }
+}
+
+#[test]
+fn shared_owner_ids_do_not_assign_labels_or_device_attributes() {
+    let root = project(&format!(
+        "{PLACEMENT_BEFORE}\n{PLACEMENT}",
+        PLACEMENT_BEFORE = r#"{"type":"WIRE","ticket":10,"id":"c"}||{"dots":[[0,0,15,20]]}|
+{"type":"ATTR","ticket":11,"id":"net"}||{"parentId":"c","key":"NET","value":"unknown-owner"}|"#
+    ));
+    let result = query(root.path(), json!({})).unwrap();
+    assert_eq!(result["summary"]["pins"], 0);
+    assert_eq!(result["total"], 1);
+    assert!(result["items"][0]["net"].is_null());
+    assert!(result["summary"]["issues"].as_u64().unwrap() > 0);
+}

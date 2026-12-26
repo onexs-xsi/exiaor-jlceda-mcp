@@ -5,7 +5,9 @@ mod geometry;
 mod tests;
 mod wires;
 
-use super::{Action, Outcome, Paging, Problem, Project, WORKER, log::Record, matches};
+use super::{
+    Action, Outcome, Paging, Problem, Project, WORKER, library, log::Record, matches, review,
+};
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -55,14 +57,12 @@ fn text(v: &Value) -> Option<&str> {
         .filter(|s| !s.trim().is_empty() && s.len() <= 512)
 }
 
-type Attributes<'a> = BTreeMap<&'a str, BTreeMap<&'a str, Option<String>>>;
-
 pub(super) struct Index<'a> {
     project: &'a Project,
     records: BTreeMap<&'a str, Vec<&'a Record>>,
-    attrs: BTreeMap<&'a str, Attributes<'a>>,
+    fields: review::Index<'a>,
+    pins: BTreeMap<(&'a str, &'a str), Value>,
     pads: BTreeMap<&'a str, BTreeMap<String, usize>>,
-    templates: BTreeMap<&'a str, Option<&'a Value>>,
 }
 
 impl<'a> Index<'a> {
@@ -70,63 +70,41 @@ impl<'a> Index<'a> {
         let mut index = Self {
             project,
             records: BTreeMap::new(),
-            attrs: BTreeMap::new(),
+            fields: review::Index::build(project),
+            pins: BTreeMap::new(),
             pads: BTreeMap::new(),
-            templates: BTreeMap::new(),
         };
+        let mut fields = BTreeMap::<(&str, &str), Vec<_>>::new();
         for r in project.log.effective() {
             let doc = r.document_id.as_str();
             index.records.entry(doc).or_default().push(r);
-            let label = |v: &Value| {
-                if v.is_number() {
-                    Some(v.to_string())
-                } else {
-                    text(v).map(str::to_owned)
-                }
-            };
             match (
                 r.doc_type.as_str(),
                 r.header["type"].as_str().unwrap_or_default(),
             ) {
-                ("SYMBOL" | "SCH_PAGE", "ATTR") => {
-                    if let (Some(parent), Some(key)) =
-                        (text(&r.data["parentId"]), text(&r.data["key"]))
-                    {
-                        if key == "NET" && r.data["value"] == "" {
-                            continue;
-                        }
-                        let value = label(&r.data["value"]);
-                        index
-                            .attrs
-                            .entry(doc)
-                            .or_default()
-                            .entry(parent)
-                            .or_default()
-                            .entry(key)
-                            .and_modify(|prior| {
-                                if *prior != value {
-                                    *prior = None
-                                }
-                            })
-                            .or_insert(value);
+                ("SYMBOL", "ATTR") => {
+                    if let Some(parent) = text(&r.data["parentId"]) {
+                        fields.entry((doc, parent)).or_default().push(r);
                     }
                 }
-                ("DEVICE", "META") => {
-                    index
-                        .templates
-                        .entry(doc)
-                        .and_modify(|v| *v = None)
-                        .or_insert(Some(&r.data["attributes"]));
-                }
                 ("FOOTPRINT", "PAD") => {
-                    if let Some(num) = label(&r.data["num"]) {
+                    if let Some(num) = library::label(&r.data["num"]) {
                         *index.pads.entry(doc).or_default().entry(num).or_default() += 1;
                     }
                 }
                 _ => {}
             }
         }
-        for rows in index.records.values_mut() {
+        for (&doc, rows) in &mut index.records {
+            for pin in rows
+                .iter()
+                .filter(|r| r.doc_type == "SYMBOL" && r.header["type"] == "PIN")
+            {
+                if let Some(id) = text(&pin.header["id"]) {
+                    let attrs = fields.get(&(doc, id)).map_or(&[][..], Vec::as_slice);
+                    index.pins.insert((doc, id), library::terminal(pin, attrs));
+                }
+            }
             rows.sort_by_key(|r| (r.header["type"].as_str(), r.header["id"].as_str()));
         }
         index
@@ -143,21 +121,22 @@ impl<'a> Index<'a> {
     }
 
     fn attr(&self, doc: &str, parent: &str, key: &str) -> Result<Option<&str>, ()> {
-        match self
-            .attrs
-            .get(doc)
-            .and_then(|a| a.get(parent))
-            .and_then(|a| a.get(key))
-        {
-            Some(Some(v)) => Ok(Some(v)),
-            Some(None) => Err(()),
+        let value = if matches!(key, "Symbol" | "Footprint" | "Designator" | "Device") {
+            match self.fields.parts(self.project, (doc, parent), key) {
+                ("absent", _) => None,
+                (_, Some(value)) => Some(value),
+                _ => return Err(()),
+            }
+        } else {
+            self.fields.explicit((doc, parent), key)?
+        };
+        match value {
             None => Ok(None),
+            Some(v) if key == "NET" && v == "" => Ok(None),
+            Some(v) => text(v).map(Some).ok_or(()),
         }
     }
 
-    fn template(&self, device: &str, key: &str) -> Option<&str> {
-        text(&self.templates.get(device)?.as_ref()?[key])
-    }
     fn pad_count(&self, fp: &str, n: &str) -> usize {
         self.pads
             .get(fp)
@@ -214,6 +193,19 @@ impl Report {
             result.pages += 1;
             if d.conflicts > 0 {
                 result.issue(&d.id, &d.id, "page_log_conflict_skipped")?;
+                continue;
+            }
+            if d.deleted.is_none() {
+                result.issue(&d.id, &d.id, "unknown_document_state")?;
+                continue;
+            }
+            if index.rows(&d.id).iter().any(|r| {
+                matches!(
+                    r.header["type"].as_str(),
+                    Some("CANVAS" | "COMPONENT" | "WIRE" | "LINE")
+                ) && !geometry::local_axis(&r.data)
+            }) {
+                result.issue(&d.id, &d.id, "unsupported_sheet_axis")?;
                 continue;
             }
             let pins = components::resolve(index, &d.id, &mut result)?;
@@ -282,7 +274,7 @@ impl Inspect {
             "scope":"Geometry evidence only. See issues and contacts before interpreting names. No electrical or editor verification."});
         result["rules"] = json!([
             "Sheet-local exact endpoints only. Group IDs are local to one document and snapshot.",
-            "Y up. Rotate counterclockwise in quarter turns, mirror across Y, then translate. Coordinates up to three decimals.",
+            "Local file coordinates assume Y up when unmarked. Explicit down or unknown axes are not joined. Rotate counterclockwise in quarter turns, mirror across Y, then translate. Coordinates up to three decimals.",
             "Interior contacts, crossings, overlapping spans, shared names and disconnected lines of one WIRE do not create joins.",
             "No bus, global, hierarchical, implicit pin, variant or junction expansion."
         ]);

@@ -11,15 +11,6 @@ pub(super) struct Pin {
     pub row: Value,
 }
 
-fn field(index: &Index, symbol: &str, id: &str, keys: [&str; 2]) -> Option<String> {
-    let a = index.attr(symbol, id, keys[0]).ok()?;
-    let b = index.attr(symbol, id, keys[1]).ok()?;
-    if a.is_some() && b.is_some() && a != b {
-        return None;
-    }
-    a.or(b).map(str::to_owned)
-}
-
 pub(super) fn resolve(index: &Index, doc: &str, report: &mut Report) -> Result<Vec<Pin>, Problem> {
     let mut pins = vec![];
     let mut names = BTreeMap::new();
@@ -52,12 +43,11 @@ pub(super) fn resolve(index: &Index, doc: &str, report: &mut Report) -> Result<V
         if device.is_none() {
             report.issue(doc, id, "unresolved_device")?;
         }
-        let footprint = match index.attr(doc, id, "Footprint") {
-            Ok(Some(fp)) => Some(fp),
-            Ok(None) => device.and_then(|dev| index.template(dev, "Footprint")),
-            Err(()) => None,
-        }
-        .filter(|fp| index.live(fp, "FOOTPRINT"));
+        let footprint = index
+            .attr(doc, id, "Footprint")
+            .ok()
+            .flatten()
+            .filter(|fp| index.live(fp, "FOOTPRINT"));
         if footprint.is_none() {
             report.issue(doc, id, "unresolved_footprint")?;
         }
@@ -72,6 +62,13 @@ pub(super) fn resolve(index: &Index, doc: &str, report: &mut Report) -> Result<V
         };
         let rows = index.rows(symbol);
         report.charge(rows.len())?;
+        if rows.iter().any(|r| {
+            matches!(r.header["type"].as_str(), Some("CANVAS" | "PIN"))
+                && !geometry::local_axis(&r.data)
+        }) {
+            report.issue(doc, id, "unsupported_symbol_axis")?;
+            continue;
+        }
         if rows
             .iter()
             .any(|r| r.header["type"] == "META" && r.data.get("docType").is_some_and(|v| v != 2))
@@ -96,7 +93,8 @@ pub(super) fn resolve(index: &Index, doc: &str, report: &mut Report) -> Result<V
                 report.issue(doc, id, "unsupported_pin_id")?;
                 continue;
             };
-            let Some(local) = geometry::position(&pin.data, "dotX", "dotY") else {
+            let terminal = &index.pins[&(symbol, pid)];
+            let Some(local) = geometry::pair(&terminal["x"], &terminal["y"]) else {
                 report.issue(doc, id, "unsupported_pin_position")?;
                 continue;
             };
@@ -108,9 +106,9 @@ pub(super) fn resolve(index: &Index, doc: &str, report: &mut Report) -> Result<V
             let number = if overridden {
                 None
             } else {
-                field(index, symbol, pid, ["Pin Number", "NUMBER"])
+                text(&terminal["number"]).map(str::to_owned)
             };
-            let name = field(index, symbol, pid, ["Pin Name", "NAME"]);
+            let name = text(&terminal["name"]);
             let mut mapping = "unavailable";
             if let Some(n) = &number {
                 *numbers.entry(n.clone()).or_default() += 1;

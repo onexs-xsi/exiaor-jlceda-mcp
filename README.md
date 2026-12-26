@@ -153,6 +153,22 @@ cargo run --locked -- schema schematic.preview --kind add_wire
 - `components` 核对放置与引用。用 `nets`、`tracks`、`pads`、`vias` 和 `mappings` 追踪网名和明确的映射。`pads` 只统计板级焊盘，封装内部焊盘通过 `file.library` 查局部坐标。
 - `issues` 和 `unknown` 分别列出问题和未解释的记录。路径只给出有限长度的预览。不能用这些记录证明板框闭合、网络连通、间距合格或可制造。
 
+### 导出目录工程的物料明细与连接资料
+
+用 `eda_write` 调用 `file.export`。选择 `project` 时按图页分别处理。选择 `page` 时必须用 `file.inspect` 中有效的原理图页 UUID 指定 `document_id`。路径为绝对路径，目标文件须位于源目录以外的现有目录中，不能覆盖已有文件。
+
+```json
+{"id":"file.export","args":{"path":"<absolute-project-dir>","scope":"project","format":"materials_csv","output":"<absolute-output-dir>/parts.csv"}}
+```
+
+```json
+{"id":"file.export","args":{"path":"<absolute-project-dir>","scope":"page","document_id":"<page-id>","format":"connections_json","output":"<absolute-output-dir>/connections.json"}}
+```
+
+- CSV 为带 BOM 的 UTF-8 文本。每行是一个可识别的放置记录，含原文件、行号和各字段的来源。位号只取实例值。公式样式的单元格会加单引号。图框、标志也可能计入，不能据此确定采购数量或装配资格。
+- JSON 给出页内端点分组、线段、引脚、接触和疑点。原理图坐标以 10 mil 为单位，同名或交叉不直接合并。未推断跨页电气连接。
+- 查看 `selected_pages`、`omitted_pages` 和 `coverage.omitted_pages_by_reason` 确认范围。没有有效页时拒绝导出。写出前复核源快照，写出后读取文件并核对 SHA-256。单份上限为 32 MiB。
+
 ### 查看内嵌器件库
 
 `file.library` 仅查看本机目录中的器件、符号和封装文档，接受与 `file.inspect` 相同的绝对路径。示例查指定封装上编号为 `01` 的焊盘。
@@ -174,7 +190,7 @@ cargo run --locked -- schema schematic.preview --kind add_wire
 ```
 
 - 默认 `nets` 返回各图页内的几何分组。用 `segments` 查看原始线段、位置和文件行号，用 `pins` 对照针号、焊盘编号、页面位置和端点。三种视图都支持按无歧义的 `net` 精确过滤。
-- 只按同一页完全重合的导线端点分组。坐标单位为 10 mil，最多三位小数。引脚先按 90° 的整数倍逆时针旋转，再按镜像标记绕 Y 轴反射，最后平移。
+- 只按同一页完全重合的导线端点分组。坐标单位为 10 mil，最多三位小数。未标轴向的本地记录按 Y 向上解释。显式向下或未知方向会跳过对应页或符号的几何推断，在 `issues` 中列明。引脚先按 90° 的整数倍逆时针旋转，再按镜像标记绕 Y 轴反射，最后平移。
 - `contacts` 列出端点重合、交叉、重叠和内部碰接等观察。`issues` 列出引用缺失、歧义及不支持的几何。内部碰接、同名网络和跨页引用不会自动连接，不能据此判定电气连通。
 
 ### 把文件变更写入新副本

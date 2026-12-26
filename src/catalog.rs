@@ -782,6 +782,26 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "before_revision",
             ],
         ),
+        entry::<crate::eprj::export::Export>(
+            "file.export",
+            Channel::File,
+            "Export placed schematic components (materials_csv) or page-local endpoint evidence (connections_json) from a local .eprj3 folder. Choose the whole project or one live schematic page. Write a new file outside the source, recheck the snapshot and verify disk readback. No editor, purchasing eligibility or electrical validation.",
+            "file eprj3 schematic export materials csv components connections json bom wires nets 导出 文件 物料清单 明细 元件 位号 原理图 连接 端点 网络 导线",
+            &[
+                "project",
+                "scope",
+                "document_id",
+                "format",
+                "output",
+                "bytes",
+                "sha256",
+                "source_snapshot_rechecked",
+                "readback_verified",
+                "selected_pages",
+                "omitted_pages",
+                "coverage",
+            ],
+        ),
     ]
 });
 

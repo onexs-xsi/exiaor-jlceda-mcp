@@ -19,12 +19,12 @@ use std::{
 enum View {
     /// Live SCH_PAGE documents, including pages without components.
     Pages,
-    /// All placed COMPONENT records, including sheet frames and flags.
+    /// Effective text-ID COMPONENT records, including frames, flags and surviving records on conflicted pages.
     #[default]
     Components,
     /// Individual ATTR records, including attributes without a direct component parent.
     Attributes,
-    /// One row per component. Explicit attributes override device META.attributes.
+    /// One row per effective text-ID component. Explicit attributes override device META.attributes.
     /// No grouping, variant evaluation, stock lookup or BOM eligibility inference.
     Materials,
     /// WIRE and BUS names from NET attributes. Shared names do not prove connectivity.
@@ -46,6 +46,7 @@ pub struct Review {
     /// Exact sheet UUID. Counts, duplicate checks and shared names use the entire project.
     document_id: Option<String>,
     /// Exact explicit designator for components, materials, duplicates or their direct attributes.
+    /// Nonblank placement text up to 512 UTF-8 bytes, excluding control characters and data URIs.
     designator: Option<String>,
     /// Exact NET attribute for the nets view only.
     net: Option<String>,
@@ -57,12 +58,22 @@ fn text(v: &Value) -> Option<&str> {
     v.as_str().filter(|s| !s.trim().is_empty())
 }
 
+fn designator_text(value: &Value) -> Option<&str> {
+    text(value).filter(|s| {
+        s.len() <= 512
+            && !s.chars().any(char::is_control)
+            && s.trim_start()
+                .get(..5)
+                .is_none_or(|p| !p.eq_ignore_ascii_case("data:"))
+    })
+}
+
 type Key<'a> = (&'a str, &'a str);
 type Fields<'a> = BTreeMap<&'a str, Option<&'a Value>>;
 
 #[derive(Default)]
-struct Index<'a> {
-    components: BTreeMap<Key<'a>, &'a Record>,
+pub(super) struct Index<'a> {
+    pub(super) components: BTreeMap<Key<'a>, &'a Record>,
     wires: Vec<(Key<'a>, &'a Record)>,
     attributes: Vec<&'a Record>,
     fields: BTreeMap<Key<'a>, Fields<'a>>,
@@ -72,7 +83,7 @@ struct Index<'a> {
 }
 
 impl<'a> Index<'a> {
-    fn build(project: &'a Project) -> Self {
+    pub(super) fn build(project: &'a Project) -> Self {
         let mut index = Self::default();
         let mut owners = BTreeSet::new();
         for r in project.log.effective() {
@@ -148,19 +159,51 @@ impl<'a> Index<'a> {
         index
     }
 
+    pub(super) fn explicit(&self, key: Key, name: &str) -> Result<Option<&'a Value>, ()> {
+        if self.ambiguous_parent(key) {
+            return Err(());
+        }
+        match self.fields.get(&key).and_then(|m| m.get(name)) {
+            Some(Some(value)) => Ok(Some(value)),
+            Some(None) => Err(()),
+            None => Ok(None),
+        }
+    }
+
     fn field(&self, key: Key, name: &str) -> Option<&'a Value> {
         self.fields.get(&key)?.get(name).copied().flatten()
     }
 
+    fn designation(&self, key: Key) -> (&'static str, Option<&'a Value>) {
+        match self.fields.get(&key).and_then(|m| m.get("Designator")) {
+            None => ("absent", None),
+            Some(None) => ("ambiguous", None),
+            Some(Some(v)) if designator_text(v).is_some() => ("component", Some(*v)),
+            Some(Some(_)) => ("invalid_designator", None),
+        }
+    }
+
     fn designator(&self, key: Key) -> Option<&'a str> {
-        self.field(key, "Designator").and_then(text)
+        self.designation(key).1.and_then(Value::as_str)
+    }
+
+    pub(super) fn ambiguous_parent(&self, key: Key) -> bool {
+        self.ambiguous_parents.contains(&key)
     }
 
     fn net(&self, key: Key) -> Option<&'a str> {
         self.field(key, "NET").and_then(text)
     }
 
-    fn parts(&self, project: &Project, key: Key, name: &str) -> (&'static str, Option<&'a Value>) {
+    pub(super) fn parts(
+        &self,
+        project: &Project,
+        key: Key,
+        name: &str,
+    ) -> (&'static str, Option<&'a Value>) {
+        if name == "Designator" {
+            return self.designation(key);
+        }
         if let Some(value) = self.fields.get(&key).and_then(|m| m.get(name)) {
             return if value.is_none() {
                 ("ambiguous", None)
@@ -169,13 +212,28 @@ impl<'a> Index<'a> {
             };
         }
         if name != "Device"
-            && let Some(device) = self.field(key, "Device").and_then(text)
-            && let Some(template) = self.devices.get(device)
+            && let Some(link) = self.fields.get(&key).and_then(|m| m.get("Device"))
         {
-            if template.is_none() || project.log.docs[device].conflicts > 0 {
+            // A tied META can remove every effective template row. Its absence cannot
+            // establish that an inherited field was not specified.
+            let Some(device) = link.and_then(text) else {
+                return ("uncertain_device", None);
+            };
+            if project.log.docs.get(device).is_none_or(|doc| {
+                doc.doc_type != "DEVICE" || doc.deleted != Some(false) || doc.conflicts > 0
+            }) {
                 return ("uncertain_device", None);
             }
-            if let Some(value) = template.and_then(|attrs| attrs.get(name)) {
+            let Some(template) = self
+                .devices
+                .get(device)
+                .copied()
+                .flatten()
+                .filter(|v| v.is_object())
+            else {
+                return ("uncertain_device", None);
+            };
+            if let Some(value) = template.get(name) {
                 return ("device", Some(value));
             }
         }
@@ -231,9 +289,20 @@ impl Review {
             .filter(|d| d.doc_type == "SCH_PAGE" && d.deleted == Some(false))
             .collect();
         let mut counts = BTreeMap::new();
+        let mut conflicted_components = 0usize;
+        let mut ambiguous_components = 0usize;
+        let mut unknown_designators = 0usize;
         for &key in index.components.keys() {
+            if project.log.docs[key.0].conflicts > 0 {
+                conflicted_components += 1;
+            }
+            if index.ambiguous_parent(key) {
+                ambiguous_components += 1;
+            }
             if let Some(name) = index.designator(key) {
                 *counts.entry(name).or_insert(0usize) += 1;
+            } else {
+                unknown_designators += 1;
             }
         }
         let mut names = BTreeMap::<_, BTreeSet<_>>::new();
@@ -329,6 +398,9 @@ impl Review {
                     }
                     let mut row = location(r);
                     row["designator"] = json!(designator);
+                    row["designator_source"] = json!(index.designation(key).0);
+                    row["ambiguous_parent"] = json!(index.ambiguous_parent(key));
+                    row["page_conflicts"] = json!(project.log.docs[key.0].conflicts);
                     row["occurrences"] = json!(occurrences);
                     row["part_id"] = r.data["partId"].clone();
                     row["ambiguous_keys"] = json!(
@@ -395,7 +467,12 @@ impl Review {
             "duplicate_designators":counts.values().filter(|&&n|n>1).count(),
             "unsupported_object_ids":index.skipped,
             "ambiguous_parent_ids":index.ambiguous_parents.len(),
-            "scope":"Resolved schematic records only. Explicit designators and NET names do not establish assembly or electrical connectivity."
+            "ambiguous_component_ids":ambiguous_components,
+            "missing_or_unknown_designators":unknown_designators,
+            "conflicted_pages":pages.iter().filter(|d|d.conflicts>0).count(),
+            "components_on_conflicted_pages":conflicted_components,
+            "components_on_unconflicted_pages":index.components.len()-conflicted_components,
+            "scope":"Project counts include effective text-ID components on conflicted pages. File exports skip those pages. IDs shared by a component and wire or bus leave direct attributes ambiguous. Explicit designators and NET names do not establish assembly or electrical connectivity."
         });
         Ok(project.report(result))
     }

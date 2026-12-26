@@ -4,6 +4,7 @@ pub mod connections;
 pub mod create;
 pub mod diff;
 pub mod edit;
+pub mod export;
 pub mod library;
 mod log;
 pub mod review;

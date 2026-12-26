@@ -51,7 +51,7 @@ fn source(r: &Record) -> Value {
     json!({"file":r.file,"line":r.line,"id":r.header["id"]})
 }
 
-fn label(v: &Value) -> Option<String> {
+pub(super) fn label(v: &Value) -> Option<String> {
     match v {
         Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
         Value::Number(n) => Some(n.to_string()),
@@ -90,7 +90,7 @@ fn pin_field(attrs: &[&Record], keys: [&str; 2], part: &Value) -> (Value, Value,
     )
 }
 
-fn terminal(r: &Record, attrs: &[&Record]) -> Value {
+pub(super) fn terminal(r: &Record, attrs: &[&Record]) -> Value {
     let data = &r.data;
     let is_pin = r.doc_type == "SYMBOL";
     let mut item = json!({"document_id":r.document_id,"id":r.header["id"],"source":source(r)});
@@ -125,7 +125,8 @@ fn terminal(r: &Record, attrs: &[&Record]) -> Value {
     item["number"] = json!(number);
     item["number_sources"] = sources;
     let pairs = if is_pin {
-        &[("dotX", "dotY"), ("positionX", "positionY")][..]
+        item["y_axis_direction"] = data["yAxisDirection"].clone();
+        &[("dotX", "dotY"), ("positionX", "positionY"), ("x", "y")][..]
     } else {
         &[("centerX", "centerY")][..]
     };

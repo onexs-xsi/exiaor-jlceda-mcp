@@ -13,6 +13,12 @@ fn scalar(v: &Value) -> Option<i64> {
     (scaled as f64 / SCALE as f64 == number).then_some(scaled)
 }
 
+// Use the folder convention on unmarked coordinates. Do not mix a declared
+// opposite or unknown frame into endpoint evidence or use it for editing.
+pub(super) fn local_axis(data: &Value) -> bool {
+    data.get("yAxisDirection").is_none_or(|v| v == "up")
+}
+
 pub(super) fn pair(x: &Value, y: &Value) -> Option<Point> {
     Some([scalar(x)?, scalar(y)?])
 }
