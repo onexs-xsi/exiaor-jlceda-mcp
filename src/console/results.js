@@ -147,15 +147,44 @@
     });
   }
 
+  const padReasons = {
+    matching_source_dimensions: '与板源尺寸一致', matching_mixed_ellipse: '混合单位，按板源核对',
+    matching_rounded_mixed_ellipse: '首维毫米值经舍入，按板源核对',
+    component_pad: '封装内焊盘', no_direct_pad_record: '未见独立板级记录',
+    not_a_direct_pad: '非独立板级焊盘', duplicate_native_id: '原生标识重复',
+    duplicate_source_id: '板源标识重复', source_changed: '读取期间板源记录变化',
+    source_unavailable: '板源不可用', owner_mismatch: '所属对象冲突', center_mismatch: '中心位置冲突',
+    shape_mismatch: '形状冲突', layer_mismatch: '层号冲突', number_mismatch: '编号冲突',
+    plating_mismatch: '金属化证据冲突', dimension_encoding_unverified: '无法确认原生尺寸单位',
+    native_pad_kind_unverified: '原生类型未核实', identity_fields_incomplete: '缺少定位字段',
+    shape_unverified: '形状未核实', number_unverified: '编号未核实', dimensions_unverified: '尺寸未核实'
+  };
+  function pcbPadSize(r) {
+    const e = r.default_pad_evidence, d = r.default_pad_mil;
+    const reason = e?.reason;
+    const known = text(reason) && has(padReasons, reason);
+    const matched = known && e.status === 'matched' && reason.startsWith('matching_') &&
+      ['ELLIPSE','RECT','OBLONG'].includes(d?.type) && d.width > 0 && d.height > 0 &&
+      (reason === 'matching_source_dimensions' || d.type === 'ELLIPSE') && size(d);
+    const note = matched || (known && !reason.startsWith('matching_') && ['conflict','unavailable'].includes(e.status))
+      ? padReasons[reason] : '默认尺寸未核实';
+    return cell(matched || null, note, show(r.id));
+  }
+
   function pcb(m, v) {
     if (!text(v.pcb?.id) || v.geometry_unit !== 'mil' || v.angle_unit !== 'degree') return null;
     m.subject = [v.editor?.project, v.pcb.name, v.pcb.id].filter(text).map(show).join(' · ');
     if (v.view === 'summary') return summary(m, v, 'PCB 概览', {
-      layers: '层', nets: '网络', components: '元件', pads: '焊盘', vias: '过孔', pour_regions: '覆铜区域',
+      layers: '层', nets: '原生网络条目', named_nets: '具名网络', components: '元件', pads: '焊盘', vias: '过孔', pour_regions: '覆铜区域',
       lines_all_layers: '全层直线', arcs_all_layers: '全层圆弧', polylines_all_layers: '全层折线', texts: '文字'
     });
     if (v.view === 'outline') m.notes.push('按板框层列出原语，未核验闭合或挖空。');
-    if (v.view === 'pads') m.notes.push('尺寸仅显示源记录核对过的默认焊盘宽高。');
+    if (v.view === 'pads') {
+      m.notes.push('仅显示已核对的板源默认焊盘宽高。原生形状数组可能混用单位。');
+      const conflicts = v.items.filter(r => r.default_pad_evidence?.status === 'conflict').length;
+      if (conflicts) m.warnings.push('本页有 ' + conflicts + ' 个焊盘的板源与原生信息冲突，未显示其尺寸。');
+    }
+    if (['tracks','arcs'].includes(v.view)) m.notes.push('按铜层编号列出，未核实每一层是否为已启用的信号层。');
     if (v.view === 'copper') m.notes.push('仅列出覆铜区域定义，不表示实际填充。');
     if (!['layers', 'nets', 'copper'].includes(v.view)) m.notes.push('坐标和尺寸单位为 mil，角度单位为度。');
     const track = r => [cell(r.net, label('层', r.layer)), cell(xy(r.start_x, r.start_y) || null, xy(r.end_x, r.end_y)),
@@ -168,7 +197,7 @@
         r => [cell(r.designator, label('名称', r.name)), cell(r.layer, show(r.id)), location(r)]],
       pads: ['焊盘', ['编号 / 网络', '坐标 / 层', '默认尺寸 / 标识'], ['id', 'layer'],
         r => [cell(r.number, label('网络', r.net)), cell(position(r) || null, label('层', r.layer)),
-          cell(size(r.default_pad_mil) || null, show(r.id))]],
+          pcbPadSize(r)]],
       tracks: ['铜层直线', trackHeaders, ['id', 'width'], track],
       arcs: ['铜层圆弧', trackHeaders, ['id', 'arc_angle'], track],
       outline: ['板框层原语', ['类型', '线宽', '原语标识'], ['id', 'kind'], r => [cell(r.kind), cell(r.width), cell(r.id)]],

@@ -2,23 +2,39 @@ return readPcb(async () => {
     const layer = q.layer ?? undefined;
     const net = q.net ?? undefined;
     const outlineLayer = 11;
-    const copperLayer = id => id === 1 || id === 2 || (id >= 15 && id <= 44);
+    const copperLayer = id => id === 1 || id === 2 || (Number.isInteger(id) && id >= 15 && id <= 44);
     const order = (a, b) => a < b ? -1 : a > b ? 1 : 0;
     const result = data => ({view:q.view, geometry_unit:"mil", angle_unit:"degree", ...data});
-    const selected = (values, key, show) => {
-        values.sort((a, b) => order(key(a), key(b)));
+    const selected = (values, key, show, tieBreak=false) => {
+        values.sort((a, b) => order(key(a), key(b)) ||
+            (tieBreak?order(JSON.stringify(show(a)),JSON.stringify(show(b))):0));
         const slice = page(values);
         return {...slice, items:slice.items.map(show)};
     };
-    const id = p => p.getState_PrimitiveId();
+    const id = p => p?.getState_PrimitiveId?.();
+    const validId = s => typeof s==="string" && s.trim().length>0;
+    const validLayer = n => Number.isSafeInteger(n) && n>=0;
+    const invalid={issue:"invalid_data"};
+    const idsValid=(items,allowDuplicates=false)=>Array.isArray(items) && items.every(p=>validId(id(p))) &&
+        (allowDuplicates || new Set(items.map(id)).size===items.length);
     const matchId = p => q.id == null || id(p) === q.id;
     const basic = p => ({id:id(p), kind:p.getState_PrimitiveType(), locked:p.getState_PrimitiveLock()});
     const positioned = p => ({x:p.getState_X(), y:p.getState_Y(), rotation:p.getState_Rotation()});
     const primitives = (objects, show) => {
+        const pads=q.view==="pads";
+        if(!idsValid(objects,pads) || q.view!=="vias" && objects.some(p=>!validLayer(p.getState_Layer?.()))) return invalid;
         const matches = objects.filter(p => matchId(p) &&
             (layer == null || p.getState_Layer() === layer) &&
             (net == null || p.getState_Net() === net));
-        return result(selected(matches, id, show));
+        const report=selected(matches,id,show,pads);
+        for(const r of report.items) {
+            if(["components","pads","texts"].includes(q.view) && ![r.x,r.y,r.rotation].every(Number.isFinite)) return invalid;
+            if(["tracks","arcs"].includes(q.view) && (![r.start_x,r.start_y,r.end_x,r.end_y,r.width].every(Number.isFinite) ||
+                r.width<0 || q.view==="arcs" && !Number.isFinite(r.arc_angle))) return invalid;
+            if(q.view==="vias" && (![r.x,r.y,r.diameter,r.hole_diameter].every(Number.isFinite) ||
+                r.diameter<=0 || r.hole_diameter<=0)) return invalid;
+        }
+        return result(report);
     };
     const baseLine = p => ({
         ...basic(p), layer:p.getState_Layer(), net:p.getState_Net(), width:p.getState_LineWidth()
@@ -40,13 +56,20 @@ return readPcb(async () => {
         ]);
         const labels = ["layers", "nets", "components", "pads", "lines_all_layers",
             "arcs_all_layers", "polylines_all_layers", "vias", "pour_regions", "texts"];
-        if (!groups.every(Array.isArray)) return {issue:"invalid_data"};
+        if (!groups.every(Array.isArray) || groups[0].some(l=>!validLayer(l?.id)) ||
+            new Set(groups[0].map(l=>l.id)).size!==groups[0].length ||
+            groups[1].some(n=>typeof n!=="string") || new Set(groups[1]).size!==groups[1].length ||
+            groups.slice(2).some(ids=>ids.some(value=>!validId(value)))) return invalid;
         const counts = Object.fromEntries(groups.map((v, i) => [labels[i], v.length]));
         const origin = await eda.pcb_Document.getCanvasOrigin();
-        return result(page([{...counts,canvas_origin:{x:origin.offsetX,y:origin.offsetY}}]));
+        if(!Number.isFinite(origin?.offsetX) || !Number.isFinite(origin.offsetY)) return invalid;
+        return result(page([{...counts,named_nets:groups[1].filter(n=>n!=="").length,
+            canvas_origin:{x:origin.offsetX,y:origin.offsetY}}]));
     }
     case "layers": {
         const layers = await eda.pcb_Layer.getAllLayers();
+        if(!Array.isArray(layers) || layers.some(l=>!validLayer(l?.id)) || new Set(layers.map(l=>l.id)).size!==layers.length)
+            return invalid;
         return result(selected(layers.filter(l => layer == null || l.id === layer), l => l.id,
             l => ({layer:l.id, name:l.name, type:l.type, locked:l.locked, status:l.layerStatus})));
     }
@@ -56,6 +79,8 @@ return readPcb(async () => {
             eda.pcb_PrimitiveArc.getAll(undefined, outlineLayer),
             eda.pcb_PrimitivePolyline.getAll(undefined, outlineLayer)
         ]);
+        if(![lines,arcs,polylines].every(Array.isArray) || !idsValid([...lines,...arcs,...polylines]) ||
+            [...lines,...arcs,...polylines].some(p=>!validLayer(p.getState_Layer?.()))) return invalid;
         const objects = [[lines, segment], [arcs, arc], [polylines, polyline]].flatMap(
             ([items, show]) => items.filter(p => p.getState_Layer() === outlineLayer).map(p => ({p, show}))
         );
@@ -78,14 +103,21 @@ return readPcb(async () => {
     }
     case "pads": {
         let pads;
+        const readSource=async()=>{
+            try{return await eda.sys_FileManager.getDocumentSource();}catch{return null;}
+        };
+        const initial=q.component_id==null?await readSource():null;
+        if(!(await sameTab())) return {issue:"pcb_changed"};
         if (q.component_id == null) {
-            pads = await eda.pcb_PrimitivePad.getAll(layer, net);
+            // An identically named component pad can sit on another layer or
+            // page of results. Count identities before applying any filter.
+            pads = await eda.pcb_PrimitivePad.getAll();
         } else {
             const part = await eda.pcb_PrimitiveComponent.get(q.component_id);
             if (!part || Array.isArray(part) || id(part) !== q.component_id) return {issue:"component_missing"};
             if (!(await sameTab())) return {issue:"pcb_changed"};
             pads = await part.getAllPins();
-            if (pads.some(p => p.getState_ParentComponentPrimitiveId() !== q.component_id))
+            if (!Array.isArray(pads) || pads.some(p => p?.getState_ParentComponentPrimitiveId?.() !== q.component_id))
                 return {issue:"invalid_data"};
         }
         const resultPads=primitives(pads, p => ({
@@ -93,15 +125,25 @@ return readPcb(async () => {
             net:p.getState_Net() ?? null, pad_type:p.getState_PadType(), shape:p.getState_Pad() ?? null,
             hole:p.getState_Hole(), plated:p.getState_Metallization()
         }));
-        let dims=null;
-        if (q.component_id==null && resultPads.items.length && await sameTab()) {
-            try {
-                const source=await eda.sys_FileManager.getDocumentSource();
-                dims=pcbPadDimensions(source,new Map(resultPads.items.map(row=>[row.id,row])));
-            } catch { /* No source dimensions can be confirmed. */ }
+        if(resultPads.issue) return resultPads;
+        const counts=new Map();
+        for(const p of pads) counts.set(id(p),(counts.get(id(p))??0)+1);
+        const candidates=new Set(resultPads.items.map(row=>row.id));
+        let before=null,after=null;
+        if(q.component_id==null && candidates.size && typeof initial==="string"){
+            if(!(await sameTab())) return {issue:"pcb_changed"};
+            before=pcbSourcePads(initial,candidates);
+            if(before) after=pcbSourcePads(await readSource(),candidates);
         }
         for (const row of resultPads.items) {
-            row.default_pad_mil=dims?.get(row.id)??null;
+            let evidence;
+            if(q.component_id!=null) evidence={status:"unavailable",reason:"component_pad"};
+            else if(before && after && JSON.stringify(before.get(row.id))!==JSON.stringify(after.get(row.id)))
+                evidence={status:"unavailable",reason:"source_changed"};
+            else evidence=pcbInspectPadDimensions(row,before && after,counts.get(row.id)>1);
+            const {dimensions,...status}=evidence;
+            row.default_pad_mil=dimensions??null;
+            row.default_pad_evidence=status;
             row.shape_units="raw_native_unverified";
         }
         return {...resultPads,scope:q.component_id==null?"native_all_pads":"component_pads",component_id:q.component_id};
@@ -111,10 +153,14 @@ return readPcb(async () => {
         const isArc = q.view === "arcs";
         const api = isArc ? eda.pcb_PrimitiveArc : eda.pcb_PrimitiveLine;
         const segments = await api.getAll(net, layer);
-        return primitives(segments.filter(p => copperLayer(p.getState_Layer())), isArc ? arc : segment);
+        if(!idsValid(segments) || segments.some(p=>!validLayer(p.getState_Layer?.()))) return invalid;
+        const rows=primitives(segments.filter(p => copperLayer(p.getState_Layer())), isArc ? arc : segment);
+        if(!rows.issue) rows.layer_scope="Native primitives on layer IDs 1, 2 and 15–44; active signal-stack membership was not checked.";
+        return rows;
     }
     case "nets": {
         const nets = await eda.pcb_Net.getAllNetsName();
+        if(!Array.isArray(nets) || nets.some(n=>typeof n!=="string") || new Set(nets).size!==nets.length) return invalid;
         return result(selected(nets.filter(name => net == null || net === name),
             name => name, name => ({net:name})));
     }

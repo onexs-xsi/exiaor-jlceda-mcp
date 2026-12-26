@@ -108,9 +108,112 @@ test("board pad widths are taken from matching source geometry, never inferred f
     }));
     const a=(await query(source)).items[0];
     assert.deepEqual(a.default_pad_mil,{type:"ELLIPSE",width:120,height:120});
+    assert.deepEqual(a.default_pad_evidence,{status:"matched",reason:"matching_mixed_ellipse"});
     assert.deepEqual(a.shape,raw.Pad);
     assert.equal(a.shape_units,"raw_native_unverified");
     for(const bad of [null,source.replace("400","0"),source.replace('"pcb"','"wrong"'),source+"|\n"+record]){
         assert.equal((await query(bad)).items[0].default_pad_mil,null);
     }
+    for (const [diameter,width] of [[122,3.099],[123,3.124]]) {
+        raw.Pad=["ELLIPSE",width,diameter];
+        const adjusted=source.replaceAll("120",String(diameter));
+        const r=(await query(adjusted)).items[0];
+        assert.deepEqual(r.default_pad_mil,{type:"ELLIPSE",width:diameter,height:diameter});
+        assert.deepEqual(r.default_pad_evidence,{status:"matched",reason:"matching_rounded_mixed_ellipse"});
+        const ellipse=adjusted.replace('"width":'+diameter,'"width":'+(diameter-0.001));
+        assert.equal((await query(ellipse)).items[0].default_pad_mil,null);
+        raw.Pad[1]+=0.001;
+        assert.equal((await query(adjusted)).items[0].default_pad_mil,null);
+    }
+});
+
+function padInventory(){
+    const pad={PrimitiveId:"pad",PrimitiveType:"Pad",PrimitiveLock:false,X:20,Y:5,Rotation:0,
+        Layer:12,Net:"P",PadNumber:"01",PadType:0,Pad:["RECT",30,40],Hole:null,Metallization:true};
+    const native={centerX:20,centerY:5,layerId:12,num:"01",plated:true,defaultPad:{padType:"RECT",width:30,height:40}};
+    const encode=(records,id="pcb",time=0)=>[
+        JSON.stringify({type:"DOCHEAD"})+"||"+JSON.stringify({uuid:id,docType:"PCB",updateTime:time}),
+        ...records.map(r=>JSON.stringify({type:"PAD",id:"pad"})+"||"+JSON.stringify(r))
+    ].join("|\n");
+    const query=async(pads,source,args={})=>inspect(input({view:"pads",...args}),"project",host({
+        pcb_PrimitivePad:{getAll:async(...filter)=>{assert.deepEqual(filter,[]);return pads.map(object);}},
+        sys_FileManager:{getDocumentSource:typeof source==="function"?source:async()=>source}
+    }));
+    return {pad,native,encode,query};
+}
+test("pad dimensions separate contradicted identifiers and shapes from unknown native unit encodings",async()=>{
+    const {pad,native,encode,query}=padInventory();
+    for(const [getter,source,status,reason] of [
+        [{},{}, "matched","matching_source_dimensions"],
+        [{PadNumber:"1"},{num:1}, "matched","matching_source_dimensions"],
+        [{},{num:1}, "conflict","number_mismatch"],
+        [{},{layerId:1}, "conflict","layer_mismatch"],
+        [{},{centerY:6}, "conflict","center_mismatch"],
+        [{},{plated:false}, "conflict","plating_mismatch"],
+        [{Pad:["ELLIPSE",30,40]},{}, "conflict","shape_mismatch"],
+        [{PrimitiveType:"ComponentPad"},{}, "conflict","owner_mismatch"],
+        [{Pad:["RECT",60,40]},{}, "unavailable","dimension_encoding_unverified"],
+        [{Pad:["CUSTOM",30,40]},{}, "unavailable","shape_unverified"],
+        [{},{defaultPad:{padType:"RECT",width:0,height:40}}, "unavailable","dimensions_unverified"]
+    ]){
+        const r=(await query([{...pad,...getter}],encode([{...native,...source}]))).items[0];
+        assert.deepEqual(r.default_pad_evidence,{status,reason});
+        assert.deepEqual(r.default_pad_mil,status==="matched"?{type:"RECT",width:30,height:40}:null);
+    }
+});
+test("pad identity ambiguity is detected before filtering and paging and retains individual native rows",async()=>{
+    const {pad,native,encode,query}=padInventory();
+    const embedded={...pad,Layer:1,X:900,Net:"N",PrimitiveType:"ComponentPad"};
+    for(const inventory of [[pad,embedded],[embedded,pad]]){
+        const result=await query(inventory,encode([native]),{id:"pad",limit:1});
+        assert.equal(result.total,2);
+        assert.equal(result.next_offset,1);
+        assert.equal(result.items[0].kind,"ComponentPad");
+        for(const row of [result.items[0],(await query(inventory,encode([native]),{net:"P",layer:12})).items[0]]){
+            assert.equal(row.default_pad_mil,null);
+            assert.deepEqual(row.default_pad_evidence,{status:"unavailable",reason:"duplicate_native_id"});
+        }
+    }
+    const duplicate=await query([pad],encode([native,native]));
+    assert.equal(duplicate.items[0].default_pad_evidence.reason,"duplicate_source_id");
+});
+test("a moving source record, wrong PCB source or absent source never confirms native dimensions",async()=>{
+    const {pad,native,encode,query}=padInventory();
+    let reads=0;
+    const moved=(await query([pad],()=>encode([reads++?{...native,centerX:21}:native]))).items[0];
+    assert.deepEqual(moved.default_pad_evidence,{status:"unavailable",reason:"source_changed"});
+    for(const source of [null,encode([native],"other"),"not a record"]){
+        const r=(await query([pad],source)).items[0];
+        assert.deepEqual(r.default_pad_evidence,{status:"unavailable",reason:"source_unavailable"});
+    }
+    const r=(await query([pad],()=>encode([native],"pcb",++reads))).items[0];
+    assert.equal(r.default_pad_evidence.status,"matched");
+});
+test("invalid track IDs, layer types and malformed geometry cannot become apparently valid inventory",async()=>{
+    const base={PrimitiveId:"line",PrimitiveType:"Line",PrimitiveLock:false,Layer:1,Net:"",
+        StartX:1,StartY:2,EndX:2,EndY:3,LineWidth:1};
+    for(const patch of [{PrimitiveId:" "},{Layer:"15"},{Layer:15.5},{StartX:NaN},{LineWidth:-1}]){
+        const r=await inspect(input({view:"tracks"}),"project",host({
+            pcb_PrimitiveLine:{getAll:async()=>[object({...base,...patch})]}
+        }));
+        assert.equal(r.issue,"invalid_data");
+        assert.equal(r.items,undefined);
+    }
+});
+test("summary distinguishes returned net entries from named nets and rejects unlocatable inventory",async()=>{
+    const h=host({
+        pcb_Layer:{getAllLayers:async()=>[{id:1}]},pcb_Net:{getAllNetsName:async()=>["","P"]},
+        pcb_Document:{getCanvasOrigin:async()=>({offsetX:0,offsetY:-3})}
+    });
+    for(const key of ["Component","Pad","Line","Arc","Polyline","Via","Pour","String"])
+        h["pcb_Primitive"+key]={getAllPrimitiveId:async()=>[]};
+    const read=()=>inspect(input({view:"summary"}),"project",h);
+    const good=await read();
+    assert.equal(good.items[0].nets,2);
+    assert.equal(good.items[0].named_nets,1);
+    h.pcb_PrimitiveLine.getAllPrimitiveId=async()=>[null];
+    assert.equal((await read()).issue,"invalid_data");
+    h.pcb_PrimitiveLine.getAllPrimitiveId=async()=>[];
+    h.pcb_Document.getCanvasOrigin=async()=>({offsetY:3});
+    assert.equal((await read()).issue,"invalid_data");
 });

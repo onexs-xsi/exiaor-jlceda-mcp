@@ -30,7 +30,7 @@ const DRC: &str = concat!(
 #[derive(Default, Deserialize, Serialize, PartialEq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum View {
-    /// Native counts, layers, named nets and the canvas origin relative to the API data origin, in mil.
+    /// Native counts, net entries including any empty net, named_nets excluding it, and the canvas origin relative to the API data origin, in mil.
     #[default]
     Summary,
     /// Native layer IDs, names, types, lock and display status.
@@ -39,11 +39,11 @@ enum View {
     Outline,
     /// Placement coordinates (mil), rotation (degrees), layer and footprint. Side follows the layer. No mirror transform is inferred.
     Components,
-    /// All native pads by default, including component pads. Restrict to one instance with component_id. shape is the raw native tuple with unverified units. default_pad_mil gives independently matched direct-pad dimensions when available.
+    /// All native pads by default, including component pads. Restrict to one instance with component_id. shape is a native tuple with unverified units. Only matched direct pads have default_pad_mil. default_pad_evidence separates matching, missing and conflicting evidence.
     Pads,
-    /// Straight line primitives on copper layers, with net, endpoints and width in mil.
+    /// Straight primitives on layer IDs 1, 2 and 15-44, with net, endpoints and width in mil. Does not check enabled signal status.
     Tracks,
-    /// Circular arc primitives on copper layers, with net, endpoints, width in mil and native sweep in degrees.
+    /// Arcs on layer IDs 1, 2 and 15-44, with net, endpoints, width in mil and native sweep in degrees. Does not check enabled signal status.
     Arcs,
     /// Native net names. Connectivity and routed length are not evaluated.
     Nets,

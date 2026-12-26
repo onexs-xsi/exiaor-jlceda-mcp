@@ -518,10 +518,11 @@ $projectName = Read-Host '输入已打开的完整工程名'
 {"id":"pcb.inspect","args":{"project":"示例电源板","view":"outline","limit":10}}
 ```
 
-- `summary` 默认统计层、网络和各类图元。包含所有层的线段数，不能当作布线数量。API 坐标以数据原点为基准，`canvas_origin` 表示画布原点相对数据原点的偏移。
+- `summary` 默认统计层、网络和各类图元。`nets` 保留原生网络条目数，`named_nets` 排除空网络。包含所有层的线段数，不能当作布线数量。API 坐标以数据原点为基准，`canvas_origin` 表示画布原点相对数据原点的偏移。
 - `layers` 读取原生层，`outline` 列出板框层 11 的线、圆弧和折线路径。另列板框图元的整体外接框。没有据此判断板框闭合或开槽。
 - `components` 查看位置、层面和封装。`pads` 默认包括封装内焊盘，提供 `component_id` 可限定到单个已放置封装。
-- `tracks` 和 `arcs` 只取铜层直线和圆弧。`nets`、`vias`、`texts` 读取网络名、过孔和文字。`copper` 返回铺铜区域定义，不重新铺铜或统计实际铜面积。位置单位为 mil，角度为度。
+- 焊盘的 `default_pad_evidence.status` 取值为 `matched`、`conflict` 或 `unavailable`。仅在板级记录可唯一匹配且原生属性一致时给出 `default_pad_mil`。原生 `shape` 中圆焊盘第一维可能按毫米保留三位小数，第二维仍为 mil。尺寸以源记录为准。重复 ID 按筛选和分页前的列表判断。封装焊盘不套用独立焊盘的尺寸。
+- `tracks` 和 `arcs` 按层号 1、2 和 15 至 44 列出直线和圆弧，不保证每层均为已启用的信号层。`nets`、`vias`、`texts` 读取网络名、过孔和文字。`copper` 返回铺铜区域定义，不重新铺铜或统计实际铜面积。位置单位为 mil，角度为度。
 - 按视图可用 `id`、`layer`、`net`、`designator` 等精确筛选。分页采用 `offset`、`limit`。参数适用范围以 `eda_schema` 为准。
 
 ```json

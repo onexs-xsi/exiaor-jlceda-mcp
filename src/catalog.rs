@@ -386,7 +386,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::pcb::Inspect>(
             "pcb.inspect",
             Channel::Cli,
-            "Inspect the active PCB in an open project via CLI. Select layers, outline primitives, components, pads, tracks, arcs, nets, vias, copper regions or text. Coordinates in mil, angles in degrees. No tab change, edits or repour.",
+            "Inspect the active PCB via CLI. Select layers, outline primitives, components, pads, tracks, arcs, nets, vias, copper regions or text. Coordinates in mil, angles in degrees. Pad dimensions require a matching direct source record. No tab change, edits or repour.",
             "pcb active read layers outline board tracks arcs nets copper vias footprint pads components texts pcb读取 读取PCB 板框 层叠信息 元件摆放 封装焊盘 铜层 走线 过孔 铺铜 丝印 板层",
             &[
                 "editor",
@@ -394,6 +394,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "view",
                 "geometry_unit",
                 "angle_unit",
+                "layer_scope",
                 "items",
                 "total",
                 "offset",

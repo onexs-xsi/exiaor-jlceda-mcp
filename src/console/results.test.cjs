@@ -97,11 +97,27 @@ test('schematic counts do not conflate ordinary parts and all components', () =>
 
 test('PCB pad geometry uses only source-confirmed dimensions, never raw native tuples', () => {
   const unknown = { id: 'pad', layer: 1, shape: ['ELLIPSE', 1234, 45], shape_units: 'raw_native_unverified' };
-  const confirmed = { ...unknown, id: 'pad2', default_pad_mil: { width: 50, height: 45 } };
+  const confirmed = { ...unknown, id: 'pad2', shape: ['ELLIPSE', 1.27, 45],
+    default_pad_evidence:{ status:'matched', reason:'matching_mixed_ellipse' },
+    default_pad_mil: { type:'ELLIPSE', width: 50, height: 45 } };
   const result = model('pcb.inspect', rows('pads', [unknown, confirmed], pcb));
   assert.equal(result.rows[0][2][0], '—');
   assert.equal(result.rows[1][2][0], '50 × 45');
   assert.doesNotMatch(JSON.stringify(result), /1234/);
+  const ambiguous = [
+    {status:'unavailable',reason:'duplicate_native_id'}, {status:'conflict',reason:'number_mismatch'},
+    {status:'matched',reason:'shape_mismatch'}, {status:'matched',reason:'__proto__'}, undefined
+  ].map(default_pad_evidence=>({...confirmed,default_pad_evidence}));
+  const r=model('pcb.inspect',rows('pads',ambiguous,pcb));
+  assert.ok(r.rows.every(row=>row[2][0]==='—'));
+  assert.match(r.rows[0][2][1],/重复/);
+  assert.match(r.warnings.join(),/1 个焊盘/);
+  const rounded={...confirmed,shape:['ELLIPSE',3.099,122],
+    default_pad_evidence:{status:'matched',reason:'matching_rounded_mixed_ellipse'},
+    default_pad_mil:{type:'ELLIPSE',width:122,height:122}};
+  const roundedCell=model('pcb.inspect',rows('pads',[rounded],pcb)).rows[0][2];
+  assert.equal(roundedCell[0],'122 × 122');
+  assert.match(roundedCell[1],/舍入/);
   const outline = model('pcb.inspect', rows('outline', [], pcb));
   assert.match(outline.notes.join(), /未核验闭合/);
 });
