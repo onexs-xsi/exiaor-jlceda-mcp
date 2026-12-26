@@ -235,6 +235,45 @@
     });
   }
 
+  function designPreview(v) {
+    const r = v?.request;
+    if (!object(r) || v.applied !== false || v.error || v.issue || v.ok === false || has(v, 'state') ||
+        !count(v.expires_unix) || !new RegExp('^' + v.expires_unix + '-[a-f0-9]{64}$').test(v.plan_id) ||
+        v.units?.sheet !== '10 mil' || v.units.symbol !== '10 mil' || v.units.footprint !== 'mil' ||
+        !text(v.device_id) || !text(r.name) || !Array.isArray(r.project?.pages) ||
+        !Array.isArray(v.pages) || v.pages.length !== r.project.pages.length ||
+        !Array.isArray(r.terminals) || !r.terminals.length || !Array.isArray(v.terminals) ||
+        v.terminals.length !== r.terminals.length || !Array.isArray(r.additional_instances) ||
+        !Array.isArray(v.instances) || v.instances.length !== 1 + r.additional_instances.length) return null;
+    const sheets = new Map(), names = new Set(), ids = new Set(), rows = [];
+    for (const [i, p] of v.pages.entries()) {
+      if (!text(p?.title) || !text(p.document_id) || sheets.has(p.title) || ids.has(p.document_id) ||
+          p.title !== r.project.pages[i]?.title) return null;
+      sheets.set(p.title, p.document_id);
+      ids.add(p.document_id);
+    }
+    for (const [i, placed] of v.instances.entries()) {
+      const item = i === 0 ? r : r.additional_instances[i-1];
+      if (!object(item) || !object(placed) || !text(placed.designator) || !text(item.value) ||
+          !sheets.has(item.page) || sheets.get(item.page) !== placed.document_id ||
+          names.has(placed.designator) || item.designator !== placed.designator ||
+          ![placed.x, placed.y].every(Number.isSafeInteger) || item.x !== placed.x || item.y !== placed.y ||
+          (i === 0 && ['component_id', 'value_attribute_id', 'document_id'].some(k => placed[k] !== v[k]))) return null;
+      names.add(placed.designator);
+      for (const id of [placed.component_id, placed.value_attribute_id]) {
+        if (!text(id) || ids.has(id)) return null;
+        ids.add(id);
+      }
+      rows.push([cell(placed.designator, show(item.value)), cell(item.page, position(placed)), cell(placed.component_id)]);
+    }
+    if (v.terminals.some((t,i) => !text(t?.number) || t.number !== r.terminals[i]?.number)) return null;
+    return { title: '器件放置预览', subject: show(r.name), range: '尚未写入',
+      facts: [['图页', v.pages.length], ['实例', v.instances.length], ['每件引脚', v.terminals.length]],
+      notes: ['图页中心坐标单位为 10 mil，封装焊盘单位为 mil。所有实例共享一个器件模板。',
+        '引脚页内坐标仅对应首件 ' + show(r.designator) + '。写出后可按位号查询其他实例的引脚。'],
+      warnings: [], headers: ['位号与值', '图页与中心坐标', '实例标识'], rows };
+  }
+
   const formatters = {
     'parts.inspect': inspectPart, 'parts.search': search, 'schematic.page': schematic,
     'pcb.inspect': pcb, 'file.review': review, 'file.connections': connections
@@ -242,6 +281,7 @@
 
   function model(action, v) {
     const id = typeof action === 'string' ? action : action?.id;
+    if (id === 'file.design_preview') return designPreview(v);
     if (id === 'file.board') return globalThis.boardResult?.(id, v) ?? null;
     if (!text(id) || !has(formatters, id) || !object(v) || v.issue || v.error || v.ok === false || has(v, 'state')
         || !Array.isArray(v.items) || v.items.length > 500 || !v.items.every(object)) return null;

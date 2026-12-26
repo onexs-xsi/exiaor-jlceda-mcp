@@ -99,19 +99,40 @@
       b.setAttribute("aria-label", b.title);
       return b;
     }
-    function open(id, args = {}) {
+    function tool(id, args) {
       if (busy || !live()) return;
-      if (state.result && id !== "file.create_preview") args = { path: state.path, ...args };
       ui.go("tools", { id, channel: "file", args });
     }
+    function open(id, args = {}) {
+      tool(id, state.result ? { path: state.path, ...args } : args);
+    }
+    // 示例只预填图页及器件参数，不继承当前工程或写出目录。
     function example() {
-      open("file.create_preview", {
+      tool("file.create_preview", {
         schematic: "示例原理图",
         pages: [{
           title: "输入信号",
           texts: [{ x: 80, y: 200, value: "信号输入" }],
           wires: [{ start: [80, 180], end: [200, 180], net: "INPUT_SIG" }],
         }],
+      });
+    }
+    function deviceExample() {
+      tool("file.design_preview", {
+        project: { schematic: "接口板", pages: [
+          { title: "接口页", wires: [{ start: [320, 180], end: [400, 180], net: "SIG" }] },
+          { title: "扩展页" },
+        ] },
+        page: "接口页", name: "信号对", designator: "J1", value: "TEST-A",
+        x: 260, y: 180, body_width: 80, body_height: 40, pin_length: 20,
+        additional_instances: [
+          { page: "接口页", designator: "J2", value: "TEST-B", x: 460, y: 180 },
+          { page: "扩展页", designator: "J3", value: "TEST-A", x: 260, y: 180 },
+        ],
+        terminals: [
+          { number: "01", name: "IN", side: "left", pin_y: 0, pad_x: -50, pad_y: 0, pad_width: 32, pad_height: 45 },
+          { number: "02", name: "OUT", side: "right", pin_y: 0, pad_x: 50, pad_y: 0, pad_width: 32, pad_height: 45 },
+        ],
       });
     }
 
@@ -131,9 +152,13 @@
     message.setAttribute("role", "status");
     const details = el("div", "fs-details");
     const sample = button("构建示例", example, "play");
+    const devices = button("多页器件示例", deviceExample, "chip");
+    sample.title = "预填一页原理图的文字和导线参数，填写新目录后手动预览。";
+    devices.title = "预填两页、三个器件实例和一条 SIG 导线，填写新目录后手动预览。";
     frame.append(
       row("fs-heading", row("fs-title", el("h1", "", "文件工程"),
-        el("p", "", "直接读取本机目录工程，无需启动桌面编辑器。")), sample),
+        el("p", "", "直接读取本机目录工程，无需启动桌面编辑器。")),
+        row("fs-summary-links", sample, devices)),
       row("panel fs-source", row("fs-form", row("fs-location", path, clear), browse, read), message),
       details
     );
@@ -144,6 +169,7 @@
       read.disabled = working || !path.value.trim();
       clear.hidden = !path.value;
       sample.disabled = working;
+      devices.disabled = working;
       details.inert = working;
       details.setAttribute("aria-busy", String(working));
     }
@@ -327,7 +353,7 @@
           row("fs-intro", icon("folder"), row("fs-title", el("h2", "", "读取已有工程"),
             el("p", "", "选择本机 .eprj3 文件，或粘贴只含一个入口文件的工程目录路径后按回车。读取不会修改源工程。"))),
           row("fs-intro", icon("file"), row("fs-title", el("h2", "", "从示例开始"),
-            el("p", "", "点击“构建示例”查看带文字和导线的单页原理图参数。填写新目录后可先预览，再决定是否写出。")))));
+            el("p", "", "“构建示例”含单页文字和导线。“多页器件示例”在两页放置三个实例，SIG 连接 J1 与 J2。两者只填参数，填写新目录后可手动预览。")))));
         return;
       }
       details.replaceChildren(summary(state.result.project),

@@ -4,6 +4,30 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { model, page } = require('./results.js');
 
+test('multi-page device previews match each slot to a page and distinguish the first pin list', () => {
+  const request = { name:'测试器件', page:'甲', project:{pages:[{title:'甲'}, {title:'乙'}]},
+    x:5, y:10, value:'A', designator:'J1', terminals:[{number:'01'}],
+    additional_instances:[{page:'乙', designator:'J2', x:5, y:10, value:'B'}] };
+  const instances = [
+    {document_id:'a', component_id:'c1', value_attribute_id:'v1', designator:'J1', x:5, y:10},
+    {document_id:'b', component_id:'c2', value_attribute_id:'v2', designator:'J2', x:5, y:10}
+  ];
+  const v = { request, applied:false, expires_unix:1000, plan_id:'1000-'+'a'.repeat(64),
+    device_id:'dev', units:{sheet:'10 mil', symbol:'10 mil', footprint:'mil'},
+    terminals:[{number:'01'}], pages:[{document_id:'a',title:'甲'},{document_id:'b',title:'乙'}],
+    instances, document_id:'a', component_id:'c1', value_attribute_id:'v1' };
+  const run = changes => model('file.design_preview', {...v,...changes});
+  const view = run({});
+  assert.equal(view.range,'尚未写入');
+  assert.match(view.notes.join(' '), /首件 J1/);
+  assert.deepEqual(view.rows[1], [['J2','B'],['乙','(5, 10)'],['c2']]);
+  for (const changes of [{document_id:'a'}, {component_id:'c1'}, {designator:'J1'}, {x:4}]) {
+    assert.equal(run({instances:[instances[0], {...instances[1], ...changes}]}),null);
+  }
+  for (const changes of [{applied:true}, {terminals:[]}, {instances:[]}, {component_id:'c2'},
+      {device_id:''}, {expires_unix:1001}, {request:null}]) assert.equal(run(changes), null);
+});
+
 const rows = (view, items, extra = {}) => ({ view, items, total: items.length, offset: 0, next_offset: null, ...extra });
 const system = { source: 'system', missing: [], may_have_more: false, page: null };
 const device = { source: 'system', id: 'device', name: '双单元', sub_parts: ['A', 'B'] };

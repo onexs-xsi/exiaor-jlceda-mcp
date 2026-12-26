@@ -42,6 +42,68 @@ function fixture(...responses) {
   };
 }
 
+test("多页器件示例只预填参数，两个引脚端点与 SIG 一致", async () => {
+  const f = fixture();
+  f.render();
+  assert.match(f.root.textContent, /单页文字和导线.*两页.*三个实例/);
+  assert.equal(f.navigation.length, 0);
+  const sample = named(f.root, "多页器件示例");
+  assert.match(sample.title, /SIG.*手动预览/);
+  await sample.fire();
+  assert.equal(f.navigation.length, 1);
+  const {id, initial} = f.navigation[0];
+  assert.equal(id, "tools");
+  assert.equal(initial.channel, "file");
+  assert.equal(initial.id, "file.design_preview");
+  const a = initial.args;
+  assert.deepEqual(a.project, {schematic:"接口板", pages:[
+    {title:"接口页", wires:[{start:[320,180], end:[400,180], net:"SIG"}]},
+    {title:"扩展页"},
+  ]});
+  const [second, third] = a.additional_instances;
+  assert.deepEqual([a.name,a.page,a.designator,a.value,a.x,a.y],["信号对","接口页","J1","TEST-A",260,180]);
+  assert.deepEqual(second,{page:"接口页",designator:"J2",value:"TEST-B",x:460,y:180});
+  assert.deepEqual(third,{page:"扩展页",designator:"J3",value:"TEST-A",x:260,y:180});
+  assert.deepEqual(a.terminals.map(t=>[t.number,t.name,t.side,t.pad_x,t.pad_y,t.pad_width,t.pad_height]),[
+    ["01","IN","left",-50,0,32,45],["02","OUT","right",50,0,32,45],
+  ]);
+  const reach = a.body_width / 2 + a.pin_length, [wire] = a.project.pages[0].wires;
+  assert.deepEqual(wire.start,[a.x + reach,a.y + a.terminals[1].pin_y]);
+  assert.deepEqual(wire.end,[second.x - reach,second.y + a.terminals[0].pin_y]);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.selections.length, 0);
+});
+
+test("两个示例均不继承草稿、当前工程或上一次写出目录，读取中不可触发", async () => {
+  const pending = deferred(), f = fixture(pending.promise);
+  async function examples() {
+    const calls = f.calls.length, selections = f.selections.length;
+    await named(f.root, "构建示例").fire();
+    await named(f.root, "多页器件示例").fire();
+    const [single, multi] = f.navigation.slice(-2);
+    assert.equal(single.initial.id, "file.create_preview");
+    assert.equal(single.initial.args.pages.length, 1);
+    assert.equal(multi.initial.id, "file.design_preview");
+    for (const {initial} of [single, multi]) {
+      assert.doesNotMatch(JSON.stringify(initial), /"path"|"output_dir"|"expectedHash"|新副本/);
+    }
+    assert.equal(f.calls.length, calls);
+    assert.equal(f.selections.length, selections);
+  }
+  f.render({path});
+  await examples();
+  f.render(handoff);
+  assert.ok(named(f.root, "构建示例").disabled);
+  assert.ok(named(f.root, "多页器件示例").disabled);
+  pending.resolve(report());
+  await settle();
+  assert.equal(f.selected(), path);
+  await examples();
+  assert.deepEqual(f.navigation.slice(0,2),f.navigation.slice(2));
+  assert.equal(f.selected(),path);
+  assert.equal(f.calls.length,1);
+});
+
 test("显式交接只读一次文件索引，指纹一致才可将新目录带入工具", async () => {
   const pending = deferred();
   const f = fixture(pending.promise);
