@@ -109,6 +109,7 @@ async fn stdio_discovery_and_read() {
     );
     assert!(!tools.to_string().contains("server.info"));
     assert!(!tools.to_string().contains("editor.info"));
+    assert!(!tools.to_string().contains("project.documents"));
     let hit = c.call("eda_find", json!({"query":"服务版本"})).await;
     let id = &hit["structuredContent"]["items"][0]["id"];
     assert_eq!(id, "server.info");
@@ -220,5 +221,36 @@ async fn editor_discovery_checks_arguments_before_contacting_the_desktop() {
     }
     let recent = c.call("eda_find", json!({"recent":true})).await;
     assert_eq!(recent["structuredContent"]["items"], json!([]));
+    c.close().await;
+}
+
+#[tokio::test]
+async fn document_filters_have_a_schema_and_reject_invalid_requests() {
+    let mut c = Client::connect().await;
+    let hit = c.call("eda_find", json!({"query":"图页列表"})).await;
+    assert_eq!(
+        hit["structuredContent"]["items"][0]["id"],
+        "project.documents"
+    );
+    let spec = c
+        .call("eda_schema", json!({"id":"project.documents"}))
+        .await;
+    let schema = &spec["structuredContent"]["inputSchema"];
+    assert_eq!(schema["required"], json!(["project"]));
+    assert_eq!(schema["properties"]["limit"]["default"], 20);
+    for (args, expected) in [
+        (json!({"project":"Demo","kind":"invalid"}), "invalid_args"),
+        (json!({"project":"Demo","limit":0}), "invalid_args"),
+        (json!({"project":"Demo","parent_id":" "}), "invalid_args"),
+        (
+            json!({"project":"Demo","kind":"pcb","offset":1}),
+            "cli_unavailable",
+        ),
+    ] {
+        let read = c
+            .call("eda_read", json!({"id":"project.documents","args":args}))
+            .await;
+        assert_eq!(read["structuredContent"]["code"], expected);
+    }
     c.close().await;
 }

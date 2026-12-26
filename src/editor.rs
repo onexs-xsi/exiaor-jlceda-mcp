@@ -48,7 +48,7 @@ const CLI_FAILED: Problem = Problem {
     code: "cli_failed",
     message: "The official CLI could not complete this read. Check the running desktop client.",
 };
-const INVALID_REPLY: Problem = Problem {
+pub const INVALID_REPLY: Problem = Problem {
     code: "invalid_reply",
     message: "The desktop CLI did not return a complete, valid response.",
 };
@@ -60,22 +60,28 @@ const AMBIGUOUS: Problem = Problem {
     code: "ambiguous_window",
     message: "Multiple user windows match this name. Keep one matching window open.",
 };
-const CHANGED: Problem = Problem {
+pub const CHANGED: Problem = Problem {
     code: "target_mismatch",
     message: "The window, project identity or mode did not match throughout the read.",
 };
 
-// Keep source fixed. The requested name is data in --args, never part of the code.
-const READ_IDENTITY: &str = r#"
-const p = await eda.dmt_Project.getCurrentProjectInfo();
-if (p?.itemType !== "Project" || p.friendlyName !== __CLI__.args.project || !p.uuid)
+// Only fixed module code is passed to the CLI. All request fields travel in --args.
+const START: &str = r#"
+const req = __CLI__.args;
+const project = await eda.dmt_Project.getCurrentProjectInfo();
+if (project?.itemType !== "Project" || project.friendlyName !== req.project ||
+    !project.uuid || (req.project_id != null && project.uuid !== req.project_id))
     return null;
-const { uuid, friendlyName } = p;
+const { uuid, friendlyName } = project;
 const version = eda.sys_Environment.getEditorCurrentVersion(true);
+const data = await (async () => {
+"#;
+const END: &str = r#"
+})();
 const again = await eda.dmt_Project.getCurrentProjectInfo();
 if (again?.uuid !== uuid || again.friendlyName !== friendlyName)
     return null;
-return {editor_version: version, project: friendlyName, project_id: uuid};
+return {editor_version: version, project: friendlyName, project_id: uuid, data};
 "#;
 
 #[derive(Debug, PartialEq)]
@@ -192,6 +198,14 @@ async fn run(exe: &Path, args: &[&str]) -> Result<Value, Problem> {
 }
 
 pub async fn inspect(target: &Target) -> Result<Info, Problem> {
+    Ok(query(target, "return null;", Value::Null).await?.0)
+}
+
+pub async fn query(
+    target: &Target,
+    script: &'static str,
+    input: Value,
+) -> Result<(Info, Value), Problem> {
     if target.project.trim().is_empty()
         || target
             .project_id
@@ -203,8 +217,12 @@ pub async fn inspect(target: &Target) -> Result<Info, Problem> {
     let exe = executable()?;
     timeout(Duration::from_secs(20), async {
         let before = select_window(&run(&exe, &["session", "list"]).await?, &target.project)?;
-        let args = json!({"project":target.project}).to_string();
-        let value = run(
+        let args = json!({
+            "project":target.project,"project_id":target.project_id,"input":input
+        })
+        .to_string();
+        let code = [START, script, END].concat();
+        let mut value = run(
             &exe,
             &[
                 "invoke",
@@ -213,14 +231,15 @@ pub async fn inspect(target: &Target) -> Result<Info, Problem> {
                 "--timeout",
                 "7000",
                 "--code",
-                READ_IDENTITY,
+                &code,
                 "--args",
                 &args,
             ],
         )
         .await?;
         let after = select_window(&run(&exe, &["session", "list"]).await?, &target.project)?;
-        verify(&value, target, before, after)
+        let info = verify(&value, target, before, after)?;
+        Ok((info, value.get_mut("data").ok_or(INVALID_REPLY)?.take()))
     })
     .await
     .map_err(|_| Problem {

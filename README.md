@@ -68,3 +68,15 @@ cargo run --locked -- inspect --project "示例电源板"
 - 查看 MCP 程序自身的名称和版本可直接调用 `eda_read`，参数为 `{"id":"server.info"}`。
 - 查询本次连接成功用过的能力可调用 `eda_find`，参数为 `{"recent":true}`。结果按最近使用时间倒序排列，同一 ID 仅出现一次。
 - 参数定义按需生成并在进程内复用。最近使用记录仅缓存能力 ID，不保留工程名、工程 ID、调用参数或返回内容。连接结束后清空。
+
+## 工程目录与图页定位
+
+使用 `eda_find` 搜索「图页列表」。以下示例通过 `eda_read` 列出指定工程里的原理图页。
+
+```json
+{"id":"project.documents","args":{"project":"示例电源板","kind":"page","limit":10}}
+```
+
+- `kind` 可选 `board`、`schematic`、`page`、`pcb`，省略时查询全部类型。名称 `name` 按不区分大小写的子串匹配，`id` 和 `parent_id` 精确匹配。图页名可重复，应使用 ID 定位。
+- `items` 包含类型、ID、名称和父级 ID。图页的父级是原理图，原理图和 PCB 的父级是板。没有唯一对应的板时父级为空。每次默认返回 20 行，`limit` 为 1 到 100。保持过滤条件不变，将 `next_offset` 传给下一次的 `offset`，为空即读完。每次都从当前工程重新获取，工程变化后请从头查询。
+- `total` 为匹配数。`editor`、整个工程的 `counts` 及当前图页或 PCB 的 `active` 不受筛选影响。没有匹配的活动文档时 `active` 为空。该操作不打开或切换标签，不读取图纸内容。

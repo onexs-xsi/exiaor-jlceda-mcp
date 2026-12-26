@@ -9,7 +9,7 @@ use rmcp::{
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::{NAME, VERSION, editor};
+use crate::{NAME, VERSION, editor, project};
 
 pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let server = Server {
@@ -63,6 +63,7 @@ struct Capability {
 enum ReadAction {
     Server,
     Editor,
+    Documents,
 }
 
 // Schemas are fixed for this binary. Build only the ones a client requests.
@@ -70,6 +71,9 @@ static SERVER_INPUT: LazyLock<Value> =
     LazyLock::new(|| json!({"type":"object", "additionalProperties":false}));
 static EDITOR_INPUT: LazyLock<Value> =
     LazyLock::new(|| json!(schemars::schema_for!(editor::Target)));
+
+static DOCUMENTS_INPUT: LazyLock<Value> =
+    LazyLock::new(|| json!(schemars::schema_for!(project::Documents)));
 
 const CATALOG: &[Capability] = &[
     Capability {
@@ -83,6 +87,12 @@ const CATALOG: &[Capability] = &[
         summary: "Read the running JLCEDA Pro version, project name, ID and window mode via the desktop CLI. Requires an exact project name and one matching visible user window. Never opens, edits or saves a project.",
         keywords: "project name id uuid mode version current desktop window jlceda cli info 读取当前工程信息 读取当前项目信息 读取工程信息 读取当前EDA版本 编辑器版本 桌面 客户端 窗口 模式 工程名称 工程ID 嘉立创 立创EDA",
         action: ReadAction::Editor,
+    },
+    Capability {
+        id: "project.documents",
+        summary: "List boards, schematics, pages and PCBs in one open JLCEDA Pro project via CLI. Requires its exact name. Counts and the active page or PCB (null if neither) ignore row filters. Never opens or switches tabs.",
+        keywords: "documents tree list hierarchy board schematic pages pcb active tab 工程目录 工程结构 图页列表 原理图列表 电路板 当前图页 活动文档",
+        action: ReadAction::Documents,
     },
 ];
 
@@ -142,6 +152,18 @@ impl Server {
             return unknown_id();
         };
         let (schema, fields) = match cap.action {
+            ReadAction::Documents => (
+                &*DOCUMENTS_INPUT,
+                json!([
+                    "editor",
+                    "active",
+                    "counts",
+                    "total",
+                    "offset",
+                    "next_offset",
+                    "items"
+                ]),
+            ),
             ReadAction::Server => (&*SERVER_INPUT, json!(["name", "version"])),
             ReadAction::Editor => (
                 &*EDITOR_INPUT,
@@ -163,6 +185,20 @@ impl Server {
             return unknown_id();
         };
         let result = match cap.action {
+            ReadAction::Documents => {
+                let Ok(query) =
+                    serde_json::from_value::<project::Documents>(Value::Object(read.args))
+                else {
+                    return failure(
+                        "invalid_args",
+                        "Use an exact project name and valid document filters. See eda_schema.",
+                    );
+                };
+                match query.read().await {
+                    Ok(info) => info,
+                    Err(err) => return failure(err.code, err.message),
+                }
+            }
             ReadAction::Server => {
                 if !read.args.is_empty() {
                     return failure("invalid_args", "server.info takes no arguments.");

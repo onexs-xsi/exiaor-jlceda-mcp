@@ -1,5 +1,6 @@
 mod editor;
 mod mcp;
+mod project;
 
 use std::process::ExitCode;
 
