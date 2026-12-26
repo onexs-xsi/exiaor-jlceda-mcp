@@ -124,11 +124,12 @@ async fn malformed_and_duplicate_messages_never_echo_the_arguments() {
         r#"{"seq":1,"op":"write","confirmed":false,"confirmed":true,"args":{"id":"private-input"}}"#,
         r#"{"seq":1,"op":"find","args":{"query":"private-input","qu\u0065ry":"q"}}"#,
         r#"{"seq":1,"op":"read","args":{"id":"server.info","args":{"a":[{"x":"private-input","x":true}]}}}"#,
-        r#"{"seq":1,"op":"hello","args":{}}{"private-input":1}"#,
     ] {
         let result = dispatch(&server, raw).await;
-        assert_eq!(result["seq"], 0);
+        assert_eq!(result["seq"], 1);
+        assert_eq!(result["ok"], false);
         assert_eq!(result["error"]["code"], "invalid_json");
+        assert_eq!(result["error"]["not_sent"], true);
         assert!(!result.to_string().contains("private-input"));
     }
     for raw in [
@@ -147,6 +148,40 @@ async fn malformed_and_duplicate_messages_never_echo_the_arguments() {
 }
 
 #[tokio::test]
+async fn invalid_arguments_keep_one_unambiguous_outer_sequence_without_dispatch() {
+    let server = Server::default();
+    let deep = format!("{}0{}", "[".repeat(100_000), "]".repeat(100_000));
+    for value in [r#""\ud800""#, r#""\udfff""#, &deep] {
+        let raw = format!(
+            r#"{{"op":"read","args":{{"id":"server.info","args":{{"seq":7,"extra":{value}}}}},"s\u0065q":42}}"#
+        );
+        let result = dispatch(&server, &raw).await;
+        assert_eq!(result["seq"], 42);
+        assert_eq!(result["ok"], false);
+        assert_eq!(result["error"]["code"], "invalid_json");
+        assert_eq!(result["error"]["not_sent"], true);
+    }
+    for raw in [
+        r#"{"seq":1,"op":"hello","args":{}}{"private-input":1}"#,
+        r#"{"seq":1,"args":{"nested":{"seq":2}},"s\u0065q":1}"#,
+        r#"{"seq":1,"args":{"raw":"\ud800"},"seq":2}"#,
+        r#"{"args":{"seq":1,"raw":"\ud800"}}"#,
+        r#"{"seq":1,"args":{"raw":"\ud800"}"#,
+        r#"{"seq":1,"args":{"raw":"\ud800"},"seq":"bad"}"#,
+        r#"{"seq":9007199254740992,"args":{"raw":"\ud800"}}"#,
+        r#"[1]"#,
+    ] {
+        assert_eq!(correlation(raw), 0);
+        let result = dispatch(&server, raw).await;
+        assert_eq!(result["seq"], 0);
+        assert_eq!(result["error"]["code"], "invalid_json");
+        assert_eq!(result["error"]["not_sent"], true);
+    }
+    let recent = dispatch(&server, r#"{"seq":43,"op":"find","args":{"recent":true}}"#).await;
+    assert_eq!(recent["data"]["total"], 0);
+}
+
+#[tokio::test]
 async fn limits_apply_to_utf8_bytes_and_js_safe_integer_sequences() {
     let server = Server::default();
     for seq in ["null", "0", "-1", "1.25", "9007199254740992", r#""1""#] {
@@ -157,8 +192,13 @@ async fn limits_apply_to_utf8_bytes_and_js_safe_integer_sequences() {
     raw.push_str(&" ".repeat(MAX_INPUT - raw.len()));
     assert_eq!(dispatch(&server, &raw).await["seq"], MAX_SEQ);
     raw.push(' ');
-    assert_eq!(
-        dispatch(&server, &raw).await["error"]["code"],
-        "message_too_large"
+    let rejected = dispatch(&server, &raw).await;
+    assert_eq!(rejected["error"]["code"], "message_too_large");
+    assert_eq!(rejected["error"]["not_sent"], true);
+    assert_eq!(rejected["seq"], MAX_SEQ);
+    let duplicate = format!(
+        r#"{{"seq":1,"args":"{}","s\u0065q":2}}"#,
+        "x".repeat(MAX_INPUT)
     );
+    assert_eq!(dispatch(&server, &duplicate).await["seq"], 0);
 }

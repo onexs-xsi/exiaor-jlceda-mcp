@@ -235,15 +235,13 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
                 let writing = message.as_ref().is_some_and(|v| v["op"] == "write");
                 match tx.try_send(raw) {
                     Ok(()) => pending.push_back(writing),
-                    Err(_) => {
-                        let seq = message
-                            .as_ref()
-                            .and_then(|v| v["seq"].as_u64())
-                            .unwrap_or(0);
+                    Err(mpsc::TrySendError::Full(raw) | mpsc::TrySendError::Disconnected(raw)) => {
+                        let seq = bridge::correlation(&raw);
                         let value = json!({
                             "seq": seq, "ok": false,
                             "error": {
                                 "code": "busy",
+                                "not_sent": true,
                                 "message": "The local worker is not available. No call was started."
                             }
                         });

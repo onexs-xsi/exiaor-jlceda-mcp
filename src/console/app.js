@@ -87,7 +87,11 @@
     pending.delete(msg.seq);
     if (!msg.ok) {
       const {code,message}=msg.error;
-      cb.reject(code==='busy'?unsent(code,'本机队列已满或暂不可用。'):error(code,message));
+      if (msg.error.not_sent===true) {
+        const reason=code==='invalid_json'?'请核对 JSON 中的重复字段、字符编码和嵌套深度。':
+          code==='busy'?'本机队列已满或暂不可用。':message;
+        cb.reject(unsent(code,reason));
+      } else cb.reject(error(code,message));
     } else if (cb.withRaw) cb.resolve({value:msg.data,exact:msg.exact_json});
     else if (msg.exact_json!==undefined) {
       cb.reject(error('exact_result','结果含有超出界面精确表示范围的整数，请在工具目录查看完整结果。'));

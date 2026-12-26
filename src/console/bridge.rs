@@ -111,15 +111,38 @@ fn reply(seq: u64, result: Result<CallToolResult, Problem>) -> Value {
     failure(seq, "missing_result", "Check the outcome before retrying.")
 }
 
+// For rejected messages only. Serde checks the entire outer object, including
+// escaped duplicate seq keys. serde_json skips ignored values iteratively, so
+// deeply nested args or lone surrogate escapes need no Value tree here.
+pub(super) fn correlation(raw: &str) -> u64 {
+    #[derive(Deserialize)]
+    struct Receipt {
+        seq: u64,
+    }
+    // A derived struct can also deserialize from a positional array.
+    if !raw.trim_start().starts_with('{') {
+        return 0;
+    }
+    serde_json::from_str::<Receipt>(raw)
+        .ok()
+        .map(|r| r.seq)
+        .filter(|s| (1..=MAX_SEQ).contains(s))
+        .unwrap_or(0)
+}
+
 pub(super) async fn dispatch(server: &Server, raw: &str) -> Value {
+    let reject = |code: &str, message: &str| {
+        let mut result = failure(correlation(raw), code, message);
+        result["error"]["not_sent"] = json!(true);
+        result
+    };
     if raw.len() > MAX_INPUT {
-        return failure(0, "message_too_large", "Provide a message of up to 1 MiB.");
+        return reject("message_too_large", "Provide a message of up to 1 MiB.");
     }
     let Some(mut envelope) = json_input::parse(raw.as_bytes()) else {
-        return failure(
-            0,
+        return reject(
             "invalid_json",
-            "Provide one JSON object with unique keys.",
+            "Use a JSON object with unique keys, valid Unicode strings and less nesting.",
         );
     };
     // Reserve zero for an uncorrelatable message. Keep the caller's sequence
