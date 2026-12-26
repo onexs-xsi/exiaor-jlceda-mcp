@@ -6,14 +6,19 @@ use std::{
     time::Duration,
 };
 
+use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Target {
+    /// Exact nonblank display name in an already open, visible JLCEDA Pro user window.
+    #[schemars(length(min = 1))]
     pub project: String,
+    /// Optional known, nonblank project UUID. Reject the result if it differs.
+    #[schemars(length(min = 1))]
     pub project_id: Option<String>,
 }
 

@@ -19,6 +19,8 @@ impl Client {
     async fn connect() -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_exiaor-jlceda-mcp"))
             .arg("serve")
+            // Automated tests must never reach a real desktop window.
+            .env("EXIAOR_JLCEDA_CLI", "not-an-absolute-path")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
@@ -106,6 +108,7 @@ async fn stdio_discovery_and_read() {
             .all(|t| t["annotations"]["readOnlyHint"] == true)
     );
     assert!(!tools.to_string().contains("server.info"));
+    assert!(!tools.to_string().contains("editor.info"));
     let hit = c.call("eda_find", json!({"query":"服务版本"})).await;
     let id = &hit["structuredContent"]["items"][0]["id"];
     assert_eq!(id, "server.info");
@@ -120,6 +123,24 @@ async fn stdio_discovery_and_read() {
         env!("CARGO_PKG_VERSION")
     );
     assert_eq!(c.request("tools/list", json!({})).await, tools);
+    c.close().await;
+}
+
+#[tokio::test]
+async fn discovery_requires_a_query_or_explicit_recent_filter() {
+    let mut c = Client::connect().await;
+    for args in [json!({}), json!({"query":"  "})] {
+        let reply = c.call("eda_find", args).await;
+        assert_eq!(reply["isError"], true);
+        assert_eq!(reply["structuredContent"]["code"], "missing_query");
+    }
+    let missed = c
+        .call("eda_find", json!({"query":"no-such-capability"}))
+        .await;
+    assert_eq!(missed["structuredContent"]["items"], json!([]));
+    let unknown = c.call("eda_schema", json!({"id":"missing"})).await;
+    assert_eq!(unknown["isError"], true);
+    assert_eq!(unknown["structuredContent"]["code"], "unknown_capability");
     c.close().await;
 }
 
@@ -151,4 +172,53 @@ async fn direct_reads_remember_only_successful_ids_per_client() {
         json!([])
     );
     other.close().await;
+}
+
+#[tokio::test]
+async fn editor_discovery_checks_arguments_before_contacting_the_desktop() {
+    let mut c = Client::connect().await;
+    for query in [
+        "EDA 版本",
+        "读取当前EDA版本",
+        "当前工程信息",
+        "editor.info",
+        "project id",
+    ] {
+        let found = c.call("eda_find", json!({"query":query})).await;
+        let items = found["structuredContent"]["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["id"], "editor.info");
+    }
+    let spec = c.call("eda_schema", json!({"id":"editor.info"})).await;
+    assert_eq!(
+        c.call("eda_schema", json!({"id":"editor.info"})).await,
+        spec
+    );
+    let schema = &spec["structuredContent"]["inputSchema"];
+    assert_eq!(schema["required"], json!(["project"]));
+    assert_eq!(schema["additionalProperties"], false);
+    assert_eq!(schema["properties"]["project"]["type"], "string");
+    assert_eq!(schema["properties"]["project"]["minLength"], 1);
+    for (args, code) in [
+        (json!({}), "invalid_args"),
+        (
+            json!({"project":"Demo","code":"not accepted"}),
+            "invalid_args",
+        ),
+        (json!({"project":"  "}), "invalid_target"),
+        (json!({"project":"Demo","project_id":" "}), "invalid_target"),
+        (
+            json!({"project":"Demo","project_id":"id-a"}),
+            "cli_unavailable",
+        ),
+    ] {
+        let result = c
+            .call("eda_read", json!({"id":"editor.info","args":args}))
+            .await;
+        assert_eq!(result["isError"], true);
+        assert_eq!(result["structuredContent"]["code"], code);
+    }
+    let recent = c.call("eda_find", json!({"recent":true})).await;
+    assert_eq!(recent["structuredContent"]["items"], json!([]));
+    c.close().await;
 }

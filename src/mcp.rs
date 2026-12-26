@@ -1,4 +1,4 @@
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 use rmcp::{
     ServerHandler, ServiceExt,
@@ -9,7 +9,7 @@ use rmcp::{
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::{NAME, VERSION};
+use crate::{NAME, VERSION, editor};
 
 pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let server = Server {
@@ -57,13 +57,34 @@ struct Capability {
     id: &'static str,
     summary: &'static str,
     keywords: &'static str,
+    action: ReadAction,
 }
 
-const CATALOG: &[Capability] = &[Capability {
-    id: "server.info",
-    summary: "Read the local MCP server name and version. Does not contact EDA.",
-    keywords: "server service mcp local version name 服务 本机 版本 服务版本",
-}];
+enum ReadAction {
+    Server,
+    Editor,
+}
+
+// Schemas are fixed for this binary. Build only the ones a client requests.
+static SERVER_INPUT: LazyLock<Value> =
+    LazyLock::new(|| json!({"type":"object", "additionalProperties":false}));
+static EDITOR_INPUT: LazyLock<Value> =
+    LazyLock::new(|| json!(schemars::schema_for!(editor::Target)));
+
+const CATALOG: &[Capability] = &[
+    Capability {
+        id: "server.info",
+        summary: "Read the local MCP server name and version. Does not contact EDA.",
+        keywords: "server service mcp local version name 服务 本机 版本 服务版本",
+        action: ReadAction::Server,
+    },
+    Capability {
+        id: "editor.info",
+        summary: "Read the running JLCEDA Pro version, project name, ID and window mode via the desktop CLI. Requires an exact project name and one matching visible user window. Never opens, edits or saves a project.",
+        keywords: "project name id uuid mode version current desktop window jlceda cli info 读取当前工程信息 读取当前项目信息 读取工程信息 读取当前EDA版本 编辑器版本 桌面 客户端 窗口 模式 工程名称 工程ID 嘉立创 立创EDA",
+        action: ReadAction::Editor,
+    },
+];
 
 fn lookup(id: &str) -> Option<&'static Capability> {
     CATALOG.iter().find(|cap| cap.id == id)
@@ -83,7 +104,7 @@ fn unknown_id() -> CallToolResult {
 #[tool_router]
 impl Server {
     #[tool(
-        description = "Find read capabilities by keywords or exact ID. Set recent=true to recall successful IDs from this connection. No EDA access.",
+        description = "Find matching read capability IDs and summaries by keywords or exact ID. Set recent=true to recall successful IDs from this connection. No EDA access.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn eda_find(&self, Parameters(search): Parameters<Search>) -> CallToolResult {
@@ -104,7 +125,7 @@ impl Server {
         let results: Vec<_> = caps
             .into_iter()
             .filter(|cap| {
-                let text = format!("{} {}", cap.id, cap.keywords);
+                let text = format!("{} {}", cap.id, cap.keywords).to_lowercase();
                 query.split_whitespace().all(|term| text.contains(term))
             })
             .map(|cap| json!({"id":cap.id, "summary":cap.summary}))
@@ -120,10 +141,16 @@ impl Server {
         let Some(cap) = lookup(&lookup_request.id) else {
             return unknown_id();
         };
+        let (schema, fields) = match cap.action {
+            ReadAction::Server => (&*SERVER_INPUT, json!(["name", "version"])),
+            ReadAction::Editor => (
+                &*EDITOR_INPUT,
+                json!(["editor_version", "project", "project_id", "mode"]),
+            ),
+        };
         CallToolResult::structured(json!({
             "id": cap.id, "description": cap.summary,
-            "inputSchema": {"type":"object", "additionalProperties":false},
-            "returns": ["name","version"]
+            "inputSchema": schema, "returns": fields
         }))
     }
 
@@ -135,10 +162,26 @@ impl Server {
         let Some(cap) = lookup(&read.id) else {
             return unknown_id();
         };
-        if !read.args.is_empty() {
-            return failure("invalid_args", "server.info takes no arguments.");
-        }
-        let result = json!({"name":NAME, "version":VERSION});
+        let result = match cap.action {
+            ReadAction::Server => {
+                if !read.args.is_empty() {
+                    return failure("invalid_args", "server.info takes no arguments.");
+                }
+                json!({"name":NAME, "version":VERSION})
+            }
+            ReadAction::Editor => {
+                let Ok(target) = serde_json::from_value(Value::Object(read.args)) else {
+                    return failure(
+                        "invalid_args",
+                        "editor.info requires args.project (exact name) and accepts an optional args.project_id string.",
+                    );
+                };
+                match editor::inspect(&target).await {
+                    Ok(info) => json!(info),
+                    Err(err) => return failure(err.code, err.message),
+                }
+            }
+        };
         let mut recent = self.recent.lock().unwrap();
         recent.retain(|id| *id != cap.id);
         recent.insert(0, cap.id);
