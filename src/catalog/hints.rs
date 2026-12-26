@@ -193,6 +193,7 @@ impl Capability {
             | ("plan", Some("id" | "status"))
             | ("计划", Some("id" | "状态")) => self.id == "operation.status",
             ("project_id" | "project_uuid", None) => self.id == "editor.info",
+            ("library_id" | "库标识", None) => self.id == "parts.libraries",
             (
                 "device_id" | "deviceid" | "device_uuid" | "deviceuuid" | "器件id" | "器件标识",
                 None,

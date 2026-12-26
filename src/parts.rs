@@ -1,4 +1,13 @@
-//! Read-only lookup in the desktop client's system device library.
+//! Read-only observations of desktop project instances and scoped library items.
+mod compare;
+mod filters;
+mod instance;
+mod library;
+mod quantity;
+pub use compare::Compare;
+pub use instance::Instance;
+pub use library::{Asset, Assets, Libraries};
+
 use std::collections::BTreeSet;
 
 use rmcp::schemars;
@@ -15,17 +24,25 @@ use crate::{
 
 #[derive(Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = search_modes)]
 pub struct Search {
     #[serde(flatten, skip_serializing)]
     target: Target,
-    /// System library keywords. Supply either query or codes.
+    /// Nonblank system-library keywords. Supply one query or a nonempty codes list.
     query: Option<String>,
-    /// Exact LCSC part numbers, for example ["C25804"]. Supply up to 20, without duplicates.
+    /// Exact supplier codes, e.g. ["C25804"]. Case-insensitive C prefix; no duplicates after uppercasing.
+    /// Omit query and pagination in this mode (page=1 and page_size=10 are also accepted).
     #[serde(default)]
+    #[schemars(length(max = 20))]
     codes: Vec<String>,
     /// Up to 12 case-sensitive specification fields to compare. Missing values are null.
     #[serde(default)]
+    #[schemars(length(max = 12))]
     attributes: Vec<String>,
+    /// All criteria must match within this keyword page or exact code set. Filter keys are included in spec. Unknowns appear under screening, never as matches.
+    #[serde(default, skip_serializing)]
+    #[schemars(length(max = 12))]
+    filters: Vec<filters::Filter>,
     /// One-based native search page, keywords only.
     #[serde(default = "first")]
     #[schemars(range(min = 1))]
@@ -35,6 +52,26 @@ pub struct Search {
     #[schemars(range(min = 1, max = 50))]
     page_size: u32,
 }
+
+// Keep the generated top-level fields available to form clients. Serde treats
+// omitted and null queries alike, and an omitted codes array defaults to [].
+fn search_modes(schema: &mut schemars::Schema) {
+    schema.insert(
+        "oneOf".into(),
+        json!([
+            {"required":["query"], "properties":{
+                "query":{"type":"string","pattern":r"\S"},
+                "codes":{"maxItems":0}
+            }},
+            {"required":["codes"], "properties":{
+                "query":{"type":"null"},
+                "codes":{"minItems":1,"uniqueItems":true,"items":{"pattern":"^[Cc][0-9]+$"}},
+                "page":{"const":first()}, "page_size":{"const":size()}
+            }}
+        ]),
+    );
+}
+
 fn first() -> u32 {
     1
 }
@@ -97,16 +134,21 @@ impl Search {
 impl Action for Search {
     async fn run(mut self) -> Outcome {
         self.validate()?;
-        let (editor, mut data) = editor::query(
-            &self.target,
-            include_str!("editor/parts_search.js"),
-            json!(self),
-        )
-        .await?;
+        let criteria = filters::prepare(&self.filters)?;
+        let mut input = json!(self);
+        input["attributes"] = json!(filters::columns(&self.attributes, &self.filters));
+        let (editor, mut data) =
+            editor::query(&self.target, include_str!("editor/parts_search.js"), input).await?;
         check(&data)?;
         if !data["items"].is_array() || !data["missing"].is_array() {
             return Err(INVALID_REPLY);
         }
+        filters::summarize(
+            &mut data,
+            &criteria,
+            &self.attributes,
+            !self.codes.is_empty(),
+        )?;
         data["editor"] = json!(editor);
         Ok(data)
     }

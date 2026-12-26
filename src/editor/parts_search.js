@@ -8,7 +8,7 @@ if (!Array.isArray(hits)) return {issue:"invalid_library_reply"};
 const candidates = hits.filter(x=>x.libraryUuid===library).map(x=>{
     const p=x.otherProperty??{};
     const spec=Object.fromEntries(q.attributes.map(key=>{
-        const value=p[key];
+        const value=Object.prototype.hasOwnProperty.call(p,key)?p[key]:null;
         return [key,["string","number","boolean"].includes(typeof value) ? value : null];
     }));
     return {device_id:x.uuid,name:x.name,part:p["Supplier Part"]??null,
