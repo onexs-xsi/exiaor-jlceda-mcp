@@ -20,12 +20,15 @@ const finishPageChange=async({id,verify,matches,save,expected=null})=>{
         let last=await observe();
         if(!unchanged(last))return uncertain(phase);
         if(save){
+            if (typeof query!=="undefined" && query.save_binding!=null &&
+                (!unchanged(await observe()) || !await confirmSaveBinding(query.save_binding))) return uncertain(phase);
             phase="save";
             const ack=await eda.sch_Document.save();
             if(typeof ack!=="boolean")return uncertain(phase,null);
             saved=ack;
             if(!saved)return {id,state:"save_failed",saved:false,verified:false,phase};
             phase="after_save";
+            if(typeof query!=="undefined" && query.save_binding!=null && !await confirmSaveBinding(query.save_binding)) return uncertain(phase,true);
             if(!await verify(first.source))return uncertain(phase,true);
             last=await observe();
             if(!unchanged(last))return uncertain(phase,true);

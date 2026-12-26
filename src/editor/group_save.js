@@ -1,0 +1,104 @@
+// A review explicitly requests a focus change. Only activate verified,
+// already-open tabs under this parent, and leave the original tab selected.
+// Never issue close/open/discard commands here, even on an interrupted tour.
+const request=req.input, origin=request.binding, main=origin.document_id;
+const started=Date.now();
+const expires=()=> Date.now()>=request.expires*1000;
+const nowLate=()=> Date.now()-started>16500;
+let phase="start",saved=false,dispatched=false;
+// A previous visit is not evidence of the active focus after a later native
+// call. Only a successful final binding check can confirm restoration.
+const response=(state,extra={})=>({state,phase,saved,dispatched,active_restored:null,...extra});
+const sameTable=(a,b)=>{
+    if(!a||!b||a.unbound.length||b.unbound.length)return false;
+    const mapping=s=>s.items.map(({kind,id,name,schematic_id,tab_id})=>[kind,id,name,schematic_id,tab_id]);
+    return equal(mapping(a),mapping(b));
+};
+let baseline=null;
+const visit=async(checks)=>{
+    if (!await confirmSaveBinding(origin,true))return null;
+    const first=await tabInventory();
+    if(!first || first.unbound.length || tabKey(first)!==origin.tab_key ||
+        baseline && !sameTable(first,baseline) || first.active?.kind!=="page" ||
+        first.active.tab_id!==origin.tab_id || first.active.id!==main)return null;
+    baseline=first;
+    const sibling=first.items.filter(t=>t.kind==="page" && t.schematic_id===first.active.schematic_id);
+    const rows=sibling.filter(t=>!t.active);
+    if(!rows.length || sibling.length>12 || new Set(sibling.map(t=>t.id)).size!==sibling.length ||
+        !equal([main,...rows.map(t=>t.id)],request.page_ids))return null;
+    let last=first,transferred=0,restored=true;
+    const samples=[];
+    const activate=async tab=>{
+        if(!await sameActive(last.focus))return false;
+        const snapshot=await tabInventory();
+        if(!sameTable(first,snapshot) || snapshot.active?.tab_id!==last.active.tab_id ||
+            !await sameActive(last.focus))return false;
+        // Finish a restoration or a post-save readback even if the deadline
+        // elapsed. Do not start a new pre-save visit with an expired plan.
+        if(!dispatched && tab.tab_id!==origin.tab_id && expires())return false;
+        restored=false;
+        if(await desk.activateDocument(tab.tab_id)!==true || !await sameProject() ||
+            await desk.waitForDocumentReady(tab.tab_id,2000)!==true)return false;
+        const current=await tabInventory();
+        if(!sameTable(first,current) || !sameDocument(tab,current.active) || tab.tab_id!==current.active?.tab_id)return false;
+        last=current;
+        restored=current.active.tab_id===origin.tab_id;
+        return true;
+    };
+    try {
+        for(const tab of rows) {
+            if(nowLate()||!await activate(tab))return null;
+            const source=await eda.sys_FileManager.getDocumentSource();
+            if(!source||!await sameActive(last.focus))return null;
+            const guard=guardSource(source,tab.id,"SCH_PAGE");
+            const reread=await eda.sys_FileManager.getDocumentSource();
+            if(!reread || guard!==guardSource(reread,tab.id,"SCH_PAGE") ||
+                source.slice(source.indexOf("\n")+1)!==reread.slice(reread.indexOf("\n")+1) ||
+                !await sameActive(last.focus))return null;
+            if(checks) {
+                const check=checks[samples.length];
+                if(check?.id!==tab.id || check.tab_id!==tab.tab_id || check.guard!==guard)return null;
+            }
+            transferred+=JSON.stringify(reread).length;
+            if(transferred>8*1024*1024)return null;
+            samples.push({id:tab.id,tab_id:tab.tab_id,guard,source:reread});
+        }
+    } finally {
+        // If the user has changed focus or the inventory changed, leave it
+        // alone. Reactivation is permitted only from the last tab we selected.
+        if(!restored && last.active?.id!==main && await sameActive(last.focus))
+            await activate(first.active);
+    }
+    if(!restored || samples.length!==rows.length || checks && samples.length!==checks.length ||
+        !await confirmSaveBinding(origin,true))return null;
+    return samples;
+};
+
+try {
+    if(request.mode==="review") {
+        phase="review";
+        const pages=await visit(null);
+        if (!pages || expires())return response("interrupted");
+        phase="complete";
+        return response("reviewed",{pages,active_restored:true});
+    }
+    phase="precondition";
+    if(request.mode!=="save" || !Array.isArray(request.checks) ||
+        expires() || !await visit(request.checks) || nowLate() || expires() ||
+        !await confirmSaveBinding(origin,true) || expires())return response("rejected");
+    phase="save";dispatched=true;saved=null;
+    const ok=await eda.sch_Document.save();
+    if(ok===false){saved=false;return response("save_failed");}
+    if(ok!==true)return response("unknown");
+    saved=true;
+    phase="readback";
+    const pages=await visit(request.checks);
+    if(!pages)return response("unknown");
+    const source=await eda.sys_FileManager.getDocumentSource();
+    if(!source || guardSource(source,main,"SCH_PAGE")!==origin.guard || !await confirmSaveBinding(origin,true))
+        return response("unknown");
+    phase="complete";
+    return response("verified",{pages,source,active_restored:true});
+} catch {
+    return response(dispatched?"unknown":"interrupted");
+}

@@ -25,6 +25,85 @@ fn routes() -> Value {
         {"component_id":"p2","pin_id":"t","point":[70,-5]}
     ]])
 }
+fn array_template() -> Value {
+    let mut data = template();
+    data["wires"] = json!([]);
+    data["repeat"] = json!({"count":3,"step":[40,-5]});
+    data
+}
+
+#[test]
+fn arrays_expose_absolute_positions_but_still_prepare_one_ordinary_step() {
+    let mut data = array_template();
+    data["placements"] = placements();
+    let mut p = plan(data);
+    p.expand().unwrap();
+    let input = p.input().unwrap();
+    let all = p.expanded_parts().unwrap();
+    assert_eq!(all.as_array().unwrap().len(), 6);
+    assert_eq!(all[0]["alias"], "left");
+    assert_eq!(all[2]["alias"], "left@2");
+    assert_eq!(
+        all[5],
+        json!({"copy":3,"alias":"right@3","x":150,"y":-20,
+        "rotation":90,"mirror":true})
+    );
+    assert_eq!(p.progress()["step"]["alias"], "left@2");
+    assert_eq!(input["parts"][1]["id"], "p2");
+    assert_eq!(input["parts"][2]["id"], Value::Null);
+    assert_eq!(input["wires"], json!([]));
+    let req = json!(p.next(Value::Null).unwrap().unwrap());
+    assert_eq!(req["change"]["kind"], "add_part");
+    assert_eq!(req["change"]["x"], 80.0);
+    assert_eq!(req["change"]["y"], -45.0);
+    assert_eq!(req["save"], false);
+    assert!(req.get("repeat").is_none());
+}
+
+#[test]
+fn expansion_rejects_overlap_overflow_implicit_nets_and_ambiguous_aliases() {
+    for step in [json!([0, 0]), json!([30, 30]), json!([i32::MAX, 1])] {
+        let mut data = array_template();
+        data["repeat"]["step"] = step;
+        let mut p = plan(data);
+        assert!(p.expand().is_err() || p.input().is_err());
+    }
+    for count in [0, 1, 17] {
+        let mut data = array_template();
+        data["repeat"]["count"] = json!(count);
+        assert!(plan(data).expand().is_err());
+    }
+    let mut data = array_template();
+    data["parts"][0]["alias"] = json!("left@2");
+    assert!(plan(data).expand().is_err());
+    let mut data = template();
+    data["repeat"] = array_template()["repeat"].clone();
+    assert!(plan(data).expand().is_err());
+    let mut data = array_template();
+    data["origin"][0] = json!(i32::MAX - 60);
+    assert!(plan(data).expand().is_err());
+    let mut data = array_template();
+    data["parts"] = json!(vec![data["parts"][0].clone(); 22]);
+    assert!(plan(data).expand().is_err());
+    let mut data = array_template();
+    data["placements"] = json!([{"alias":"left@2","primitive_id":"p"}]);
+    let mut p = plan(data);
+    p.expand().unwrap();
+    assert!(p.input().is_err());
+}
+
+#[test]
+fn each_preview_step_preserves_the_optional_window_selection() {
+    let mut data = template();
+    let req = plan(data.clone()).next(Value::Null).unwrap().unwrap();
+    assert!(json!(req).get("window_id").is_none());
+    data["window_id"] = json!("b".repeat(64));
+    let req = plan(data.clone()).next(Value::Null).unwrap().unwrap();
+    assert_eq!(json!(req)["window_id"], data["window_id"]);
+    data["placements"] = placements();
+    let wire = plan(data.clone()).next(routes()).unwrap().unwrap();
+    assert_eq!(json!(wire)["window_id"], data["window_id"]);
+}
 
 #[test]
 fn placements_advance_by_prefix_and_never_save_implicitly() {

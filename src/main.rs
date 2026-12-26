@@ -24,6 +24,7 @@ mod schema;
 mod schematic;
 mod sheets;
 mod state;
+mod structure;
 mod substitution;
 mod terminal;
 mod terminals;

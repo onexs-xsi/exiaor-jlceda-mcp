@@ -7,6 +7,7 @@ return readPage(async () => {
     };
     const reject = () => ({state:"rejected",applied:false,saved:false,verified:false});
     if (current.tabId!==query.tab || version!==query.version || !await matches()) return reject();
+    if(query.save && !await confirmSaveBinding(query.save_binding,true)) return reject();
     const c = query.change;
     let partBefore;
     if(isPartChange(c)){
@@ -19,13 +20,21 @@ return readPage(async () => {
     if (!source || guardSource(source)!==query.guard || !await matches() ||
         Date.now() >= query.expires*1000) return reject();
     const texts = eda.sch_PrimitiveText;
+    if(["replace_text","remove_text"].includes(c.kind)){
+        const row=await texts.get(c.id);
+        if(row?.primitiveId!==c.id || existingItemIssue(c,{text:row.content,x:row.x,y:row.y,
+            rotation:row.rotation},source) || !await matches() || Date.now()>=query.expires*1000) return reject();
+    }
+    if(["update_part","remove_part"].includes(c.kind) &&
+        existingItemIssue(c,partBefore,source)) return reject();
     const addingPart=c.kind==="add_part";
-    const addingWire=c.kind==="drawing" && c.edit.kind==="add_wire";
+    const addingWire=c.kind==="drawing" && ["add_wire","connect_pins"].includes(c.edit.kind);
     const prior=addingPart || addingWire ? pageEvidence(source) : null;
     if((addingPart || addingWire) && !prior) return reject();
-    const route=addingWire ? drawingPath(c.edit.points) : null;
+    const route=addingWire ? drawingPath(c.edit.points??query.drawing_before.wire.points) : null;
     if(addingWire && prior.wirePathStatus(route)!=="clear") return reject();
     let id = c.id ?? null;
+    let priorScene;
     let accepted = false;
     const confirmDispatch=async (before=true)=>{
         if(!await matches()) return false;
@@ -39,8 +48,19 @@ return readPage(async () => {
             if(query.save!==true) return reject();
             return replacePart(c,query.replacement,confirmDispatch);
         case "drawing": {
-            const r=await applyDrawing(c.edit,query.drawing_before,confirmDispatch);
+            if(c.edit.kind==="add_graphics")
+                return commitNewGraphics(c.edit,query.drawing_before,confirmDispatch,query.save);
+            if(["adjust_annotations","update_graphics"].includes(c.edit.kind))
+                return commitArtwork(c.edit,query.drawing_before,confirmDispatch,query.save);
+            if(["set_no_connect","renumber_parts"].includes(c.edit.kind))
+                return commitPinOrLabel(c.edit,query.drawing_before,confirmDispatch,query.save);
+            if(["move_connected_part","rename_net","reroute_wire","extend_wire","move_net_marker"].includes(c.edit.kind))
+                return commitConnection(c.edit,query.drawing_before,confirmDispatch,query.save);
+            let dispatched=false;
+            const r=await applyDrawing(c.edit,query.drawing_before,confirmDispatch,()=>{dispatched=true;});
+            if(!dispatched) return reject();
             id=r?.id;
+            priorScene=r?.scene;
             accepted=!!id;
             break;
         }
@@ -73,20 +93,21 @@ return readPage(async () => {
     }
     const verify = async snapshot => {
         if(!await matches()) return false;
-        if(addingPart || addingWire) {
-            const evidence=pageEvidence(snapshot);
-            if(!evidence || prior.hasId(id)) return false;
-            if(addingPart && !evidence.hasComponent(id,c)) return false;
-            if(addingWire && (!evidence.hasWire(id,route,c.edit.net) || evidence.wirePathStatus(route,id)!=="clear"))
-                return false;
-        }
+        if((addingPart || addingWire) && prior.hasId(id)) return false;
+        if(addingPart && !pageEvidence(snapshot)?.hasComponent(id,c)) return false;
+        // verifyDrawing reconciles both channels and terminal contacts for
+        // wire creation, renaming and removal on every save checkpoint.
         if(c.kind==="save_document") return true;
-        if(c.kind==="drawing") return verifyDrawing(c.edit,id,query.drawing_before);
+        if(samePageSource(snapshot,source)) return false;
+        if(["add_text","replace_text","remove_text","update_part","remove_part"].includes(c.kind) &&
+            !itemEditMatches(c,id,source,snapshot,partBefore)) return false;
+        if(c.kind==="drawing") return verifyDrawing(c.edit,id,query.drawing_before,snapshot,priorScene);
         if(isPartChange(c)) return verifyPart(c,id,partBefore);
-        const row = (await texts.getAll()).find(t=>t.primitiveId===id);
-        if(c.kind==="remove_text") return !row;
-        return !!row && row.content===c.text &&
-            (c.kind!=="add_text" || (row.x===c.x && row.y===c.y));
+        const rows = (await texts.getAll()).filter(t=>t.primitiveId===id);
+        if(c.kind==="remove_text") return !rows.length;
+        const row=rows[0];
+        return rows.length===1 && row.content===c.text &&
+            textItemMatches(editItem(snapshot,id),{text:row.content,x:row.x,y:row.y,rotation:row.rotation});
     };
     if(!accepted)return {state:"unknown",id,phase:"dispatch"};
     return finishPageChange({id,verify,matches,save:query.save,

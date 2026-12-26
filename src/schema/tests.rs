@@ -241,3 +241,134 @@ fn editing_a_reply_cannot_change_another_reply_or_the_complete_schema() {
     );
     assert_eq!(*cap.schema, original);
 }
+
+fn document(schema: &Value) -> &Value {
+    let Some(inner) = schema.pointer("/properties/request") else {
+        return schema;
+    };
+    resolve(schema, inner, String::new()).unwrap().0
+}
+
+#[test]
+fn structure_actions_only_request_an_existing_id_when_renaming() {
+    for id in ["project.structure_preview", "project.structure_apply"] {
+        let schema = catalog_schema(id);
+        for item in ["board", "pcb", "schematic"] {
+            let add = focus(schema, &format!("add_{item}")).unwrap();
+            let rename = focus(schema, &format!("rename_{item}")).unwrap();
+            let adding = document(&add);
+            let renaming = document(&rename);
+            assert!(adding["properties"].get("target_id").is_none());
+            assert_eq!(renaming["properties"]["target_id"]["type"], "string");
+            for (form, rename) in [(adding, false), (renaming, true)] {
+                assert!(form.get("if").is_none());
+                let required = form["required"].as_array().unwrap();
+                assert!(
+                    required.contains(&json!("document_id")) && required.contains(&json!("name"))
+                );
+                assert_eq!(required.contains(&json!("target_id")), rename);
+            }
+        }
+    }
+}
+
+#[test]
+fn native_save_requires_a_positive_choice_without_defaulting_to_consent() {
+    for id in ["schematic.preview", "schematic.apply"] {
+        let schema = catalog_schema(id);
+        let full = document(schema);
+        assert_eq!(
+            full["if"]["properties"]["change"]["properties"]["kind"]["enum"],
+            json!(["save_document", "replace_part"])
+        );
+        assert_eq!(full["then"]["required"], json!(["save"]));
+        assert_eq!(full["then"]["properties"]["save"], json!({"const":true}));
+        for kind in variants(schema) {
+            let selected = focused_input(crate::catalog::lookup(id).unwrap(), &kind).unwrap();
+            let node = document(&selected);
+            let save = &node["properties"]["save"];
+            let must = matches!(kind.as_str(), "save_document" | "replace_part");
+            assert_eq!(
+                node["required"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|k| k == "save"),
+                must,
+                "{id} {kind}"
+            );
+            assert_eq!(save["type"], "boolean");
+            assert_eq!(save.get("const"), must.then_some(&Value::Bool(true)));
+            assert_eq!(save.get("default"), (!must).then_some(&Value::Bool(false)));
+            assert!(node.get("if").is_none() && node.get("then").is_none());
+            if id == "schematic.apply" {
+                assert_eq!(selected["required"], json!(["request", "plan_id"]));
+                assert_eq!(selected["properties"], schema["properties"]);
+            }
+        }
+        assert_eq!(document(schema)["properties"]["save"]["default"], false);
+    }
+}
+
+#[test]
+fn a_foreign_condition_or_optional_change_cannot_be_weakened_by_specialization() {
+    let mut foreign = catalog_schema("schematic.preview").clone();
+    foreign["if"] = json!({"$ref":"#/$defs/Change"});
+    assert_eq!(focus(&foreign, "save_document"), Err(UNSUPPORTED));
+
+    let mut optional = catalog_schema("schematic.preview").clone();
+    optional["required"] = json!(["project", "project_id", "page_id"]);
+    assert_eq!(focus(&optional, "add_part"), Err(UNSUPPORTED));
+}
+
+#[test]
+fn the_same_rotations_reach_both_edit_wrappers_and_the_shared_module() {
+    for id in ["schematic.preview", "schematic.apply"] {
+        for kind in ["add_part", "update_part"] {
+            let view = focused_input(crate::catalog::lookup(id).unwrap(), kind).unwrap();
+            let field = &view["$defs"]["Change"]["oneOf"][0]["properties"]["rotation"];
+            let expected = if kind == "add_part" {
+                json!([0, 90, 180, 270])
+            } else {
+                json!([0, 90, 180, 270, null])
+            };
+            assert_eq!(field["enum"], expected, "{id} {kind}");
+            assert!(field["description"].is_string());
+        }
+    }
+    let module = catalog_schema("schematic.module");
+    let field = &module["$defs"]["Part"]["properties"]["rotation"];
+    assert_eq!(field["enum"], json!([0, 90, 180, 270]));
+    assert_eq!(field["default"], 0);
+}
+
+#[test]
+fn a_lookup_keeps_the_form_flat_and_codes_pin_the_native_pagination_defaults() {
+    let schema = catalog_schema("parts.search");
+    let inputs = &schema["properties"];
+    assert_eq!(schema["required"], json!(["project"]));
+    assert_eq!(inputs["codes"]["maxItems"], 20);
+    assert_eq!(inputs["attributes"]["maxItems"], 12);
+    let [keyword, exact] = schema["oneOf"].as_array().unwrap().as_slice() else {
+        panic!("expected the two native search modes");
+    };
+    assert_eq!(keyword["required"], json!(["query"]));
+    assert_eq!(
+        keyword["properties"]["query"],
+        json!({"type":"string","pattern":r"\S"})
+    );
+    assert_eq!(keyword["properties"]["codes"]["maxItems"], 0);
+    assert_eq!(exact["required"], json!(["codes"]));
+    assert_eq!(exact["properties"]["query"]["type"], "null");
+    let codes = &exact["properties"]["codes"];
+    assert_eq!(codes["minItems"], 1);
+    assert_eq!(codes["uniqueItems"], true);
+    assert_eq!(codes["items"]["pattern"], "^[Cc][0-9]+$");
+    for field in ["page", "page_size"] {
+        assert_eq!(
+            exact["properties"][field]["const"],
+            inputs[field]["default"]
+        );
+    }
+    assert!(variants(schema).is_empty());
+}

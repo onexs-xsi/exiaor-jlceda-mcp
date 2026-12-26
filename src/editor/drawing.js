@@ -54,7 +54,90 @@ const drawingTouches = ([a,b,c,d],[x,y,u,v]) => {
         !separate(side(x,y,u,v,a,b),side(x,y,u,v,c,d));
 };
 
+// Parse targeted rows with unambiguous keys and document-local IDs. Keep the
+// unselected records here for comparison, never in the preview or the receipt.
+const drawingRecords=source=>{
+    const {body}=sourceDocument(source,page.uuid,"SCH_PAGE");
+    const list=body.trimEnd().split("\n"), rows=[], byId=new Map();
+    for(const [i,raw] of list.entries()){
+        const line=raw.trimEnd();
+        if(!line) continue;
+        if(!line.endsWith("|") && i!==list.length-1) return null;
+        const [outer,inner]=sourceFields(line);
+        const {type,id}=sourceHeaderObject(outer);
+        if(typeof type!=="string" || !type.trim() || type==="DOCHEAD") return null;
+        const data=sourceHeaderObject(inner.replace(/\|$/,""));
+        const record={type,id,data};
+        rows.push(record);
+        if(typeof id!=="string" || !id.trim()) continue;
+        if(byId.has(id)) return null;
+        byId.set(id,record);
+    }
+    return {rows,byId};
+};
+const drawingUnlocked=d=>d && [false,0,null,undefined].includes(d.locked) &&
+    [false,0,null,undefined].includes(d.isLocked) && ["",0,null,undefined].includes(d.groupId);
+
+// Only a wire independently reconciled with the page source can be excluded
+// from collision checks. A deletion must leave no owner, path or child label.
+const wireSourceIssue=(evidence,segments,id=null,net=null,removed=false)=>{
+    if(!evidence) return "drawing_unavailable";
+    if(id!==null && !(removed?evidence.wireAbsent(id):evidence.hasWire(id,segments,net)))
+        return "drawing_unavailable";
+    const status=evidence.wirePathStatus(segments,removed?null:id);
+    if(status==="clear") return null;
+    return status==="occupied"?"wire_conflict":"drawing_unavailable";
+};
+
+// Repeat the same census on readback. A stale component list can conceal a
+// terminal even when the component's origin is nowhere near the route.
+const drawingContacts=async(d,segments,parts,evidence)=>{
+    const port=d.kind==="add_net_port", adding=d.kind==="add_wire";
+    const partApi=eda.sch_PrimitiveComponent;
+    const unavailable={issue:"drawing_unavailable"};
+    if(!port && !evidence?.matchesComponents(parts)) return unavailable;
+    const contacts=[];
+    const onPath=(x,y)=>segments.some(s=>drawingCovers(s,x,y));
+    const devices=parts.filter(c=>c.componentType==="part");
+    if(devices.length>2000 || devices.some(c=>!c.primitiveId)) return unavailable;
+    if(parts.some(c=>c.componentType!=="part" && c.componentType!=="sheet" && onPath(c.x,c.y)))
+        return {issue:"wire_conflict"};
+    for(let i=0;i<devices.length;i+=8) {
+        const batch=devices.slice(i,i+8);
+        const groups=await Promise.all(batch.map(c=>partApi.getAllPinsByPrimitiveId(c.primitiveId)));
+        for(const [j,pins] of groups.entries()){
+            if(!Array.isArray(pins) || (!port && !pins.length)) return unavailable;
+            const ids=new Set();
+            for(const p of pins){
+                if(!Number.isFinite(p?.x) || !Number.isFinite(p.y) || !port &&
+                    (typeof p.primitiveId!=="string" || !p.primitiveId.trim() || ids.has(p.primitiveId)))
+                    return unavailable;
+                ids.add(p.primitiveId);
+                if(!onPath(p.x,p.y)) continue;
+                const component=batch[j].primitiveId;
+                const index=d.points?.findIndex(([x,y])=>x===p.x && y===p.y);
+                if(port || p.noConnected!==false || adding && ((index!==0 && index!==d.points.length-1) ||
+                    contacts.some(c=>c.x===p.x && c.y===p.y) ||
+                    !d.pins.some(a=>a.component_id===component && a.pin_id===p.primitiveId)))
+                    return {issue:"pin_mismatch"};
+                contacts.push({component_id:component,pin_id:p.primitiveId,x:p.x,y:p.y,no_connect:p.noConnected});
+            }
+        }
+    }
+    if(adding && (contacts.length!==d.pins.length ||
+        !d.pins.every(a=>contacts.some(c=>c.component_id===a.component_id && c.pin_id===a.pin_id))))
+        return {issue:"pin_mismatch"};
+    return {contacts:contacts.sort((a,b)=>a.component_id===b.component_id ?
+        a.pin_id.localeCompare(b.pin_id) : a.component_id.localeCompare(b.component_id))};
+};
+
 const inspectDrawing = async d => {
+    if(d.kind==="connect_pins") return inspectPinWire(d);
+    if(["add_net_flag","remove_net_flag"].includes(d.kind)) return inspectNetFlag(d);
+    if(d.kind==="add_graphics") return inspectNewGraphics(d);
+    if(["set_no_connect","renumber_parts"].includes(d.kind)) return inspectPinOrLabel(d);
+    if(["move_connected_part","rename_net","reroute_wire","extend_wire","move_net_marker"].includes(d.kind)) return inspectConnection(d);
+    if(d.kind==="adjust_annotations" || d.kind==="update_graphics") return inspectArtwork(d);
     const api=drawingApi(d.kind);
     if(!api) return {issue:"drawing_unavailable"};
     const port=d.kind.endsWith("_net_port");
@@ -73,6 +156,7 @@ const inspectDrawing = async d => {
             return {issue:"drawing_conflict"};
         return {before:{id:d.id,fields}};
     }
+    const source=wire?await eda.sys_FileManager.getDocumentSource():undefined;
     const wires=await eda.sch_PrimitiveWire.getAll();
     const partApi=eda.sch_PrimitiveComponent;
     const parts=await partApi.getAll(undefined,false);
@@ -96,41 +180,27 @@ const inspectDrawing = async d => {
         }
     }
     if(port && !endpoint) return conflict;
-    const contacts=[];
-    const onPath=(x,y)=>segments.some(s=>drawingCovers(s,x,y));
-    const devices=parts.filter(c=>c.componentType==="part");
-    if(devices.length>2000 || devices.some(c=>!c.primitiveId)) return unavailable;
-    if(parts.some(c=>c.componentType!=="part" && c.componentType!=="sheet" && onPath(c.x,c.y)))
-        return conflict;
-    for(let i=0;i<devices.length;i+=8) {
-        const batch=devices.slice(i,i+8);
-        const groups=await Promise.all(batch.map(c=>partApi.getAllPinsByPrimitiveId(c.primitiveId)));
-        for(const [j,pins] of groups.entries()){
-            if(!Array.isArray(pins)) return unavailable;
-            for(const p of pins){
-                if(!Number.isFinite(p.x)||!Number.isFinite(p.y)) return unavailable;
-                if(!onPath(p.x,p.y)) continue;
-                const component=batch[j].primitiveId;
-                const index=d.points?.findIndex(([x,y])=>x===p.x && y===p.y);
-                if(port || (adding && (p.noConnected!==false || (index!==0 && index!==d.points.length-1) ||
-                    contacts.some(c=>c.x===p.x && c.y===p.y) ||
-                    !d.pins.some(a=>a.component_id===component && a.pin_id===p.primitiveId))))
-                    return {issue:"pin_mismatch"};
-                contacts.push({component_id:component,pin_id:p.primitiveId,x:p.x,y:p.y,no_connect:p.noConnected});
-            }
-        }
+    const evidence=wire?pageEvidence(source):null;
+    if(wire){
+        const issue=wireSourceIssue(evidence,segments,old?.primitiveId,old?.net);
+        if(issue) return {issue};
     }
-    if(wire && adding && (contacts.length!==d.pins.length ||
-        !d.pins.every(a=>contacts.some(c=>c.component_id===a.component_id && c.pin_id===a.pin_id))))
-        return {issue:"pin_mismatch"};
+    const {issue,contacts}=await drawingContacts(d,segments,parts,evidence);
+    if(issue) return {issue};
     const same_net_wires=wires.filter(w=>w!==old && w.net===(d.net??old?.net)).length;
-    return {before:{id:old?.primitiveId??null,net:old?.net??null,segments,endpoint,contacts,
+    return {source,before:{id:old?.primitiveId??null,net:old?.net??null,segments,endpoint,contacts,
         same_net_wires,scope:"Active page only. Named nets may affect other sheets."}};
 };
 
-const applyDrawing = async (d,before,matches) => {
+const applyDrawing = async (d,before,matches,onDispatch=()=>{}) => {
     const inspected=await inspectDrawing(d);
     if(inspected.issue || !drawingEqual(inspected.before,before) || !await matches()) return null;
+    if(d.kind==="connect_pins") d=inspected.before.wire;
+    // A failed precondition cannot have changed the document. From here
+    // onward a missing reply must still be treated as an uncertain write.
+    onDispatch();
+    if(d.kind==="remove_net_flag")
+        return await parts.delete(d.id)===true ? {id:d.id,scene:inspected.scene} : null;
     const api=drawingApi(d.kind);
     if(d.kind.startsWith("remove_")) return await api.delete(d.id)===true ? {id:d.id} : null;
     let row;
@@ -142,33 +212,50 @@ const applyDrawing = async (d,before,matches) => {
         }
         case "rename_wire": row=await api.modify(d.id,{net:d.net}); break;
         case "add_net_port": row=await api.createNetPort(d.direction,d.net,d.x,d.y,0,false); break;
+        case "add_net_flag":
+            // Creation uses the opposite angle from the getter and page source.
+            row=await parts.createNetFlag(d.identification,d.net,d.x,d.y,(360-(d.rotation??0))%360,d.mirror??false);
+            break;
         case "add_rectangle": row=await api.create(d.x,d.y,d.width,d.height,0,0); break;
         case "add_circle": row=await api.create(d.x,d.y,d.radius); break;
         case "add_polygon": row=await api.create(d.points.flat()); break;
         default: return null;
     }
     const id=row?.primitiveId;
-    return id && (!d.id || id===d.id) ? {id} : null;
+    return id && (!d.id || id===d.id) ? {id,scene:inspected.scene} : null;
 };
 
-const verifyDrawing = async (d,id,before) => {
+const verifyDrawing = async (d,id,before,source,scene) => {
+    if(d.kind==="connect_pins"){
+        if(!await verifyPinWire(d,id,before,source,scene)) return false;
+        d=before.wire;
+    }
     if(!id || (d.id && id!==d.id)) return false;
+    if(["add_net_flag","remove_net_flag"].includes(d.kind)) return verifyNetFlag(d,id,source,scene);
     const api=drawingApi(d.kind);
     const rows=d.kind.endsWith("_net_port") ? await api.getAll(undefined,false) : await api.getAll();
     if(!Array.isArray(rows)) return false;
-    const found=rows.filter(r=>r.primitiveId===id);
-    if(d.kind.startsWith("remove_")) return found.length===0;
-    if(found.length!==1) return false;
-    const row=found[0];
+    const found=rows.filter(r=>r?.primitiveId===id);
     if(d.kind.endsWith("_wire")){
+        const removed=d.kind==="remove_wire";
         const wanted=d.points?drawingPath(d.points):before.segments;
-        if(d.kind==="add_wire" && rows.some(w=>{
+        const evidence=pageEvidence(source);
+        if(found.length!==(removed?0:1) || wireSourceIssue(evidence,wanted,id,d.net,removed)) return false;
+        const row=found[0];
+        if(row && (row.net!==d.net || !drawingEqual(wireKey(wireGroups(row.line)),wireKey(wanted))))
+            return false;
+        if(rows.some(w=>{
             if(w===row) return false;
             const other=wireGroups(w?.line);
             return !w?.primitiveId || !other || other.some(s=>wanted.some(t=>drawingTouches(s,t)));
         })) return false;
-        return row.net===d.net && drawingEqual(wireKey(wireGroups(row.line)),wireKey(wanted));
+        const parts=await eda.sch_PrimitiveComponent.getAll(undefined,false);
+        const observed=await drawingContacts(d,wanted,parts,evidence);
+        return !observed.issue && drawingEqual(observed.contacts,before.contacts);
     }
+    if(d.kind.startsWith("remove_")) return found.length===0;
+    if(found.length!==1) return false;
+    const row=found[0];
     const fields=drawingFields(d.kind,row);
     switch(d.kind){
         case "add_net_port": return drawingEqual(fields,[d.net,d.x,d.y,0,false]);

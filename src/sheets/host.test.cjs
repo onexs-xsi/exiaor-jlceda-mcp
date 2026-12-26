@@ -55,9 +55,9 @@ function host(){
     const call=(fn,input)=>fn(eda,{input},"project","Demo","v");
     const plan=async (options={})=>{
         const args={...request,...options};
-        const {guard,tab,list,issue}=await call(preview,args);
+        const {guard,tab,list,issue,previous_order,other_pages}=await call(preview,args);
         assert.equal(issue,undefined);
-        return {...args,guard,tab,list,version:"v",expires:Date.now()/1000+600};
+        return {...args,guard,tab,list,previous_order,other_pages,version:"v",expires:Date.now()/1000+600};
     };
     return {pages,parents,writes,files,sheets,doc,plan,project:eda.dmt_Project,apply:q=>call(apply,q),
         preview:q=>call(preview,q),edit:()=>{body+=".";}};
@@ -193,4 +193,25 @@ test("a delayed name in the active tab is confirmed without retrying the operati
     const result=await h.apply(plan);
     assert.equal(result.state,"verified");
     assert.deepEqual(h.writes,[["create","main"],["rename","new","Supply"]]);
+});
+
+test("order requires the complete parent scope and passes native page objects through",async()=>{
+    const h=host(),other=h.pages[1];
+    h.pages.push({uuid:"last",name:"Last",parentSchematicUuid:"main",extension:{keep:true}});
+    h.sheets.reorderSchematicPages=async(id,pages)=>{
+        h.writes.push([id,pages.map(r=>r.uuid)]);
+        assert.deepEqual(pages[1].extension,{keep:true});
+        h.pages.splice(0,h.pages.length,...pages.slice().reverse(),other);
+        return true;
+    };
+    const q={kind:"reorder_pages",name:undefined,page_ids:["old","last"]};
+    const bad=await h.preview({...request,...q,page_ids:["old","peer"]});
+    assert.equal(bad.issue,"invalid_order");
+    const plan=await h.plan(q);
+    assert.deepEqual(plan.previous_order,["last","old"]);
+    const result=await h.apply(plan);
+    assert.equal(result.state,"verified");
+    assert.deepEqual(result.page_ids,q.page_ids);
+    assert.equal((await h.apply(plan)).state,"rejected");
+    assert.deepEqual(h.writes,[["main",q.page_ids]]);
 });

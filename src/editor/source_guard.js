@@ -48,6 +48,41 @@ const sourceDocument = (source, documentId, documentType, allowEmpty=false) => {
     return {meta,head,body};
 };
 
+// A fresh native serialization can update the client stamp, timestamp and
+// version even when the page has not been edited. Match the exact body and
+// every remaining header field, including identifiers and unknown fields.
+const sameNativeSource=(a,b,id,type)=>{
+    if(!a || !b) return false;
+    const read=s=>{
+        const {meta,head,body}=sourceDocument(s,id,type);
+        for(const k of ["client","updateTime","version"]) delete head[k];
+        return {header:JSON.stringify([meta,head]),body};
+    };
+    try{
+        const left=read(a),right=read(b);
+        return left.header===right.header && left.body===right.body;
+    }catch{return false;}
+};
+
+const samePageSource=(a,b)=>sameNativeSource(a,b,page.uuid,"SCH_PAGE");
+
+// Revision-bearing reads sample on both sides of the getter. The server
+// consumes the source locally and returns only its document revision.
+const readWithRevision=async(read,id,type)=>{
+    const fetch=async()=>{
+        try{return await eda.sys_FileManager.getDocumentSource();}
+        catch{return null;}
+    };
+    const before=await fetch();
+    if(!before) return {issue:"revision_unavailable"};
+    const value=await read();
+    if(value.issue) return value;
+    const after=await fetch();
+    if(!after) return {issue:"revision_unavailable"};
+    if(!sameNativeSource(before,after,id,type)) return {issue:"revision_changed"};
+    return {...value,revision_source:after};
+};
+
 // The server compares the full canonical SHA-256 before dispatch. Recheck
 // changes during the handoff here using UTF-16 block checksums (not authorization).
 const guardSource = (source, documentId=page.uuid, documentType="SCH_PAGE", allowEmpty=false) => {

@@ -42,6 +42,10 @@ pub(crate) struct Plan {
     /// Ordered system-library placements. Use a different alias and position per instance.
     #[schemars(length(min = 1))]
     parts: Vec<Part>,
+    /// Optional placement array. No wires. Aliases must omit @. Copy 1 keeps
+    /// the input names, then @2, @3 etc. Bind in expanded_parts order, one
+    /// explicit preview and apply at a time. No automatic electrical links.
+    repeat: Option<Repeat>,
     /// Ordered, isolated two-pin paths after placement. Named nets can span pages.
     #[serde(default)]
     wires: Vec<Wire>,
@@ -59,6 +63,16 @@ pub(crate) struct Plan {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct Repeat {
+    /// Number of copies including the initial group. Expand at most 64 placements in total.
+    #[schemars(range(min = 2, max = 16))]
+    count: u8,
+    /// Nonzero [dx,dy] between successive group origins, in 10 mil.
+    step: Point,
+}
+
+#[derive(Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Part {
     alias: String,
     /// Exact system device UUID from parts.search.
@@ -71,6 +85,7 @@ struct Part {
     at: Point,
     /// Counterclockwise degrees, 0/90/180/270.
     #[serde(default)]
+    #[schemars(transform = crate::schema::quarter_turn)]
     rotation: u16,
     #[serde(default)]
     mirror: bool,
@@ -166,6 +181,58 @@ fn observation_error(data: &Value) -> Result<(), Problem> {
 }
 
 impl Plan {
+    // Expansion is purely local. It precedes prefix, vacancy and catalog
+    // checks, so even the last generated position must pass ordinary checks
+    // before the first preview. Never infer shared nets between copies.
+    fn expand(&mut self) -> Result<(), Problem> {
+        let Some(repeat) = &self.repeat else {
+            return Ok(());
+        };
+        let copies = usize::from(repeat.count);
+        if !(2..=16).contains(&copies)
+            || repeat.step == [0, 0]
+            || self.parts.len() > 64 / copies
+            || self.parts.iter().any(|p| p.alias.contains('@'))
+            || !self.wires.is_empty()
+            || !self.wire_ids.is_empty()
+        {
+            return Err(invalid(
+                "Repeat parts only, without wires or @ in aliases. Use count 2 to 16, a nonzero step and at most 64 placements total.",
+            ));
+        }
+        let mut expanded = Vec::with_capacity(copies * self.parts.len());
+        for i in 0..repeat.count {
+            for part in &self.parts {
+                let mut item = part.clone();
+                if i > 0 {
+                    item.alias = format!("{}@{}", part.alias, i + 1);
+                    for (at, stride) in item.at.iter_mut().zip(repeat.step) {
+                        *at = i32::try_from(i64::from(*at) + i64::from(i) * i64::from(stride))
+                            .map_err(|_| {
+                                invalid("A repeated offset exceeds the signed 32-bit grid.")
+                            })?;
+                    }
+                }
+                self.absolute(item.at)?;
+                expanded.push(item);
+            }
+        }
+        self.parts = expanded;
+        Ok(())
+    }
+
+    fn expanded_parts(&self) -> Result<Value, Problem> {
+        let width =
+            self.parts.len() / usize::from(self.repeat.as_ref().ok_or(INVALID_REPLY)?.count);
+        let mut instances = Vec::with_capacity(self.parts.len());
+        for (i, p) in self.parts.iter().enumerate() {
+            let [x, y] = self.absolute(p.at)?;
+            instances.push(json!({"copy":i/width+1,"alias":p.alias,"x":x,"y":y,
+                "rotation":p.rotation,"mirror":p.mirror}));
+        }
+        Ok(json!(instances))
+    }
+
     fn absolute(&self, [dx, dy]: Point) -> Result<Point, Problem> {
         let [x, y] = self.origin;
         match (x.checked_add(dx), y.checked_add(dy)) {
@@ -182,6 +249,7 @@ impl Plan {
             project_id: self.project_id.clone(),
             window_id: self.window_id.clone(),
             page_id: self.page_id.clone(),
+            expected_revision: None,
             change,
             save: self.save,
         };
@@ -411,7 +479,8 @@ impl Plan {
 }
 
 impl Action for Plan {
-    async fn run(self) -> Outcome {
+    async fn run(mut self) -> Outcome {
+        self.expand()?;
         let input = self.input()?;
         let target = editor::Target {
             project: self.project.clone(),
@@ -426,6 +495,9 @@ impl Action for Plan {
         let digest = revision(data["source"].as_str().ok_or(INVALID_REPLY)?, &self.page_id)?;
         self.validate_known_paths(data["known_paths"].take())?;
         let mut result = self.progress();
+        if self.repeat.is_some() {
+            result["expanded_parts"] = self.expanded_parts()?;
+        }
         if let Some(request) = self.next(data["routes"].take())? {
             let snapshot = request.inspect().await?;
             if snapshot.info.session != info.session
@@ -444,6 +516,7 @@ impl Action for Plan {
             let expires = epoch()? + VALID_SECONDS;
             result["plan_id"] = json!(request.plan_id(&snapshot, expires));
             result["expires_unix"] = json!(expires);
+            result["save_evidence"] = snapshot.save_evidence["summary"].clone();
             result["before"] = snapshot.before;
             result["request"] = json!(request);
         }

@@ -263,7 +263,10 @@ fn operation(cap: &Capability, args: &Value) -> Option<&'static str> {
         Access::Write => args.get("request")?,
     };
     let tag = match cap.id {
-        "project.page_preview" | "project.page_apply" => input,
+        "project.page_preview"
+        | "project.page_apply"
+        | "project.structure_preview"
+        | "project.structure_apply" => input,
         "schematic.preview" | "schematic.apply" if input["change"]["kind"] == "drawing" => {
             &input["change"]["edit"]
         }

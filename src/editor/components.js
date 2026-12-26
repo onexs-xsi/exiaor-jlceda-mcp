@@ -12,7 +12,7 @@ const inspectPart = async c => {
             choices.length>1 && !c.sub_part ||
             c.sub_part!=null && choices.filter(s=>s===c.sub_part).length!==1)
             return {issue:"unknown_sub_part"};
-        const unit=c.sub_part??(choices[0]||null);
+        let unit=c.sub_part??(choices[0]||null);
         const symbol=item.association?.symbol;
         const fp=item.association?.footprint;
         const reference=(ref,bare)=>typeof ref?.uuid==="string" && ref.uuid.trim() &&
@@ -30,9 +30,18 @@ const inspectPart = async c => {
         const matches=(row,ref)=>row && (row.uuid==null || row.uuid===ref.uuid) &&
             (row.libraryUuid==null || row.libraryUuid===library);
         if(!matches(geometry,symbol) || !Array.isArray(geometry.pins) || !geometry.pins.length ||
+            geometry.pins.some(p=>!p || typeof p!=="object" || Array.isArray(p)) ||
             !matches(sym,symbol) || !sym.name || fp?.uuid && (!matches(footprint,fp) || !footprint.name))
             return {issue:"missing_symbol"};
-        if((choices.length>1 || unit && geometry.subPartName!=null && geometry.subPartName!=="") &&
+        const units=sym.subPartNames??[];
+        if(!Array.isArray(units) || units.some(s=>typeof s!=="string") ||
+            units.length>1 && !c.sub_part ||
+            unit && units.some(Boolean) && units.filter(s=>s===unit).length!==1)
+            return {issue:"unknown_sub_part"};
+        if(!unit && units.length===1 && units[0] && geometry.subPartName===units[0]) unit=units[0];
+        if(!unit && units.length===1 && units[0] && geometry.subPartName && units[0]!==geometry.subPartName)
+            return {issue:"unknown_sub_part"};
+        if((choices.length>1 || units.length>1 || unit && geometry.subPartName!=null && geometry.subPartName!=="") &&
             geometry.subPartName!==unit) return {issue:"unknown_sub_part"};
         return {before:{device_id:item.uuid,library_id:library,name:item.name,
             part:item.property.supplierId,unit,symbol_id:symbol.uuid,

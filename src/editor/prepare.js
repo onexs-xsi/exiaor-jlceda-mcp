@@ -1,6 +1,7 @@
 return readPage(async () => {
     const change = query.change;
     let before = null;
+    let reviewed;
     if (change.kind === "replace_text" || change.kind === "remove_text") {
         const item = await eda.sch_PrimitiveText.get(change.id);
         if (item?.primitiveId !== change.id) return {issue:"text_missing"};
@@ -10,6 +11,7 @@ return readPage(async () => {
         const result=await inspectDrawing(change.edit);
         if (result.issue) return result;
         before=result.before;
+        reviewed=result.source;
     }
     if (change.kind==="replace_part") {
         const result=await inspectReplacement(change);
@@ -23,11 +25,17 @@ return readPage(async () => {
     }
     const source = await eda.sys_FileManager.getDocumentSource();
     if (!source) return {issue:"no_source"};
+    if(["replace_text","remove_text","update_part","remove_part"].includes(change.kind)){
+        const issue=existingItemIssue(change,before,source);
+        if(issue) return {issue};
+    }
+    if(change.kind==="drawing" && change.edit.kind==="rename_wire" &&
+        change.edit.net===before?.net) return {issue:"no_change"};
+    if(reviewed!==undefined && !samePageSource(reviewed,source)) return {issue:"connection_unavailable"};
     if(change.kind==="add_part" && !await pagePositionAvailable(pageEvidence(source),change))
         return {issue:"position_unavailable"};
-    if(change.kind==="drawing" && change.edit.kind==="add_wire"){
-        const status=pageEvidence(source)?.wirePathStatus(drawingPath(change.edit.points));
-        if(status!=="clear") return {issue:status==="occupied"?"wire_conflict":"drawing_unavailable"};
-    }
-    return {source,guard:guardSource(source), tab:current.tabId, before};
+
+    const scope=query.save?await saveScene(page.uuid,source):null;
+    if(query.save && !scope) return {issue:"save_scope_changed"};
+    return {source,guard:guardSource(source), tab:current.tabId, before,summary:scope?.summary,binding:scope?.binding};
 });

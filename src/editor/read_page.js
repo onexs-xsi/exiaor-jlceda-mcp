@@ -37,7 +37,7 @@ return readPage(async () => {
         if (!part) return {issue:"component_missing"};
         const pins = await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(part.primitiveId);
         if (!Array.isArray(pins)) return {issue:"no_pin_data"};
-        rows = pins.map(p=>({id:p.primitiveId,component_id:part.primitiveId,designator:part.designator,
+        rows = pins.map(p=>({id:p.primitiveId,pin_id:p.primitiveId,component_id:part.primitiveId,designator:part.designator,
             name:p.pinName, number:p.pinNumber, x:p.x, y:p.y, rotation:p.rotation,
             type:p.pinType, no_connect:p.noConnected}));
         break;

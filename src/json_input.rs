@@ -35,8 +35,11 @@ fn console_overhead(preview: &str) -> usize {
         "schematic.preview" | "schematic.module" => "schematic.apply",
         "pcb.preview" => "pcb.apply",
         "project.page_preview" => "project.page_apply",
+        "editor.save_scope" => "editor.save",
+        "editor.review_pages" => "editor.save_pages",
+        "project.structure_preview" => "project.structure_apply",
         // Leave room for the longest current write ID on other plan results.
-        _ => "project.page_apply",
+        _ => "project.structure_apply",
     };
     // A later submission can have a longer sequence number. Reserve all 16
     // digits and replace the empty object with the compact arguments below.
@@ -195,6 +198,9 @@ mod tests {
             "schematic.preview",
             "pcb.preview",
             "project.page_preview",
+            "project.structure_preview",
+            "editor.save_scope",
+            "editor.review_pages",
         ] {
             check_preview(&result, LocalInput::Console(id)).unwrap();
         }

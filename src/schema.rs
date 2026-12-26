@@ -9,6 +9,9 @@ use serde_json::Value;
 
 use crate::catalog::{Capability, Problem};
 
+mod constraints;
+pub(crate) use constraints::{page_policy, quarter_turn, save_policy, structure_policy};
+
 const UNKNOWN: Problem = Problem {
     code: "unknown_kind",
     message: "No such operation kind in this capability. Check the complete schema.",
@@ -306,6 +309,7 @@ pub(crate) fn focus(schema: &Value, kind: &str) -> Result<Value, Problem> {
         let keep = entries.get_mut(pick.index).ok_or(UNSUPPORTED)?.take();
         *entries = vec![keep];
     }
+    constraints::specialize(&mut result)?;
     let mut used = BTreeSet::new();
     collect_refs(&result, &result, &mut used)?;
     if let Some(defs) = result.get_mut("$defs") {

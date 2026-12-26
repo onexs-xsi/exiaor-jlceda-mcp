@@ -7,8 +7,9 @@ const AsyncFunction=(async()=>{}).constructor;
 const script=(...files)=>new AsyncFunction('eda','req','uuid','friendlyName','version',
     ['desktop',...files].map(f=>readFileSync(join(__dirname,f+'.js'),'utf8')).join('\n'));
 const inventory=op=>script('tab_inventory',op);
+const saving=op=>script('tab_inventory','source_guard','save_scope',op);
 const canvas=op=>script('current_document','source_guard','canvas_source',op);
-const tabs=inventory('tabs'),navigate=inventory('navigate');
+const tabs=inventory('tabs'),navigate=inventory('navigate'),scope=saving('scope_read'),save=saving('save');
 const view=script('source_guard','current_document','selection','view');
 const observe=script('current_document','selection','selection_read');
 
@@ -73,7 +74,13 @@ function fixture(){
         sch_PrimitiveText:{getAll:async()=>[{primitiveId:'T',content:state.value,x:17,y:-3}]}
     };
     const call=(fn,input={})=>fn(eda,{input},project.uuid,project.friendlyName,'v');
-    return {state,eda,call,make,source};
+    const plan=async (kind='save')=>{
+        const s=await call(scope,{document_id:state.active});
+        assert.equal(s.summary?.isolated,true);
+        return {document_id:state.active,kind,binding:s.binding,document:s.summary.active,
+            others:s.summary.open_documents.filter(r=>!r.active),expires:Date.now()/1000+60};
+    };
+    return {state,eda,call,make,plan,source};
 }
 
 test('tab identifiers, navigation and selection remain scoped despite identical titles',async()=>{
@@ -96,6 +103,47 @@ test('tab identifiers, navigation and selection remain scoped despite identical 
     eda.dmt_EditorControl.waitForDocumentReady=async()=>false;
     const pending=await call(navigate,{document:again.requested,binding:again.binding,change:{kind:'open_document'}});
     assert.deepEqual([pending.dispatched,pending.state,pending.verified],[true,'unknown',false]);
+});
+
+test('scope isolates related pages and saves once before a verified close and reopen',async()=>{
+    const {state,call,make,plan}=fixture();
+    state.tabs.push(make('B'));
+    const together=await call(scope,{document_id:'A'});
+    assert.deepEqual([together.summary.isolated,together.summary.related_documents.length],[false,2]);
+    delete state.tabs[2].documentUuid;
+    const lost=await call(scope,{document_id:'A'});
+    assert.deepEqual([lost.summary.isolated,lost.summary.unresolved_page_tabs],[false,1]);
+    state.tabs.pop();
+    const q=await plan('save_reopen');
+    const result=await call(save,q);
+    assert.deepEqual([result.state,result.saved,result.closed,result.reopened],['verified',true,true,true]);
+    assert.deepEqual(state.actions,[['save','A'],['close','tab-A'],['open','A']]);
+});
+
+test('source drift, focus changes and new sibling tabs during a handoff stop dispatch',async()=>{
+    for(const cause of ['focus','source','tabs','expired']){
+        const {state,call,eda,make,plan,source}=fixture();
+        const q=await plan();
+        if(cause==='source')state.value='Changed';
+        if(cause==='expired')q.expires=0;
+        if(cause==='tabs'){
+            let n=0;
+            eda.sys_FileManager.getDocumentSource=async()=>{
+                if(++n===2)state.tabs.push(make('B'));
+                return source();
+            };
+        }
+        if(cause==='focus'){
+            const project=eda.dmt_Project.getCurrentProjectInfo;
+            let n=0;
+            eda.dmt_Project.getCurrentProjectInfo=async()=>{
+                if(++n===3)state.active='C';
+                return project();
+            };
+        }
+        assert.equal((await call(save,q)).state,'rejected',cause);
+        assert.deepEqual(state.actions,[],cause);
+    }
 });
 
 test('PCB map accepts adjacent source doubles but still rejects a real displacement',async()=>{
@@ -154,5 +202,180 @@ test('canvas observations expose incomplete families and reject changes during c
     const capture=eda.dmt_EditorControl.getCurrentRenderedAreaImage;
     eda.dmt_EditorControl.getCurrentRenderedAreaImage=async id=>{state.value='Later';return capture(id);};
     assert.equal((await call(canvas('viewport'),q)).issue,'map_changed');
+    assert.deepEqual(state.actions,[]);
+});
+
+test('sibling visits return to the starting tab and a later revision invalidates the whole save',async()=>{
+    const visit=saving('group_save'),h=fixture();
+    h.state.tabs.push(h.make('B'));
+    const {binding}=await h.call(scope,{document_id:'A'});
+    const input={mode:'review',page_ids:['A','B'],binding,expires:Date.now()/1000+100};
+    const first=await h.call(visit,input);
+    assert.equal(first.state,'reviewed');
+    assert.equal(first.active_restored,true);
+    assert.deepEqual(h.state.actions,[['activate','tab-B'],['activate','tab-A']]);
+    const checks=first.pages.map(({id,tab_id,guard})=>({id,tab_id,guard}));
+    const saveInput={...input,mode:'save',checks};
+    const output=await h.call(visit,saveInput);
+    assert.deepEqual([output.state,output.saved,output.active_restored],['verified',true,true]);
+    const read=h.eda.sys_FileManager.getDocumentSource;
+    h.eda.sys_FileManager.getDocumentSource=async()=>h.state.active==='B'?(await read()).replace('Ref','Moved'):read();
+    assert.equal((await h.call(visit,saveInput)).state,'rejected');
+    assert.equal(h.state.actions.filter(([op])=>op==='save').length,1);
+    assert.equal(h.state.active,'A');
+});
+
+test('a known sibling with missing or contradictory type cannot disappear from save scope',async()=>{
+    for(const tab of [
+        {tabId:'tab-B',documentUuid:'B'},
+        {tabId:'tab-B',documentUuid:'B',documentType:'1'},
+        {tabId:'tab-B',documentUuid:'B',documentType:3},
+        {tabId:'opaque',data:{pid:'proj','data-model-sheet-uuid':'B'}},
+        {tabId:'B',documentType:-1}
+    ]){
+        const {state,call,plan}=fixture();
+        state.tabs.unshift({tabId:'home',documentType:-1});
+        const prior=await plan();
+        state.tabs.push(tab);
+        assert.equal((await call(scope,{document_id:'A'})).issue,'save_scope_changed');
+        assert.equal((await call(save,prior)).state,'rejected');
+        assert.deepEqual(state.actions,[]);
+    }
+});
+
+test('project-scoped split-screen metadata can bind an inactive page without guessing from a tab ID',async()=>{
+    const {state,call,eda,make}=fixture();
+    state.tabs.push(make('B'),{tabId:'home',documentType:-1});
+    // Keep the simulated native focus and document getters independent of
+    // the split-tree metadata. Even a tab ID containing A may belong to B.
+    state.tabs[2].tabId='opaque-A-token';
+    const desk=eda.dmt_EditorControl, tree=desk.getSplitScreenTree;
+    let alter=()=>{};
+    desk.getSplitScreenTree=async()=>{
+        const root=await tree();
+        for(const node of root.children){
+            const t=node.tabs[0];
+            if(t.documentType!==1)continue;
+            const id=t.documentUuid;
+            delete t.documentUuid;
+            t.data={pid:'proj',doctype:1,'data-model-sheet-uuid':id,'data-schematic-uuid':'sheet'};
+            alter(t,id);
+        }
+        return root;
+    };
+    const first=await call(scope,{document_id:'A'});
+    assert.equal(first.summary.isolated,false);
+    assert.equal(first.summary.all_tabs_identified,true);
+    assert.deepEqual(first.summary.related_documents.map(t=>t.id),['A','B']);
+    assert.equal(first.summary.related_documents[1].tab_id,'opaque-A-token');
+    const input={mode:'review',page_ids:['A','B'],binding:first.binding,expires:Date.now()/1000+60};
+    const visit=saving('group_save');
+    assert.equal((await call(visit,{...input,expires:0})).state,'interrupted');
+    assert.deepEqual(state.actions,[]);
+    assert.equal((await call(visit,input)).state,'reviewed');
+    assert.deepEqual(state.actions,[['activate','opaque-A-token'],['activate','tab-A']]);
+    state.actions.length=0;
+    for(const change of [
+        t=>delete t.data.pid,
+        t=>t.data.pid='another',
+        t=>delete t.data['data-schematic-uuid'],
+        t=>t.data['data-schematic-uuid']='another',
+        t=>delete t.data['data-model-sheet-uuid'],
+        t=>t.data['data-model-sheet-uuid']='absent'
+    ]){
+        alter=(t,id)=>{if(id==='B')change(t);};
+        const pending=await call(scope,{document_id:'A'});
+        assert.equal(pending.summary.unresolved_page_tabs,1);
+        assert.equal(pending.summary.isolated,false);
+        assert.equal((await call(visit,input)).state,'interrupted');
+        assert.deepEqual(state.actions,[]);
+    }
+    alter=(t,id)=>{if(id==='B')t.documentUuid='A';};
+    assert.equal((await call(scope,{document_id:'A'})).issue,'save_scope_changed');
+    alter=(t,id)=>{if(id==='A')t.data.pid='another';};
+    assert.equal((await call(scope,{document_id:'A'})).issue,'save_scope_changed');
+    alter=(t,id)=>{if(id==='A')t.data['data-schematic-uuid']='another';};
+    assert.equal((await call(scope,{document_id:'A'})).issue,'save_scope_changed');
+    alter=(t,id)=>{if(id==='B')t.tabId='A@proj';};
+    assert.equal((await call(scope,{document_id:'A'})).issue,'save_scope_changed');
+});
+
+test('a group save interrupted by a user focus change never claims restoration or forces focus back',async()=>{
+    const visit=saving('group_save');
+    for(const [ack,expected] of [[true,'unknown'],[false,'save_failed'],[null,'unknown']]){
+        const {state,eda,call,make}=fixture();
+        state.tabs.push(make('B'));
+        const {binding}=await call(scope,{document_id:'A'});
+        const input={mode:'review',page_ids:['A','B'],binding,expires:Date.now()/1000+60};
+        const review=await call(visit,input);
+        const checks=review.pages.map(({id,tab_id,guard})=>({id,tab_id,guard}));
+        eda.sch_Document.save=async()=>{
+            state.actions.push(['save',state.active]);
+            state.active='C';
+            if(ack===null)throw Error('interrupted');
+            return ack;
+        };
+        const result=await call(visit,{...input,mode:'save',checks});
+        assert.equal(result.state,expected);
+        assert.equal(result.active_restored,null);
+        assert.equal(state.active,'C');
+        assert.deepEqual(state.actions.at(-1),['save','A']);
+        assert.equal(state.actions.filter(([key])=>key==='save').length,1);
+    }
+});
+
+test('opening a PCB keeps the previous sheet identified and requires the PCB project to match',async()=>{
+    const {state,call,eda}=fixture();
+    state.tabs.pop();
+    const desk=eda.dmt_EditorControl, tree=desk.getSplitScreenTree;
+    let pcbProject='proj';
+    desk.getSplitScreenTree=async()=>{
+        const root=await tree();
+        for(const node of root.children){
+            const t=node.tabs[0];
+            t.data=t.documentType===1 ? {pid:'proj',doctype:1,'data-model-sheet-uuid':'A',
+                'data-schematic-uuid':'sheet'} : {pid:pcbProject,doctype:3};
+            delete t.documentUuid;
+        }
+        return root;
+    };
+    const before=await call(tabs,{document_id:'C'});
+    const navigation=await call(navigate,{document:before.requested,binding:before.binding,
+        change:{kind:'open_document'}});
+    assert.equal(navigation.verified,true);
+    assert.deepEqual(state.actions,[['open','C']]);
+    const current=await call(scope,{document_id:'C'});
+    assert.equal(current.summary.all_tabs_identified,true);
+    pcbProject='foreign';
+    assert.equal((await call(scope,{document_id:'C'})).issue,'save_scope_changed');
+});
+
+test('inactive PCB binding requires the entire native key, matching project and type',async()=>{
+    const {state,call,eda}=fixture();
+    const board=id=>({uuid:id,name:'Same title',parentProjectUuid:'proj'});
+    const boards=[board('C'),board('D'),board('C@D')];
+    eda.dmt_Pcb.getAllPcbsInfo=async()=>boards;
+    const inspect=async(tabId,data,extra={})=>{
+        state.tabs[1]={tabId,documentType:3,data,...extra};
+        return call(scope,{document_id:'A'});
+    };
+    const data={pid:'proj',doctype:3};
+    const first=await inspect('C@proj',data);
+    assert.equal(first.summary.all_tabs_identified,true);
+    assert.deepEqual(first.summary.open_documents.map(row=>row.id),['A','C']);
+    assert.equal((await inspect('D@proj',data)).summary.open_documents[1].id,'D');
+    for(const [tabId,metadata] of [
+        ['C@proj',{pid:'proj'}],['C@proj',{doctype:3}],['C@proj',{...data,pid:'other'}],
+        ['C@other',data],['C@D@proj',data],['prefix-C@proj',data],['C@proj-suffix',data]
+    ]){
+        const read=await inspect(tabId,metadata);
+        assert.equal(read.summary.all_tabs_identified,false);
+        assert.equal(read.summary.unresolved_pcb_tabs,1);
+    }
+    assert.equal((await inspect('C@proj',{...data,doctype:1})).issue,'save_scope_changed');
+    assert.equal((await inspect('C@proj',data,{documentUuid:'D'})).issue,'save_scope_changed');
+    assert.equal((await inspect('A@proj',data)).issue,'save_scope_changed');
+    boards.push(board('C@proj'));
+    assert.equal((await inspect('C@proj',data)).summary.unresolved_pcb_tabs,1);
     assert.deepEqual(state.actions,[]);
 });

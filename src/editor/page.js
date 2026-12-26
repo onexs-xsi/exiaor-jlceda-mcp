@@ -9,7 +9,8 @@ if (!page?.uuid || !current.tabId || current.uuid !== page.uuid ||
     (query.page_id != null && query.page_id !== page.uuid))
     return {issue:"page_changed"};
 const readPage = async (fn, writing=false) => {
-    const result = await fn();
+    const result = !writing && query.include_revision===true ?
+        await readWithRevision(fn,page.uuid,"SCH_PAGE") : await fn();
     let now;
     try { now=await active(); } catch { now=null; }
     if (now?.parentProjectUuid !== uuid || now.uuid !== page.uuid ||

@@ -107,6 +107,8 @@ test("a lookup for B cannot use another unit, object or library with the same pi
         f=>f.geometry.subPartName=null, f=>f.device.subPartNames.push("B"),
         f=>f.geometry.uuid="other", f=>f.geometry.libraryUuid="other",
         f=>f.symbol.uuid="other", f=>f.symbol.libraryUuid="other",
+        f=>f.symbol.subPartNames=["A","C"], f=>f.symbol.subPartNames=["B","B"],
+        f=>f.geometry.pins.push(null),
         f=>f.footprint.uuid="other", f=>f.footprint.libraryUuid="other",
         f=>f.device.association.symbolUuid="other", f=>f.device.association.footprintUuid="other"
     ]){

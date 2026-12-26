@@ -3,8 +3,9 @@ const assert = require("node:assert/strict");
 const {readFileSync} = require("node:fs");
 const {join} = require("node:path");
 
-const source = readFileSync(join(__dirname,"..","editor","drawing.js"),"utf8");
-const bind = new Function("eda",source+"\nreturn {inspectDrawing,applyDrawing,verifyDrawing};");
+const source = ["source_guard","page_evidence","drawing"].map(name=>
+    readFileSync(join(__dirname,"..","editor",name+".js"),"utf8")).join("\n");
+const bind = new Function("eda","page",source+"\nreturn {inspectDrawing,applyDrawing,verifyDrawing};");
 const matches = async () => true;
 
 function host(){
@@ -44,7 +45,26 @@ function host(){
         ({topLeftX,topLeftY,width,height,cornerRadius,rotation,bindSchematicPageUuid:null}));
     collection("Circle",(centerX,centerY,radius)=>({centerX,centerY,radius}));
     collection("Polygon",line=>({line}));
-    const {inspectDrawing:inspect,applyDrawing:apply,verifyDrawing:verify}=bind(eda);
+    const snapshot=()=>{
+        const rows=[];
+        const add=(type,id,data)=>rows.push(JSON.stringify({type,id})+"||"+JSON.stringify(data));
+        add("CANVAS","canvas",{});
+        for(const p of parts) add("COMPONENT",p.primitiveId,
+            {x:p.x,y:-p.y,rotation:p.rotation,isMirror:p.mirror});
+        for(const w of wires){
+            const id=w.primitiveId;
+            add("WIRE",id,{dots:[]});
+            add("ATTR",id+".net",{parentId:id,key:"NET",value:w.net});
+            for(let i=0;i<w.line.length;i+=4){
+                const [x,y,u,v]=w.line.slice(i,i+4);
+                add("LINE",id+"."+i,{lineGroup:id,startX:x,startY:-y,endX:u,endY:-v});
+            }
+        }
+        return '{"type":"DOCHEAD"}||{"docType":"SCH_PAGE","uuid":"s"}|\n'+rows.join("|\n");
+    };
+    eda.sys_FileManager={getDocumentSource:async()=>snapshot()};
+    const {inspectDrawing:inspect,applyDrawing:apply,verifyDrawing:readback}=bind(eda,{uuid:"s"});
+    const verify=(d,id,before)=>readback(d,id,before,snapshot());
     const execute=async d=>{
         const {before,issue}=await inspect(d);
         assert.equal(issue,undefined);
@@ -62,9 +82,9 @@ test("independent wire segments survive reversed native order and complete-ID ch
     const id=await h.execute(path);
     assert.deepEqual(h.writes[0],[[[0,0,20,0],[20,0,20,10]],"N"]);
     h.wires[0].line=[20,10,20,0,20,0,0,0];
-    assert.equal(await h.verify(path,id),true);
+    assert.equal(await h.verify(path,id,{contacts:[]}),true);
     h.wires[0].line.push(20,0,30,0);
-    assert.equal(await h.verify(path,id),false);
+    assert.equal(await h.verify(path,id,{contacts:[]}),false);
     const rename={kind:"rename_wire",id,net:"D"};
     const {before}=await h.inspect(rename);
     assert.equal(before.segments.length,3);
@@ -91,7 +111,7 @@ test("crossings, overlaps, unexpected joints and malformed groups stop before a 
 
 test("pin identity, position and no-connect mark are rechecked before writing",async()=>{
     const h=host();
-    h.parts.push({componentType:"part",primitiveId:"part"});
+    h.parts.push({componentType:"part",primitiveId:"part",x:-2,y:0,rotation:0,mirror:false});
     h.pins.push({primitiveId:"pad",x:0,y:0,noConnected:false});
     const d={...path,pins:[{component_id:"part",pin_id:"pad"}]};
     assert.equal((await h.inspect(path)).issue,"pin_mismatch");

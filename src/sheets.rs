@@ -1,4 +1,4 @@
-//! A single native page creation or rename, bound to the entire sheet inventory.
+//! Native page creation, rename or explicit sibling order, bound to the entire sheet inventory.
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -37,10 +37,13 @@ enum Kind {
     AddPage,
     /// Rename only the active page, keeping its UUID and parent schematic.
     RenamePage,
+    /// Reorder all pages in the active schematic. Provide page_ids, omit name.
+    ReorderPages,
 }
 
 #[derive(Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::schema::page_policy)]
 pub struct Preview {
     /// Exact project name in the user-opened editor window.
     project: String,
@@ -58,7 +61,12 @@ pub struct Preview {
     /// New, unique page name within this schematic. No surrounding whitespace,
     /// control characters or file-name separators. Maximum 80 characters.
     #[schemars(length(min = 1, max = 80))]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     name: String,
+    /// For reorder_pages only. Complete ordered list of all page UUIDs in the active schematic, including the current one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(min = 2, max = 256))]
+    page_ids: Vec<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -78,6 +86,8 @@ struct Snapshot {
     guard: String,
     revision: String,
     list: Value,
+    previous_order: Value,
+    other_pages: Value,
     inventory_sha256: String,
     page_count: usize,
 }
@@ -105,6 +115,29 @@ impl Preview {
                 "Provide the exact open project, project ID, schematic ID and active page ID.",
             ));
         }
+        if self.kind == Kind::ReorderPages {
+            let mut seen = std::collections::HashSet::new();
+            if !self.name.is_empty()
+                || !(2..=256).contains(&self.page_ids.len())
+                || !self.page_ids.contains(&self.page_id)
+                || self.page_ids.iter().any(|id| {
+                    id.is_empty()
+                        || id.len() > 96
+                        || !id
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+                        || !seen.insert(id)
+                })
+            {
+                return Err(invalid(
+                    "Omit name and provide 2 to 256 unique page_ids, including the active page, in the complete intended order.",
+                ));
+            }
+            return Ok(());
+        }
+        if !self.page_ids.is_empty() {
+            return Err(invalid("Use page_ids only with reorder_pages."));
+        }
         if self.name.is_empty()
             || self.name.trim() != self.name
             || self.name.ends_with('.')
@@ -126,6 +159,9 @@ impl Preview {
         let (info, mut data) = editor::query(&self.target(), PREVIEW, json!(self)).await?;
         if let Some(issue) = data["issue"].as_str() {
             return Err(match issue {
+                "invalid_order" => invalid(
+                    "Provide every page under the active schematic exactly once, in a different order. Check project.documents.",
+                ),
                 "page_name_conflict" => Problem {
                     code: "page_name_conflict",
                     message: "Choose a unique name within the active schematic, including case and normalized equivalents.",
@@ -165,6 +201,28 @@ impl Preview {
             .filter(|s| !s.is_empty())
             .ok_or(INVALID_REPLY)?
             .to_owned();
+        let previous_order = data["previous_order"].take();
+        let other_pages = data["other_pages"].take();
+        if self.kind == Kind::ReorderPages {
+            let ids = previous_order.as_array().ok_or(INVALID_REPLY)?;
+            if ids.len() != self.page_ids.len()
+                || previous_order == json!(self.page_ids)
+                || !other_pages.is_array()
+                || !self.page_ids.iter().all(|id| {
+                    ids.iter().any(|v| v == id)
+                        && rows.iter().any(|r| {
+                            r[0] == "page" && r[1] == id.as_str() && r[3] == self.schematic_id
+                        })
+                })
+                || rows
+                    .iter()
+                    .filter(|r| r[0] == "page" && r[3] == self.schematic_id)
+                    .count()
+                    != ids.len()
+            {
+                return Err(INVALID_REPLY);
+            }
+        }
         Ok(Snapshot {
             info,
             tab,
@@ -172,7 +230,13 @@ impl Preview {
             revision: document_revision(&source, &self.page_id, "SCH_PAGE")?,
             source,
             guard,
-            inventory_sha256: sha256(list.to_string().as_bytes()),
+            inventory_sha256: sha256(
+                json!([list, previous_order, other_pages])
+                    .to_string()
+                    .as_bytes(),
+            ),
+            previous_order,
+            other_pages,
             list,
             page_count,
         })
@@ -200,7 +264,9 @@ impl Action for Preview {
     async fn run(self) -> Outcome {
         let s = self.inspect().await?;
         let expires = epoch()? + VALID_SECONDS;
-        let effects = if self.kind == Kind::AddPage {
+        let effects = if self.kind == Kind::ReorderPages {
+            "Reorders every page under the active schematic. Preserves page IDs, names and the active tab. Does not save page contents."
+        } else if self.kind == Kind::AddPage {
             "Creates one page under this schematic and opens its tab. Naming is a separate host step. A failure may leave a newly created page."
         } else {
             "Renames the active page by ID. The page retains its parent and ID."
@@ -208,7 +274,7 @@ impl Action for Preview {
         Ok(json!({"editor":s.info,"page":s.page,"revision":s.revision,
             "inventory_sha256":s.inventory_sha256,"page_count":s.page_count,
             "plan_id":self.plan(&s,expires),"expires_unix":expires,"request":self,
-            "effects":effects,"applied":false}))
+            "effects":effects,"applied":false,"previous_order":s.previous_order}))
     }
 }
 
@@ -216,6 +282,12 @@ impl Apply {
     fn receipt(&self, s: &Snapshot, reply: Value) -> Value {
         let r = &self.request;
         let adding = r.kind == Kind::AddPage;
+        let reorder = r.kind == Kind::ReorderPages;
+        let name = if reorder {
+            s.page["name"].clone()
+        } else {
+            json!(r.name)
+        };
         let target = reply["id"].as_str().filter(|id| {
             !id.trim().is_empty()
                 && if adding {
@@ -230,7 +302,8 @@ impl Apply {
             Some("verified")
                 if target.is_some()
                     && reply["verified"] == true
-                    && reply["name"] == r.name
+                    && reply["name"] == name
+                    && (!reorder || reply["page_ids"] == json!(r.page_ids))
                     && reply["schematic_id"] == r.schematic_id
                     && reply["opened_new_tab"] == adding =>
             {
@@ -241,7 +314,9 @@ impl Apply {
             _ => "unknown",
         };
         json!({"plan_id":self.plan_id,"operation":r.kind,"page_id":r.page_id,
-            "schematic_id":r.schematic_id,"target_page_id":target,"name":r.name,
+            "schematic_id":r.schematic_id,"target_page_id":target,"name":name,
+            "order_sha256":(reorder && state=="verified").then(||sha256(json!(r.page_ids).to_string().as_bytes())),
+            "ordered_pages":reorder.then_some(r.page_ids.len()),
             "state":state,"verified":state=="verified","opened_new_tab":reply["opened_new_tab"],
             "before_revision":s.revision})
     }
@@ -261,13 +336,16 @@ impl Action for Apply {
         check_expiry(&self.plan_id)?;
         let input = json!({"kind":req.kind,"name":req.name,"page_id":req.page_id,
             "schematic_id":req.schematic_id,"tab":s.tab,"guard":s.guard,
-            "list":s.list,"version":s.info.editor_version,"expires":expires});
+            "list":s.list,"version":s.info.editor_version,"expires":expires,
+            "page_ids":req.page_ids,"previous_order":s.previous_order,"other_pages":s.other_pages});
         lease.begin(
             &s.source,
             json!({
                 "time_unix":epoch()?,"operation":req.kind,"project_id":req.project_id,
                 "page_id":req.page_id,"schematic_id":req.schematic_id,
-                "revision":s.revision,"inventory_sha256":s.inventory_sha256,"save":false
+                "revision":s.revision,"inventory_sha256":s.inventory_sha256,"save":false,
+                "window_id":s.info.window_id(),"previous_order":s.previous_order,
+                "requested_order":(req.kind==Kind::ReorderPages).then_some(&req.page_ids)
             }),
         )?;
         let reply = editor::invoke_bound(&req.target(), APPLY, input, Some(&s.info)).await;
@@ -297,6 +375,7 @@ mod tests {
             page_id: "page".into(),
             schematic_id: "sch".into(),
             name: "New page".into(),
+            page_ids: Vec::new(),
             kind: Kind::AddPage,
         }
     }
@@ -320,6 +399,8 @@ mod tests {
                 ["schematic", "sch", "Main", "board"]
             ]),
             inventory_sha256: "inventory".into(),
+            previous_order: Value::Null,
+            other_pages: Value::Null,
             page_count: 1,
         }
     }

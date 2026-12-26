@@ -16,6 +16,12 @@ use crate::{
 };
 
 const PREPARE: &str = concat!(
+    include_str!("editor/desktop.js"),
+    "\n",
+    include_str!("editor/tab_inventory.js"),
+    "\n",
+    include_str!("editor/save_scope.js"),
+    "\n",
     include_str!("editor/page.js"),
     "\n",
     include_str!("editor/source_guard.js"),
@@ -23,6 +29,12 @@ const PREPARE: &str = concat!(
     include_str!("editor/page_evidence.js"),
     "\n",
     include_str!("editor/drawing.js"),
+    "\n",
+    include_str!("editor/connected.js"),
+    "\n",
+    include_str!("editor/artwork.js"),
+    "\n",
+    include_str!("editor/item_evidence.js"),
     "\n",
     include_str!("editor/components.js"),
     "\n",
@@ -34,6 +46,7 @@ pub(crate) const VALID_SECONDS: u64 = 600;
 
 #[derive(Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::schema::save_policy)]
 pub struct Request {
     /// Exact name of the project in the user-opened desktop window.
     project: String,
@@ -45,9 +58,14 @@ pub struct Request {
     window_id: Option<String>,
     /// Active schematic page ID from project.documents.
     page_id: String,
+    /// Optional revision from schematic.page, editor.save_scope or a prior preview.
+    /// Refuse to plan or apply the edit if this document revision has changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 64, max = 64), regex(pattern = "^[a-f0-9]{64}$"))]
+    expected_revision: Option<String>,
     /// Proposed change. Only one operation per preview.
     change: Change,
-    /// Also save the native document, including other pending edits. Default false.
+    /// Save all pending document edits. Required true for replace_part and save_document, otherwise defaults to false.
     #[serde(default)]
     save: bool,
 }
@@ -71,6 +89,7 @@ enum Change {
         y: f64,
         /// Counterclockwise quarter-turn angle in degrees, 0/90/180/270.
         #[serde(default)]
+        #[schemars(transform = crate::schema::quarter_turn)]
         rotation: u16,
         #[serde(default)]
         mirror: bool,
@@ -95,6 +114,7 @@ enum Change {
         x: Option<f64>,
         y: Option<f64>,
         /// Degrees, 0/90/180/270.
+        #[schemars(transform = crate::schema::quarter_turn)]
         rotation: Option<u16>,
         mirror: Option<bool>,
         designator: Option<String>,
@@ -107,7 +127,9 @@ enum Change {
     },
     /// Remove one ordinary part by primitive ID. Recheck connections and BOM after this change.
     RemovePart { id: String },
-    /// Edit a wire, net port or graphic. See edit.kind for the operation.
+    /// One wire, part and routes, port, label group or graphic edit. See edit.kind.
+    /// Grouped edits are sequential. Check operation.status and the active page
+    /// after any interruption before preparing another plan.
     Drawing { edit: drawing::Drawing },
     /// Save the active native document, including pending edits. Requires save=true.
     SaveDocument,
@@ -121,6 +143,7 @@ struct Snapshot {
     revision: String,
     source: String,
     guard: String,
+    save_evidence: Value,
 }
 
 pub(crate) fn epoch() -> Result<u64, Problem> {
@@ -183,6 +206,16 @@ impl Request {
     fn validate(&self) -> Result<(), Problem> {
         if self.page_id.trim().is_empty() {
             return Err(invalid("An exact page ID is required."));
+        }
+        if self.expected_revision.as_deref().is_some_and(|s| {
+            s.len() != 64
+                || !s
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        }) {
+            return Err(invalid(
+                "expected_revision must be a lowercase 64-digit hexadecimal page revision.",
+            ));
         }
         match &self.change {
             Change::ReplaceText { id, .. } | Change::RemoveText { id } if id.trim().is_empty() => {
@@ -301,16 +334,29 @@ impl Request {
         Ok(())
     }
 
+    fn part_issue(&self, data: &Value) -> Problem {
+        // Placement accepts a unit selector. Native replacement takes a device
+        // name and library only, so a multi-unit candidate cannot be selected.
+        if matches!(&self.change, Change::ReplacePart { .. }) && data["issue"] == "unknown_sub_part"
+        {
+            return invalid(
+                "replace_part requires a single-unit system device. Check parts.inspect and choose a different candidate.",
+            );
+        }
+        crate::parts::check(data).err().unwrap_or(INVALID_REPLY)
+    }
+
     async fn inspect(&self) -> Result<Snapshot, Problem> {
         self.validate()?;
         let (info, mut data) = editor::query(
             &self.target(),
             PREPARE,
-            json!({"page_id":self.page_id,"change":self.change}),
+            json!({"page_id":self.page_id,"change":self.change,"save":self.save}),
         )
         .await?;
         if let Some(issue) = data["issue"].as_str() {
             return Err(match issue {
+                "save_scope_changed" => editor::SCOPE_CHANGED,
                 "text_missing" => Problem {
                     code: "text_missing",
                     message: "The active page has no text primitive with this ID.",
@@ -318,7 +364,7 @@ impl Request {
                 "device_changed"
                 | "device_missing"
                 | "system_library_unavailable"
-                | "unknown_sub_part" => crate::parts::check(&data).unwrap_err(),
+                | "unknown_sub_part" => self.part_issue(&data),
                 "missing_symbol" => Problem {
                     code: "missing_symbol",
                     message: "Select a system device and unit with available symbol geometry, pins and resolvable system associations.",
@@ -326,6 +372,14 @@ impl Request {
                 "part_missing" => Problem {
                     code: "part_missing",
                     message: "No ordinary part with this ID on the active page.",
+                },
+                "no_change" => Problem {
+                    code: "no_change",
+                    message: "The selected object already has the requested values. No edit or save is planned.",
+                },
+                "item_source_conflict" => Problem {
+                    code: "item_source_conflict",
+                    message: "The selected item is locked, ambiguous or inconsistent with the active page source. Read the page again before editing.",
                 },
                 "property_conflict" => Problem {
                     code: "property_conflict",
@@ -355,9 +409,37 @@ impl Request {
                     code: "wire_conflict",
                     message: "Use an isolated wire. A port must land at one free endpoint with exactly the requested net.",
                 },
+                "pin_route_conflict" => Problem {
+                    code: "pin_route_conflict",
+                    message: "Select two unique, free, integer-position pins on distinct parts of one single-page schematic. Check for markers, duplicate pin numbers, existing net names and route obstacles. Use first_axis or absolute bends for a diagonal pair.",
+                },
                 "pin_mismatch" => Problem {
                     code: "pin_mismatch",
                     message: "Declare exactly the connected part and pin IDs, one per endpoint. Do not touch no-connect pins.",
+                },
+                "pin_flag_conflict" => Problem {
+                    code: "pin_flag_conflict",
+                    message: "Use one ordinary, isolated pin with exact ID and number, a reported opposite no-connect state and consistent native marker evidence. Inspect pins and schematic.audit first.",
+                },
+                "reference_conflict" => Problem {
+                    code: "reference_conflict",
+                    message: "Use a single-page schematic, ordinary parts, exact current references and unused destinations. Resolve duplicate designators before numbering.",
+                },
+                "artwork_conflict" => Problem {
+                    code: "artwork_conflict",
+                    message: "Check the standalone shape APIs for creation, unlocked page graphic IDs for edits or an existing parent and key per label. Check dimensions, visibility, page bindings and changed values.",
+                },
+                "connection_unavailable" => Problem {
+                    code: "connection_unavailable",
+                    message: "Cannot reconcile page source, live parts, wire segments and pin data. Inspect the active page, named wires and geometry.",
+                },
+                "connection_conflict" => Problem {
+                    code: "connection_conflict",
+                    message: "Declare every connected wire. Use isolated orthogonal paths with the original pin contacts and no new intersections. A mirror change requires matching system symbol geometry. Review schematic.audit.",
+                },
+                "net_scope" => Problem {
+                    code: "net_scope",
+                    message: "List every explicit wire and matching port or flag in one single-page schematic. Recheck free endpoints, native marker setters, ambiguous labels and the unused destination before editing.",
                 },
                 "drawing_unavailable" => Problem {
                     code: "drawing_unavailable",
@@ -377,7 +459,22 @@ impl Request {
         if data["page"]["id"] != self.page_id {
             return Err(editor::CHANGED);
         }
+        if let Change::Drawing { edit } = &self.change
+            && !edit.check_anchors(&data["before"])
+        {
+            return Err(INVALID_REPLY);
+        }
         let revision = revision(data["source"].as_str().ok_or(INVALID_REPLY)?, &self.page_id)?;
+        if self
+            .expected_revision
+            .as_deref()
+            .is_some_and(|requested| requested != revision)
+        {
+            return Err(Problem {
+                code: "revision_changed",
+                message: "The page differs from expected_revision. Inspect the page again before making a new plan.",
+            });
+        }
         let tab = data["tab"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -389,7 +486,17 @@ impl Request {
         let Value::String(guard) = data["guard"].take() else {
             return Err(INVALID_REPLY);
         };
+        let save_evidence = if self.save {
+            let scope = editor::edit_scope(&info, &self.page_id, &mut data, &revision)?;
+            if scope["binding"]["guard"] != guard || scope["binding"]["tab_id"] != tab {
+                return Err(editor::SCOPE_CHANGED);
+            }
+            scope
+        } else {
+            Value::Null
+        };
         Ok(Snapshot {
+            save_evidence,
             source,
             guard,
             info,
@@ -411,6 +518,7 @@ impl Request {
             snapshot.page,
             snapshot.before,
             snapshot.revision,
+            snapshot.save_evidence["summary"]["scope_id"],
             expires
         ]);
         format!("{expires}-{}", sha256(payload.to_string().as_bytes()))
@@ -424,7 +532,7 @@ impl Action for Request {
         let id = self.plan_id(&snapshot, expires);
         Ok(
             json!({"editor":snapshot.info,"page":snapshot.page,"revision":snapshot.revision,
-            "before":snapshot.before,"plan_id":id,"expires_unix":expires,"request":self,
+            "before":snapshot.before,"plan_id":id,"expires_unix":expires,"request":self,"save_evidence":snapshot.save_evidence["summary"],
             "units":{"xy":"10 mil","rotation":"deg"},"applied":false}),
         )
     }
@@ -433,6 +541,12 @@ impl Action for Request {
 const APPLY: &str = concat!(
     include_str!("editor/page_commit.js"),
     "\n",
+    include_str!("editor/desktop.js"),
+    "\n",
+    include_str!("editor/tab_inventory.js"),
+    "\n",
+    include_str!("editor/save_scope.js"),
+    "\n",
     include_str!("editor/page.js"),
     "\n",
     include_str!("editor/source_guard.js"),
@@ -440,6 +554,12 @@ const APPLY: &str = concat!(
     include_str!("editor/page_evidence.js"),
     "\n",
     include_str!("editor/drawing.js"),
+    "\n",
+    include_str!("editor/connected.js"),
+    "\n",
+    include_str!("editor/artwork.js"),
+    "\n",
+    include_str!("editor/item_evidence.js"),
     "\n",
     include_str!("editor/components.js"),
     "\n",
@@ -473,6 +593,23 @@ pub(crate) fn check_expiry(plan_id: &str) -> Result<u64, Problem> {
     Ok(expires)
 }
 
+// A creation batch has no preassigned primitive IDs. Only publish the prefix
+// confirmed by both host observations, including when dispatch was interrupted.
+fn confirmed_graphics(status: &Value, count: usize) -> Option<&[Value]> {
+    let ids = status["primitive_ids"].as_array()?;
+    if ids.len() > count
+        || status["planned_steps"].as_u64() != Some(count as u64)
+        || status["confirmed_steps"].as_u64() != Some(ids.len() as u64)
+        || ids.first().is_some_and(|first| *first != status["id"])
+        || ids.iter().enumerate().any(|(i, id)| {
+            !id.as_str().is_some_and(|s| !s.trim().is_empty()) || ids[..i].contains(id)
+        })
+    {
+        return None;
+    }
+    Some(ids)
+}
+
 fn result_state(
     status: &Value,
     save: bool,
@@ -483,13 +620,25 @@ fn result_state(
     let save_only = matches!(change, Change::SaveDocument);
     let revision_matches = match change {
         Change::SaveDocument => after == Some(before),
-        Change::UpdatePart { .. }
-        | Change::ReplaceText { .. }
-        | Change::Drawing {
-            edit: drawing::Drawing::RenameWire { .. },
-        } => after.is_some(),
         _ => after.is_some_and(|value| value != before),
     };
+    if let Change::Drawing { edit } = change
+        && let Some((id, count)) = edit.group()
+        && status["state"] == "verified"
+        && (status["id"].as_str() != Some(id)
+            || status["planned_steps"].as_u64() != Some(count as u64)
+            || status["confirmed_steps"].as_u64() != Some(count as u64))
+    {
+        return "unknown";
+    }
+    if let Change::Drawing {
+        edit: drawing::Drawing::AddGraphics { items },
+    } = change
+        && status["state"] == "verified"
+        && confirmed_graphics(status, items.len()).is_none_or(|ids| ids.len() != items.len())
+    {
+        return "unknown";
+    }
     match status["state"].as_str() {
         Some("verified")
             if revision_matches
@@ -539,7 +688,7 @@ impl Action for Apply {
         };
         let payload = json!({
             "change":req.change,"page_id":req.page_id,"tab":snapshot.tab,"guard":snapshot.guard,
-            "save":req.save,"version":snapshot.info.editor_version,"expires":expires,
+            "save":req.save,"save_binding":snapshot.save_evidence["binding"],"version":snapshot.info.editor_version,"expires":expires,
             "replacement":if matches!(&req.change,Change::ReplacePart{..}){Some(&snapshot.before)}else{None},
             "drawing_before":if matches!(&req.change,Change::Drawing{..}){Some(&snapshot.before)}else{None},
             "part_binding": {
@@ -552,13 +701,18 @@ impl Action for Apply {
                 "name":snapshot.before["name"]
             }
         });
-        lease.begin(
-            &snapshot.source,
-            json!({
-                "time_unix":epoch()?,"operation":operation,"save":req.save,
-                "revision":snapshot.revision,"page_id":req.page_id,"project_id":req.project_id
-            }),
-        )?;
+        let mut intent = json!({
+            "time_unix":epoch()?,"window_id":snapshot.info.window_id(),"tab_id":snapshot.tab,
+            "scope_id":snapshot.save_evidence["summary"]["scope_id"],"operation":operation,"save":req.save,
+            "revision":snapshot.revision,"page_id":req.page_id,"project_id":req.project_id
+        });
+        if let Some(items) =
+            crate::state::observations::manifest(&payload["change"], &snapshot.source)
+        {
+            intent["item_manifest"] = items;
+        }
+        check_expiry(&self.plan_id)?;
+        lease.begin(&snapshot.source, intent)?;
         let reply = editor::invoke_bound(&req.target(), APPLY, payload, Some(&snapshot.info)).await;
         let status = match reply {
             Ok((_, v)) if v["page"]["id"] == req.page_id => v,
@@ -579,6 +733,30 @@ impl Action for Apply {
             "primitive_id":status["id"],"verified":state=="verified","saved":status["saved"],
             "before_revision":snapshot.revision,"after_revision":after,"phase":status["phase"],"operation":operation
         });
+        if let Change::Drawing { edit } = &req.change
+            && let Some((id, count)) = edit.group()
+        {
+            result["primitive_id"] = json!(id);
+            result["planned_steps"] = json!(count);
+            if let Some(done) = status["confirmed_steps"]
+                .as_u64()
+                .filter(|n| *n <= count as u64)
+            {
+                result["confirmed_steps"] = json!(done);
+            }
+        }
+        if let Change::Drawing {
+            edit: drawing::Drawing::AddGraphics { items },
+        } = &req.change
+        {
+            result["planned_steps"] = json!(items.len());
+            result["primitive_id"] = Value::Null;
+            if let Some(ids) = confirmed_graphics(&status, items.len()) {
+                result["primitive_id"] = ids.first().cloned().unwrap_or(Value::Null);
+                result["confirmed_steps"] = json!(ids.len());
+                result["primitive_ids"] = json!(ids);
+            }
+        }
         if let Change::ReplacePart { id, .. } = &req.change {
             result["previous_primitive_id"] = json!(id);
             result["source_accepted"] = status["source_accepted"].clone();
@@ -610,6 +788,51 @@ mod tests {
             json!({"docType":"SCH_PAGE","uuid":id,"client":time.to_string(),"version":time.to_string(),"updateTime":time,"editVersion":2}),
             content
         )
+    }
+    #[test]
+    fn creation_receipts_only_confirm_unique_observed_ids_in_order() {
+        let change: Change = serde_json::from_value(json!({"kind":"drawing","edit":{
+            "kind":"add_graphics","items":[
+                {"shape":"circle","x":1,"y":1,"radius":4},
+                {"shape":"text","x":1,"y":1,"text":"A","rotation":0}
+            ]
+        }}))
+        .unwrap();
+        let mut status = json!({"state":"verified","saved":false,"applied":true,"verified":true,
+            "phase":"readback","id":"a","confirmed_steps":2,"planned_steps":2,"primitive_ids":["a","b"]});
+        let state = |s: &Value| result_state(s, false, &change, "before", Some("after"));
+        assert_eq!(state(&status), "verified");
+        for ids in [
+            json!(["a", "a"]),
+            json!(["b", "a"]),
+            json!(["a", ""]),
+            json!(["a"]),
+        ] {
+            status["primitive_ids"] = ids;
+            assert_eq!(state(&status), "unknown");
+        }
+        status["confirmed_steps"] = json!(1);
+        assert_eq!(state(&status), "unknown");
+        assert_eq!(confirmed_graphics(&status, 2).unwrap(), &[json!("a")]);
+    }
+
+    #[test]
+    fn grouped_edits_need_the_reviewed_id_and_the_complete_step_count() {
+        let change: Change = serde_json::from_value(json!({"kind":"drawing","edit":{
+            "kind":"rename_net","net":"A","new_net":"B","wire_ids":["a","b"]
+        }}))
+        .unwrap();
+        let mut status = json!({"state":"verified","saved":false,"applied":true,"verified":true,
+            "phase":"readback","id":"a","confirmed_steps":2,"planned_steps":2});
+        let state = |s: &Value| result_state(s, false, &change, "before", Some("after"));
+        assert_eq!(state(&status), "verified");
+        for field in ["planned_steps", "confirmed_steps", "id"] {
+            let mut bad = status.clone();
+            bad[field] = json!(1);
+            assert_eq!(state(&bad), "unknown");
+        }
+        status["id"] = json!("b");
+        assert_eq!(state(&status), "unknown");
     }
     #[test]
     fn document_and_host_evidence_must_agree_before_marking_an_edit_verified() {
@@ -700,8 +923,16 @@ mod tests {
             revision: "src".into(),
             source: "raw".into(),
             guard: "stamp".into(),
+            save_evidence: Value::Null,
         };
         let original = req.plan_id(&snap, 100);
+        assert!(json!(req).get("expected_revision").is_none());
+        req.expected_revision = Some("a".repeat(64));
+        req.validate().unwrap();
+        assert_ne!(req.plan_id(&snap, 100), original);
+        req.expected_revision = Some("A".repeat(64));
+        assert!(req.validate().is_err());
+        req.expected_revision = None;
         assert!(json!(req).get("window_id").is_none());
         req.window_id = Some("1".repeat(64));
         assert_eq!(req.target().window_id, req.window_id);
@@ -768,6 +999,25 @@ mod tests {
             assert!(!valid(&input));
         }
     }
+    #[test]
+    fn only_placement_can_resolve_a_multi_unit_candidate_with_sub_part() {
+        let issue = json!({"issue":"unknown_sub_part"});
+        let mut input = json!({"project":"demo","project_id":"id","page_id":"p","save":true,
+            "change":{"kind":"replace_part","id":"r","device_id":"d","current_part":"C1","expected_part":"C2"}});
+        let replace: Request = serde_json::from_value(input.clone()).unwrap();
+        let problem = replace.part_issue(&issue);
+        assert_eq!(problem.code, "invalid_args");
+        assert!(problem.message.contains("single-unit"));
+        assert!(!problem.message.contains("sub_part"));
+        input["change"]["sub_part"] = json!("A");
+        assert!(serde_json::from_value::<Request>(input.clone()).is_err());
+
+        input["change"] =
+            json!({"kind":"add_part","device_id":"d","expected_part":"C2","x":0,"y":0});
+        let place: Request = serde_json::from_value(input).unwrap();
+        assert!(place.part_issue(&issue).message.contains("sub_part"));
+    }
+
     #[test]
     fn replacement_needs_a_distinct_part_and_explicit_save() {
         let mut input = json!({"project":"demo","project_id":"id","page_id":"p",

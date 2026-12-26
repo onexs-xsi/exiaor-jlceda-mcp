@@ -3,7 +3,7 @@
 const pageEvidence = source => {
     if (typeof source!=="string" || !source) return null;
     const components=new Map(), wires=new Set(), spans=new Map(), names=new Map();
-    const at=new Map(), ids=new Set(), seen=new Set();
+    const at=new Map(), ids=new Set(), seen=new Set(), owners=new Set();
     const key=(x,y)=>JSON.stringify([x,y]);
     const add=(map,id,value)=>{
         if(!map.has(id)) map.set(id,[]);
@@ -39,6 +39,7 @@ const pageEvidence = source => {
             if(!["COMPONENT","WIRE","LINE","ATTR"].includes(h.type)) continue;
             if(typeof id!=="string" || !id || ids.has(id)) return null;
             ids.add(id);
+            if(typeof d.parentId==="string") owners.add(d.parentId);
             if(h.type==="COMPONENT"){
                 if(!Number.isFinite(d.x) || !Number.isFinite(d.y)) return null;
                 components.set(id,d);
@@ -59,6 +60,23 @@ const pageEvidence = source => {
     } catch { return null; }
     return {
         hasId:id=>seen.has(id),
+        wireAbsent:id=>!seen.has(id) && !spans.has(id) && !owners.has(id),
+        // A device's pins can be far from its placement origin. Check every
+        // component ID before treating the live pin inventory as complete.
+        matchesComponents:rows=>{
+            if(!Array.isArray(rows) || rows.length!==components.size) return false;
+            const pending=new Set(components.keys());
+            for(const c of rows){
+                if(!pending.delete(c?.primitiveId) || typeof c.componentType!=="string" ||
+                    !c.componentType.trim()) return false;
+                if(c.componentType==="sheet") continue;
+                const d=components.get(c.primitiveId);
+                if(d.x!==c.x || -d.y!==c.y || !Number.isFinite(c.rotation) ||
+                    d.rotation!==c.rotation || typeof c.mirror!=="boolean" || d.isMirror!==c.mirror)
+                    return false;
+            }
+            return true;
+        },
         emptyAt:(x,y)=>Number.isFinite(x) && Number.isFinite(y) && !at.has(key(x,y)),
         // Check all source WIREs, including ones not yet visible through getAll().
         // Exempt only an independently verified bound wire. Never exempt its neighbors.

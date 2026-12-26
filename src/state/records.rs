@@ -33,11 +33,33 @@ fn metadata(dir: &Path, file: &str) -> Result<Option<Value>, Problem> {
     let Some(raw) = storage::read(&dir.join(file), MAX_METADATA)? else {
         return Ok(None);
     };
-    let value: Value = serde_json::from_slice(&raw).map_err(|_| CORRUPT)?;
+    let value = crate::json_input::parse(&raw).ok_or(CORRUPT)?;
     // Keep receipts metadata-only even when a manually changed file has a
     // syntactically valid JSON payload. Never surface embedded source objects.
     if !value.as_object().is_some_and(|obj| {
         obj.iter().all(|(key, v)| {
+            if matches!(key.as_str(), "previous_order" | "requested_order") && !v.is_null() {
+                return file == "intent.json"
+                    && value["operation"] == "reorder_pages"
+                    && page_ids(v);
+            }
+            if key == "item_manifest" {
+                return file == "intent.json"
+                    && !value["document_type"].is_string()
+                    && value["operation"]
+                        .as_str()
+                        .is_some_and(|op| super::observations::valid(v, op));
+            }
+            if key == "primitive_ids" {
+                return file == "result.json"
+                    && value["operation"] == "add_graphics"
+                    && created_graphics(&value);
+            }
+            if key == "related_pages" {
+                return file == "intent.json"
+                    && value["operation"] == "save_pages"
+                    && related_pages(&value);
+            }
             if key == "source_delta" && !v.is_null() {
                 return file == "result.json" && text(&value["pcb_id"]) && pcb_delta(v);
             }
@@ -65,6 +87,84 @@ fn digest(v: &Value) -> bool {
     })
 }
 
+fn page_ids(value: &Value) -> bool {
+    value.as_array().is_some_and(|a| {
+        let mut seen = std::collections::HashSet::new();
+        (2..=256).contains(&a.len())
+            && a.iter().all(|v| {
+                v.as_str().is_some_and(|id| {
+                    !id.is_empty()
+                        && id.len() <= 96
+                        && id
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+                        && seen.insert(id)
+                })
+            })
+    })
+}
+
+fn created_graphics(result: &Value) -> bool {
+    let Some(ids) = result["primitive_ids"].as_array() else {
+        return false;
+    };
+    let Some(count) = result["planned_steps"]
+        .as_u64()
+        .filter(|n| (1..=32).contains(n))
+    else {
+        return false;
+    };
+    ids.len() <= count as usize
+        && result["confirmed_steps"] == ids.len()
+        && ids
+            .iter()
+            .enumerate()
+            .all(|(i, id)| text(id) && !ids[..i].contains(id))
+        && ids.first().unwrap_or(&Value::Null) == &result["primitive_id"]
+        && (result["verified"] != true || ids.len() == count as usize)
+}
+
+fn related_pages(intent: &Value) -> bool {
+    let Some(rows) = intent["related_pages"].as_array() else {
+        return false;
+    };
+    let mut ids = std::collections::HashSet::from([&intent["page_id"]]);
+    let mut tabs = std::collections::HashSet::from([&intent["tab_id"]]);
+    (1..=11).contains(&rows.len())
+        && rows.iter().all(|p| {
+            p.as_object().is_some_and(|m| m.len() == 4)
+                && text(&p["id"])
+                && text(&p["tab_id"])
+                && digest(&p["revision"])
+                && digest(&p["backup_sha256"])
+                && ids.insert(&p["id"])
+                && tabs.insert(&p["tab_id"])
+        })
+}
+
+fn matching_order(intent: &Value) -> bool {
+    let before = &intent["previous_order"];
+    let wanted = &intent["requested_order"];
+    if intent["operation"] != "reorder_pages" {
+        return before.is_null() && wanted.is_null();
+    }
+    if !page_ids(before) || !page_ids(wanted) || before == wanted {
+        return false;
+    }
+    let before = before.as_array().unwrap();
+    let wanted = wanted.as_array().unwrap();
+    before.len() == wanted.len()
+        && before.contains(&intent["page_id"])
+        && wanted.iter().all(|id| before.contains(id))
+}
+
+fn save_only(intent: &Value) -> bool {
+    matches!(
+        intent["operation"].as_str(),
+        Some("save_active" | "save_close" | "save_reopen")
+    )
+}
+
 fn valid_intent(intent: &Value) -> bool {
     let target = match intent.get("document_type") {
         Some(tag) => {
@@ -82,18 +182,32 @@ fn valid_intent(intent: &Value) -> bool {
                             && digest(&intent["inventory_sha256"])
                             && matches!(
                                 intent["operation"].as_str(),
-                                Some("add_page" | "rename_page")
+                                Some("add_page" | "rename_page" | "reorder_pages")
                             )
                             && intent["save"] == false
                     }
                     None => !matches!(
                         intent["operation"].as_str(),
-                        Some("add_page" | "rename_page")
+                        Some("add_page" | "rename_page" | "reorder_pages")
                     ),
                 }
         }
     };
     target
+        && (!crate::structure::is_operation(intent) || crate::structure::valid_intent(intent))
+        && matching_order(intent)
+        && (intent["operation"] != "save_pages"
+            || intent["save"] == true
+                && digest(&intent["scope_id"])
+                && digest(&intent["window_id"])
+                && text(&intent["tab_id"])
+                && text(&intent["page_id"])
+                && related_pages(intent))
+        && (!save_only(intent)
+            || (intent["save"] == true
+                && digest(&intent["scope_id"])
+                && digest(&intent["window_id"])
+                && text(&intent["tab_id"])))
         && text(&intent["project_id"])
         && text(&intent["operation"])
         && intent["time_unix"].is_u64()
@@ -106,12 +220,53 @@ fn confirmed(intent: &Value, result: &Value) -> bool {
     if result["verified"] != true {
         return false;
     }
+    if crate::structure::is_operation(intent) {
+        return crate::structure::consistent(intent, result);
+    }
     if intent["schematic_id"].is_string() {
         let adding = intent["operation"] == "add_page";
+        if intent["operation"] == "reorder_pages" {
+            let Some(order) = intent["requested_order"].as_array() else {
+                return false;
+            };
+            if result["ordered_pages"] != order.len()
+                || result["order_sha256"]
+                    != sha256(intent["requested_order"].to_string().as_bytes())
+            {
+                return false;
+            }
+        }
         return text(&result["target_page_id"])
             && text(&result["name"])
             && (result["target_page_id"] != intent["page_id"]) == adding
             && result["opened_new_tab"] == adding;
+    }
+    if intent["operation"] == "save_pages" {
+        let n = intent["related_pages"].as_array().map_or(0, Vec::len) + 1;
+        return result["saved"] == true
+            && result["host_accepted"] == true
+            && result["phase"] == "complete"
+            && result["scope_id"] == intent["scope_id"]
+            && result["after_revision"] == intent["revision"]
+            && result["independent_persistence_verified"] == false
+            && result["verified_pages"] == n
+            && result["active_restored"] == true;
+    }
+    if intent["operation"] == "add_graphics" && !created_graphics(result) {
+        return false;
+    }
+    if save_only(intent) {
+        let reopen = intent["operation"] == "save_reopen";
+        let close = reopen || intent["operation"] == "save_close";
+        return result["saved"] == true
+            && result["host_accepted"] == true
+            && result["closed"] == close
+            && result["reopened"] == reopen
+            && result["phase"] == "complete"
+            && result["scope_id"] == intent["scope_id"]
+            && result["source_verified_before_close"] == true
+            && result["after_revision"] == intent["revision"]
+            && result["independent_persistence_verified"] == false;
     }
     result["saved"] == intent["save"]
         && (intent["document_type"] != "pcb"
@@ -139,6 +294,12 @@ fn result_state(id: &str, intent: &Value, result: &Value) -> &'static str {
     match result["state"].as_str() {
         Some("verified") if confirmed(intent, result) => "verified",
         Some("partial")
+            if crate::structure::is_operation(intent)
+                && crate::structure::consistent(intent, result) =>
+        {
+            "partial"
+        }
+        Some("partial")
             if sheet
                 && intent["operation"] == "add_page"
                 && result["verified"] == false
@@ -159,7 +320,7 @@ fn result_state(id: &str, intent: &Value, result: &Value) -> &'static str {
                 && result["verified"] != true
                 && intent["save"] == true
                 && result["saved"] == false
-                && (!pcb || result["applied"] == true) =>
+                && (!pcb || save_only(intent) || result["applied"] == true) =>
         {
             "save_failed"
         }
@@ -197,7 +358,7 @@ fn recovery(state: &str, backup: &str, revision_matches: Option<bool>) -> Value 
         "rejected" => {
             "The recorded host check rejected the change. Start a fresh preview if still needed."
         }
-        "partial" => "Inspect project.documents and the returned page ID before further edits.",
+        "partial" => "Inspect project.documents and the returned target ID before further edits.",
         "save_failed" => "Check the current edits and native save state in the original window.",
         "corrupt" => {
             "Inconsistent local metadata. Check the original document and operation directory."
@@ -219,6 +380,30 @@ fn check_backup(dir: &Path, intent: &Value) -> Result<(&'static str, Option<bool
     }
     if intent["backup_sha256"] != sha256(&bytes) {
         return Ok(("mismatch", Some(false)));
+    }
+    if intent["operation"] == "save_pages" {
+        if !related_pages(intent) {
+            return Ok(("unconfirmed", None));
+        }
+        for (i, row) in intent["related_pages"]
+            .as_array()
+            .ok_or(CORRUPT)?
+            .iter()
+            .enumerate()
+        {
+            let Some(bytes) = storage::read(&dir.join(format!("related-{i}.txt")), MAX_SOURCE)?
+            else {
+                return Ok(("missing", None));
+            };
+            let revision = std::str::from_utf8(&bytes).ok().and_then(|s| {
+                crate::edit::document_revision(s, row["id"].as_str()?, "SCH_PAGE").ok()
+            });
+            if row["backup_sha256"] != sha256(&bytes)
+                || revision.as_deref() != row["revision"].as_str()
+            {
+                return Ok(("mismatch", Some(false)));
+            }
+        }
     }
     let (key, kind) = if intent["document_type"] == "pcb" {
         ("pcb_id", "PCB")

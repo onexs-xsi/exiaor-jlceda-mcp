@@ -10,7 +10,10 @@ use crate::catalog::Problem;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rmcp::schemars;
 use serde::Deserialize;
+mod save;
 mod windows;
+pub use save::{ReviewPages, Save, SavePages, SaveScope};
+pub(crate) use save::{SCOPE_CHANGED, edit_scope, save_snapshot};
 mod map;
 mod workspace;
 pub use map::MapQuery;
@@ -216,6 +219,44 @@ pub async fn inspect(target: &Target) -> Result<Info, Problem> {
     Ok(query(target, "return null;", Value::Null).await?.0)
 }
 
+// An optional source is private transport between a bounded native query
+// and the same document digest used by edit previews. Never forward it.
+pub(crate) fn read_revision(
+    data: &mut Value,
+    requested: bool,
+    key: &str,
+    doc_type: &str,
+) -> Result<(), Problem> {
+    let map = data.as_object_mut().ok_or(INVALID_REPLY)?;
+    let source = map.remove("revision_source");
+    map.remove("revision");
+    match map.get("issue").and_then(Value::as_str) {
+        Some("revision_unavailable") => {
+            return Err(Problem {
+                code: "revision_unavailable",
+                message: "The editor could not provide the document source. Omit include_revision to inspect without a revision.",
+            });
+        }
+        Some("revision_changed") => {
+            return Err(Problem {
+                code: "revision_changed",
+                message: "The document changed during inspection. Refresh the active document and read again.",
+            });
+        }
+        Some(_) => return Ok(()),
+        None if !requested => return Ok(()),
+        None => {}
+    }
+    let id = data[key]["id"].as_str().ok_or(INVALID_REPLY)?;
+    let source = source
+        .as_ref()
+        .and_then(Value::as_str)
+        .ok_or(INVALID_REPLY)?;
+    let revision = crate::edit::document_revision(source, id, doc_type)?;
+    data["revision"] = json!(revision);
+    Ok(())
+}
+
 pub async fn query(
     target: &Target,
     script: &'static str,
@@ -272,6 +313,27 @@ mod tests {
     use super::*;
 
     const PROJECT: &str = "示例 | Power";
+
+    #[test]
+    fn revision_handoff_only_returns_the_owning_documents_digest() {
+        let raw = "{\"type\":\"DOCHEAD\"}||{\"uuid\":\"a\",\"docType\":\"PCB\"}|\nprivate";
+        let mut ok = json!({"pcb":{"id":"a"},"revision_source":raw,"revision":"unverified"});
+        let mut wrong = ok.clone();
+        let mut off = ok.clone();
+        read_revision(&mut ok, true, "pcb", "PCB").unwrap();
+        assert_eq!(
+            ok["revision"],
+            crate::edit::document_revision(raw, "a", "PCB").unwrap()
+        );
+        assert!(!ok.to_string().contains("private"));
+        wrong["pcb"]["id"] = json!("b");
+        assert_eq!(
+            read_revision(&mut wrong, true, "pcb", "PCB"),
+            Err(INVALID_REPLY)
+        );
+        read_revision(&mut off, false, "pcb", "PCB").unwrap();
+        assert_eq!(off, json!({"pcb":{"id":"a"}}));
+    }
 
     #[test]
     fn invocation_treats_large_quoted_and_unicode_data_as_one_json_object() {

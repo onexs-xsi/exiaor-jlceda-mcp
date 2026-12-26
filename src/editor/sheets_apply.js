@@ -2,12 +2,13 @@
 // applies only to preview. Check the precise allowed inventory delta here.
 const rejectPage = {state:"rejected"};
 const creatingPage = query.kind==="add_page";
+const reorder=query.kind==="reorder_pages";
 const expired = () => Date.now()>=query.expires*1000;
 if(!await sheetReady()) return rejectPage;
 const before = await inventory();
 const original = sheetRow(before,page.uuid);
 if(!original || version!==query.version || current.tabId!==query.tab ||
-    JSON.stringify(before)!==JSON.stringify(query.list) || nameTaken(before,null) ||
+    JSON.stringify(before)!==JSON.stringify(query.list) || (!reorder && nameTaken(before,null)) ||
     original[3]!==query.schematic_id || expired() ||
     !await sheetIdentity(page.uuid,query.tab,original[2])) return rejectPage;
 const source = await eda.sys_FileManager.getDocumentSource();
@@ -17,6 +18,32 @@ if(!source || guardSource(source,page.uuid,"SCH_PAGE")!==query.guard ||
 
 let id=page.uuid, tab=query.tab, created=false;
 const uncertain = () => ({state:created?"partial":"unknown",id});
+if(reorder) {
+    if (typeof sheets.reorderSchematicPages!=="function") return rejectPage;
+    const order=await pageOrder(before);
+    if (!order || !sameRows(order.previous,query.previous_order) ||
+        sameRows(order.previous,query.page_ids) || !sameRows(order.others,query.other_pages) ||
+        !await sheetIdentity(page.uuid,query.tab,original[2]) || expired()) return rejectPage;
+    try {
+        if (await sheets.reorderSchematicPages(query.schematic_id,order.requested)!==true ||
+            !await sheetReady()) return uncertain();
+        for (const delay of [0,80,180,350,700]) {
+            if (delay) await new Promise(resolve=>setTimeout(resolve,delay));
+            if (!await sheetIdentity(page.uuid,query.tab,original[2]) || !sameRows(await inventory(),before))
+                return uncertain();
+            const after=await pageOrder(before);
+            if (!after || !sameRows(after.others,order.others)) return uncertain();
+            if (!sameRows(after.previous,query.page_ids)) continue;
+            const final=await eda.sys_FileManager.getDocumentSource();
+            if (!final || guardSource(final,page.uuid,"SCH_PAGE")!==query.guard ||
+                !sameRows((await pageOrder(before))?.previous,query.page_ids) ||
+                !await sheetIdentity(page.uuid,query.tab,original[2])) return uncertain();
+            return {state:"verified",id,schematic_id:query.schematic_id,name:original[2],
+                opened_new_tab:false,verified:true,page_ids:after.previous};
+        }
+    } catch { return uncertain(); }
+    return uncertain();
+}
 const check = async () => {
     const list=await inventory();
     const target=sheetRow(list,id);

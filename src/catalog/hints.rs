@@ -4,6 +4,50 @@ use super::{Access, Capability, Channel};
 type Hint = (&'static str, &'static str);
 const SCHEMATIC: &[Hint] = &[
     (
+        "extend_wire",
+        "延伸导线 延长导线 续接导线 导线延长 加长导线 extend_path",
+    ),
+    (
+        "move_net_marker",
+        "移动端口 移动网络端口 移动网络标记 移动电源标志 调整端口方向 move_marker",
+    ),
+    (
+        "reroute_wire",
+        "重走导线 改变线形 修改导线路径 调整导线折点 调整折点 重画导线 reroute_path",
+    ),
+    (
+        "set_no_connect",
+        "设置禁连 添加禁连 标记禁连 取消禁连 引脚禁连 标记未连接 no_connect",
+    ),
+    (
+        "renumber_parts",
+        "批量修改位号 调整位号 器件重编号 重排位号 位号重排 修改多个位号 多器件改位号 renumber_devices",
+    ),
+    (
+        "move_connected_part",
+        "带线移动器件 带线移动 带线旋转 带线改图 旋转已连接器件 move_wired_part",
+    ),
+    (
+        "rename_net",
+        "整网改名 网络改名 批量改网名 整页网络改名 rename_network",
+    ),
+    (
+        "adjust_annotations",
+        "调整标注 调整位号标注 标注显隐 移动网名",
+    ),
+    (
+        "connect_pins",
+        "按脚号接线 两脚连线 按引脚连线 连接引脚 连接管脚 连接两个引脚 pin_to_pin",
+    ),
+    (
+        "add_graphics",
+        "批量添加图形 批量新增图形 添加多项图形 绘制多个图形 create_graphics",
+    ),
+    (
+        "update_graphics",
+        "批量修改图形 整批改图 修改图形 修改多项文字",
+    ),
+    (
         "add_text",
         "新增文字 添加文本 新增文本 添加文字 放置文字 插入文字",
     ),
@@ -29,7 +73,7 @@ const SCHEMATIC: &[Hint] = &[
     ("save_document", "保存图纸 保存图页 保存原理图 保存文档"),
     (
         "add_wire",
-        "接线 连线 画线 画导线 绘制导线 添加导线 连接引脚 新增导线 连接两个引脚 draw_wire connect_pins",
+        "接线 连线 画线 画导线 绘制导线 添加导线 新增导线 draw_wire",
     ),
     (
         "rename_wire",
@@ -41,6 +85,14 @@ const SCHEMATIC: &[Hint] = &[
         "新增端口 放置网络端口 添加网络端口 放置端口",
     ),
     ("remove_net_port", "删除端口 删除网络端口 移除网络端口"),
+    (
+        "add_net_flag",
+        "添加网络标志 添加电源标志 放置地符号 放置电源端子 添加地标志 放置电源标识 添加电源符号 添加vcc 添加gnd",
+    ),
+    (
+        "remove_net_flag",
+        "删除电源标志 移除网络标志 删除地符号 移除地标志 删除网络标志",
+    ),
     ("add_rectangle", "绘制矩形 画矩形 添加矩形"),
     ("add_circle", "绘制圆 画圆 添加圆"),
     ("add_polygon", "绘制多边形 画多边形 添加多边形"),
@@ -108,7 +160,7 @@ const NAVIGATE: &[Hint] = &[
     ),
     (
         "open_document",
-        "打开文档 打开图页 打开图纸 打开已有图页 切换图纸 打开pcb open_page open_pcb",
+        "打开文档 打开图页 打开图纸 打开已有图页 切换图纸 切换图页 切换页面 打开pcb open_page open_pcb",
     ),
 ];
 const VIEW: &[Hint] = &[
@@ -133,7 +185,28 @@ const VIEW: &[Hint] = &[
         "缩放到区域 缩放区域 区域定位 缩放到矩形 zoom_region",
     ),
 ];
+const STRUCTURE: &[Hint] = &[
+    (
+        "add_board",
+        "新建板 新建逻辑板 创建板 添加逻辑板 create_board",
+    ),
+    (
+        "add_schematic",
+        "新建原理图 添加原理图 创建原理图 create_schematic",
+    ),
+    (
+        "add_pcb",
+        "新建pcb 新建电路板 创建pcb 创建电路板 create_pcb",
+    ),
+    ("rename_board", "重命名板 修改板名 重命名逻辑板 逻辑板改名"),
+    ("rename_schematic", "重命名原理图 原理图改名 修改原理图名称"),
+    ("rename_pcb", "重命名pcb 电路板改名 pcb改名 修改pcb名称"),
+];
 const PAGE: &[Hint] = &[
+    (
+        "reorder_pages",
+        "调整图页顺序 图页重排 图页排序 页面排序 排列图页 顺序调整 reorder_sheets",
+    ),
     ("add_page", "添加图页 新增图页 新建图页 新建页面 添加页面"),
     ("rename_page", "重命名图页 重命名页面 修改图页名称 图页改名"),
 ];
@@ -146,6 +219,7 @@ fn hints(id: &str) -> &'static [Hint] {
         "pcb.preview" | "pcb.apply" => PCB,
         "file.board_preview" | "file.board_apply" => FILE_BOARD,
         "file.wiring_preview" | "file.wiring" => FILE_WIRES,
+        "project.structure_preview" | "project.structure_apply" => STRUCTURE,
         "project.page_preview" | "project.page_apply" => PAGE,
         _ => &[],
     }
@@ -196,7 +270,22 @@ impl Capability {
             ("capture_id" | "原理图采集标识", None) => {
                 matches!(self.id, "board.capture_schematic" | "board.compare_netlist")
             }
+            ("scope_id" | "confirmed_scope" | "保存范围标识", None) => {
+                self.id == "editor.save_scope"
+            }
             ("library_id" | "库标识", None) => self.id == "parts.libraries",
+            ("选中对象" | "获取选中对象" | "当前选中", None) => {
+                self.id == "editor.selection"
+            }
+            ("board_id" | "pcb_id" | "page_id" | "document_id" | "schematic_id", None) => {
+                self.id == "project.documents"
+            }
+            ("window_id" | "windowid" | "窗口标识" | "窗口id", None) | ("window", Some("id")) => {
+                self.id == "editor.windows"
+            }
+            ("tab_id" | "tabid" | "标签id", None) | ("tab", Some("id")) => {
+                self.id == "editor.tabs"
+            }
             (
                 "device_id" | "deviceid" | "device_uuid" | "deviceuuid" | "器件id" | "器件标识",
                 None,

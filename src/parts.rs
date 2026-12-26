@@ -266,7 +266,13 @@ mod tests {
     }
     #[test]
     fn search_rejects_private_attribute_and_filter_keys_before_contacting_the_library() {
-        for key in ["API_key", "Data Sheet", "3D Model Transform", "token", "URL"] {
+        for key in [
+            "API_key",
+            "Data Sheet",
+            "3D Model Transform",
+            "token",
+            "URL",
+        ] {
             for input in [
                 json!({"project":"p","query":"model","attributes":[key]}),
                 json!({"project":"p","codes":["C1"],"filters":[{"key":key,"op":"eq","value":"v"}]}),

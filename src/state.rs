@@ -15,7 +15,10 @@ use crate::{
     outputs::{publish, sha256},
 };
 
+pub(crate) mod observations;
+mod recheck;
 mod records;
+pub use recheck::Recheck;
 #[path = "board_compare/cache.rs"]
 pub(crate) mod board_observations;
 mod storage;
@@ -138,8 +141,31 @@ impl Lease {
         })
     }
 
-    pub fn begin(&self, source: &str, mut record: Value) -> Result<(), Problem> {
+    pub fn begin(&self, source: &str, record: Value) -> Result<(), Problem> {
+        self.begin_with_pages(source, record, &[])
+    }
+
+    // Sibling files use a fixed index. No filename comes from the editor.
+    pub(crate) fn begin_with_pages(
+        &self,
+        source: &str,
+        mut record: Value,
+        pages: &[String],
+    ) -> Result<(), Problem> {
+        if !pages.is_empty()
+            && (record["operation"] != "save_pages"
+                || record["related_pages"]
+                    .as_array()
+                    .is_none_or(|a| a.len() != pages.len()))
+        {
+            return Err(IO_ERROR);
+        }
         claim(&self.path)?;
+        for (i, raw) in pages.iter().enumerate() {
+            let path = self.path.join(format!("related-{i}.txt"));
+            let hash = publish(&path, raw.as_bytes())?;
+            record["related_pages"][i]["backup_sha256"] = json!(hash);
+        }
         let hash = publish(&self.path.join("before.txt"), source.as_bytes())?;
         record["backup_sha256"] = json!(hash);
         publish(

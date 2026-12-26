@@ -9,7 +9,7 @@ const AsyncFunction=Object.getPrototypeOf(async()=>{}).constructor;
 function script(entry) {
     const files=["page","source_guard","page_evidence","drawing","components","replace_part",entry];
     if(entry==="apply") files.unshift("page_commit");
-    return new AsyncFunction("eda","req","uuid","friendlyName","version",files.map(load).join("\n"));
+    return new AsyncFunction("eda","req","uuid","friendlyName","version","const confirmSaveBinding=async()=>true;\n"+files.map(load).join("\n"));
 }
 const preview=script("prepare"), apply=script("apply");
 const place={kind:"add_part",device_id:"catalog",expected_part:"C123",sub_part:"A",x:8,y:15,rotation:90,mirror:true};
@@ -101,7 +101,9 @@ function fixture(change,fault,initialRows=[]) {
         else input.drawing_before=v.before;
         return input;
     }
-    return {inspect,prepare,dispatch:q=>invoke(apply,q),calls,components,wires,source:()=>serialize(source)};
+    return {inspect,prepare,dispatch:q=>invoke(apply,q),calls,components,wires,
+        pins,records:source,
+        wireApi:eda.sch_PrimitiveWire,documentApi:eda.sch_Document,source:()=>serialize(source)};
 }
 
 for(const [label,change,id] of [["add_part",place,"placed1"],["add_wire",wire,"wire1"]]) {
@@ -267,3 +269,126 @@ for(const [label,damage] of [
 ]) {
     test("wire with "+label+" cannot authorize saving",async()=>expectUnknown(fixture(wire,damage)));
 }
+
+test("source and live component IDs and poses must agree before routing even far from an origin",async()=>{
+    const ghost=component("ghost",200,50);
+    const h=fixture(wire,null,[ghost]);
+    // Its symbol need not have a pin at its origin. Never assume the route
+    // is safe just because that origin is outside the segment bounds.
+    assert.equal((await h.inspect()).issue,"drawing_unavailable");
+    const q=await fixture(wire).prepare();
+    const stamp=new Function("page","source",load("source_guard")+"\nreturn guardSource(source);");
+    q.guard=stamp({uuid:"sheet"},h.source());
+    assert.equal((await h.dispatch(q)).state,"rejected");
+    assert.deepEqual(h.calls,{create:0,save:0});
+    for(const drift of [
+        f=>f.components[0].x++,
+        f=>f.components[0].mirror=true,
+        f=>f.components[0].rotation=90,
+        f=>f.components.push({...f.components[0]}),
+        f=>f.components.push({...f.components[0],primitiveId:"not-in-source"}),
+        f=>f.pins.set("left",[]),
+        f=>f.pins.get("left").push({...f.pins.get("left")[0],x:77})
+    ]){
+        const f=fixture(wire);
+        drift(f);
+        assert.equal((await f.inspect()).issue,"drawing_unavailable");
+        assert.deepEqual(f.calls,{create:0,save:0});
+    }
+});
+
+test("a successful wire getter cannot hide added components or changed endpoint contacts",async()=>{
+    for(const drift of [
+        (f,records)=>records.push(component("ghost",200,50)),
+        f=>f.components.pop(),
+        f=>f.pins.get("left")[0].noConnected=true,
+        f=>f.pins.get("left")[0].primitiveId="new",
+        f=>f.pins.get("right")[0].x++,
+        f=>f.pins.get("right").push({primitiveId:"c",x:4,y:3,noConnected:false})
+    ]){
+        const h=fixture(wire,records=>drift(h,records));
+        await expectUnknown(h);
+    }
+});
+
+const oldWireEdits=[
+    {kind:"drawing",edit:{kind:"rename_wire",id:"w",net:"NEW"}},
+    {kind:"drawing",edit:{kind:"remove_wire",id:"w"}}
+];
+function existingWire(change,mutate,more=[]) {
+    const base=[...branch("w",2,3,11,3),row("ATTR","name",{parentId:"w",key:"NET",value:"OLD"})];
+    const h=fixture(change,null,[...base,...more]);
+    h.calls.edit=0;
+    h.wires.push({primitiveId:"w",net:"OLD",line:[2,3,11,3]});
+    const update=async id=>{
+        assert.equal(id,"w");
+        h.calls.edit++;
+        if(change.edit.kind==="rename_wire"){
+            const live=h.wires[0];
+            live.net=change.edit.net;
+            base[2].data.value=live.net;
+            mutate?.(h,base);
+            return live;
+        }
+        h.wires.length=0;
+        h.records.splice(1,base.length);
+        mutate?.(h,base);
+        return true;
+    };
+    h.wireApi.modify=update;
+    h.wireApi.delete=update;
+    return h;
+}
+
+for(const change of oldWireEdits){
+    test(change.edit.kind+" requires the original NET, path, owner and every neighboring wire",async()=>{
+        const good=existingWire(change), result=await good.dispatch(await good.prepare());
+        assert.equal(result.state,"verified");
+        assert.deepEqual(good.calls,{edit:1,create:0,save:1});
+        const crossing=branch("other",6,1,6,6);
+        const h=existingWire(change,null,crossing);
+        assert.equal((await h.inspect()).issue,"wire_conflict");
+        const q=await existingWire(change).prepare();
+        const stamp=new Function("page","source",load("source_guard")+"\nreturn guardSource(source);");
+        q.guard=stamp({uuid:"sheet"},h.source());
+        assert.equal((await h.dispatch(q)).state,"rejected");
+        assert.deepEqual(h.calls,{edit:0,create:0,save:0});
+        for(const drift of [f=>f.wires[0].net="stale",f=>f.wires[0].line[2]++]){
+            const f=existingWire(change);
+            drift(f);
+            assert.equal((await f.inspect()).issue,"drawing_unavailable");
+            assert.equal(f.calls.edit,0);
+        }
+    });
+    test(change.edit.kind+" cannot save a stale source, reused path or remote branch",async()=>{
+        const renaming=change.edit.kind==="rename_wire";
+        for(const damage of [
+            (h,rows)=>renaming?rows[2].data.value="OLD":h.records.push(...rows),
+            (h,rows)=>renaming?rows[1].data.endX++:h.records.push(rows[2]),
+            h=>h.records.push(...branch("cross",7,1,7,8)),
+            h=>h.wires.push({primitiveId:"cross",net:"OLD",line:[7,1,7,8]}),
+            h=>h.records.push(component("not-in-live",40,70))
+        ]){
+            const h=existingWire(change,damage);
+            const r=await h.dispatch(await h.prepare());
+            assert.equal(r.state,"unknown");
+            assert.equal(r.verified,false);
+            assert.deepEqual(h.calls,{edit:1,create:0,save:0});
+        }
+    });
+}
+
+test("post-save terminal drift retains the save acknowledgment without claiming verified",async()=>{
+    const h=fixture(wire);
+    h.documentApi.save=async()=>{
+        h.calls.save++;
+        h.pins.get("right")[0].x++;
+        return true;
+    };
+    const result=await h.dispatch(await h.prepare());
+    assert.equal(result.phase,"after_save");
+    assert.equal(result.state,"unknown");
+    assert.equal(result.saved,true);
+    assert.equal(result.verified,false);
+    assert.deepEqual(h.calls,{create:1,save:1});
+});

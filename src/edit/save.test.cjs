@@ -4,7 +4,7 @@ const fs=require("node:fs");
 const {join}=require("node:path");
 const body=names=>names.map(file=>fs.readFileSync(join(__dirname,'../editor',file+'.js'),'utf8')).join("\n");
 const AsyncFunction=(async()=>{}).constructor;
-const code=body(["page","source_guard","page_commit","drawing","components","replace_part","apply"]);
+const code="const confirmSaveBinding=async()=>true;\n"+body(["page","source_guard","page_commit","drawing","item_evidence","components","replace_part","apply"]);
 const run=new AsyncFunction("eda","req","uuid","friendlyName","version",code);
 const stamp=new Function("page","source",body(["source_guard"])+"\nreturn guardSource(source);");
 function host() {
@@ -15,13 +15,17 @@ function host() {
     const cfg={};
     const source=()=>JSON.stringify({type:"DOCHEAD"})+"||"+JSON.stringify({
         uuid:"here",docType:"SCH_PAGE",updateTime:time++
-    })+"|\n"+JSON.stringify([value,other]);
+    })+'|\n{"type":"CANVAS","id":"base"}||'+JSON.stringify({other})+'|\n'+
+        (value==="initial" && !cfg.pending || cfg.stale?"":'{"type":"TEXT","id":"a"}||'+
+            JSON.stringify({value:cfg.changedTarget?"different":value,x:10,y:-20,rotation:0})+"|");
     const eda={
         dmt_Project:{getCurrentProjectInfo:async()=>({uuid:"p",friendlyName:"Project"})},
         dmt_SelectControl:{getCurrentDocumentInfo:async()=>({...current})},
         dmt_Schematic:{getCurrentSchematicPageInfo:async()=>page},
         sch_PrimitiveText:{
             create:async(x,y,text)=>{++counts.write;value=text;return {primitiveId:"a"};},
+            get:async()=>({primitiveId:"a",content:value,x:10,y:20,rotation:0}),
+            modify:async(id,patch)=>{++counts.write;value=patch.content;return {primitiveId:id};},
             getAll:async()=>{
                 if(cfg.changeDuringRead) ++other;
                 return [{primitiveId:"a",content:value,x:10,y:20}];
@@ -42,8 +46,26 @@ function host() {
     };
     const input={page_id:"here",tab:"tab",version:"v",expires:Date.now()/1000+120,save:true,
         change:{kind:"add_text",x:10,y:20,text:"result"},guard:stamp(page,source())};
-    return {cfg,counts,input,go:()=>run(eda,{input},"p","Project","v")};
+    return {cfg,counts,input,replace(){
+        cfg.pending=true;
+        input.change={kind:"replace_text",id:"a",text:"result"};
+        input.guard=stamp(page,source());
+    },go:()=>run(eda,{input},"p","Project","v")};
 }
+test("a changed getter with a missing or contradictory text record never reaches save",async()=>{
+    for(const field of ["stale","changedTarget"]){
+        const ctx=host();
+        ctx.cfg[field]=true;
+        assert.equal((await ctx.go()).state,"unknown");
+        assert.deepEqual(ctx.counts,{save:0,write:1});
+    }
+    const ctx=host();
+    ctx.replace();
+    const r=await ctx.go();
+    assert.equal(r.state,"verified");
+    assert.deepEqual(ctx.counts,{save:1,write:1});
+});
+
 test("saving an unchanged page confirms the original body, even with fresh metadata",async()=>{
     const ctx=host();
     ctx.input.change={kind:"save_document"};
