@@ -186,6 +186,27 @@ cargo run --locked -- schema schematic.page
 
 创建过程不填个人身份，未生成 PCB、器件库或图框。写后从磁盘核对索引、层级、坐标、文本、导线和网络属性。未在桌面 EDA 验证导入，不能据此判定电气连通或可装配。目录写入和中断处理与修改副本相同。
 
+### 一起创建本地器件与图页
+
+要在新目录工程中放置一款自定义器件，用 `eda_read` 调用 `file.design_preview`。把完整的 `file.create_preview` 参数放在 `project` 中，`page` 必须是其中的一个图页标题。例如以下参数创建两引脚符号和两个矩形贴片焊盘。
+
+```json
+{
+  "project":{"output_dir":"<new-directory>","schematic":"接口板","pages":[{"title":"接口页"}]},
+  "page":"接口页","name":"信号对","designator":"J1","value":"TEST-A",
+  "x":260,"y":180,"body_width":80,"body_height":40,"pin_length":20,
+  "terminals":[
+    {"number":"01","name":"IN","side":"left","pin_y":0,"pad_x":-50,"pad_y":0,"pad_width":32,"pad_height":45},
+    {"number":"02","name":"OUT","side":"right","pin_y":0,"pad_x":50,"pad_y":0,"pad_width":32,"pad_height":45}
+  ]
+}
+```
+
+- 符号中心 `x`、`y`、矩形宽高、引脚长度和相对中心的 `pin_y` 均用整数，单位为 10 mil。宽高为正偶数。引脚水平向外延伸，上下界内的同侧位置不能重复。
+- 封装以自身原点为基准，`pad_x`、`pad_y` 为焊盘中心，位置和大小均用整数 mil。顶层焊盘不能交叠或接触。端子数量为 1～1024，编号在此器件内唯一。同一条记录中的引脚和焊盘共用编号。
+- 核实返回的 `terminals`、引脚页内坐标和各项 ID 后，十分钟内把原样的 `request` 和 `plan_id` 交给 `eda_write` 调用 `file.design`。写出后从磁盘核对编号、几何及文档引用。用 `file.library` 和 `file.review` 复查。要在新副本中替换实例的值，可用 `value_attribute_id` 指定 `Value` 属性。
+- 仅生成工程内的单单元器件、符号、顶层贴片封装与一个图页实例。没有 PCB 摆放、模型或电气连通保证，未核验编辑器导入。不会写入个人库或系统库。
+
 ## 工程目录与图页定位
 
 使用 `eda_find` 搜索「图页列表」。以下示例通过 `eda_read` 列出指定工程里的原理图页。

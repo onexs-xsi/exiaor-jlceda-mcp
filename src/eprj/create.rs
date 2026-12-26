@@ -1,4 +1,5 @@
 //! Create a folder project with one schematic, page text and named single-segment wires.
+pub mod design;
 #[cfg(test)]
 mod tests;
 use super::{Action, Outcome, Problem, Project, edit};
