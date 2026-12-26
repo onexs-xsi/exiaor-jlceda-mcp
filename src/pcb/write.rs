@@ -74,7 +74,7 @@ fn host_issue(issue: &str) -> Problem {
         },
         "pcb_track_split_risk" => Problem {
             code: "pcb_track_split_risk",
-            message: "The proposed segment intersects or overlaps an existing same-layer line where native editing can split tracks. A single-line change cannot be verified in advance.",
+            message: "Existing same-layer lines indicate a crossing, T-junction or overlap, or the line inventory could not be verified against both native views. Check pcb.inspect before retrying.",
         },
         "no_change" => Problem {
             code: "no_change",
@@ -98,7 +98,7 @@ fn host_issue(issue: &str) -> Problem {
         },
         "pcb_ownership_unverified" => Problem {
             code: "pcb_ownership_unverified",
-            message: "Deletion requires a unique unlocked, ungrouped and unpartitioned board source primitive. A pad also requires verified absence from all footprint instances.",
+            message: "Removal requires matching source and native attributes for a unique unlocked, ungrouped board primitive outside any partition. A pad must be an independent supported centered hole with no footprint owner.",
         },
         "unsupported_change" => Problem {
             code: "unsupported_change",

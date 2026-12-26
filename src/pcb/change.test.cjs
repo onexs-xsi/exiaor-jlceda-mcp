@@ -46,6 +46,7 @@ function host(sameTab = async () => true) {
     const sourceTypes={Via:"VIA",Pad:"PAD",Line:"LINE",Pour:"POUR",String:"STRING",Polyline:"POLY",Component:"COMPONENT"};
     eda.sys_FileManager = {getDocumentSource:async () => [
         sourceHead,
+        sourceRow("ACTIVE_LAYER","active",{layerId:1}),
         ...[...records].map(([id,raw]) => sourceRow(sourceTypes[raw.PrimitiveType],id,raw.Source ?? {}))
     ].join("\n")+"\n"};
     const family = (api, type, decode) => {
@@ -373,7 +374,8 @@ test("a single segment rejects crossings, T junctions and overlaps while allowin
     const h=host();
     const change={kind:"add_track",layer:1,net:"",start:{x:0,y:0},end:{x:10,y:0},line_width:1};
     const line=(a,b,layer=1)=>h.records.set("old",{PrimitiveId:"old",PrimitiveType:"Line",Layer:layer,
-        StartX:a[0],StartY:a[1],EndX:b[0],EndY:b[1]});
+        StartX:a[0],StartY:a[1],EndX:b[0],EndY:b[1],
+        Source:{...sourceBody("LINE"),layerId:layer,startX:a[0],startY:a[1],endX:b[0],endY:b[1]}});
     assert.deepEqual(await h.inspectChange(change),{before:null});
     for(const [a,b] of [[[5,-1],[5,1]],[[5,0],[5,1]],[[5,0],[15,0]],[[10,0],[0,0]],[[0,-3],[0,3]]]){
         line(a,b);assert.equal((await h.inspectChange(change)).issue,"pcb_track_split_risk");
@@ -562,4 +564,117 @@ test("PCB save requires a boolean acknowledgement and a stable final read",async
         const {reply,saves}=await exerciseSave({ack});
         assert.equal(reply.state,state);assert.equal(reply.saved,ack);assert.equal(saves,1);
     }
+});
+
+test("a stable getter cannot authorize removing conflicting source geometry in any of the six families",async()=>{
+    const casesByFamily=[
+        [{layerId:1},{width:9},{path:[0,0,"L",5,3]},{netName:"P"}],
+        [{layerId:3},{netName:"P"},{width:1},{startY:501}],
+        [{viaType:"BLIND"},{netName:"P"},{centerY:500},{holeDiameter:11},{viaDiameter:21}],
+        [{layerId:1},{text:"REV X"},{x:249},{angle:0},{mirror:false},{origin:"RIGHT_BOTTOM"}],
+        [{netName:"P"},{plated:true},{layerId:1},{num:"02"},{centerX:300},{padAngle:90},
+            {hole:{holeType:"SLOT",width:70,height:70}},{hole:{holeType:"ROUND",width:70,height:80}},
+            {hole:{holeType:"ROUND",width:68,height:68}},{defaultPad:{padType:"RECT",width:80,height:80}},
+            {defaultPad:{padType:"ELLIPSE",width:81,height:80}},{padOffsetX:5},{specialPad:[{}]}],
+        [{layerId:1},{netName:"P"},{keepIsland:true},{pourType:{pourType:"GRID"}},{path:[[0,0,"L",8,3]]}]
+    ];
+    for (const [i,patches] of casesByFamily.entries()) {
+        const [add,primitive,type]=cases[i], h=host(), {id}=await h.applyChange(add,null);
+        const c={kind:"remove",primitive,id};
+        for (const patch of patches) {
+            const src=sourceHead+"\n"+sourceRow(type,id,{...sourceBody(type),...patch});
+            assert.equal((await h.inspectChange(c,src)).issue,"pcb_ownership_unverified",primitive+JSON.stringify(patch));
+            const {reply,writes,saves}=await exerciseSave({removing:cases[i],mismatch:patch});
+            assert.equal(reply.state,"rejected",primitive+JSON.stringify(patch));
+            assert.equal(reply.applied,false);
+            assert.equal(saves,0);
+            assert.deepEqual(writes,["create"]); // fixture setup only
+        }
+        assert.deepEqual(h.writes,["create"]);
+    }
+});
+
+test("NPTH removal corroborates both circle dimensions, exact or rounded getter widths and round-hole encodings",async()=>{
+    for (const [diameter,mm] of [[122,3.099],[123,3.124]]) {
+        const h=host(), {id}=await h.applyChange(cases[4][0],null),raw=h.records.get(id);
+        raw.Hole=["ROUND",70,70];
+        raw.Source.defaultPad={padType:"ELLIPSE",width:diameter,height:diameter};
+        const c={kind:"remove",primitive:"npth_pad",id};
+        for (const width of [diameter,diameter*0.0254,mm]) {
+            raw.Pad=["ELLIPSE",width,diameter];
+            assert.deepEqual((await h.inspectChange(c)).before.default_pad_mil,
+                {type:"ELLIPSE",width:diameter,height:diameter});
+        }
+        raw.Source.defaultPad.width+=0.001; // same rounded mm, different source width
+        assert.equal((await h.inspectChange(c)).issue,"pcb_ownership_unverified");
+        raw.Source.defaultPad.width=diameter;
+        raw.Hole=["ROUND",70,71];
+        assert.equal((await h.inspectChange(c)).issue,"pcb_ownership_unverified");
+        assert.deepEqual(h.writes,["create"]);
+    }
+});
+
+test("oppositely enumerated ends and equivalent closed rectangle representations corroborate removals",async()=>{
+    const h=host(),{id}=await h.applyChange(cases[1][0],null), raw=h.records.get(id);
+    const {startX,startY,endX,endY}=raw.Source;
+    Object.assign(raw.Source,{startX:endX,startY:endY,endX:startX,endY:startY});
+    assert.ok((await h.inspectChange({kind:"remove",primitive:"copper_line",id})).before);
+    for (const i of [0,5]) {
+        const h=host(),[add,primitive]=cases[i],{id}=await h.applyChange(add,null),raw=h.records.get(id);
+        const getter= i===0 ? "Polygon" : "ComplexPolygon";
+        raw[getter]={getSource:()=>["R",-10,200,160,185,0,0],getCenter:async()=>({x:70,y:107.5})};
+        assert.ok((await h.inspectChange({kind:"remove",primitive,id})).before);
+        raw[getter].getCenter=async()=>({x:71,y:107.5});
+        assert.equal((await h.inspectChange({kind:"remove",primitive,id})).issue,"pcb_ownership_unverified");
+    }
+});
+
+test("source-only and getter-only crossings, branches and overlaps stop before create; endpoint-only contact stays usable",async()=>{
+    const h=host(), c={kind:"add_track",layer:1,net:"N",start:{x:0,y:0},end:{x:10,y:0},line_width:1};
+    const data=(a,b,layerId)=>({...sourceBody("LINE"),layerId,startX:a[0],startY:a[1],endX:b[0],endY:b[1]});
+    for (const [a,b,layerId,bad] of [
+        [[5,-1],[5,1],1,true], [[5,0],[5,1],1,true], [[10,0],[0,0],1,true],
+        [[9,0],[12,0],1,true], [[10,-2],[10,2],1,true], [[10,0],[10,3],1,false],
+        [[5,-1],[5,1],2,false], [[0,5],[10,5],1,false]
+    ]) {
+        const src=sourceHead+"\n"+sourceRow("LINE","peer",data(a,b,layerId));
+        assert.equal((await h.inspectChange(c,src)).issue,bad?"pcb_track_split_risk":undefined);
+        h.eda.pcb_PrimitiveLine.getAll=async()=>[state({Layer:layerId,StartX:a[0],StartY:a[1],EndX:b[0],EndY:b[1]})];
+        assert.equal((await h.inspectChange(c,sourceHead)).issue,bad?"pcb_track_split_risk":undefined);
+        h.eda.pcb_PrimitiveLine.getAll=async()=>[];
+    }
+    assert.deepEqual(h.writes,[]);
+    const peer=sourceRow("LINE","hidden",data([120,265],[120,275],1));
+    const result=await exerciseSave({change:cases[1][0],mapSource:s=>s.trimEnd()+"\n"+peer});
+    assert.equal(result.reply.state,"rejected");
+    assert.equal(result.reply.applied,false);
+    assert.equal(result.saves,0);
+    assert.deepEqual(result.writes,[]);
+});
+
+test("native text alignment and pour-fill enum values agree with their source names",async()=>{
+    const label=host(),{id}=await label.applyChange(cases[3][0],null),text=label.records.get(id);
+    const removeText={kind:"remove",primitive:"silkscreen_text",id};
+    const origins=["LEFT_TOP","LEFT_MIDDLE","LEFT_BOTTOM","CENTER_TOP","CENTER","CENTER_BOTTOM","RIGHT_TOP","RIGHT_MIDDLE","RIGHT_BOTTOM"];
+    for (const [i,name] of origins.entries()) {
+        text.AlignMode=i+1;
+        text.Source.origin=name;
+        assert.ok((await label.inspectChange(removeText)).before);
+        text.Source.origin=origins[(i+1)%origins.length];
+        assert.equal((await label.inspectChange(removeText)).issue,"pcb_ownership_unverified");
+    }
+    text.AlignMode=10;
+    text.Source.origin="UNKNOWN";
+    assert.equal((await label.inspectChange(removeText)).issue,"pcb_ownership_unverified");
+    const pour=host();
+    await pour.applyChange(cases[5][0],null);
+    const raw=pour.records.get(id),removePour={kind:"remove",primitive:"copper_pour",id};
+    for (const [source,native] of [["SOLID","solid"],["GRID","90grid"],["GRID45","45grid"]]) {
+        raw.Source.pourType={pourType:source};
+        raw.PourFillMethod=native;
+        assert.ok((await pour.inspectChange(removePour)).before);
+    }
+    raw.Source.pourType={pourType:"UNKNOWN"};
+    raw.PourFillMethod="unknown";
+    assert.equal((await pour.inspectChange(removePour)).issue,"pcb_ownership_unverified");
 });

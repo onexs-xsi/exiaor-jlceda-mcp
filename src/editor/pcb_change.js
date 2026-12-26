@@ -343,65 +343,150 @@ const pcbSnapshot = (category, p) => {
     return null;
 };
 
-// Determine ownership from the live editor's single PCB source document. A
-// footprint primitive returned by a family-wide get() is not sufficient.
-const pcbDirectRecord = (source, id, category) => {
-    const type = pcbSourceType(category);
-    if (typeof source !== "string" || !type) return false;
-    let documentSeen = false, found = false;
+// Keep the two evidence sources independent: the native list may omit a direct
+// record, and the serialized board cannot enumerate all footprint primitives.
+const pcbVisitRecords = (source, visit) => {
+    if (typeof source !== "string") return false;
     const rows=pcbRows(source);
     if (!rows) return false;
+    let bound=false;
     for (const raw of rows) {
-        const line = raw.trimEnd();
-        if (!line) continue;
-        const record=pcbRecord(line);
+        if (!raw.trim()) continue;
+        const record=pcbRecord(raw.trimEnd());
         if (!record) return false;
-        const {header,body:parseData}=record;
-        if (header.type === "DOCHEAD") {
-            if (documentSeen) return false;
-            const head = parseData();
-            if (head?.docType !== "PCB" || head.uuid !== pcb.uuid) return false;
-            documentSeen = true;
-        } else if (!documentSeen) {
-            return false;
-        } else if (header.id === id && header.type === type) {
-            if (found) return false;
-            const value = parseData();
-            if (!pcbStandaloneUnlocked(value)) return false;
-            found = true;
-        }
+        if (record.header.type==="DOCHEAD") {
+            const head=record.body();
+            if (bound || head?.uuid!==pcb.uuid || head.docType!=="PCB") return false;
+            bound=true;
+        } else if (!bound || !visit(record)) return false;
     }
-    return found;
+    return bound;
 };
 
-// Native straight tracks can be split at intersections. Permit a shared endpoint,
-// but never preview a single-line edit when an interior crossing or overlap is visible.
-const pcbTrackSplitRisk = async c => {
-    const lines=await eda.pcb_PrimitiveLine.getAll(undefined,c.layer);
-    if (!Array.isArray(lines) || !(await sameTab())) return true;
-    const a=[c.start.x,c.start.y],b=[c.end.x,c.end.y];
-    for (const line of lines) {
-        if (line.getState_Layer()!==c.layer) continue;
-        const p=[line.getState_StartX(),line.getState_StartY()],s=[line.getState_EndX(),line.getState_EndY()];
-        const coords=[...a,...b,...p,...s];
-        if (!coords.every(Number.isFinite)) return true;
-        const eps=64*Number.EPSILON*Math.max(1,...coords.map(Math.abs));
-        const same=(u,v)=>Math.hypot(u[0]-v[0],u[1]-v[1])<=eps;
-        const axis=(u,v)=>{
-            const length=Math.hypot(v[0]-u[0],v[1]-u[1]);
-            const x=(v[0]-u[0])/length,y=(v[1]-u[1])/length;
-            return {length,at:t=>(t[0]-u[0])*x+(t[1]-u[1])*y,
-                side:t=>(t[1]-u[1])*x-(t[0]-u[0])*y};
-        };
-        const firstAxis=axis(a,b),other=axis(p,s);
-        if (![firstAxis.length,other.length].every(n=>Number.isFinite(n)&&n>eps)) return true;
-        const interior=(t,k)=>Math.abs(k.side(t))<=eps && k.at(t)>eps && k.at(t)<k.length-eps;
-        const crosses=(x,y)=>(x>eps&&y < -eps)||(y>eps&&x < -eps);
-        if ((same(a,p)&&same(b,s)) || (same(a,s)&&same(b,p)) ||
-            interior(a,other) || interior(b,other) || interior(p,firstAxis) || interior(s,firstAxis) ||
-            (crosses(firstAxis.side(p),firstAxis.side(s)) && crosses(other.side(a),other.side(b)))) return true;
+const pcbDirectRecord = (source,id,category) => {
+    const type=pcbSourceType(category);
+    let data=null;
+    const complete=pcbVisitRecords(source,record=>{
+        if (record.header.type!==type || record.header.id!==id) return true;
+        if (data) return false;
+        data=record.body();
+        return pcbStandaloneUnlocked(data);
+    });
+    return complete?data:null;
+};
+
+const pcbPathAgrees = async (item,category,nativePath,sourcePath) => {
+    const unwrap=p=>Array.isArray(p) && p.length===1 && Array.isArray(p[0])?p[0]:p;
+    const path=unwrap(sourcePath),native=unwrap(nativePath);
+    const usable=p=>Array.isArray(p) && p.length>=3 && p.every(t=>typeof t==="string" || Number.isFinite(t));
+    const compound=p=>usable(p) || (Array.isArray(p) && p.length>0 && p.every(usable));
+    if (!compound(path) || !compound(native)) return false;
+    if (pcbEqual(path,native)) return true;
+    // Establish a source rectangle from its explicit four sides. A compressed
+    // getter rectangle also has to corroborate its center via the polygon API.
+    if (!usable(path) || path[2]!=="L" || path.length>14) return false;
+    const points=path.filter(Number.isFinite);
+    if (points.length!==10) return false;
+    const x=points.filter((_,i)=>i%2===0),y=points.filter((_,i)=>i%2===1);
+    const rect={min:{x:Math.min(...x),y:Math.min(...y)},max:{x:Math.max(...x),y:Math.max(...y)}};
+    return rect.min.x<rect.max.x && rect.min.y<rect.max.y && pcbRectMatches(path,rect) &&
+        await pcbReadRect(item,category,native,rect);
+};
+
+const pcbRemovalAgrees = async (category,s,d,item) => {
+    if (!pcbStandaloneUnlocked(d)) return false;
+    const sameNet=typeof s.net==="string" && (d.netName===s.net || (s.net==="" && d.netName===null));
+    const pair=(x,y,p)=>Number.isFinite(x) && Number.isFinite(y) && x===p?.x && y===p?.y;
+    const sameAngle=(a,b)=>Number.isFinite(a) && Number.isFinite(b) && (a-b)%360===0;
+    const positive=n=>Number.isFinite(n) && n>0;
+    switch (category) {
+    case "copper_line":
+        return sameNet && d.layerId===s.layer && positive(d.width) && d.width===s.line_width &&
+            ((pair(d.startX,d.startY,s.start) && pair(d.endX,d.endY,s.end)) ||
+             (pair(d.startX,d.startY,s.end) && pair(d.endX,d.endY,s.start)));
+    case "through_via":
+        return sameNet && d.viaType==="NORMAL" && pair(d.centerX,d.centerY,s.at) &&
+            positive(d.viaDiameter) && positive(d.holeDiameter) &&
+            d.viaDiameter===s.diameter && d.holeDiameter===s.hole_diameter;
+    case "npth_pad": {
+        const h=d.hole,raw=s.hole,p=d.defaultPad,shape=s.shape;
+        if (!sameNet || d.plated!==false || d.layerId!==12 || d.padType!=="NORMAL" || s.pad_type!==0 ||
+            !pair(d.centerX,d.centerY,s.at) || !sameAngle(d.padAngle,s.rotation) ||
+            ![d.padOffsetX,d.padOffsetY,s.offset_x,s.offset_y].every(v=>v===0) ||
+            !sameAngle(d.relativeAngle,0) || !sameAngle(s.hole_rotation,0) ||
+            !Array.isArray(d.specialPad) || d.specialPad.length!==0) return false;
+        const number=n=>typeof n==="string"?n:Number.isSafeInteger(n) && n>=0?String(n):null;
+        if (number(d.num)===null || number(d.num)!==number(s.number) ||
+            h?.holeType!=="ROUND" || !positive(h.width) || h.width!==h.height ||
+            !Array.isArray(raw) || raw[0]!=="ROUND" || raw[1]!==h.width ||
+            !(raw.length===2 || (raw.length===3 && raw[2]===h.width))) return false;
+        if (!p || !["ELLIPSE","RECT","OBLONG"].includes(p.padType) || !positive(p.width) || !positive(p.height) ||
+            !Array.isArray(shape) || shape.length!==3 || shape[0]!==p.padType || shape[2]!==p.height) return false;
+        return shape[1]===p.width || (p.padType==="ELLIPSE" && p.width===p.height && !!pcbMixedEllipseWidth(shape[1],p.width));
     }
-    return false;
+    case "silkscreen_text": {
+        const origins=["LEFT_TOP","LEFT_MIDDLE","LEFT_BOTTOM","CENTER_TOP","CENTER","CENTER_BOTTOM",
+            "RIGHT_TOP","RIGHT_MIDDLE","RIGHT_BOTTOM"];
+        return d.layerId===s.layer && pair(d.x,d.y,s.at) && typeof d.text==="string" && d.text===s.text &&
+            sameAngle(d.angle,s.rotation) && typeof d.mirror==="boolean" && d.mirror===s.mirror &&
+            typeof d.reverse==="boolean" && d.reverse===s.reverse && typeof d.fontFamily==="string" && d.fontFamily===s.font &&
+            positive(d.fontSize) && d.fontSize===s.font_size && Number.isFinite(d.strokeWidth) && d.strokeWidth===s.line_width &&
+            Number.isFinite(d.expansion) && d.expansion===s.expansion &&
+            Number.isInteger(s.align) && s.align>=1 && s.align<=9 && d.origin===origins[s.align-1];
+    }
+    case "outline_polyline":
+        return sameNet && d.layerId===11 && Number.isFinite(d.width) && d.width===s.line_width &&
+            await pcbPathAgrees(item,category,s.path,d.path);
+    case "copper_pour": {
+        const fills={SOLID:"solid",GRID:"90grid",GRID45:"45grid"};
+        const fill=d.pourType?.pourType;
+        return sameNet && d.layerId===s.layer && typeof fill==="string" && Object.hasOwn(fills,fill) &&
+            fills[fill]===s.fill &&
+            typeof d.keepIsland==="boolean" && d.keepIsland===s.preserve_silos &&
+            await pcbPathAgrees(item,category,s.path,d.path);
+    }
+    default: return false;
+    }
+};
+
+// The segment test is identical for native getters and serialized LINE records.
+const pcbSegmentSplitRisk = (a,b,p,s) => {
+    const coords=[...a,...b,...p,...s];
+    if (!coords.every(Number.isFinite)) return true;
+    const eps=64*Number.EPSILON*Math.max(1,...coords.map(Math.abs));
+    const same=(u,v)=>Math.hypot(u[0]-v[0],u[1]-v[1])<=eps;
+    const axis=(u,v)=>{
+        const length=Math.hypot(v[0]-u[0],v[1]-u[1]);
+        const x=(v[0]-u[0])/length,y=(v[1]-u[1])/length;
+        return {length,at:t=>(t[0]-u[0])*x+(t[1]-u[1])*y,
+            side:t=>(t[1]-u[1])*x-(t[0]-u[0])*y};
+    };
+    const firstAxis=axis(a,b),other=axis(p,s);
+    if (![firstAxis.length,other.length].every(n=>Number.isFinite(n)&&n>eps)) return true;
+    const interior=(t,k)=>Math.abs(k.side(t))<=eps && k.at(t)>eps && k.at(t)<k.length-eps;
+    const crosses=(x,y)=>(x>eps&&y < -eps)||(y>eps&&x < -eps);
+    return (same(a,p)&&same(b,s)) || (same(a,s)&&same(b,p)) ||
+        interior(a,other) || interior(b,other) || interior(p,firstAxis) || interior(s,firstAxis) ||
+        (crosses(firstAxis.side(p),firstAxis.side(s)) && crosses(other.side(a),other.side(b)));
+};
+const pcbTrackSplitRisk = async (c,source) => {
+    const a=[c.start.x,c.start.y],b=[c.end.x,c.end.y];
+    try {
+        const native=source??await eda.sys_FileManager.getDocumentSource();
+        if (!await sameTab() || !pcbVisitRecords(native,record=>{
+            if (record.header.type!=="LINE") return true;
+            const d=record.body();
+            return Number.isSafeInteger(d?.layerId) && (d.layerId!==c.layer ||
+                !pcbSegmentSplitRisk(a,b,[d.startX,d.startY],[d.endX,d.endY]));
+        })) return true;
+        const lines=await eda.pcb_PrimitiveLine.getAll(undefined,c.layer);
+        if (!Array.isArray(lines) || !await sameTab()) return true;
+        return lines.some(line=>{
+            const layer=line.getState_Layer();
+            return !Number.isSafeInteger(layer) || (layer===c.layer && pcbSegmentSplitRisk(a,b,
+                [line.getState_StartX(),line.getState_StartY()],[line.getState_EndX(),line.getState_EndY()]));
+        });
+    } catch {return true;}
 };
 
 const pcbPadHasNoOwner = async id => {
@@ -459,15 +544,15 @@ const inspectChange = async (c, source) => {
             if (!(await sameTab())) return {issue:"pcb_changed"};
             try {
                 const native = source ?? await eda.sys_FileManager.getDocumentSource();
+                const direct = pcbDirectRecord(native,c.id,category);
+                if (!await pcbRemovalAgrees(category,before,direct,item))
+                    return {issue:"pcb_ownership_unverified"};
                 if (category==="npth_pad"){
-                    const candidates=new Map([[c.id,{...before,...before.at}]]);
-                    const dims=pcbPadDimensions(native,candidates);
-                    before.default_pad_mil=dims?.get(c.id)??null;
+                    if (!await pcbPadHasNoOwner(c.id)) return {issue:"pcb_ownership_unverified"};
+                    const {padType:type,width,height}=direct.defaultPad;
+                    before.default_pad_mil={type,width,height};
                     before.shape_units="raw_native_unverified";
                 }
-                if (!pcbDirectRecord(native, c.id, category) ||
-                    (category === "npth_pad" && !(await pcbPadHasNoOwner(c.id))))
-                    return {issue:"pcb_ownership_unverified"};
             } catch {
                 return {issue:"pcb_ownership_unverified"};
             }
@@ -495,7 +580,7 @@ const inspectChange = async (c, source) => {
         if (!(await sameTab())) return {issue:"pcb_changed"};
         if (!(await eda.pcb_Net.getAllNetsName()).includes(c.net)) return {issue:"pcb_net_missing"};
     }
-    if (c.kind==="add_track" && await pcbTrackSplitRisk(c)) return {issue:"pcb_track_split_risk"};
+    if (c.kind==="add_track" && await pcbTrackSplitRisk(c,source)) return {issue:"pcb_track_split_risk"};
     return (await sameTab()) ? {before} : {issue:"pcb_changed"};
 };
 

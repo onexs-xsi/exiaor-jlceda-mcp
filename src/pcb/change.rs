@@ -39,7 +39,7 @@ pub enum Removable {
     OutlinePolyline,
     /// A board text primitive on top or bottom silkscreen.
     SilkscreenText,
-    /// A board-level multilayer pad with a round non-plated hole and no net. The editor may initialize the default unassigned net and its rule selector.
+    /// An independent, unassigned multilayer pad with a centered round non-plated hole, no per-layer shapes and matching native and source dimensions. The editor can remove an unused unassigned net and its default rule selector.
     NpthPad,
     /// A straight line on a copper layer.
     CopperLine,
