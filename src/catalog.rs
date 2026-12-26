@@ -584,6 +584,29 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "verified",
             ],
         ),
+        entry::<crate::substitution::Inspect>(
+            "schematic.substitution",
+            Channel::Cli,
+            "Compare an active schematic part with a specific system device. Requires exact project name and ID, page and primitive IDs, candidate device ID and expected part code. Projects numbered pins in 10 mil and reports local contact risks. No replacement, save or electrical equivalence claim.",
+            "schematic compare device part replacement substitution risk disconnect candidate placement pins components schematic compare footprint 换件检查 器件替换对照 替换风险 原理图元件候选 引脚变化 断线",
+            &[
+                "editor",
+                "page",
+                "view",
+                "placed",
+                "candidate",
+                "candidate_unit_count",
+                "unavailable",
+                "contact_scope",
+                "observed_at",
+                "units",
+                "basis",
+                "total",
+                "offset",
+                "next_offset",
+                "items",
+            ],
+        ),
     ]
 });
 

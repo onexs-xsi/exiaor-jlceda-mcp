@@ -14,6 +14,7 @@ mod review;
 mod schematic;
 mod sheets;
 mod state;
+mod substitution;
 mod terminal;
 mod terminals;
 

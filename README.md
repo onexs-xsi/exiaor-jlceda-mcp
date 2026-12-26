@@ -315,6 +315,18 @@ cargo run --locked -- schema schematic.page
 
 `view` 可选 `summary`、`pins`、`pads` 或 `attributes`，支持 `offset` 和 `limit`。符号局部坐标单位为 10 mil，封装局部坐标为 mil。多单元符号先从 `device.sub_parts` 中选取 `sub_part`，比较仅针对选中单元。几何不可用时比较结果为空。编号差异需复核，编号一致也不能保证电气或机械兼容。
 
+### 放置前比较候选器件
+
+用 `eda_read` 调用 `schematic.substitution`，将当前图页上的普通器件与系统库的指定器件对照。精确的图纸原语 ID 和候选系统库 ID 分别来自 `schematic.page` 和 `parts.search`。
+
+```json
+{"id":"schematic.substitution","args":{"project":"示例电源板","project_id":"<project-id>","page_id":"<page-id>","id":"<primitive-id>","device_id":"<system-device-id>","expected_part":"C25804","view":"pins"}}
+```
+
+- 默认 `summary` 按编号汇总风险。`fields` 比较料号、单元、符号、封装、位号模板、BOM 和转 PCB 设置。显示名与库器件名可以不同。`units` 列出候选单元，多单元器件须给出明确的 `sub_part` 才能投影引脚。
+- `pins` 按编号比较，`terminals` 可逐个核对空号或重号，`contacts` 列出当前位置及预测位置与同页导线或其他普通器件引脚的几何接触。这三种视图都可按 `pin_number` 筛选。
+- 投影保留原锚点、旋转和镜像，坐标单位为 10 mil。留意 `unavailable` 和 `contact_scope`。位置不变仍可能有引脚含义变化，几何结果不能证明电气等效。查询不修改图纸。
+
 ## 当前 PCB 与规则检查
 
 在目标工程中激活 PCB 标签，从 `project.documents` 核对当前文档。用 `eda_read` 读取 PCB，按需指定 `project_id` 和 `pcb_id`。不自动切换文档或保存设计。
