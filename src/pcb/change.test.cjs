@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const {readFileSync} = require("node:fs");
 const {join} = require("node:path");
 
-const definitions = ["pcb_source.js","pcb_change.js"].map(n=>readFileSync(join(__dirname,"..","editor",n),"utf8")).join("\n");
+const definitions = ["source_guard.js","pcb_source.js","pcb_rebuild.js","pcb_change.js","pcb_route_guard.js","pcb_placement.js","pcb_route_constraints.js"].map(n=>readFileSync(join(__dirname,"..","editor",n),"utf8")).join("\n");
 const bind = new Function("eda", "sameTab", "pcb", definitions + "\nreturn {inspectChange, applyChange, verifyChange, pcbDelta};");
 const state = properties => Object.fromEntries(Object.entries(properties).map(([name, value]) =>
     ["getState_" + name, () => value]));
@@ -43,7 +43,7 @@ function host(sameTab = async () => true) {
     };
     const records = new Map();
     const writes = [];
-    const sourceTypes={Via:"VIA",Pad:"PAD",Line:"LINE",Pour:"POUR",String:"STRING",Polyline:"POLY",Component:"COMPONENT"};
+    const sourceTypes={Via:"VIA",Pad:"PAD",Line:"LINE",Arc:"ARC",Pour:"POUR",String:"STRING",Polyline:"POLY",Component:"COMPONENT"};
     eda.sys_FileManager = {getDocumentSource:async () => [
         sourceHead,
         sourceRow("ACTIVE_LAYER","active",{layerId:1}),
@@ -67,6 +67,8 @@ function host(sameTab = async () => true) {
     family("pcb_PrimitivePolyline","Polyline",(Net,Layer,Polygon,LineWidth) => ({Net, Layer, Polygon, LineWidth}));
     family("pcb_PrimitiveVia","Via",(Net,X,Y,HoleDiameter,Diameter,ViaType) => ({Net,X,Y,HoleDiameter,Diameter,ViaType}));
     family("pcb_PrimitiveLine","Line",(Net,Layer,StartX,StartY,EndX,EndY,LineWidth) => ({Net,Layer,StartX,StartY,EndX,EndY,LineWidth}));
+    family("pcb_PrimitiveArc","Arc",(Net,Layer,StartX,StartY,EndX,EndY,ArcAngle,LineWidth,InteractiveMode) =>
+        ({Net,Layer,StartX,StartY,EndX,EndY,ArcAngle,LineWidth,InteractiveMode}));
     family("pcb_PrimitiveString","String",(Layer,X,Y,Text,FontFamily,FontSize,LineWidth,AlignMode,Rotation,Reverse,Expansion,Mirror) =>
         ({Layer,X,Y,Text,FontFamily,FontSize,LineWidth,AlignMode,Rotation,Reverse,Expansion,Mirror}));
     family("pcb_PrimitivePad","Pad",(Layer,PadNumber,X,Y,Rotation,Pad,Net,Hole,HoleOffsetX,HoleOffsetY,HoleRotation,Metallization,PadType) =>
@@ -92,6 +94,303 @@ const cases = [
     [{kind:"add_npth_pad",at,number:"MH1",hole_diameter:70,pad_diameter:80}, "npth_pad","PAD",{padOffsetX:1}],
     [{kind:"add_pour_rect",net:"N",layer:2,rect}, "copper_pour","POUR",{pourType:{pourType:"GRID"}}]
 ];
+
+test("polygon pour verifies every straight vertex and its single closed contour without rebuilding",async()=>{
+    const f=host(),points=[[0,0],[10,0],[10,10],[5,4],[0,10]].map(([x,y])=>({x,y}));
+    const change={kind:"add_pour_polygon",net:"N",layer:2,points};
+    assert.deepEqual(await f.inspectChange(change),{before:null});
+    const start=await f.eda.sys_FileManager.getDocumentSource();
+    const {id}=await f.applyChange(change,null);
+    const reverse=[5,4,"L",10,10,10,0,0,0,0,10,5,4];
+    const record=f.records.get(id);
+    record.Source.path=[reverse];
+    assert.equal(await f.verifyChange(change,id,null),true);
+    assert.equal(f.pcbDelta(change,id,start,await f.eda.sys_FileManager.getDocumentSource()),true);
+    for (const bad of [[...reverse.slice(0,-2)], [reverse,reverse], [...reverse.slice(0,5),"ARC",...reverse.slice(5)]]) {
+        record.Source.path=bad; record.ComplexPolygon=polygon(bad);
+        assert.equal(await f.verifyChange(change,id,null),false);
+        assert.equal(f.pcbDelta(change,id,start,await f.eda.sys_FileManager.getDocumentSource()),false);
+    }
+    assert.deepEqual(f.writes,["create"]);
+});
+
+test("one concave outline verifies against both full perimeters and can be removed by its own ID",async()=>{
+    const f=host(),points=[[0,0],[20,0],[20,16],[8,5],[0,16]].map(([x,y])=>({x,y}));
+    const c={kind:"add_outline_polygon",points,line_width:3},source=()=>f.eda.sys_FileManager.getDocumentSource();
+    assert.deepEqual(await f.inspectChange(c),{before:null});
+    const old=await source(),{id}=await f.applyChange(c,null),raw=f.records.get(id);
+    const forward=[0,0,"L",20,0,20,16,8,5,0,16,0,0];
+    const reverse=[8,5,"L",20,16,20,0,0,0,0,16,8,5];
+    assert.deepEqual(raw.Polygon.getSource(),forward);
+    raw.Source={...raw.Source,path:reverse,width:3};
+    assert.equal(await f.verifyChange(c,id,null),true);
+    assert.equal(f.pcbDelta(c,id,old,await source()),true);
+    assert.equal((await f.inspectChange(c)).issue,"pcb_graphic_exists");
+    const remove={kind:"remove",primitive:"outline_polyline",id};
+    const {before}=await f.inspectChange(remove);assert.equal(before.scope,"direct_pcb");
+    for(const bad of [reverse.slice(0,-2),[reverse,reverse],[0,0,"L",20,0,20,16,0,16,0,0]]){
+        raw.Source.path=bad;
+        assert.equal(f.pcbDelta(c,id,old,await source()),false);
+        assert.equal((await f.inspectChange(c)).issue,"pcb_graphic_exists");
+        assert.equal((await f.inspectChange(remove)).issue,"pcb_ownership_unverified");
+        raw.Polygon=polygon(bad);assert.equal(await f.verifyChange(c,id,null),false);
+        raw.Polygon=polygon(forward);
+    }
+    raw.Source.path=reverse;const prior=await source();
+    assert.deepEqual(await f.applyChange(remove,before),{id});
+    assert.equal(await f.verifyChange(remove,id,before),true);
+    assert.equal(f.pcbDelta(remove,id,prior,await source()),true);
+    assert.deepEqual(f.writes,["create","delete"]);
+});
+
+test("NPTH position and round drill change on one original ID, retaining the independently measured circular pad",async()=>{
+    const f=host(),create=cases.find(([c])=>c.kind==="add_npth_pad")[0],source=()=>f.eda.sys_FileManager.getDocumentSource();
+    const {id}=await f.applyChange(create,null),raw=f.records.get(id),old=await source();
+    const c={kind:"modify_npth_pad",id,at:{x:-12,y:30},hole_diameter:60};
+    raw.Pad=["ELLIPSE",2.032,80];raw.SpecialPad=[];
+    assert.equal((await f.inspectChange({...c,at:create.at,hole_diameter:create.hole_diameter})).issue,"no_change");
+    assert.equal((await f.inspectChange({...c,hole_diameter:81})).issue,"pcb_npth_diameter");
+    raw.SpecialPad=[{layerId:1}];assert.equal((await f.inspectChange(c)).issue,"pcb_ownership_unverified");raw.SpecialPad=[];
+    raw.Source.hole.extraGeometry=1;
+    assert.equal((await f.inspectChange(c)).issue,"pcb_ownership_unverified");
+    delete raw.Source.hole.extraGeometry;
+    const {before}=await f.inspectChange(c);assert.equal(before.default_pad_mil.width,80);
+    f.eda.pcb_PrimitivePad.modify=async(key,props)=>{
+        assert.equal(key,id);assert.deepEqual(props,{x:-12,y:30,hole:["ROUND",60]});
+        raw.X=props.x;raw.Y=props.y;raw.Hole=["ROUND",60,60];
+        Object.assign(raw.Source,{centerX:props.x,centerY:props.y,hole:{holeType:"ROUND",width:60,height:60}});
+        f.writes.push("modify");return state(raw);
+    };
+    assert.deepEqual(await f.applyChange(c,before),{id});
+    assert.equal(await f.verifyChange(c,id,before),true);
+    assert.equal(f.pcbDelta(c,id,old,await source()),true);
+    raw.Hole=["ROUND",60,61];assert.equal(await f.verifyChange(c,id,before),false);raw.Hole=["ROUND",60,60];
+    raw.Source.defaultPad.width=79;assert.equal(f.pcbDelta(c,id,old,await source()),false);raw.Source.defaultPad.width=80;
+    raw.Source.plated=true;assert.equal(f.pcbDelta(c,id,old,await source()),false);raw.Source.plated=false;
+    f.eda.pcb_PrimitiveComponent.getAll=async()=>[{getState_PrimitiveId:()=>"owner",getAllPins:async()=>[
+        {getState_PrimitiveId:()=>id,getState_ParentComponentPrimitiveId:()=>"owner"}]}];
+    assert.equal(await f.verifyChange(c,id,before),false);
+    assert.equal((await f.inspectChange({...c,at:create.at})).issue,"pcb_ownership_unverified");
+    assert.deepEqual(f.writes,["create","modify"]);
+});
+
+test("moving an independent round hole sends coordinates only and preserves hole metadata",async()=>{
+    const f=host(),create=cases.find(([c])=>c.kind==="add_npth_pad")[0],{id}=await f.applyChange(create,null);
+    const raw=f.records.get(id);raw.SpecialPad=undefined;raw.Source.hole.retained=7;
+    const old=await f.eda.sys_FileManager.getDocumentSource(),c={kind:"modify_npth_pad",id,at:{x:1,y:0}};
+    const {before}=await f.inspectChange(c);
+    f.eda.pcb_PrimitivePad.modify=async(key,props)=>{
+        assert.equal(key,id);assert.deepEqual(props,{x:1,y:0});
+        raw.X=props.x;raw.Y=props.y;Object.assign(raw.Source,{centerX:props.x,centerY:props.y});return state(raw);
+    };
+    assert.deepEqual(await f.applyChange(c,before),{id});
+    assert.equal(await f.verifyChange(c,id,before),true);
+    assert.equal(f.pcbDelta(c,id,old,await f.eda.sys_FileManager.getDocumentSource()),true);
+    delete raw.Source.hole.retained;
+    assert.equal(f.pcbDelta(c,id,old,await f.eda.sys_FileManager.getDocumentSource()),false);
+});
+
+test("designator move binds the visible attribute and its individual owner without moving the footprint",async()=>{
+    const f=host(),c={kind:"move_designator",id:"label",component_id:"part",designator:"U5",at:{x:42,y:12}};
+    const owner={PrimitiveId:"part",PrimitiveType:"Component",PrimitiveLock:false,Layer:1,X:4,Y:9,Rotation:0,
+        Designator:"U5",Footprint:"foot"};
+    const label={PrimitiveId:"label",PrimitiveType:"Attribute",PrimitiveLock:false,ParentPrimitiveId:"part",Layer:3,
+        Key:"Designator",Value:"U5",X:5,Y:10,Rotation:90,ValueVisible:true};
+    const component={groupId:0,locked:false,layerId:1,x:4,y:9,angle:0};
+    const attr={parentId:"part",layerId:3,key:"Designator",value:"U5",x:5,y:10,angle:90,valueVisible:true};
+    const source=()=>emit([rec("COMPONENT","part",component),rec("ATTR","label",attr)]);
+    f.eda.sys_FileManager.getDocumentSource=async()=>source();
+    f.eda.pcb_PrimitiveComponent.get=async()=>state(owner);
+    f.eda.pcb_PrimitiveAttribute={get:async()=>state(label),getAll:async id=>id==="part"?[state(label)]:[],
+        modify:async(id,xy)=>{assert.equal(id,c.id);assert.deepEqual(xy,c.at); f.writes.push("attribute");
+            Object.assign(label,{X:xy.x,Y:xy.y});Object.assign(attr,xy);return state(label);}};
+    for (const mismatch of [{component_id:"sibling"},{designator:"U9"}])
+        assert.equal((await f.inspectChange({...c,...mismatch})).issue,"pcb_ownership_unverified");
+    label.ValueVisible=false;
+    assert.equal((await f.inspectChange(c)).issue,"pcb_primitive_type");
+    label.ValueVisible=true;component.positionX=7;component.positionY=9;
+    assert.equal((await f.inspectChange(c)).issue,"pcb_ownership_unverified");
+    delete component.positionX;delete component.positionY;
+    const old=source(),{before}=await f.inspectChange(c);
+    assert.equal(before.component_id,"part");assert.deepEqual(f.writes,[]);
+    assert.deepEqual(await f.applyChange(c,before),{id:"label"});
+    assert.equal(await f.verifyChange(c,c.id,before),true);
+    assert.equal(f.pcbDelta(c,c.id,old,source()),true);
+    attr.angle=89;assert.equal(f.pcbDelta(c,c.id,old,source()),false);
+    attr.angle=90;component.x=5;assert.equal(f.pcbDelta(c,c.id,old,source()),false);
+    assert.deepEqual(f.writes,["attribute"]);
+});
+
+test("rebuild is explicit, scoped to one pour and corroborated by its owned source record",async()=>{
+    const f=host(),c={kind:"rebuild_pour",id:"boundary",layer:2,net:"N"};
+    const boundary=sourceBody("POUR"), row=()=>rec("POUR",c.id,boundary);
+    const body={targetId:c.id,partitionId:null,strokeWidth:0,fill:1,path:[ring]};
+    const sibling=rec("POURED","other-fill",{...body,targetId:"other"});
+    const result=(id="generated",owner=c.id)=>state({PrimitiveId:id,PrimitiveType:"Poured",Layer:2,
+        PourPrimitiveId:owner,PourFills:[{id:"child",path:polygon([ring]),lineWidth:0,fill:true}]});
+    let generated,appended=null;
+    const source=()=>emit([row(),sibling,...(appended?[appended]:[])]);
+    const item={...state({PrimitiveType:"Pour",PrimitiveId:c.id,PrimitiveLock:false,Layer:2,Net:"N",
+        ComplexPolygon:polygon([ring]),PourName:"P",PourPriority:1,PourFillMethod:"solid",PreserveSilos:false,LineWidth:1}),
+        getCopperRegion:async()=>generated,rebuildCopperRegion:async()=>{
+            f.writes.push("single rebuild");generated=result();appended=rec("POURED","generated",body);return generated;
+        }};
+    f.eda.pcb_PrimitivePour.get=async id=>id===c.id?item:undefined;
+    f.eda.sys_FileManager.getDocumentSource=async()=>source();
+    const old=source(),first=await f.inspectChange(c);
+    assert.equal(first.before.derived,null);assert.deepEqual(f.writes,[]);
+    const receipt=await f.applyChange(c,first.before);
+    assert.equal(receipt.id,c.id);assert.equal(receipt.derived.id,"generated");assert.equal(receipt.derived.fill_count,1);
+    assert.equal(await f.verifyChange(c,c.id,first.before,receipt),true);
+    const delta={},observation={before:null,after:receipt.derived};
+    assert.equal(f.pcbDelta(c,c.id,old,source(),delta,observation),true);
+    assert.deepEqual(delta.rebuilt_fill,{id:"generated",previous_id:null,native_fill_count:1,
+        source_path_nonempty:true,derived_record_changed:true});
+    assert.equal(f.pcbDelta(c,c.id,old,old,{},observation),false);
+    const current=source(),again=(await f.inspectChange(c)).before;
+    assert.match(again.derived.shape_sha256,/^[a-f0-9]{64}$/);
+    assert.equal(f.pcbDelta(c,c.id,current,current,delta,{before:receipt.derived,after:receipt.derived}),true);
+    assert.equal(delta.rebuilt_fill.derived_record_changed,false);
+    sibling.data={...body,targetId:"other",path:[]};
+    assert.equal(f.pcbDelta(c,c.id,old,source(),{},observation),false);
+    sibling.data={...body,targetId:"other"};
+    appended.data={...body,targetId:"other"};
+    assert.equal((await f.inspectChange(c)).issue,"pcb_fill_unverified");
+    assert.equal(f.pcbDelta(c,c.id,old,source(),{},observation),false);
+    appended.data={...body,path:[null]};assert.equal((await f.inspectChange(c)).issue,"pcb_fill_unverified");
+    appended.data={...body,path:[[0,0,"L",90,0,0,91,0,0]]};
+    assert.equal((await f.inspectChange(c)).issue,"pcb_fill_unverified");
+    assert.equal(f.pcbDelta(c,c.id,old,source(),{},observation),false);
+    appended.data=body; generated=result("generated","other");
+    assert.equal(await f.verifyChange(c,c.id,first.before,receipt),false);
+    assert.equal((await f.inspectChange(c)).issue,"pcb_fill_unverified");
+    assert.deepEqual(f.writes,["single rebuild"]);
+});
+
+test("resize changes only the selected four-sided source outline and preserves its original width",async()=>{
+    const f=host(),create=cases[0][0],{id}=await f.applyChange(create,null);
+    const c={kind:"resize_outline_rect",id,rect:{min:{x:-12,y:14},max:{x:160,y:194}}};
+    const raw=f.records.get(id),old=await f.eda.sys_FileManager.getDocumentSource();
+    assert.equal((await f.inspectChange({...c,rect})).issue,"no_change");
+    raw.Source.path=ring.slice(0,-2);
+    assert.equal((await f.inspectChange(c)).issue,"pcb_ownership_unverified");
+    raw.Source.path=ring;const {before}=await f.inspectChange(c);
+    assert.deepEqual(before.rect_mil,rect);
+    f.eda.pcb_PrimitivePolyline.modify=async(key,props)=>{
+        assert.equal(key,id);assert.deepEqual(Object.keys(props),["polygon"]);
+        raw.Polygon=props.polygon;raw.Source.path=props.polygon.getSource();
+        f.writes.push("resize");return state(raw);
+    };
+    assert.deepEqual(await f.applyChange(c,before),{id});
+    assert.equal(await f.verifyChange(c,id,before),true);
+    assert.equal(f.pcbDelta(c,id,old,await f.eda.sys_FileManager.getDocumentSource()),true);
+    raw.Source.width++;assert.equal(f.pcbDelta(c,id,old,await f.eda.sys_FileManager.getDocumentSource()),false);
+    assert.deepEqual(f.writes,["create","resize"]);
+});
+
+test("partial text editing preserves omitted style, exact layer and other source records",async()=>{
+    const f=host(),create=cases.find(([c])=>c.kind==="add_text")[0],{id}=await f.applyChange(create,null);
+    const c={kind:"modify_text",id,text:"REV C",mirror:false};
+    const target=f.records.get(id),old=await f.eda.sys_FileManager.getDocumentSource();
+    assert.equal((await f.inspectChange({kind:"modify_text",id,rotation:90})).issue,"no_change");
+    const {before}=await f.inspectChange(c);
+    f.eda.pcb_PrimitiveString.modify=async(key,props)=>{
+        assert.equal(key,id);assert.deepEqual(props,{text:"REV C",mirror:false});
+        Object.assign(target,{Text:props.text,Mirror:props.mirror});Object.assign(target.Source,props);
+        f.writes.push("string");return state(target);
+    };
+    assert.deepEqual(await f.applyChange(c,before),{id});
+    assert.equal(await f.verifyChange(c,id,before),true);
+    assert.equal(f.pcbDelta(c,id,old,await f.eda.sys_FileManager.getDocumentSource()),true);
+    target.Source.fontSize++;assert.equal(f.pcbDelta(c,id,old,await f.eda.sys_FileManager.getDocumentSource()),false);
+    target.Source.fontSize--;target.Layer=3;assert.equal(await f.verifyChange(c,id,before),false);
+    assert.deepEqual(f.writes,["create","string"]);
+});
+
+test("drawing additions and removals bind noncopper layer and distinguish a reversed arc from an opposite sweep",async()=>{
+    for(const arc of [false,true]) {
+        const f=host(),c={kind:arc?"add_graphic_arc":"add_graphic_line",layer:arc?11:3,
+            start:{x:5,y:10},end:{x:35,y:27},line_width:4,...(arc?{sweep_degrees:-90}:{})};
+        assert.deepEqual(await f.inspectChange(c),{before:null});
+        const source=()=>f.eda.sys_FileManager.getDocumentSource(),old=await source();
+        const {id}=await f.applyChange(c,null),item=f.records.get(id);
+        item.Source={locked:false,groupId:0,layerId:c.layer,netName:null,width:4,startX:35,startY:27,endX:5,endY:10,...(arc?{angle:90}:{})};
+        assert.equal(await f.verifyChange(c,id,null),true);assert.equal(f.pcbDelta(c,id,old,await source()),true);
+        assert.equal((await f.inspectChange(c)).issue,arc?"pcb_graphic_exists":"pcb_track_split_risk");
+        const remove={kind:"remove",id,primitive:arc?"graphic_arc":"graphic_line"};
+        if(arc) {
+            item.Source.angle=-90;assert.equal(f.pcbDelta(c,id,old,await source()),false);
+            assert.equal((await f.inspectChange(remove)).issue,"pcb_ownership_unverified");item.Source.angle=90;
+        }
+        item.Source.layerId=1;assert.equal((await f.inspectChange(remove)).issue,"pcb_ownership_unverified");item.Source.layerId=c.layer;
+        const beforeRemove=await source(),{before}=await f.inspectChange(remove);
+        assert.equal(before.scope,"direct_pcb");assert.deepEqual(await f.applyChange(remove,before),{id});
+        assert.equal(await f.verifyChange(remove,id,before),true);assert.equal(f.pcbDelta(remove,id,beforeRemove,await source()),true);
+        assert.deepEqual(f.writes,["create","delete"]);
+    }
+});
+
+test("existing tracks and through vias use one geometric modify, keep the net, and verify the whole source",async()=>{
+    for (const [create,category] of cases.filter(([c])=>["add_track","add_via"].includes(c.kind))) {
+        const f=host(),line=category==="copper_line",id=(await f.applyChange(create,null)).id;
+        const {kind:unused,...same}=create;
+        const change={...same,kind:line?"modify_track":"modify_via",id};
+        assert.equal((await f.inspectChange(change)).issue,"no_change");
+        if (line) {Object.assign(change,{start:{x:0,y:0},end:{x:50,y:0},line_width:10});}
+        else Object.assign(change,{at:{x:10,y:20},hole_diameter:12,diameter:23});
+        for (const bad of [{net:"other"},...(line?[{layer:2}]:[])]) {
+            assert.equal((await f.inspectChange({...change,...bad})).issue,"pcb_ownership_unverified");
+        }
+        const api=f.eda[line?"pcb_PrimitiveLine":"pcb_PrimitiveVia"];
+        const old=await f.eda.sys_FileManager.getDocumentSource(),raw=f.records.get(id);
+        const altered={...(raw.Source),...(line?{startX:0,startY:0,endX:50,endY:0,width:10}:
+            {centerX:10,centerY:20,holeDiameter:12,viaDiameter:23})};
+        const {before}=await f.inspectChange(change);
+        assert.equal(before.scope,"direct_pcb");
+        api.modify=async(target,props)=>{
+            assert.equal(target,id);
+            assert.deepEqual(props,line?{startX:0,startY:0,endX:50,endY:0,lineWidth:10}:{x:10,y:20,holeDiameter:12,diameter:23});
+            Object.assign(raw,line?{StartX:0,StartY:0,EndX:50,EndY:0,LineWidth:10}:{X:10,Y:20,HoleDiameter:12,Diameter:23});
+            raw.Source=altered;
+            f.writes.push("modify");
+            return state(raw);
+        };
+        assert.deepEqual(await f.applyChange(change,before),{id});
+        assert.equal(await f.verifyChange(change,id,before),true);
+        const changed=await f.eda.sys_FileManager.getDocumentSource();
+        assert.equal(f.pcbDelta(change,id,old,changed),true);
+        assert.equal(f.pcbDelta(change,id,old,changed.replace('"netName":"N"','"netName":"X"')),false);
+        assert.equal(f.pcbDelta(change,id,old,changed.replace('"locked":false','"locked":true')),false);
+        assert.equal(f.pcbDelta(change,id,old,changed+sourceRow("LINE","new",sourceBody("LINE"))),false);
+        assert.deepEqual(f.writes,["create","modify"]);
+    }
+});
+
+test("moving a track excludes only the corroborated original line and rejects a crossing seen in either inventory",async()=>{
+    const f=host(),create=cases.find(([q])=>q.kind==="add_track")[0];
+    const {id}=await f.applyChange(create,null);
+    const c={...create,kind:"modify_track",id,start:{x:0,y:0},end:{x:40,y:0}};
+    const extra={...f.records.get(id),PrimitiveId:"other",StartX:20,EndX:20,StartY:-3,EndY:3};
+    const source=await f.eda.sys_FileManager.getDocumentSource();
+    assert.equal((await f.inspectChange(c,source+sourceRow("LINE","other",{...sourceBody("LINE"),
+        startX:20,endX:20,startY:-3,endY:3}))).issue,"pcb_track_split_risk");
+    f.eda.pcb_PrimitiveLine.getAll=async()=>[state(extra),state(f.records.get(id))];
+    assert.equal((await f.inspectChange(c,source)).issue,"pcb_track_split_risk");
+    f.eda.pcb_PrimitiveLine.getAll=async()=>[];
+    assert.equal((await f.inspectChange(c,source)).issue,"pcb_track_split_risk");
+    assert.deepEqual(f.writes,["create"]);
+});
+test("a getter via bound by a component mapping cannot be removed or modified even with a colliding direct record",async()=>{
+    const f=host(),create=cases.find(([q])=>q.kind==="add_via")[0];
+    const {id}=await f.applyChange(create,null);
+    const mapping=sourceRow("PAD_NET",["PAD_NET","id","-1","-1"],{padNet:"N"});
+    const source=await f.eda.sys_FileManager.getDocumentSource();
+    for(const input of [sourceHead+"\n"+mapping,source+mapping]){
+        for(const c of [{kind:"remove",id,primitive:"through_via"},{...create,kind:"modify_via",id,at:{x:90,y:80}}])
+            assert.equal((await f.inspectChange(c,input)).issue,"pcb_ownership_unverified");
+    }
+    assert.deepEqual(f.writes,["create"]);
+});
 for (const [change, primitive, type, mismatch] of cases) {
     test(change.kind + " uses one native edit and can remove the exact ID", async () => {
         const api = host();
@@ -494,9 +793,10 @@ async function exerciseSave({change=cases[0][0],removing,mismatch,collateral=fal
     }
     const load=name=>readFileSync(join(__dirname,"..","editor",name),"utf8");
     const asyncFn=Object.getPrototypeOf(async()=>{}).constructor;
+    const desktop=["desktop.js","tab_inventory.js","save_scope.js","source_guard.js"].map(load).join("\n");
     const run=new asyncFn("eda","req","uuid","friendlyName","version",
-        ["pcb_guard.js","source_guard.js","pcb_source.js","pcb_change.js","pcb_apply.js"].map(load).join("\n"));
-    const makeGuard=new Function("source",load("source_guard.js")+"\nreturn guardSource(source,'board','PCB');");
+        desktop+"\n"+["pcb_guard.js","pcb_source.js","pcb_rebuild.js","pcb_change.js","pcb_route_guard.js","pcb_placement.js","pcb_route_constraints.js","pcb_apply.js"].map(load).join("\n"));
+    const saveBinding=new asyncFn("eda","uuid","friendlyName","version","source",desktop+"\nreturn (await saveScene('board',source)).binding;");
     const source=h.eda.sys_FileManager.getDocumentSource;
     let changedReads=0;
     h.eda.sys_FileManager.getDocumentSource=async()=>{
@@ -512,13 +812,17 @@ async function exerciseSave({change=cases[0][0],removing,mismatch,collateral=fal
     };
     if (badGetter) h.eda.pcb_PrimitivePolyline.get=async()=>undefined;
     h.eda.dmt_Project={getCurrentProjectInfo:async()=>({uuid:"pr",friendlyName:"Demo"})};
-    h.eda.dmt_Pcb={getCurrentPcbInfo:async()=>({uuid:"board",parentProjectUuid:"pr"})};
+    const pcbDoc={uuid:"board",name:"Board",parentProjectUuid:"pr"};
+    h.eda.dmt_Pcb={getCurrentPcbInfo:async()=>pcbDoc,getAllPcbsInfo:async()=>[pcbDoc]};
+    h.eda.dmt_Schematic={getAllSchematicsInfo:async()=>[],getAllSchematicPagesInfo:async()=>[]};
+    h.eda.dmt_EditorControl={getSplitScreenTree:async()=>({tabs:[{tabId:"tab",documentType:3,documentUuid:"board"}]})};
     let tabId="tab";
     h.eda.dmt_SelectControl={getCurrentDocumentInfo:async()=>({documentType:3,uuid:"board",tabId,parentProjectUuid:"pr"})};
     let saves=0;h.eda.pcb_Document={save:async()=>{saves++;if(switchTab) tabId="other";return ack;}};
-    const guard=makeGuard(await h.eda.sys_FileManager.getDocumentSource());
+    const binding=await saveBinding(h.eda,"pr","Demo","v",await h.eda.sys_FileManager.getDocumentSource());
+    const guard=binding.guard;
     const reply=await run(h.eda,{input:{change,pcb_id:"board",tab:"tab",version:"v",before,guard,
-        save:true,expires:Date.now()/1000+60}},"pr","Demo","v");
+        save:true,save_binding:binding,expires:Date.now()/1000+60}},"pr","Demo","v");
     return {reply,saves,writes:h.writes};
 }
 test("removing an empty NET still referenced by a peer cannot authorize saving the native deletion",async()=>{

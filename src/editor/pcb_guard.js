@@ -19,7 +19,8 @@ const page = rows => {
     return {items, total:rows.length, offset:q.offset, next_offset:end < rows.length ? end : null};
 };
 const readPcb = async (read,writing=false) => {
-    const result = await read();
+    const result = !writing && q.include_revision===true ?
+        await readWithRevision(read,pcb.uuid,"PCB") : await read();
     if (!await sameTab().catch(()=>false)) {
         if (!writing) return {issue:"pcb_changed"};
         const {id,accepted,applied,saved,phase}=result;

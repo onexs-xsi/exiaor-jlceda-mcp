@@ -9,8 +9,10 @@ return readPcb(async () => {
         return typeof source === "string" && source.length ? guardSource(source, pcb.uuid, "PCB") : null;
     };
     if (first.tabId !== q.tab || version !== q.version || !(await matches())) return rejected();
+    if (q.save && !await confirmSaveBinding(q.save_binding,true)) return rejected();
     const live = await inspectChange(q.change);
     if (live.issue || !pcbEqual(live.before, q.before) || !(await matches())) return rejected();
+    if(q.change.route_constraints && (!live.route_constraints?.met || !pcbEqual(live.route_constraints,q.route_constraints))) return rejected();
     const initial=await eda.sys_FileManager.getDocumentSource();
     if (typeof initial!=="string" || guardSource(initial,pcb.uuid,"PCB")!==q.guard ||
         !(await matches()) || Date.now() >= q.expires * 1000) return rejected();
@@ -24,10 +26,10 @@ return readPcb(async () => {
         accepted = true;
         phase = "readback";
         if (!(await matches())) return unknown();
-        if (!(await verifyChange(q.change, id, live.before)) || !(await matches()))
+        if (!(await verifyChange(q.change, id, live.before, receipt)) || !(await matches()))
             return unknown();
         phase="document_delta";
-        let changedStamp=null;
+        let changedStamp=null, changedSource=null;
         for (const pause of [0,100,250]) {
             if (pause) await new Promise(resolve=>setTimeout(resolve,pause));
             if (!(await matches())) return unknown();
@@ -35,14 +37,15 @@ return readPcb(async () => {
             if (typeof source!=="string" || !source) return unknown();
             const mark=guardSource(source,pcb.uuid,"PCB");
             const evidence={};
-            if (pcbDelta(q.change,id,initial,source,evidence)) {delta=evidence;changedStamp=mark;break;}
+            const rebuild=q.change.kind==="rebuild_pour"?{before:receipt.previous_derived,after:receipt.derived}:undefined;
+            if (pcbDelta(q.change,id,initial,source,evidence,rebuild)) {delta=evidence;changedStamp=mark;changedSource=source;break;}
             if (mark!==q.guard) return unknown();
         }
         if (!changedStamp || !(await matches())) return unknown();
         applied = true;
         if (q.save) {
             phase = "before_save";
-            if (await stamp() !== changedStamp || !(await matches())) return unknown();
+            if (await stamp() !== changedStamp || !(await matches()) || !await confirmSaveBinding(q.save_binding)) return unknown();
             phase = "save";
             saved = null;
             const ok = await eda.pcb_Document.save();
@@ -50,10 +53,11 @@ return readPcb(async () => {
             if (ok !== true) return unknown();
             saved = true;
             phase = "saved_readback";
-            if (!(await matches()) || !(await verifyChange(q.change, id, live.before)) ||
+            if (!await confirmSaveBinding(q.save_binding)) return unknown();
+            if (!(await matches()) || !(await verifyChange(q.change, id, live.before, receipt)) ||
                 !(await matches()) || await stamp() !== changedStamp) return unknown();
         }
-        return {state:"verified", id, accepted, applied, saved, verified:true, phase:"complete",delta};
+        return {state:"verified", id, accepted, applied, saved, verified:true, phase:"complete",delta,source:changedSource};
     } catch {
         return unknown();
     }

@@ -2,6 +2,8 @@
 pub mod audit;
 mod change;
 pub mod export;
+pub mod pad_route;
+pub mod workflow;
 pub mod write;
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
@@ -16,6 +18,8 @@ use crate::{
 
 const INSPECT: &str = concat!(
     include_str!("editor/pcb_guard.js"),
+    "\n",
+    include_str!("editor/source_guard.js"),
     "\n",
     include_str!("editor/pcb_source.js"),
     "\n",
@@ -104,6 +108,10 @@ pub struct Inspect {
     pcb_id: Option<String>,
     #[serde(default)]
     view: View,
+    /// Read a stable native source revision for expected_revision in a later
+    /// preview. The extra source reads can fail on large documents. Default false.
+    #[serde(default)]
+    include_revision: bool,
     /// Exact primitive ID. In pad_links this matches a native pad/via instance ID or a source-local ID. In rules it matches the source record ID.
     id: Option<String>,
     /// Exact native layer ID for layers, components, component_bounds, designators, net_objects, pads, tracks, arcs, copper or texts.
@@ -383,6 +391,7 @@ impl Action for Inspect {
             _ => INSPECT,
         };
         let (info, mut data) = editor::query(&self.target, script, json!(self)).await?;
+        editor::read_revision(&mut data, self.include_revision, "pcb", "PCB")?;
         check_page(&data, self.pcb_id.as_deref(), &self.paging)?;
         if data["view"] != json!(self.view) {
             return Err(editor::INVALID_REPLY);

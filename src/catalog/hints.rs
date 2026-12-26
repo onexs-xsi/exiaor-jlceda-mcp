@@ -110,8 +110,52 @@ const FILE_WIRES: &[Hint] = &[
 ];
 const PCB: &[Hint] = &[
     (
+        "add_graphic_line",
+        "板框线段 画板框线 添加丝印直线 添加板面直线 绘制丝印线 graphic_line",
+    ),
+    (
+        "add_graphic_arc",
+        "画圆弧 添加板面圆弧 添加板框圆弧 绘制丝印圆弧 添加丝印圆弧 graphic_arc",
+    ),
+    (
+        "modify_text",
+        "修改丝印文字 修改丝印 调整丝印 修改丝印文本 改丝印文字 编辑丝印 change_silkscreen",
+    ),
+    (
+        "resize_outline_rect",
+        "调整矩形板框 调整板框 调整板框尺寸 修改矩形板框 改板框尺寸 resize_outline",
+    ),
+    (
+        "modify_track",
+        "修改走线 调整走线 原位修改走线 修改走线宽度 设置线宽 调整线宽 修改线宽 change_track_width",
+    ),
+    (
+        "modify_via",
+        "修改过孔 调整过孔 修改过孔尺寸 修改孔径 调整过孔大小 change_via_size",
+    ),
+    (
+        "add_pour_polygon",
+        "添加多边形覆铜 多边形覆铜 增加多边形覆铜 多边形铺铜",
+    ),
+    (
+        "move_designator",
+        "移动位号 挪动位号 调整丝印位置 移动位号丝印",
+    ),
+    (
+        "rebuild_pour",
+        "重铺覆铜 重新铺铜 重铺 重铺铜 重铺铜皮 repour",
+    ),
+    (
         "add_outline_rect",
         "添加矩形板框 矩形板框 添加板框 新建板框 画板框 画矩形板框 绘制板框",
+    ),
+    (
+        "add_outline_polygon",
+        "多边形板框 异形板框 添加多边形板框 绘制异形板框 任意板框",
+    ),
+    (
+        "modify_npth_pad",
+        "调整非金属化孔 修改非金属化孔 修改安装孔 移动安装孔 调整安装孔孔径 变更非镀通孔 修改npth",
     ),
     (
         "add_text",
@@ -503,14 +547,25 @@ mod tests {
         }
         for (query, id, kind) in [
             ("文件 PCB 修改线宽 预览", "file.board_preview", "line_width"),
-            ("电路板 修改过孔尺寸 写入", "file.board_apply", "via_size"),
             (
-                "PCB change via size preview",
+                "文件 电路板 修改过孔尺寸 写入",
+                "file.board_apply",
+                "via_size",
+            ),
+            (
+                "file PCB change via size preview",
                 "file.board_preview",
                 "via_size",
             ),
             ("文件PCB修改过孔尺寸 预览", "file.board_preview", "via_size"),
-            ("PCB修改线宽 预览", "file.board_preview", "line_width"),
+            ("文件PCB修改线宽 预览", "file.board_preview", "line_width"),
+            ("桌面 PCB 修改线宽 预览", "pcb.preview", "modify_track"),
+            ("cli PCB 修改过孔尺寸 写入", "pcb.apply", "modify_via"),
+            (
+                "原理图 按脚号接线 预览",
+                "schematic.preview",
+                "connect_pins",
+            ),
             ("PCB 添加非金属化孔 预览", "pcb.preview", "add_npth_pad"),
             ("非金属化安装孔 预览", "pcb.preview", "add_npth_pad"),
             ("PCB 打过孔 预览", "pcb.preview", "add_via"),
@@ -522,9 +577,9 @@ mod tests {
             assert_eq!(focused(query), vec![(id, kind)], "{query}");
         }
         for (query, kind) in [
-            ("PCB 修改线宽", "line_width"),
+            ("文件 PCB 修改线宽", "line_width"),
             ("文件工程 PCB 修改过孔尺寸", "via_size"),
-            ("PCB 修改丝印", "silk_text"),
+            ("文件 PCB 修改丝印", "silk_text"),
         ] {
             assert_eq!(
                 focused(query),
@@ -532,8 +587,22 @@ mod tests {
                 "{query}"
             );
         }
+        for (query, file_kind, desktop_kind) in [
+            ("PCB 修改线宽", "line_width", "modify_track"),
+            ("PCB 修改丝印", "silk_text", "modify_text"),
+            ("PCB 修改过孔尺寸", "via_size", "modify_via"),
+        ] {
+            assert_eq!(
+                focused(query),
+                vec![
+                    ("file.board_apply", file_kind),
+                    ("file.board_preview", file_kind),
+                    ("pcb.apply", desktop_kind),
+                    ("pcb.preview", desktop_kind)
+                ]
+            );
+        }
         for query in [
-            "cli PCB 修改线宽",
             "文件 PCB 添加过孔",
             "文件 PCB 非金属化孔",
             "PCB 修改过孔尺寸 打过孔",

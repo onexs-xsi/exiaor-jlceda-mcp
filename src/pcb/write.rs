@@ -16,13 +16,27 @@ use crate::{
 macro_rules! pcb_script {
     ($operation:literal) => {
         concat!(
+            include_str!("../editor/desktop.js"),
+            "\n",
+            include_str!("../editor/tab_inventory.js"),
+            "\n",
+            include_str!("../editor/save_scope.js"),
+            "\n",
             include_str!("../editor/pcb_guard.js"),
             "\n",
             include_str!("../editor/source_guard.js"),
             "\n",
             include_str!("../editor/pcb_source.js"),
             "\n",
+            include_str!("../editor/pcb_rebuild.js"),
+            "\n",
             include_str!("../editor/pcb_change.js"),
+            "\n",
+            include_str!("../editor/pcb_route_guard.js"),
+            "\n",
+            include_str!("../editor/pcb_placement.js"),
+            "\n",
+            include_str!("../editor/pcb_route_constraints.js"),
             "\n",
             include_str!($operation)
         )
@@ -37,14 +51,18 @@ const APPLY: &str = pcb_script!("../editor/pcb_apply.js");
 pub struct Request {
     /// Exact name of the selected visible desktop project.
     project: String,
-    /// Exact project UUID from project.documents.
-    project_id: String,
     /// Optional window_id from editor.windows for this project name.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 64, max = 64), regex(pattern = "^[a-f0-9]{64}$"))]
     window_id: Option<String>,
+    /// Exact project UUID from project.documents.
+    project_id: String,
     /// UUID of the currently active PCB editing document from project.documents.
     pcb_id: String,
+    /// Optional exact source revision from a preceding PCB workflow or preview. Rechecked before preparing the plan and dispatching it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 64, max = 64), regex(pattern = "^[a-f0-9]{64}$"))]
+    expected_revision: Option<String>,
     /// One PCB primitive change. Native distances are in mil.
     change: Change,
     /// Save the entire current PCB after verifying this edit, including any pending changes already present at preview. Defaults to false.
@@ -60,6 +78,8 @@ struct Snapshot {
     source: String,
     revision: String,
     guard: String,
+    save_evidence: Value,
+    route_evidence: Value,
 }
 
 fn host_issue(issue: &str) -> Problem {
@@ -76,13 +96,37 @@ fn host_issue(issue: &str) -> Problem {
             code: "pcb_net_missing",
             message: "The selected PCB has no matching named net.",
         },
+        "pcb_fill_unverified" => Problem {
+            code: "pcb_fill_unverified",
+            message: "The pour's native fill and serialized POURED ownership or bounded shape metadata could not be corroborated before rebuild.",
+        },
         "pcb_track_split_risk" => Problem {
             code: "pcb_track_split_risk",
             message: "Existing same-layer lines indicate a crossing, T-junction or overlap, or the line inventory could not be verified against both native views. Check pcb.inspect before retrying.",
         },
+        "pcb_route_uncertain" => Problem {
+            code: "pcb_route_uncertain",
+            message: "The current copper inventory or nearby geometry cannot corroborate this manual route step. Inspect pcb.route again before dispatch.",
+        },
+        "pcb_route_constraints" => Problem {
+            code: "pcb_route_constraints",
+            message: "An explicitly bound pad, its ownership, or the requested copper-edge gap could not be confirmed. Review the per-step route_constraints in pcb.route.",
+        },
+        "pcb_npth_diameter" => Problem {
+            code: "pcb_npth_diameter",
+            message: "Set a positive round NPTH diameter in mil, no larger than the unchanged round pad.",
+        },
+        "pcb_graphic_exists" => Problem {
+            code: "pcb_graphic_exists",
+            message: "A matching arc or closed outline already appears on this layer. Review pcb.inspect drawing before adding another.",
+        },
+        "pcb_placement_limit" => Problem {
+            code: "pcb_placement_limit",
+            message: "The requested native bounding-box gap or rectangular outline margin is violated or could not be corroborated.",
+        },
         "no_change" => Problem {
             code: "no_change",
-            message: "This component already has the requested position and rotation. No edit or save is planned.",
+            message: "This primitive already has the requested geometry. No edit or save is planned.",
         },
         "pcb_layer_unavailable" => Problem {
             code: "pcb_layer_unavailable",
@@ -102,7 +146,7 @@ fn host_issue(issue: &str) -> Problem {
         },
         "pcb_ownership_unverified" => Problem {
             code: "pcb_ownership_unverified",
-            message: "Removal requires matching source and native attributes for a unique unlocked, ungrouped board primitive outside any partition. A pad must be an independent supported centered hole with no footprint owner.",
+            message: "The existing object needs matching source and native evidence for its identity, ownership, layer, net and lock state. Check the active PCB before planning this change.",
         },
         "unsupported_change" => Problem {
             code: "unsupported_change",
@@ -126,14 +170,23 @@ impl Request {
                 "Provide an exact project name, project UUID and active PCB UUID.",
             ));
         }
+        if self
+            .expected_revision
+            .as_deref()
+            .is_some_and(|s| !super::pcb_digest(s))
+        {
+            return Err(invalid(
+                "expected_revision must be a 64-character lowercase hexadecimal PCB source digest.",
+            ));
+        }
         self.change.validate()
     }
 
     fn target(&self) -> Target {
         Target {
+            window_id: self.window_id.clone(),
             project: self.project.clone(),
             project_id: Some(self.project_id.clone()),
-            window_id: self.window_id.clone(),
         }
     }
 
@@ -143,11 +196,14 @@ impl Request {
             &self.target(),
             PREPARE,
             json!({
-                "change":self.change,"pcb_id":self.pcb_id
+                "change":self.change,"pcb_id":self.pcb_id,"save":self.save
             }),
         )
         .await?;
         if let Some(issue) = data["issue"].as_str() {
+            if issue == "save_scope_changed" {
+                return Err(editor::SCOPE_CHANGED);
+            }
             return Err(host_issue(issue));
         }
         if data["pcb"]["id"] != self.pcb_id {
@@ -157,6 +213,13 @@ impl Request {
             return Err(INVALID_REPLY);
         };
         let revision = document_revision(&source, &self.pcb_id, "PCB")?;
+        if self
+            .expected_revision
+            .as_deref()
+            .is_some_and(|r| r != revision)
+        {
+            return Err(STALE);
+        }
         let Value::String(guard) = data["guard"].take() else {
             return Err(INVALID_REPLY);
         };
@@ -170,14 +233,36 @@ impl Request {
         if tab.trim().is_empty() || guard.is_empty() {
             return Err(INVALID_REPLY);
         }
-        if let Change::Remove { id, .. } | Change::MoveComponent { id, .. } = &self.change {
-            if before["id"] != *id || before["locked"] != false {
+        if let Some(id) = self.change.target_id() {
+            if before["id"] != id || before["locked"] != false {
                 return Err(INVALID_REPLY);
             }
         } else if !before.is_null() {
             return Err(INVALID_REPLY);
         }
+        let save_evidence = if self.save {
+            let scope = editor::edit_scope(&info, &self.pcb_id, &mut data, &revision)?;
+            if scope["binding"]["guard"] != guard || scope["binding"]["tab_id"] != tab {
+                return Err(editor::SCOPE_CHANGED);
+            }
+            scope
+        } else {
+            Value::Null
+        };
+        let route_evidence = data["route_constraints"].take();
+        let change = json!(self.change);
+        if let Some(request) = change.get("route_constraints") {
+            if route_evidence["met"] != true
+                || !super::workflow::constraints_match(&route_evidence, request, &change["net"])
+            {
+                return Err(INVALID_REPLY);
+            }
+        } else if !route_evidence.is_null() {
+            return Err(INVALID_REPLY);
+        }
         Ok(Snapshot {
+            route_evidence,
+            save_evidence,
             info,
             pcb: data["pcb"].take(),
             tab,
@@ -199,9 +284,15 @@ impl Request {
             s.pcb,
             s.tab,
             s.revision,
+            s.save_evidence["summary"]["scope_id"],
             s.before,
             expires
         ]);
+        let binding = if s.route_evidence.is_null() {
+            binding
+        } else {
+            json!([binding, s.route_evidence])
+        };
         format!("{expires}-{}", sha256(binding.to_string().as_bytes()))
     }
 }
@@ -210,13 +301,15 @@ impl Action for Request {
     async fn run(self) -> Outcome {
         let snapshot = self.inspect().await?;
         let expires = epoch()? + VALID_SECONDS;
-        Ok(
-            json!({"editor":snapshot.info,"pcb":snapshot.pcb,"before":snapshot.before,
+        let mut response = json!({"editor":snapshot.info,"pcb":snapshot.pcb,"before":snapshot.before,
             "revision":snapshot.revision,"plan_id":self.plan_id(&snapshot, expires),
-            "expires_unix":expires,"request":self,"units":{"length":"mil","rotation":"degree"},
+            "expires_unix":expires,"request":self,"save_evidence":snapshot.save_evidence["summary"],"units":{"length":"mil","rotation":"degree"},
             "save_scope":if self.save {"entire_active_pcb_including_pending_edits"} else {"none"},
-            "applied":false,"may_initialize_unassigned_net":self.change.may_initialize_unassigned_net()}),
-        )
+            "applied":false,"may_initialize_unassigned_net":self.change.may_initialize_unassigned_net()});
+        if !snapshot.route_evidence.is_null() {
+            response["route_constraints"] = snapshot.route_evidence;
+        }
+        Ok(response)
     }
 }
 
@@ -230,14 +323,74 @@ pub struct Apply {
 }
 
 fn confirmed_delta(data: &Value) -> Option<&Value> {
-    let delta = data.get("delta")?;
+    checked_delta(data.get("delta")?)
+}
+
+// Shared with the local operation receipt reader. Only these bounded metadata
+// fields can be returned from a live reply or read back from disk.
+pub(crate) fn checked_delta(delta: &Value) -> Option<&Value> {
     let initialized = delta["initialized_unassigned_net"].as_bool()?;
     let removed = delta["removed_unused_unassigned_net"].as_bool()?;
     let sequential = delta["sequential_tickets"].as_bool()?;
-    (delta.as_object()?.len() == 3
-        && !(initialized && removed)
-        && (sequential || !(initialized || removed)))
+    let keys = delta.as_object()?.len();
+    let fill = delta.get("rebuilt_fill");
+    let shape_valid = if let Some(f) = fill {
+        let valid_id = |v: &Value| {
+            v.as_str().is_some_and(|s| {
+                !s.trim().is_empty() && s.len() <= 512 && !s.chars().any(char::is_control)
+            })
+        };
+        let previous = f.get("previous_id")?;
+        let count = f["native_fill_count"].as_u64()?;
+        let changed = f["derived_record_changed"].as_bool()?;
+        keys == 4
+            && !initialized
+            && !removed
+            && f.as_object()?.len() == 5
+            && valid_id(&f["id"])
+            && (previous.is_null() || valid_id(previous))
+            && (previous == &f["id"] || changed)
+            && count <= 1
+            && f["source_path_nonempty"].as_bool()? == (count != 0)
+    } else {
+        keys == 3
+    };
+    (shape_valid && !(initialized && removed) && (sequential || !(initialized || removed)))
         .then_some(delta)
+}
+
+fn bound_result_state(data: &Value, req: &Request, before: &Value) -> &'static str {
+    let result = result_state(data, req.save);
+    if !matches!(result, "verified" | "save_failed") {
+        return result;
+    }
+    if req
+        .change
+        .target_id()
+        .is_some_and(|id| data["id"].as_str() != Some(id))
+    {
+        return "unknown";
+    }
+    let fill = data["delta"].get("rebuilt_fill");
+    match &req.change {
+        Change::RebuildPour { id, .. }
+            if fill.is_some_and(|f| {
+                f["id"].as_str() != Some(id.as_str())
+                    && before.get("derived").is_some_and(|old| {
+                        if old.is_null() {
+                            f["previous_id"].is_null()
+                        } else {
+                            old.get("id") == f.get("previous_id")
+                        }
+                    })
+            }) =>
+        {
+            result
+        }
+        Change::RebuildPour { .. } => "unknown",
+        _ if fill.is_none() => result,
+        _ => "unknown",
+    }
 }
 
 fn result_state(data: &Value, save: bool) -> &'static str {
@@ -289,13 +442,15 @@ impl Action for Apply {
             return Err(STALE);
         }
         let payload = json!({
-            "pcb_id":req.pcb_id,"change":req.change,"save":req.save,"expires":expires,
-            "version":snapshot.info.editor_version,"tab":snapshot.tab,"before":snapshot.before,"guard":snapshot.guard
+            "pcb_id":req.pcb_id,"change":req.change,"save":req.save,"save_binding":snapshot.save_evidence["binding"],"expires":expires,
+            "version":snapshot.info.editor_version,"tab":snapshot.tab,"before":snapshot.before,"guard":snapshot.guard,
+            "route_constraints":snapshot.route_evidence
         });
         check_expiry(&self.plan_id)?;
         let operation = json!(req.change)["kind"].clone();
         lease.begin(&snapshot.source, json!({
-            "time_unix":epoch()?,"document_type":"pcb","project_id":req.project_id,"pcb_id":req.pcb_id,
+            "time_unix":epoch()?,"window_id":snapshot.info.window_id(),"tab_id":snapshot.tab,
+                "scope_id":snapshot.save_evidence["summary"]["scope_id"],"document_type":"pcb","project_id":req.project_id,"pcb_id":req.pcb_id,
             "revision":snapshot.revision,"operation":operation,"save":req.save
         }))?;
         let reply = editor::invoke_bound(&req.target(), APPLY, payload, Some(&snapshot.info)).await;
@@ -303,11 +458,12 @@ impl Action for Apply {
             Ok((_, data)) if data["pcb"]["id"] == req.pcb_id => data,
             _ => Value::Null,
         };
-        let state = result_state(&data, req.save);
+        let state = bound_result_state(&data, req, &snapshot.before);
         let receipt = json!({
             "plan_id":self.plan_id,"pcb_id":req.pcb_id,"state":state,"operation":operation,
             "primitive_id":data["id"],"accepted":data["accepted"],"applied":data["applied"],"saved":data["saved"],"verified":state=="verified",
-            "phase":data["phase"],"source_delta":confirmed_delta(&data),"before_revision":snapshot.revision
+            "phase":data["phase"],"source_delta":confirmed_delta(&data),"before_revision":snapshot.revision,
+            "after_revision":data["source"].as_str().and_then(|s|document_revision(s,&req.pcb_id,"PCB").ok())
         });
         lease.finish(&receipt)?;
         match state {
@@ -352,6 +508,33 @@ mod tests {
             ),
             "save_failed"
         );
+    }
+    #[test]
+    fn rebuilding_requires_bound_native_fill_and_serialized_scope() {
+        let req: Request =
+            serde_json::from_value(json!({"project":"example","project_id":"p","pcb_id":"b",
+            "change":{"kind":"rebuild_pour","id":"border","net":"G","layer":1}}))
+            .unwrap();
+        let before = json!({"id":"border","derived":null});
+        let fill = json!({"id":"island","previous_id":null,"native_fill_count":1,"source_path_nonempty":true,
+            "derived_record_changed":true});
+        let mut data = json!({"state":"verified","phase":"complete","id":"border","accepted":true,"applied":true,
+            "verified":true,"saved":false,"delta":{"initialized_unassigned_net":false,
+            "removed_unused_unassigned_net":false,"sequential_tickets":true}});
+        assert_eq!(bound_result_state(&data, &req, &before), "unknown");
+        data["delta"]["rebuilt_fill"] = fill.clone();
+        assert_eq!(bound_result_state(&data, &req, &before), "verified");
+        for (k, x) in [
+            ("id", json!("border")),
+            ("previous_id", json!("different")),
+            ("native_fill_count", json!(0)),
+            ("source_path_nonempty", Value::Null),
+            ("derived_record_changed", json!(false)),
+        ] {
+            data["delta"]["rebuilt_fill"] = fill.clone();
+            data["delta"]["rebuilt_fill"][k] = x;
+            assert_eq!(bound_result_state(&data, &req, &before), "unknown");
+        }
     }
     #[test]
     fn applied_pcb_outcomes_require_complete_consistent_delta_evidence() {
@@ -420,6 +603,8 @@ mod tests {
             source: "body".into(),
             revision: "rev".into(),
             guard: "stamp".into(),
+            save_evidence: Value::Null,
+            route_evidence: Value::Null,
         };
         let id = req.plan_id(&snap, 123);
         req.save = true;

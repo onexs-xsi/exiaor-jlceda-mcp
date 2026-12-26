@@ -1,0 +1,322 @@
+const {test}=require("node:test");
+const assert=require("node:assert/strict");
+const {readFileSync}=require("node:fs");
+const {join}=require("node:path");
+const readScript=name=>readFileSync(join(__dirname,"../editor",name),"utf8");
+const scripts=["pcb_guard.js","source_guard.js","pcb_source.js","pcb_change.js","pcb_route_guard.js","pcb_placement.js","pcb_route_constraints.js","pcb_workflow.js"];
+const AsyncFunction=(async()=>{}).constructor;
+const observe=new AsyncFunction("req","uuid","eda",scripts.map(readScript).join("\n"));
+const getters=values=>Object.fromEntries(Object.entries(values).map(([k,v])=>["getState_"+k,()=>v]));
+const point=(x,y)=>({x,y});
+const track=(start,end,layer=1)=>({kind:"add_track",net:"G",layer,start,end,line_width:4,route_guard:true});
+const via=at=>({kind:"add_via",net:"G",at,diameter:12,hole_diameter:6,route_guard:true});
+const outlineFor=(fixture,path,nativePath=path)=>{
+    fixture.row("POLY","edge",{polyType:"NORMAL",layerId:11,width:2,netName:"",path});
+    fixture.eda.pcb_PrimitiveArc={getAll:async()=>[]};
+    fixture.eda.pcb_PrimitivePolyline={getAll:async()=>[getters({PrimitiveId:"edge",PrimitiveType:"Polyline",Layer:11,
+        Net:"",LineWidth:2,Polygon:{getSource:()=>nativePath}})]};
+};
+const gettersFor=store=>({getAll:async()=>store});
+
+function board(){
+    const lines=[],vias=[],pads=[],parts=[],summaries=[],source=[],items=new Map();
+    const row=(t,id,d)=>source.push(JSON.stringify({type:t,id})+"||"+JSON.stringify(d)+"|");
+    const document=()=>['{"type":"DOCHEAD"}||{"uuid":"b","docType":"PCB"}|','{"type":"CANVAS"}||{}|',...source].join("\n");
+    const eda={dmt_SelectControl:{getCurrentDocumentInfo:async()=>({documentType:3,parentProjectUuid:"p",uuid:"b",tabId:"t"})},
+        dmt_Pcb:{getCurrentPcbInfo:async()=>({uuid:"b",parentProjectUuid:"p"})},sys_FileManager:{getDocumentSource:async()=>document()},
+        pcb_Layer:{getAllLayers:async()=>[1,2,12].map(id=>({id,type:id===12?"OTHER":"SIGNAL",locked:false,layerStatus:1}))},
+        pcb_Net:{getAllNetsName:async()=>["G","X"]},pcb_Primitive:{findPrimitives:async({types})=>{
+            const items=summaries.filter(s=>types.includes(s.type));return {items,hasMore:false,total:items.length};
+        },getPrimitivesBBox:async([id])=>{
+            const b=summaries.find(s=>s.primitiveId===id)?.bbox;
+            return b?{minX:b.left,minY:b.bottom,maxX:b.right,maxY:b.top}:undefined;
+        }},
+        pcb_PrimitiveLine:gettersFor(lines),pcb_PrimitiveVia:gettersFor(vias),pcb_PrimitivePad:gettersFor(pads),
+        pcb_PrimitiveComponent:{...gettersFor(parts),get:async id=>items.get(id)}};
+    const box=(x,y,u,v)=>({left:Math.min(x,u),right:Math.max(x,u),top:Math.max(y,v),bottom:Math.min(y,v)});
+    const line=(id,x,y,u,v,net="G",layer=1,sourceNet=net)=>{
+        const d={startX:x,startY:y,endX:u,endY:v,width:4,netName:sourceNet,layerId:layer,locked:false,groupId:0};
+        row("LINE",id,d);lines.push(getters({PrimitiveId:id,PrimitiveType:"Line",PrimitiveLock:false,Layer:layer,
+            Net:net,StartX:x,StartY:y,EndX:u,EndY:v,LineWidth:4}));
+        summaries.push({type:"Line",primitiveId:id,layerId:layer,net,bbox:box(x-2,y-2,u+2,v+2)});
+    };
+    const pad=(id,x,y,net="G",hole=null,layer=1)=>{
+        row("PAD",id,{centerX:x,centerY:y,num:"1",layerId:layer,netName:net,defaultPad:{padType:"RECT",width:8,height:8},
+            padOffsetX:0,padOffsetY:0,specialPad:[]});
+        pads.push(getters({PrimitiveId:id,PrimitiveType:"Pad",Layer:layer,X:x,Y:y,Net:net,PadNumber:"1",Pad:["RECT",8,8],Hole:hole,
+            PadType:0,SpecialPad:[],PrimitiveLock:false}));
+        summaries.push({type:"Pad",primitiveId:id,net,layerId:layer,bbox:box(x-4,y-4,x+4,y+4)});
+    };
+    const component=(id,name,x,y,angle=0)=>{
+        row("COMPONENT",id,{positionX:x,positionY:y,angle,layerId:1,locked:false,groupId:0});
+        row("ATTR",id+"-D",{parentId:id,key:"Designator",value:name});
+        summaries.push({type:"Component",primitiveId:id,layerId:1,net:"",bbox:box(x-5,y-5,x+5,y+5)});
+        const p={...getters({PrimitiveId:id,PrimitiveType:"Component",PrimitiveLock:false,X:x,Y:y,Rotation:angle,
+            Designator:name,Layer:1,Footprint:{uuid:"f"}}),getAllPins:async()=>[]};parts.push(p);items.set(id,p);return p;
+    };
+    const route=(changes,ids=[],layers=changes.map(c=>({from:c.layer??1,to:c.layer??2})))=>
+        observe({input:{mode:"route",pcb_id:"b",changes,completed_ids:ids,route_layers:layers}},"p",eda);
+    const placement=changes=>observe({input:{mode:"placement",pcb_id:"b",changes}},"p",eda);
+    return {eda,row,lines,vias,pads,parts,summaries,component,line,pad,route,placement};
+}
+
+test("manual path offers one step without adopting coincident existing geometry; bound IDs are checked",async()=>{
+    const f=board(),a=point(0,0),b=point(60,0),c=point(60,40);
+    f.pad("first-pad",a.x,a.y);f.pad("last-pad",c.x,c.y,"G",null,2);
+    const changes=[track(a,b),via(b),track(b,c,2)];
+    const plan=await f.route(changes);
+    assert.equal(plan.state,"ready");assert.equal(plan.next_index,0);
+    assert.equal(plan.steps[0].planned_contacts[0].relation,"same_net_via_at_endpoint");
+    f.line("placed",0,0,60,0);
+    assert.equal((await f.route(changes)).state,"needs_binding");
+    assert.equal((await f.route(changes,["wrong"])).state,"blocked");
+    const remaining=await f.route(changes,["placed"]);
+    assert.equal(remaining.steps[0].status,"bound");assert.equal(remaining.next_index,1);
+    assert.equal((await f.route([changes[0]],["placed"])).state,"complete");
+});
+
+test("each step checks both requested pad owners and the full track width at the board edge",async()=>{
+    const f=board(),a=point(10,10),b=point(45,10),c=point(80,10);
+    f.pad("start",a.x,a.y);f.pad("end",c.x,c.y);
+    outlineFor(f,[0,0,"L",100,0,100,40,0,40,0,0]);
+    const constraints={start_pad:{pad_id:"start",at:a,layer:1},end_pad:{pad_id:"end",at:c,layer:1},min_outline_gap_mil:8};
+    const changes=[track(a,b),track(b,c)].map(v=>({...v,route_constraints:constraints}));
+    const first=await f.route(changes);
+    assert.equal(first.state,"ready");
+    for(const step of first.steps) {
+        const r=step.route_constraints;assert.equal(r.met,true);
+        assert.equal(r.start_pad.observed_net,"G");assert.equal(r.end_pad.observed_layer,1);
+        assert.equal(r.outline.outline_id,"edge");assert.equal(r.outline.nominal_gap_mil,8);
+    }
+    for(const [patch,field,reason] of [
+        [{end_pad:{...constraints.end_pad,component_id:"not-the-owner"}},"end_pad","pad_not_found_for_owner"],
+        [{end_pad:{...constraints.end_pad,at:point(80,11)}},"end_pad","coordinate_mismatch"],
+        [{end_pad:{...constraints.end_pad,layer:2}},"end_pad","layer_mismatch"],
+        [{min_outline_gap_mil:8.001},"outline","copper_edge_below_requested_gap"]
+    ]){
+        const wrong=await f.route(changes.map(v=>({...v,route_constraints:{...constraints,...patch}})));
+        assert.equal(wrong.state,"blocked");assert.equal(wrong.steps[0].route_constraints[field].reason,reason);
+    }
+});
+
+test("a concave notch catches an outside middle; through via radius and unknown outlines are distinct",async()=>{
+    const f=board(),path=[0,0,"L",100,0,100,100,65,100,65,35,35,35,35,100,0,100,0,0];
+    outlineFor(f,path);
+    const edge=(c,gap)=>({...c,route_constraints:{min_outline_gap_mil:gap}});
+    const segment=track(point(15,70),point(85,70));
+    let report=await f.route([edge(segment,0)]);
+    assert.equal(report.steps[0].route_constraints.outline.reason,"centerline_touches_or_crosses_outline");
+    report=await f.route([edge(via(point(15,70)),9)]);
+    assert.equal(report.steps[0].route_constraints.outline.nominal_gap_mil,9);
+    assert.equal(report.steps[0].route_constraints.outline.state,"met");
+    report=await f.route([edge(via(point(15,70)),9.001)]);
+    assert.equal(report.state,"blocked");
+    const contradicted=board();
+    outlineFor(contradicted,path,[0,0,"L",100,0,100,80,0,80,0,0]);
+    report=await contradicted.route([edge(segment,0)]);
+    assert.equal(report.steps[0].route_constraints.outline.state,"unverified");
+    assert.equal((await contradicted.route([segment])).state,"ready");
+});
+test("the real preview and apply both reject a stale remote endpoint before native create",async()=>{
+    const f=board(),a=point(10,10),b=point(40,10),z=point(80,10);
+    f.pad("end",z.x,z.y);
+    const c={...track(a,b),route_constraints:{end_pad:{pad_id:"end",at:z,layer:1}}};
+    const load=op=>new AsyncFunction("req","uuid","eda","version","friendlyName",
+        [...scripts.slice(0,-1),op].map(readScript).join("\n"));
+    const prepare=load("pcb_prepare.js"),apply=load("pcb_apply.js"),q={pcb_id:"b",change:c,save:false};
+    f.eda.dmt_Project={getCurrentProjectInfo:async()=>({uuid:"p",friendlyName:"Fixture"})};
+    let dispatched=0;
+    f.eda.pcb_PrimitiveLine.create=async()=>{dispatched++;return null;};
+    const prepared=await prepare({input:q},"p",f.eda,"test","Fixture");
+    assert.equal(prepared.before,null);
+    assert.equal(typeof prepared.guard,"string");
+    const dispatch={...q,tab:prepared.tab,before:prepared.before,guard:prepared.guard,version:"test",
+        route_constraints:prepared.route_constraints,expires:Math.floor(Date.now()/1000)+30};
+    const altered=structuredClone(prepared.route_constraints);
+    altered.end_pad.pad_number="changed";
+    assert.equal((await apply({input:{...dispatch,route_constraints:altered}},"p",f.eda,"test","Fixture")).state,"rejected");
+    // Only the getter moves. The document fingerprint and route segment stay the same.
+    f.pads[0].getState_X=()=>z.x+1;
+    assert.equal((await prepare({input:q},"p",f.eda,"test","Fixture")).issue,"pcb_route_constraints");
+    const result=await apply({input:dispatch},"p",f.eda,"test","Fixture");
+    assert.equal(result.state,"rejected");assert.equal(result.applied,false);assert.equal(dispatched,0);
+});
+test("a component pad binds through its selected native parent and exact source assignment",async()=>{
+    const f=board(),a=point(10,10),b=point(60,10);
+    const part={...getters({PrimitiveId:"component"}),getAllPins:async()=>[pad]};
+    const pad=getters({PrimitiveId:"componentlocal",ParentComponentPrimitiveId:"component",Layer:1,Net:"G",X:a.x,Y:a.y,
+        PadNumber:"01",Hole:null,Pad:["ELLIPSE",8,8],PadType:0,SpecialPad:[]});
+    f.parts.push(part);
+    f.row("COMPONENT","component",{layerId:1,positionX:0,positionY:0});
+    f.row("PAD_NET",["PAD_NET","component","01","local"],{padNet:"G"});
+    f.summaries.push({type:"ComponentPad",primitiveId:"componentlocal",componentId:"component",net:"G",layerId:1,
+        bbox:{left:6,right:14+1e-14,top:14,bottom:6}});
+    const c={...track(a,b),route_constraints:{start_pad:{pad_id:"componentlocal",component_id:"component",at:a,layer:1}}};
+    const r=await f.route([c]);
+    assert.equal(r.state,"ready");assert.equal(r.steps[0].route_constraints.start_pad.pad_number,"01");
+    assert.equal(r.steps[0].route_constraints.start_pad.source_local_id,"local");
+    const wrong={...c,route_constraints:{start_pad:{...c.route_constraints.start_pad,pad_id:"local"}}};
+    assert.equal((await f.route([wrong])).steps[0].route_constraints.start_pad.reason,"pad_not_found_for_owner");
+    delete c.route_constraints.start_pad.component_id;
+    assert.equal((await f.route([c])).steps[0].route_constraints.start_pad.reason,"pad_not_found_for_owner");
+    c.route_constraints.start_pad.component_id="component";
+    f.summaries[0].bbox.right+=1e-4;
+    assert.equal((await f.route([c])).steps[0].route_constraints.start_pad.reason,"pad_center_or_membership_unverified");
+});
+
+test("component via blocks another net and cannot serve as an added or completed via",async()=>{
+    const f=board(),a=point(10,10),b=point(60,10);
+    f.parts.push({...getters({PrimitiveId:"part"}),getAllPins:async()=>[]});
+    f.row("COMPONENT","part",{layerId:1,positionX:100,positionY:100});
+    f.row("PAD_NET",["PAD_NET","part","v","v"],{padNet:"G"});
+    f.vias.push(getters({PrimitiveId:"partv",Net:"G",ViaType:0,X:a.x,Y:a.y,Diameter:12,HoleDiameter:6,PrimitiveLock:false}));
+    f.summaries.push({type:"Via",primitiveId:"partv",componentId:"part",net:"G",layerId:12,
+        bbox:{left:4,right:16,top:16,bottom:4}});
+    let r=await f.route([track(a,b)]);
+    assert.equal(r.state,"ready");
+    assert.ok(r.steps[0].relations.some(x=>x.relation==="same_net_via_at_endpoint" && x.component_id==="part"));
+    r=await f.route([{...track(a,b),net:"X"}]);
+    assert.equal(r.state,"blocked");
+    assert.ok(r.steps[0].relations.some(x=>x.relation==="other_or_unassigned_net_contact"));
+    r=await f.route([via(a)]);
+    assert.equal(r.state,"blocked");assert.deepEqual(r.steps[0].matching_ids,[]);
+    assert.equal((await f.route([via(a)],["partv"])).steps[0].reason,"bound_id_missing_or_geometry_mismatch");
+    f.summaries[0].componentId="elsewhere";
+    assert.equal((await f.route([track(a,b)])).state,"blocked");
+});
+
+test("explicit placement limit checks intermediate and final order; defaults preserve advisory overlap and margin",async()=>{
+    const f=board();f.component("a","U1",10,10);f.component("b","U2",50,10);f.component("u","J1",130,10);
+    const move=(id,designator,x,to)=>({kind:"move_component",id,expected_pose:{at:point(x,10),rotation:0,layer:1,designator},
+        at:point(to,10),rotation:0});
+    const poly=[0,0,"L",150,0,150,50,0,50,0,0];
+    f.row("POLY","border",{polyType:"NORMAL",layerId:11,width:2,netName:null,path:poly});
+    f.eda.pcb_PrimitiveArc={getAll:async()=>[]};
+    f.eda.pcb_PrimitivePolyline={getAll:async()=>[getters({PrimitiveId:"border",PrimitiveType:"Polyline",Layer:11,
+        Net:null,LineWidth:2,Polygon:{getSource:()=>poly}})]};
+    const changes=[move("a","U1",10,50),move("b","U2",50,80)];
+    const advisory=await f.placement(changes),report=advisory.steps[0].clearance;
+    assert.equal(advisory.state,"ready");assert.equal(report.target_basis,"translated_native_box");
+    assert.equal(report.phases[0].overlaps,1);assert.equal(report.phases[1].overlaps,0);
+    assert.equal(report.outline.signed_margin_mil,5);
+    const strict=changes.map(c=>({...c,placement_limits:{min_component_gap_mil:0,min_outline_gap_mil:5}}));
+    const stopped=await f.placement(strict);assert.equal(stopped.state,"blocked");
+    assert.equal(stopped.steps[0].clearance.phases[0].result,"violated");
+    assert.equal(stopped.steps[0].clearance.phases[1].result,"within_requested_box_limit");
+    const rotation=await f.placement([{...move("a","U1",10,20),rotation:90,placement_limits:{min_outline_gap_mil:1}}]);
+    assert.equal(rotation.state,"blocked");assert.equal(rotation.steps[0].clearance.outline.result,"unverified");
+    const outside=await f.placement([{...move("b","U2",50,151),placement_limits:{min_outline_gap_mil:0}}]);
+    assert.equal(outside.steps[0].clearance.outline.signed_margin_mil,-6);assert.equal(outside.state,"blocked");
+    delete f.summaries.find(s=>s.primitiveId==="u").bbox;
+    const missing=await f.placement([{...move("a","U1",10,20),placement_limits:{min_component_gap_mil:1}}]);
+    assert.equal(missing.state,"blocked");assert.equal(missing.steps[0].clearance.phases[0].result,"unverified");
+});
+
+test("foreign-net contact, same-net interior split, unverified drill and near curved copper block; different layers do not",async()=>{
+    const a=point(0,0),b=point(80,0),c=[track(a,b)];
+    for(const [setup,reason] of [
+        [f=>f.line("cross",30,-10,30,10,"X"),"other_or_unassigned_net_contact"],
+        [f=>f.line("touch",30,0,30,10),"same_layer_crossing_or_split"],
+        [f=>f.line("stale",80,0,100,0,"G",1,"X"),"source_or_native_conflict"],
+        [f=>f.pad("hole",80,0,"G",["ROUND",4]),"pad_copper_contact_unproven"],
+        [f=>f.pad("P",80,0,"X"),"other_net_pad_in_envelope"],
+        [f=>{f.summaries.push({type:"Arc",primitiveId:"arc",net:"G",layerId:1,bbox:{left:30,right:40,top:6,bottom:-2}});},
+            "unmodeled_primitive_in_envelope"]]) {
+        const f=board();setup(f);const plan=await f.route(c);
+        assert.equal(plan.state,"blocked");assert.ok(plan.steps[0].relations.some(r=>r.relation===reason));
+    }
+    const f=board();f.line("bottom",30,-10,30,10,"X",2);f.pad("same",80,0);
+    const approved=await f.route(c);
+    assert.equal(approved.state,"ready");assert.ok(approved.steps[0].relations.some(r=>r.relation==="same_net_solid_pad_center"));
+    assert.equal((await f.route([via(point(30,0))])).state,"blocked");
+});
+
+test("requested foreign-copper gap uses both stroke radii, allows equality and checks through vias across signal layers",async()=>{
+    const f=board(),c=track(point(0,0),point(50,0));
+    const limited=(step,gap)=>({...step,route_constraints:{min_foreign_copper_gap_mil:gap}});
+    f.line("parallel",0,10,50,10,"X");
+    f.line("same",0,-7,50,-7,"G");
+    let r=await f.route([c]);
+    assert.equal(r.state,"ready");assert.equal(r.steps[0].route_constraints,undefined);
+    r=await f.route([limited(c,6)]);
+    assert.equal(r.state,"ready");assert.equal(r.steps[0].route_constraints.foreign_copper.state,"met");
+    r=await f.route([limited(c,6.001)]);
+    const gap=r.steps[0].route_constraints.foreign_copper;
+    assert.equal(r.state,"blocked");assert.equal(r.next_index,null);assert.equal(gap.below_minimum,1);
+    assert.equal(gap.examples[0].id,"parallel");assert.equal(gap.examples[0].nominal_gap_mil,6);
+    const bottom=board();
+    bottom.line("bottom",0,10,50,10,"X",2);
+    assert.equal((await bottom.route([limited(c,7)])).state,"ready");
+    r=await bottom.route([limited(via(point(25,0)),3)]);
+    assert.equal(r.state,"blocked");assert.equal(r.steps[0].route_constraints.foreign_copper.examples[0].nominal_gap_mil,2);
+});
+
+test("missing component inventory and curved or disagreeing spatial observations cannot release a strict route",async()=>{
+    const f=board(),c={...track(point(0,0),point(60,0)),route_constraints:{min_foreign_copper_gap_mil:6}};
+    for(let i=0;i<10;i++)f.summaries.push({type:"Arc",primitiveId:"arc"+i,net:"X",layerId:1,bbox:{left:10,right:12,bottom:7,top:9}});
+    f.summaries.push({type:"Fill",primitiveId:"far",net:"X",layerId:1,bbox:{left:0,right:50,bottom:80,top:90}});
+    let r=await f.route([c]),e=r.steps[0].route_constraints.foreign_copper;
+    assert.equal(r.next_index,null);assert.equal(e.state,"unverified");assert.equal(e.unverified_candidates,10);
+    assert.equal(e.examples.length,8);assert.equal(e.examples_omitted,2);assert.equal(e.envelope_exclusions,1);
+    assert.ok(e.examples.every(x=>x.nominal_gap_mil===null));
+    const mismatch=board();
+    mismatch.line("foreign",0,40,60,40,"X");mismatch.summaries[0].bbox.bottom=7;
+    r=await mismatch.route([c]);
+    assert.equal(r.steps[0].route_constraints.foreign_copper.examples[0].reason,"unverified_net_or_source");
+    const missing=board();
+    missing.row("COMPONENT","unobserved",{positionX:0,positionY:20,angle:0,layerId:1});
+    r=await missing.route([c]);
+    assert.equal(r.state,"blocked");assert.equal(r.steps[0].route_constraints.foreign_copper.state,"unverified");
+});
+
+test("new nearby copper with an unverified edge prevents constrained preview and dispatch without a board-source change",async()=>{
+    const f=board(),c={...track(point(0,0),point(50,0)),route_constraints:{min_foreign_copper_gap_mil:8}};
+    const load=name=>new AsyncFunction("req","uuid","eda","version","friendlyName",[...scripts.slice(0,-1),name].map(readScript).join("\n"));
+    const prepare=load("pcb_prepare.js"),apply=load("pcb_apply.js"),q={pcb_id:"b",change:c,save:false};
+    f.eda.dmt_Project={getCurrentProjectInfo:async()=>({uuid:"p",friendlyName:"Fixture"})};
+    let writes=0;f.eda.pcb_PrimitiveLine.create=async()=>{writes++;return null;};
+    const prepared=await prepare({input:q},"p",f.eda,"test","Fixture");
+    assert.equal(prepared.route_constraints.foreign_copper.state,"met");
+    f.summaries.push({type:"Arc",primitiveId:"nearby",net:"X",layerId:1,bbox:{left:5,right:10,bottom:7,top:9}});
+    assert.equal((await prepare({input:q},"p",f.eda,"test","Fixture")).issue,"pcb_route_constraints");
+    const result=await apply({input:{...q,tab:prepared.tab,before:prepared.before,guard:prepared.guard,
+        route_constraints:prepared.route_constraints,version:"test",expires:Math.floor(Date.now()/1000)+30}},"p",f.eda,"test","Fixture");
+    assert.equal(result.state,"rejected");assert.equal(writes,0);
+});
+
+test("future path intersections and distant off-diagonal envelopes are distinguished before any dispatch",async()=>{
+    const f=board(),p=point;
+    assert.equal((await f.route([track(p(0,0),p(40,40)),track(p(40,40),p(0,40)),track(p(0,40),p(40,0))])).state,"blocked");
+    f.summaries.push({type:"Arc",primitiveId:"distant",net:"X",layerId:1,bbox:{left:0,right:4,top:60,bottom:55}});
+    assert.equal((await f.route([track(p(0,0),p(100,100))])).state,"ready");
+});
+
+test("a newly reported foreign pad blocks single-step apply before the native create even while board source is unchanged",async()=>{
+    const f=board(),c=track(point(0,0),point(50,0));
+    assert.equal((await f.route([c])).state,"ready");
+    f.pads.push(getters({PrimitiveId:"unexpected",PrimitiveType:"Pad",Layer:1,X:50,Y:0,Net:"X",PadNumber:"1",Hole:null,
+        Pad:["RECT",10,10],SpecialPad:[],PadType:0}));
+    f.summaries.push({type:"Pad",primitiveId:"unexpected",layerId:1,net:"X",bbox:{left:45,right:55,top:5,bottom:-5}});
+    let writes=0;f.eda.pcb_PrimitiveLine.create=async()=>{writes++;};f.eda.pcb_Document={save:async()=>{writes++;}};
+    f.eda.dmt_Project={getCurrentProjectInfo:async()=>({uuid:"p",friendlyName:"project"})};
+    const src=await f.eda.sys_FileManager.getDocumentSource();
+    const guard=new Function("src",readScript("source_guard.js")+"\nreturn guardSource(src,'b','PCB');")(src);
+    const apply=new AsyncFunction("req","uuid","friendlyName","version","eda",scripts.slice(0,-1).map(readScript).join("\n")+"\n"+readScript("pcb_apply.js"));
+    const result=await apply({input:{pcb_id:"b",tab:"t",version:"v",guard,expires:Date.now()/1000+60,
+        save:false,change:c,before:null}},"p","project","v",f.eda);
+    assert.equal(result.state,"rejected");assert.equal(result.accepted,false);assert.equal(writes,0);
+});
+
+test("placement uses exact source and getter for each ID, rechecks and never infers who moved or saved it",async()=>{
+    const f=board();const a=f.component("A","U1",10,20),b=f.component("B","U2",25,35);
+    const move=(id,designator,from,to)=>({kind:"move_component",id,at:to,rotation:90,expected_pose:{at:from,rotation:0,layer:1,designator}});
+    const changes=[move("A","U1",point(10,20),point(50,60)),move("B","U2",point(25,35),point(90,80))];
+    let plan=await f.placement(changes);
+    assert.equal(plan.state,"ready");assert.equal(plan.next_index,0);
+    a.getState_X=()=>11;assert.equal((await f.placement(changes)).state,"blocked");
+    a.getState_X=()=>10;b.getState_Designator=()=>"U3";assert.equal((await f.placement(changes)).state,"blocked");
+    b.getState_Designator=()=>"U2";
+    const different=f.eda.pcb_PrimitiveComponent.get;let calls=0;
+    f.eda.pcb_PrimitiveComponent.get=async id=>{if(++calls>2) return undefined;return different(id);};
+    plan=await f.placement(changes);assert.equal(plan.issue,"workflow_unavailable");
+});

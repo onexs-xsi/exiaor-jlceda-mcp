@@ -1,0 +1,362 @@
+// Evidence for a user-drawn path. Every returned relation is either a modeled
+// stroke contact or a conservative native-envelope candidate. No DRC or edits.
+const pcbRouteKey=(...fields)=>JSON.stringify(fields);
+const pcbRouteNamed=s=>typeof s==="string" && !!s.trim();
+// Only compare two independent native geometry observations with this bound.
+// A user-specified endpoint or completed route step keeps its exact coordinates.
+const pcbRouteNumeric=(a,b)=>Number.isFinite(a)&&Number.isFinite(b)&&
+    Math.abs(a-b)<=Math.min(1e-8,8*Number.EPSILON*Math.max(1,Math.abs(a),Math.abs(b)));
+const pcbRouteSamePoint=(p,q)=>p&&q&&pcbRouteNumeric(p.x,q.x)&&pcbRouteNumeric(p.y,q.y);
+const pcbRoutePoint=(x,y)=>Number.isFinite(x) && Number.isFinite(y)?{x,y}:null;
+const pcbRouteBox=(x,y,u,v,r=0)=>{
+    if (![x,y,u,v,r].every(Number.isFinite) || r<0) return null;
+    const b={l:Math.min(x,u)-r,b:Math.min(y,v)-r,r:Math.max(x,u)+r,t:Math.max(y,v)+r};
+    return Object.values(b).every(Number.isFinite)?b:null;
+};
+const pcbRouteInBox=(p,b)=>b && p && p.x>=b.l && p.x<=b.r && p.y>=b.b && p.y<=b.t;
+const pcbRouteUnion=(boxes)=>boxes.length && boxes.every(Boolean)?boxes.reduce((a,b)=>({
+    l:Math.min(a.l,b.l),r:Math.max(a.r,b.r),b:Math.min(a.b,b.b),t:Math.max(a.t,b.t)})):null;
+const pcbRoutePadEnvelope=d=>{
+    const shape=d?.defaultPad;
+    if (!shape || !["RECT","ELLIPSE","OVAL","ROUNDRECT"].includes(shape.padType) || !Array.isArray(d.specialPad) || d.specialPad.length ||
+        ![shape.width,shape.height].every(n=>Number.isFinite(n)&&n>0) || ![d.padOffsetX,d.padOffsetY].every(Number.isFinite)) return null;
+    const radius=Math.hypot(shape.width,shape.height)/2+Math.hypot(d.padOffsetX,d.padOffsetY);
+    return pcbRouteBox(d.centerX,d.centerY,d.centerX,d.centerY,radius);
+};
+// A control-point hull bounds explicit straight and cubic paths. Rectangles
+// use a conservative radius valid for any anchor orientation/rotation.
+const pcbRoutePathEnvelope=(raw,width)=>{
+    if (!Array.isArray(raw)||!raw.length || !Number.isFinite(width)||width<0) return null;
+    const paths=Array.isArray(raw[0])?raw:[raw],boxes=[];let tokens=0;
+    for(const p of paths) {
+        if (!Array.isArray(p) || (tokens+=p.length)>200000) return null;
+        if (p[0]==="R" || p[0]==="CIRCLE") {
+            const radius=p[0]==="R"?Math.hypot(p[3],p[4]):p[3];
+            const b=pcbRouteBox(p[1],p[2],p[1],p[2],radius+width/2);
+            if (!b || !Number.isFinite(radius) || radius<=0) return null;
+            boxes.push(b);continue;
+        }
+        if (![p[0],p[1]].every(Number.isFinite)) return null;
+        let l=p[0],r=l,b=p[1],t=b;
+        for(let i=2;i<p.length;) {
+            const cmd=p[i++],arity=cmd==="L"?2:cmd==="C"?6:0,first=i;
+            if(!arity) return null;
+            while(i<p.length && Number.isFinite(p[i])) {
+                const x=p[i++],y=p[i++];if(!Number.isFinite(y)) return null;
+                l=Math.min(l,x);r=Math.max(r,x);t=Math.max(t,y);b=Math.min(b,y);
+            }
+            if(i===first || (i-first)%arity) return null;
+        }
+        boxes.push(pcbRouteBox(l,b,r,t,width/2));
+    }
+    return pcbRouteUnion(boxes);
+};
+const pcbRouteOverlap=(a,b,tolerance)=>!a || !b ||
+    !(a.r+tolerance<b.l || a.l-tolerance>b.r || a.t+tolerance<b.b || a.b-tolerance>b.t);
+const pcbRouteStroke=(kind,id,layer,net,a,b,width,hole=0)=>a && b && Number.isFinite(width) && width>0 &&
+    Number.isFinite(hole) && hole>=0 && hole<width && (kind==="via"?hole>0:!pcbEqual(a,b))?
+    {kind,id,layer,net,a,b,width,hole,bbox:pcbRouteBox(a.x,a.y,b.x,b.y,width/2)}:null;
+const pcbRouteProposed=c=>c.kind==="add_track"?pcbRouteStroke("line",null,c.layer,c.net,c.start,c.end,c.line_width):
+    c.kind==="add_via"?pcbRouteStroke("via",null,12,c.net,c.at,c.at,c.diameter,c.hole_diameter):null;
+const pcbRouteStrokeEqual=(a,b)=>a && b && a.kind===b.kind && a.layer===b.layer && a.net===b.net &&
+    a.width===b.width && a.hole===b.hole && ((pcbEqual(a.a,b.a)&&pcbEqual(a.b,b.b)) || (pcbEqual(a.a,b.b)&&pcbEqual(a.b,b.a)));
+const pcbRouteSourceAgrees=(a,b)=>a && b && a.kind===b.kind && a.layer===b.layer && a.net===b.net &&
+    pcbRouteNumeric(a.width,b.width) && pcbRouteNumeric(a.hole,b.hole) &&
+    ((pcbRouteSamePoint(a.a,b.a)&&pcbRouteSamePoint(a.b,b.b)) || (pcbRouteSamePoint(a.a,b.b)&&pcbRouteSamePoint(a.b,b.a)));
+const pcbRouteArray=(p)=>[p.x,p.y];
+const pcbRoutePointDistance=(p,a,b)=>{
+    const dx=b.x-a.x,dy=b.y-a.y,len=Math.hypot(dx,dy);
+    if (!len) return Math.hypot(p.x-a.x,p.y-a.y);
+    const t=Math.max(0,Math.min(len,(p.x-a.x)*dx/len+(p.y-a.y)*dy/len));
+    return Math.hypot((p.x-a.x)-t*dx/len,(p.y-a.y)-t*dy/len);
+};
+const pcbRouteContact=(a,b,tol)=>{
+    const split=a.kind==="line" && b.kind==="line" &&
+        pcbSegmentSplitRisk(pcbRouteArray(a.a),pcbRouteArray(a.b),pcbRouteArray(b.a),pcbRouteArray(b.b));
+    const gap=split?0:Math.min(pcbRoutePointDistance(a.a,b.a,b.b),pcbRoutePointDistance(a.b,b.a,b.b),
+        pcbRoutePointDistance(b.a,a.a,a.b),pcbRoutePointDistance(b.b,a.a,a.b))-(a.width+b.width)/2;
+    if (gap>tol) return null;
+    if (!a.trusted || !b.trusted) return {relation:"source_or_native_conflict",blocked:true};
+    if (!pcbRouteNamed(b.net) || a.net!==b.net) return {relation:"other_or_unassigned_net_contact",blocked:true};
+    if(b.kind==="via"&&b.owner && a.kind==="line" && ![1,2].includes(a.layer))
+        return {relation:"component_via_inner_annulus_unverified",blocked:true};
+    if (pcbRouteStrokeEqual(a,b)) return {relation:"coincident_existing_geometry",blocked:true};
+    if (split) return {relation:"same_layer_crossing_or_split",blocked:true};
+    const shared=[a.a,a.b].some(p=>[b.a,b.b].some(q=>pcbEqual(p,q)));
+    if (!shared) return {relation:"same_net_contact_away_from_endpoint",blocked:true};
+    if (a.kind==="via" && b.kind==="via") return {relation:"overlapping_drills",blocked:true};
+    const via=a.kind==="via"?a:b.kind==="via"?b:null,line=a.kind==="line"?a:b;
+    if (via && Math.hypot(line.b.x-line.a.x,line.b.y-line.a.y)+line.width/2<=via.hole/2+tol)
+        return {relation:"endpoint_inside_drill_copper_unproven",blocked:true};
+    return {relation:via?"same_net_via_at_endpoint":"same_net_shared_endpoint",blocked:false};
+};
+
+const pcbRoutingInventory=async(source,net,diagnostics={},strictForeign=false)=>{
+  try {
+    diagnostics.stage="native_inventory";
+    if (!pcbRouteNamed(net) || !await sameTab() || typeof source!=="string" || source.length>12*1024*1024) return null;
+    const [layers,names,lines,vias,pads,parts]=await Promise.all([eda.pcb_Layer.getAllLayers(),eda.pcb_Net.getAllNetsName(),
+        eda.pcb_PrimitiveLine.getAll(),eda.pcb_PrimitiveVia.getAll(),eda.pcb_PrimitivePad.getAll(),eda.pcb_PrimitiveComponent.getAll()]);
+    if (![layers,names,lines,vias,pads,parts].every(Array.isArray) || !await sameTab() ||
+        !names.includes(net) || names.filter(n=>n===net).length!==1 || parts.length>2048 || lines.length+vias.length+pads.length>20000) return null;
+    diagnostics.stage="layers";
+    const byLayer=new Map();
+    for (const l of layers) {
+        if (!Number.isInteger(l?.id) || byLayer.has(l.id)) return null;
+        if ((l.type==="SIGNAL" || l.type==="PLANE") && !pcbIsCopper(l.id) && l.layerStatus!==0) return null;
+        byLayer.set(l.id,l);
+    }
+    const signal=id=>{const l=byLayer.get(id);return pcbIsCopper(id)&&l?.type==="SIGNAL" && [1,2].includes(l.layerStatus) && l.locked===false;};
+    const allTypes=["Line","Arc","Via","Pad","ComponentPad","Polyline","Poured","Pour","Fill","Region","Image","String","Attribute","Object"];
+    const summary=[],byId=new Map(),push=(map,k,v)=>{if (!map.has(k)) map.set(k,[]);map.get(k).push(v);};
+    diagnostics.stage="spatial_summary";
+    let cursor,expectedTotal;
+    const cursors=new Set();
+    do {
+        if (!await sameTab()) return null;
+        const batch=await eda.pcb_Primitive.findPrimitives({types:allTypes,limit:200,...(cursor?{cursor}:{})});
+        if (!Array.isArray(batch?.items) || typeof batch.hasMore!=="boolean" || batch.items.length>200 ||
+            summary.length+batch.items.length>20000) return null;
+        if (batch.total!=null) {
+            if (!Number.isSafeInteger(batch.total) || batch.total<0 || batch.total>20000 ||
+                expectedTotal!=null && expectedTotal!==batch.total) return null;
+            expectedTotal=batch.total;
+        }
+        for (const r of batch.items) {
+            if (!pcbRouteNamed(r?.primitiveId) || !allTypes.includes(r.type)) return null;
+            const b=r.bbox;
+            const entry={id:r.primitiveId,type:r.type,layer:r.layerId,net:r.net,owner:r.componentId??null,
+                bbox:b?pcbRouteBox(b.left,b.top,b.right,b.bottom):null};
+            summary.push(entry);push(byId,entry.id,entry);
+        }
+        cursor=batch.hasMore?batch.nextCursor:null;
+        if (batch.hasMore && (!pcbRouteNamed(cursor) || cursors.has(cursor) || !batch.items.length)) return null;
+        if (cursor) cursors.add(cursor);
+    } while(cursor);
+    if (expectedTotal!=null && expectedTotal!==summary.length) return null;
+    diagnostics.stage="component_pads";
+    const nativePins=new Map(),allPins=[],owners=new Set(),mappings=pcbPadTerminalIndex();
+    for(const v of vias)mappings.register(v.getState_PrimitiveId(),null,null);
+    const pinKey=p=>pcbRouteKey(p.getState_PrimitiveId(),p.getState_X(),p.getState_Y(),p.getState_Layer(),
+        p.getState_Net(),String(p.getState_PadNumber()));
+    for(let i=0;i<parts.length;i+=12) {
+        if (!await sameTab()) return null;
+        const groups=await Promise.all(parts.slice(i,i+12).map(async part=>[part.getState_PrimitiveId(),await part.getAllPins()]));
+        for (const [owner,pins] of groups) {
+            if (!pcbRouteNamed(owner) || owners.has(owner) || !Array.isArray(pins) || allPins.length+pins.length>30000) return null;
+            owners.add(owner);
+            for (const p of pins) {
+                if (p.getState_ParentComponentPrimitiveId()!==owner) return null;
+                const entry={owner,p};allPins.push(entry);push(nativePins,pinKey(p),entry);
+                mappings.register(p.getState_PrimitiveId(),owner,pcbPadNumber(p.getState_PadNumber()));
+            }
+        }
+    }
+    const srcByKey=new Map(),sourceOwners=new Map(),aux=[],obs=[],used=new Set(),usedSource=new Set();
+    const sourceFamilies={LINE:"Line",ARC:"Arc",CARC:"Arc",VIA:"Via",PAD:"Pad",POLY:"Polyline",POURED:"Poured",POUR:"Pour",
+        REGION:"Region",FILL:"Fill",STRING:"String",ATTR:"Attribute",IMAGE:"Image",TEARDROP:"Object",OBJ:"Object"};
+    diagnostics.stage="source_records";
+    let recordCount=0,unlocatedTerminal=false;
+    if (!pcbVisitRecords(source,r=>{
+        if (++recordCount>120000) return false;
+        const t=r.header.type,id=r.header.id;
+        if (t==="COMPONENT") {sourceOwners.set(id,(sourceOwners.get(id)??0)+1);return true;}
+        if (t==="PAD_NET") {
+            const m=pcbPadMapping(id,r.body());
+            const full=mappings.full(m);
+            if(!full)return false;
+            if(strictForeign && mappings.nativeCount(full)!==1)unlocatedTerminal=true;
+            mappings.add(m);return true;
+        }
+        if (!Object.hasOwn(sourceFamilies,t)) {
+            // A future spatial primitive on copper cannot silently disappear from a guarded route.
+            const d=r.body();
+            if (d && (pcbIsCopper(d.layerId)||d.layerId===12) && ["path","centerX","startX","positionX","x"].some(k=>Object.hasOwn(d,k)))
+                aux.push({id,type:t,layer:d.layerId,bbox:null,net:d.netName});
+            return true;
+        }
+        const d=r.body(),family=sourceFamilies[t],v={id,type:family,record:t,d};
+        push(srcByKey,pcbRouteKey(family,id),v);return true;
+    },true)) return null;
+    diagnostics.stage="geometry";
+    const copperLayer=id=>Number.isInteger(id) && (id===12 || pcbIsCopper(id));
+    const summaryFor=(id,type)=> (byId.get(id)??[]).filter(s=>s.type===type || type==="Pad"&&s.type==="ComponentPad");
+    const sourceFor=(id,type)=>srcByKey.get(pcbRouteKey(type,id))??[];
+    const sourceStroke=r=>{
+        const d=r.d;
+        if (r.type==="Line") return pcbRouteStroke("line",r.id,d.layerId,d.netName,pcbRoutePoint(d.startX,d.startY),
+            pcbRoutePoint(d.endX,d.endY),d.width);
+        if (r.type==="Via" && d.viaType==="NORMAL" && Array.isArray(d.unusedInnerLayers) && !d.unusedInnerLayers.length) {
+            const p=pcbRoutePoint(d.centerX,d.centerY);
+            return pcbRouteStroke("via",r.id,12,d.netName,p,p,d.viaDiameter,d.holeDiameter);
+        }
+        return null;
+    };
+    const nativeStroke=(p,type)=>{
+        const id=p.getState_PrimitiveId(),n=p.getState_Net(),layer=type==="Via"?12:p.getState_Layer();
+        if (type==="Line" && Number.isInteger(layer) && !copperLayer(layer)) return;
+        let track;
+        if (type==="Line") track=pcbRouteStroke("line",id,layer,n,pcbRoutePoint(p.getState_StartX(),p.getState_StartY()),
+            pcbRoutePoint(p.getState_EndX(),p.getState_EndY()),p.getState_LineWidth());
+        else if (p.getState_ViaType()===0) {
+            const at=pcbRoutePoint(p.getState_X(),p.getState_Y());
+            track=pcbRouteStroke("via",id,12,n,at,at,p.getState_Diameter(),p.getState_HoleDiameter());
+        }
+        const ss=sourceFor(id,type),sums=summaryFor(id,type),raw=ss.length===1?ss[0]:null;
+        const direct=track && raw && !mappings.sourceRows(id).length && pcbRouteSourceAgrees(track,sourceStroke(raw)) && sums.length===1 &&
+            sums[0].net===n && !sums[0].owner && sums[0].layer===layer &&
+            [raw.d.parentId,raw.d.parentComponentId].every(v=>v==null||v==="");
+        const viaMap=type==="Via"&&mappings.resolve(id,null,null,n,true),owner=viaMap?.row?.component_id;
+        const spatial=sums.length===1?sums[0]:null;
+        const embedded=track && !ss.length && !sourceFor(id,"Pad").length && viaMap?.status==="component_via_id_net_agree" &&
+            owners.has(owner) && sourceOwners.get(owner)===1 && spatial?.owner===owner && spatial.net===n &&
+            spatial.layer===12 && spatial.bbox && ["l","r","t","b"].every(k=>pcbRouteNumeric(spatial.bbox[k],track.bbox[k]));
+        if (direct || embedded)used.add(sums[0]);
+        if (direct)usedSource.add(raw);
+        let clearanceBox=null,verified=false;
+        if(strictForeign && track){
+            const sourceShape=direct?sourceStroke(raw):null;
+            clearanceBox=pcbRouteUnion([track.bbox,...(sourceShape?[sourceShape.bbox]:[]),...(spatial?.bbox?[spatial.bbox]:[])]);
+            verified=clearanceBox && ["l","r","b","t"].every(k=>pcbRouteNumeric(clearanceBox[k],track.bbox[k])) &&
+                (direct?pcbRouteStrokeEqual(track,sourceShape):!!embedded);
+        }
+        obs.push(track?{...track,type,owner:embedded?owner:null,trusted:!!(direct||embedded),
+            clearance_bbox:clearanceBox,clearance_geometry_verified:!!verified,
+            direct_unlocked:!!direct && pcbStandaloneUnlocked(raw.d) && p.getState_PrimitiveLock()===false}:
+            {kind:"unknown",id,type,layer,net:n,bbox:pcbRouteUnion(sums.map(s=>s.bbox))});
+    };
+    for(const p of lines) nativeStroke(p,"Line");
+    for(const p of vias) nativeStroke(p,"Via");
+    const emittedPins=new Set();
+    const addPad=(p,owner)=>{
+        const id=p.getState_PrimitiveId(),layer=p.getState_Layer(),n=p.getState_Net(),number=pcbPadNumber(p.getState_PadNumber()),
+            center=pcbRoutePoint(p.getState_X(),p.getState_Y());
+        if (Number.isInteger(layer) && !copperLayer(layer)) return;
+        const sums=summaryFor(id,"Pad");
+        const ss=sourceFor(id,"Pad"),src=ss.length===1?ss[0]:null;
+        const link=owner?mappings.resolve(id,owner,number,n):null;
+        const belongs=owner?sourceOwners.get(owner)===1 && !ss.length && !sourceFor(id,"Via").length &&
+            link.status==="owner_id_number_net_agree":src && !mappings.sourceRows(id).length &&
+            pcbRouteSamePoint({x:src.d.centerX,y:src.d.centerY},center) && src.d.layerId===layer &&
+            src.d.netName===n && src.d.num!=null && pcbPadNumber(src.d.num)===number && !src.d.parentId && !src.d.parentComponentId;
+        let bbox=pcbRouteUnion(sums.map(s=>s.bbox));
+        if (src && !owner) {
+            const rawBox=pcbRoutePadEnvelope(src.d);
+            bbox=rawBox && bbox?pcbRouteUnion([bbox,rawBox]):null;
+        }
+        const trusted=!!(center && belongs && sums.length===1 && sums[0].layer===layer && sums[0].net===n && (owner?sums[0].owner===owner:!sums[0].owner) &&
+            pcbRouteInBox(center,bbox));
+        if (trusted) {used.add(sums[0]);if(!owner) usedSource.add(src);}
+        const shape=p.getState_Pad(),special=p.getState_SpecialPad?.();
+        const simple=(owner || (src?.d.padOffsetX===0 && src.d.padOffsetY===0 && Array.isArray(src.d.specialPad) && !src.d.specialPad.length)) &&
+            typeof p.getState_SpecialPad==="function" && (special===undefined || Array.isArray(special)&&!special.length) &&
+            p.getState_Hole()===null && p.getState_PadType()===0 && ["RECT","ELLIPSE","OVAL"].includes(shape?.[0]) &&
+            Number.isFinite(shape[1]) && shape[1]>0 && Number.isFinite(shape[2]) && shape[2]>0;
+        // An explicit endpoint also needs the independently reported pad envelope
+        // center. This is checked separately from the conservative search envelope.
+        const nativeBox=sums.length===1?sums[0].bbox:null;
+        const anchoredCenter=trusted && simple && nativeBox && nativeBox.r>nativeBox.l && nativeBox.t>nativeBox.b &&
+            pcbRouteNumeric(center.x,nativeBox.l+(nativeBox.r-nativeBox.l)/2) &&
+            pcbRouteNumeric(center.y,nativeBox.b+(nativeBox.t-nativeBox.b)/2) &&
+            (owner || (src.d.hole==null && src.d.defaultPad?.padType===shape[0]));
+        obs.push({kind:"pad",type:"Pad",id,owner,layer,net:n,number,center,bbox,trusted,solid_center:!!simple,
+            source_local_id:link?.row?.source_local_id??null,
+            verified_center:!!anchoredCenter});
+    };
+    for(const p of pads) {
+        const possible=nativePins.get(pinKey(p))??[];
+        if (possible.length===1 && !emittedPins.has(possible[0]) && p.getState_ParentComponentPrimitiveId?.()===possible[0].owner)
+            {emittedPins.add(possible[0]);addPad(possible[0].p,possible[0].owner);}
+        else addPad(p,null);
+    }
+    for(const x of allPins) if(!emittedPins.has(x)) addPad(x.p,x.owner);
+    for(const s of summary) if (!used.has(s) && s.type!=="Pour" && (copperLayer(s.layer)||!Number.isInteger(s.layer)||["Poured","Via"].includes(s.type)))
+        obs.push({...s,kind:"unknown",layer:s.type==="Via"?12:s.layer});
+    for(const group of srcByKey.values()) for(const r of group) {
+        if (usedSource.has(r)||r.type==="Pour") continue; // A pour definition itself is not poured copper.
+        let layer=r.d.layerId??(r.type==="Via"?12:null);
+        if (r.type==="Poured") layer=sourceFor(r.d.targetId,"Pour")[0]?.d.layerId??null;
+        if (Number.isInteger(layer) && !copperLayer(layer)) continue;
+        if (r.type==="Attribute" && r.d.x===null && r.d.y===null && r.d.keyVisible===false && r.d.valueVisible===false) continue;
+        const stroke=sourceStroke(r),sums=summaryFor(r.id,r.type);
+        if (stroke) obs.push({...stroke,type:r.type,trusted:false});
+        else {
+            let bbox=pcbRouteUnion(sums.map(s=>s.bbox)),d=r.d;
+            if (r.type==="Arc") {
+                const chord=Math.hypot(d.endX-d.startX,d.endY-d.startY),sweep=Math.abs(d.angle);
+                const reach=chord/2*Math.tan(sweep*Math.PI/720)+d.width/2;
+                const sourceBox=sweep>0 && sweep<360 && Number.isFinite(d.width) && d.width>=0?
+                    pcbRouteBox(d.startX,d.startY,d.endX,d.endY,reach):null;
+                bbox=sourceBox?(bbox?pcbRouteUnion([bbox,sourceBox]):sourceBox):null;
+            } else if (r.type==="Pad") {
+                const sourceBox=pcbRoutePadEnvelope(d);
+                bbox=sourceBox?(bbox?pcbRouteUnion([sourceBox,bbox]):sourceBox):null;
+            } else if (Object.hasOwn(d,"path")) {
+                const width=d.strokeWidth??d.width??0;
+                const sourceBox=pcbRoutePathEnvelope(d.path,width);
+                bbox=sourceBox?(bbox?pcbRouteUnion([sourceBox,bbox]):sourceBox):null;
+            }
+            obs.push({kind:"unknown",id:r.id,type:r.type,layer,net:d.netName??null,bbox});
+        }
+    }
+    for(const s of aux) obs.push({...s,kind:"unknown"});
+    if (obs.length>30000 || !await sameTab()) return null;
+    const activePlanes=layers.filter(l=>l.type==="PLANE" && l.layerStatus!==0).map(l=>l.id);
+    const incompleteOwners=strictForeign && (sourceOwners.size!==owners.size ||
+        [...sourceOwners].some(([id,n])=>n!==1||!owners.has(id)));
+    return {obs,signal,foreign_inventory_incomplete:unlocatedTerminal||incompleteOwners,outline_items:summary.filter(s=>s.layer===11),
+        through:pcbThroughLayers(layers)&&!activePlanes.length,coverage:{active_plane_layers:activePlanes,
+        native_summaries:summary.length,board_lines:lines.length,
+        native_via_getters:vias.length,board_vias:vias.length,matched_component_vias:obs.filter(o=>o.kind==="via"&&o.trusted&&o.owner).length,
+        board_pad_getters:pads.length,component_instances:parts.length,modeled_and_conservative_candidates:obs.length}};
+  } catch {return null;}
+};
+
+// Slab intersection with an expanded box. A hit is conservative at rounded
+// stroke corners. A miss excludes the whole stroke from this native envelope.
+const pcbRouteNearEnvelope=(target,box,eps)=>{
+    if (!box) return true;
+    let low=0,high=1;
+    const radius=target.width/2+eps;
+    for (const [k,l,r] of [["x","l","r"],["y","b","t"]]) {
+        const x=target.a[k],delta=target.b[k]-x,min=box[l]-radius,max=box[r]+radius;
+        if (delta===0) {if(x<min || x>max) return false;continue;}
+        let a=(min-x)/delta,b=(max-x)/delta;
+        if (a>b) [a,b]=[b,a];
+        low=Math.max(low,a);high=Math.min(high,b);if(low>high) return false;
+    }
+    return true;
+};
+const pcbRouteReview=(c,inventory,ignore=null)=>{
+    const proposed=pcbRouteProposed(c),target=proposed&&{...proposed,trusted:true};
+    const relations=[],candidates=[];let count=0,blockers=0;
+    const add=(o,label,blocked)=>{
+        if (relations.length<32) relations.push({id:o.id??null,type:o.type??null,layer:o.layer??null,net:o.net??null,
+            component_id:o.owner??null,pad_number:o.number??null,relation:label,blocks_preview:blocked});
+        count++;if(blocked) blockers++;
+    };
+    if (!target?.bbox || (target.kind==="via"?!inventory.through:!inventory.signal(target.layer))) {
+        add({},"required_copper_layer_unavailable",true);
+    } else for (const o of inventory.obs) {
+        if (o===ignore) continue;
+        if (target.kind!=="via" && Number.isInteger(o.layer) && o.layer!==12 && o.layer!==target.layer) continue;
+        const tol=128*Number.EPSILON*Math.max(1,...Object.values(target.bbox).map(Math.abs),
+            ...Object.values(o.bbox??{}).map(Math.abs));
+        if (!pcbRouteOverlap(target.bbox,o.bbox,tol) || !pcbRouteNearEnvelope(target,o.bbox,tol)) continue;
+        if (o.kind==="line" || o.kind==="via") {
+            const relation=pcbRouteContact(target,o,tol);
+            if (relation) {
+                if (relation.relation==="coincident_existing_geometry" && !o.owner && pcbRouteNamed(o.id)) candidates.push(o.id);
+                add(o,relation.relation,relation.blocked);
+            }
+        } else if (o.kind==="pad") {
+            const centered=pcbEqual(target.a,o.center)||pcbEqual(target.b,o.center);
+            const same=o.trusted && o.net===target.net && centered && o.solid_center;
+            add(o,same?(target.kind==="via"?"same_net_via_at_solid_pad_center":"same_net_solid_pad_center"):
+                !o.trusted?"unverified_pad_in_envelope":o.net!==target.net?"other_net_pad_in_envelope":
+                "pad_copper_contact_unproven",!same);
+        } else add(o,"unmodeled_primitive_in_envelope",true);
+    }
+    return {blocked:blockers!==0,blockers,relation_count:count,relations,relations_omitted:count-relations.length,
+        matching_ids:[...new Set(candidates)].slice(0,8)};
+};

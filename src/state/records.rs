@@ -12,21 +12,10 @@ const CORRUPT: Problem = Problem {
 const MAX_METADATA: u64 = 64 * 1024;
 const MAX_SOURCE: u64 = 16 * 1024 * 1024;
 
-// PCB comparison adds exactly three flags. No text or source fragments
-// are permitted in this nested field.
+// Apply the same bounded metadata schema as the PCB writer; source paths
+// and geometry are never receipt fields.
 fn pcb_delta(value: &Value) -> bool {
-    value.as_object().is_some_and(|o| {
-        o.len() == 3
-            && [
-                "initialized_unassigned_net",
-                "removed_unused_unassigned_net",
-                "sequential_tickets",
-            ]
-            .iter()
-            .all(|&key| value[key].is_boolean())
-            && !(value["initialized_unassigned_net"] == true
-                && value["removed_unused_unassigned_net"] == true)
-    })
+    crate::pcb::write::checked_delta(value).is_some()
 }
 
 fn metadata(dir: &Path, file: &str) -> Result<Option<Value>, Problem> {
