@@ -26,6 +26,82 @@ fn apply(preview: &Value) -> Outcome {
     .apply()
 }
 
+#[test]
+fn net_names_use_utf8_bytes_and_preserve_only_editable_exact_names() {
+    let (dir, mut args) = project();
+    for name in [
+        "n".repeat(512),
+        format!("{}ab", "电".repeat(170)),
+        "电 源".into(),
+        "DaTa:信号".into(),
+    ] {
+        args["pages"][0]["wires"][0]["net"] = json!(name);
+        assert_eq!(
+            preview(&args).unwrap()["request"]["pages"][0]["wires"][0]["net"],
+            name
+        );
+    }
+    for name in [
+        "n".repeat(513),
+        "电".repeat(171),
+        "".into(),
+        "　".into(),
+        " NET".into(),
+        "NET　".into(),
+        "A\tB".into(),
+        "A\nB".into(),
+        "A\0B".into(),
+        "A\u{0085}B".into(),
+    ] {
+        args["pages"][0]["wires"][0]["net"] = json!(name);
+        assert_eq!(preview(&args).unwrap_err(), INVALID);
+    }
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn a_full_length_multibyte_net_round_trips_through_review_connections_and_rename() {
+    let (dir, mut args) = project();
+    let name = format!("DaTa: {}AB", "线".repeat(168));
+    assert_eq!(name.len(), 512);
+    args["pages"][0]["wires"][0]["net"] = json!(name);
+    let created = apply(&preview(&args).unwrap()).unwrap();
+    assert_eq!(created["verified"], true);
+    let page = &created["pages"][0];
+    let read = json!({"path":args["output_dir"],"document_id":page["document_id"],"view":"nets","net":name});
+    let review = serde_json::from_value::<crate::eprj::review::Review>(read.clone())
+        .unwrap()
+        .run()
+        .await
+        .unwrap();
+    let groups = serde_json::from_value::<crate::eprj::connections::Inspect>(read)
+        .unwrap()
+        .run()
+        .await
+        .unwrap();
+    for result in [review, groups] {
+        assert_eq!(result["total"], 1);
+        assert_eq!(result["items"][0]["net"], name);
+    }
+    let rename=serde_json::from_value::<crate::eprj::wiring::Request>(json!({
+        "path":args["output_dir"],"output_dir":dir.path().join("renamed"),"document_id":page["document_id"],
+        "change":{"kind":"rename_wire","wire_id":page["wires"][0]["wire_id"],"old_net":name,"new_net":"电源"}
+    })).unwrap().run().await.unwrap();
+    let result = serde_json::from_value::<crate::eprj::wiring::Apply>(json!({
+        "request":rename["request"],"plan_id":rename["plan_id"]
+    }))
+    .unwrap()
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(result["verified"], true);
+    assert_eq!(result["change"]["old_net"], name);
+    assert_eq!(
+        result["connections"]["after"]["target_group"]["net"],
+        "电源"
+    );
+}
+
 #[tokio::test]
 async fn two_pages_round_trip_and_work_with_existing_file_views() {
     let (dir, args) = project();

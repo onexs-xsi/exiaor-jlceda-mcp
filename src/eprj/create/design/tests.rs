@@ -30,6 +30,52 @@ fn apply(plan: &Value) -> Outcome {
 }
 
 #[tokio::test]
+async fn designator_byte_boundary_round_trips_through_review_and_pin_filters() {
+    let (dir, mut args) = example();
+    let longest = format!("{}1", "U".repeat(511));
+    for bad in [
+        format!("{longest}0"),
+        "U甲1".into(),
+        "U１".into(),
+        " U1".into(),
+        "U1 ".into(),
+        "U\t1".into(),
+        "DaTa:U1".into(),
+        "U".into(),
+        "1".into(),
+        String::new(),
+    ] {
+        args["designator"] = json!(bad);
+        assert_eq!(preview(&args).unwrap_err(), INVALID);
+    }
+    assert!(!dir.path().join("design").exists());
+    args["designator"] = json!(longest);
+    let created = apply(&preview(&args).unwrap()).unwrap();
+    assert_eq!(created["verified"], true);
+    let mut read = json!({"path":args["project"]["output_dir"],"document_id":created["document_id"],
+        "view":"components","designator":longest});
+    let review = serde_json::from_value::<crate::eprj::review::Review>(read.clone())
+        .unwrap()
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(review["total"], 1);
+    assert_eq!(review["items"][0]["designator"], longest);
+    assert_eq!(review["items"][0]["designator_source"], "component");
+    read["view"] = json!("pins");
+    let pins = serde_json::from_value::<crate::eprj::connections::Inspect>(read)
+        .unwrap()
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(pins["total"], 2);
+    for pin in pins["items"].as_array().unwrap() {
+        assert_eq!(pin["designator"], longest);
+        assert_eq!(pin["component_id"], created["component_id"]);
+    }
+}
+
+#[tokio::test]
 async fn generated_device_has_resolvable_links_and_an_editable_placement() {
     let (dir, args) = example();
     let plan = preview(&args).unwrap();

@@ -2,8 +2,8 @@
 #[cfg(test)]
 mod tests;
 use super::{
-    Access, Action, Outcome, Plan, Problem, Project, STALE, TTL, document, edit, epoch, record,
-    sha256,
+    Access, Action, MAX_LABEL_BYTES, Outcome, Plan, Problem, Project, STALE, TTL, document, edit,
+    epoch, record, sha256,
 };
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const INVALID: Problem = Problem {
     code: "invalid_args",
-    message: "Use an existing page title, a name, a value and a letter-plus-digit designator. Supply positive even body dimensions, positive pin length and 1 to 1024 unique terminals with distinct side positions and separated pads.",
+    message: "Use an existing page title, a name, a value and an ASCII letter-plus-digit designator up to 512 bytes. Supply positive even body dimensions, positive pin length and 1 to 1024 unique terminals with distinct side positions and separated pads.",
 };
 
 #[derive(
@@ -54,7 +54,7 @@ pub struct Request {
     page: String,
     /// Local device name, also used for the symbol and footprint titles.
     name: String,
-    /// Explicit designator: ASCII letters followed by digits.
+    /// Explicit designator of up to 512 bytes, with ASCII letters followed by ASCII digits.
     designator: String,
     /// Initial Value attribute on the device and its single placed instance.
     value: String,
@@ -122,7 +122,8 @@ impl Request {
         let prefix = self
             .designator
             .trim_end_matches(|c: char| c.is_ascii_digit());
-        if prefix.is_empty()
+        if self.designator.len() > MAX_LABEL_BYTES
+            || prefix.is_empty()
             || prefix.len() == self.designator.len()
             || !prefix.bytes().all(|b| b.is_ascii_alphabetic())
             || !valid(&self.name)

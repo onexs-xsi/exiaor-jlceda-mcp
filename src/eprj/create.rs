@@ -14,9 +14,10 @@ use std::{
 };
 
 const TTL: u64 = 600;
+const MAX_LABEL_BYTES: usize = 512;
 const INVALID: Problem = Problem {
     code: "invalid_args",
-    message: "Provide one or more distinct page titles, safe names, nonblank text and net names, and distinct wire endpoints.",
+    message: "Use distinct page titles, safe names, nonblank text and distinct wire endpoints. Net names require 1 to 512 UTF-8 bytes without outer whitespace or control characters.",
 };
 const STALE: Problem = Problem {
     code: "stale_plan",
@@ -64,7 +65,8 @@ struct Wire {
     start: [i32; 2],
     /// [x,y] in 10 mil, distinct from start.
     end: [i32; 2],
-    /// Explicit nonblank NET value. A shared name does not verify connectivity.
+    /// Explicit NET value, 1 to 512 UTF-8 bytes without outer whitespace or control characters.
+    /// A shared name does not verify connectivity.
     net: String,
 }
 
@@ -145,7 +147,9 @@ impl Request {
                     || p.texts.iter().any(|t| !valid_text(&t.value))
                     || p.wires.iter().any(|w| {
                         w.start == w.end
-                            || !valid_text(&w.net)
+                            || w.net.is_empty()
+                            || w.net.len() > MAX_LABEL_BYTES
+                            || w.net.trim() != w.net
                             || w.net.chars().any(char::is_control)
                     })
             })

@@ -311,6 +311,8 @@ cargo run --locked -- schema schematic.preview --kind add_wire
 
 用 `eda_read` 调用 `file.create_preview`，得到预览、入口名、图页和原语标识。指定一个不存在的新绝对目录，最后一级名称用作工程名。方案名和图页标题用于文件名。
 
+网名使用 1 至 512 个 UTF-8 字节，无首尾空白或控制字符。自定义器件的位号由英文字母和随后的数字组成，最多 512 字节。创建、读取及后续修订遵循相同的长度上限。
+
 ```json
 {
   "id": "file.create_preview",
