@@ -19,7 +19,7 @@ const PREPARE: &str = concat!(
     "\n",
     include_str!("editor/prepare.js")
 );
-const VALID_SECONDS: u64 = 600;
+pub(crate) const VALID_SECONDS: u64 = 600;
 
 #[derive(Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -60,7 +60,7 @@ struct Snapshot {
     guard: String,
 }
 
-fn epoch() -> Result<u64, Problem> {
+pub(crate) fn epoch() -> Result<u64, Problem> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -73,6 +73,10 @@ fn epoch() -> Result<u64, Problem> {
 // A new serialization of the same page changes three DOCHEAD metadata fields.
 // Keep the full payload of every other line, including unknown records.
 fn revision(source: &str, id: &str) -> Result<String, Problem> {
+    document_revision(source, id, "SCH_PAGE")
+}
+
+pub(crate) fn document_revision(source: &str, id: &str, doc_type: &str) -> Result<String, Problem> {
     let (line, body) = source.split_once('\n').ok_or(INVALID_REPLY)?;
     let (outer, inner) = line
         .trim_end()
@@ -83,7 +87,7 @@ fn revision(source: &str, id: &str) -> Result<String, Problem> {
     let meta: Value = serde_json::from_str(outer).map_err(|_| INVALID_REPLY)?;
     let mut header: Value = serde_json::from_str(inner).map_err(|_| INVALID_REPLY)?;
     if meta["type"] != "DOCHEAD"
-        || header["docType"] != "SCH_PAGE"
+        || header["docType"] != doc_type
         || header["uuid"] != id
         || body.is_empty()
     {
@@ -211,7 +215,7 @@ const APPLY: &str = concat!(
     "\n",
     include_str!("editor/apply.js")
 );
-const STALE: Problem = Problem {
+pub(crate) const STALE: Problem = Problem {
     code: "stale_plan",
     message: "The proposed change, window, document or revision no longer matches. Preview again.",
 };
@@ -225,25 +229,23 @@ pub struct Apply {
     plan_id: String,
 }
 
-impl Apply {
-    fn check_expiry(&self) -> Result<u64, Problem> {
-        let expires = crate::state::parse_plan(&self.plan_id)?;
-        let now = epoch()?;
-        if expires <= now || expires > now + VALID_SECONDS {
-            return Err(Problem {
-                code: "expired_plan",
-                message: "The preview has expired or its time is invalid. Preview again.",
-            });
-        }
-        Ok(expires)
+pub(crate) fn check_expiry(plan_id: &str) -> Result<u64, Problem> {
+    let expires = crate::state::parse_plan(plan_id)?;
+    let now = epoch()?;
+    if expires <= now || expires > now + VALID_SECONDS {
+        return Err(Problem {
+            code: "expired_plan",
+            message: "The preview has expired or its time is invalid. Preview again.",
+        });
     }
+    Ok(expires)
 }
 
 impl Action for Apply {
     const ACCESS: crate::catalog::Access = crate::catalog::Access::Write;
     async fn run(self) -> Outcome {
         use crate::state::{Lease, UNKNOWN};
-        let expires = self.check_expiry()?;
+        let expires = check_expiry(&self.plan_id)?;
         let req = &self.request;
         req.validate()?;
         let lease = Lease::acquire(&req.project_id, &self.plan_id)?;
@@ -251,7 +253,7 @@ impl Action for Apply {
         if req.plan_id(&snapshot, expires) != self.plan_id {
             return Err(STALE);
         }
-        self.check_expiry()?;
+        check_expiry(&self.plan_id)?;
         let operation = json!(req.change)["kind"].clone();
         let payload = json!({
             "change":req.change,"page_id":req.page_id,"tab":snapshot.tab,"guard":snapshot.guard,
@@ -346,6 +348,18 @@ mod tests {
         assert_ne!(original, req.plan_id(&snap, 100));
         assert!(json!(snap.info).get("session").is_none());
     }
+    #[test]
+    fn native_revisions_bind_both_document_type_and_id() {
+        let body = sample(1, "pcb", "content").replace("SCH_PAGE", "PCB");
+        assert!(document_revision(&body, "pcb", "PCB").is_ok());
+        assert_eq!(document_revision(&body, "other", "PCB"), Err(INVALID_REPLY));
+        assert_eq!(revision(&body, "pcb"), Err(INVALID_REPLY));
+        assert!(
+            check_expiry("1-0000000000000000000000000000000000000000000000000000000000000000")
+                .is_err()
+        );
+    }
+
     #[test]
     fn save_and_delete_are_explicit() {
         let mut req: Request =

@@ -10,7 +10,11 @@ use crate::catalog::Problem;
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::{io::AsyncReadExt, process::Command, time::timeout};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::Command,
+    time::timeout,
+};
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -165,31 +169,60 @@ fn decode(bytes: &[u8]) -> Result<Value, Problem> {
     }
 }
 
-async fn run(exe: &Path, args: &[&str]) -> Result<Value, Problem> {
+async fn run(exe: &Path, args: &[&str], source: Option<&str>) -> Result<Value, Problem> {
     let mut command = Command::new(exe);
     #[cfg(windows)]
     command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let mut child = command
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(if source.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|_| UNAVAILABLE)?;
+        .map_err(|e| {
+            #[cfg(windows)]
+            if e.raw_os_error() == Some(206) {
+                return Problem {
+                    code: "cli_argument_size",
+                    message: "The JSON request exceeds the Windows command-line limit.",
+                };
+            }
+            let _ = e;
+            UNAVAILABLE
+        })?;
     // Neither CLI logs nor unrelated window metadata belong in tool errors.
     // Allows a 10 MiB native export plus base64 and the CLI envelope.
     const MAX_REPLY: u64 = 16 * 1024 * 1024;
     let mut data = Vec::new();
     let mut output = child.stdout.take().ok_or(CLI_FAILED)?.take(MAX_REPLY + 1);
-    if output
-        .read_to_end(&mut data)
-        .await
-        .map_err(|_| CLI_FAILED)?
-        > MAX_REPLY as usize
-    {
-        return Err(INVALID_REPLY);
-    }
+    // Stream fixed source and drain output concurrently. Dynamic input stays JSON in --args.
+    // Closing stdin signals EOF even when the client keeps the process alive.
+    let send = async {
+        if let Some(source) = source {
+            let mut pipe = child.stdin.take().ok_or(CLI_FAILED)?;
+            pipe.write_all(source.as_bytes())
+                .await
+                .map_err(|_| CLI_FAILED)?;
+            pipe.shutdown().await.map_err(|_| CLI_FAILED)?;
+        }
+        Ok(())
+    };
+    let receive = async {
+        let count = output
+            .read_to_end(&mut data)
+            .await
+            .map_err(|_| CLI_FAILED)?;
+        if count > MAX_REPLY as usize {
+            return Err(INVALID_REPLY);
+        }
+        Ok(())
+    };
+    tokio::try_join!(send, receive)?;
     if !child.wait().await.map_err(|_| CLI_FAILED)?.success() {
         return Err(CLI_FAILED);
     }
@@ -223,8 +256,8 @@ pub async fn invoke_bound(
         return Err(INVALID_TARGET);
     }
     let exe = executable()?;
-    timeout(Duration::from_secs(20), async {
-        let before = select_window(&run(&exe, &["session", "list"]).await?, &target.project)?;
+    timeout(Duration::from_secs(30), async {
+        let before = select_window(&run(&exe, &["session", "list"],None).await?, &target.project)?;
         if binding.is_some_and(|b| b.session != before.id || b.mode != before.mode) {
             return Err(CHANGED);
         }
@@ -240,22 +273,22 @@ pub async fn invoke_bound(
                 "--session",
                 &before.id,
                 "--timeout",
-                "7000",
-                "--code",
-                &code,
+                "20000",
+                "--code-file",
+                "-",
                 "--args",
                 &args,
-            ],
+            ],Some(&code),
         )
         .await?;
-        let after = select_window(&run(&exe, &["session", "list"]).await?, &target.project)?;
+        let after = select_window(&run(&exe, &["session", "list"],None).await?, &target.project)?;
         let info = verify(&value, target, before, after)?;
         Ok((info, value.get_mut("data").ok_or(INVALID_REPLY)?.take()))
     })
     .await
     .map_err(|_| Problem {
         code: "cli_timeout",
-        message: "Timed out waiting for JLCEDA Pro.",
+        message: "Timed out waiting for JLCEDA Pro. An invoked operation can still finish. Check the target and receipt before retrying.",
     })?
 }
 

@@ -1,12 +1,12 @@
 // The server compares the full canonical SHA-256 before dispatch. Recheck
 // changes during the handoff here using UTF-16 block checksums (not authorization).
-const guardSource = (source) => {
+const guardSource = (source, documentId=page.uuid, documentType="SCH_PAGE") => {
     const line = source.indexOf("\n");
     const top = source.slice(0,line).trimEnd().slice(0,-1);
     const split = top.indexOf("||");
     const meta = JSON.parse(top.slice(0,split));
     const head = JSON.parse(top.slice(split+2));
-    if (line < 0 || meta.type !== "DOCHEAD" || head.uuid !== page.uuid || head.docType !== "SCH_PAGE")
+    if (line < 0 || meta.type !== "DOCHEAD" || head.uuid !== documentId || head.docType !== documentType)
         throw Error("Document identity changed");
     for(const name of ["client","updateTime","version"]) delete head[name];
     const body = source.slice(line+1);
