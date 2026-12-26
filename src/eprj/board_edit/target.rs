@@ -1,7 +1,8 @@
 use super::{
-    BTreeMap, Change, INVALID, LAYER, Log, MISMATCH, Problem, Record, Request, SCOPE, Value, board,
-    json,
+    BTreeMap, Change, INVALID, LAYER, Log, MISMATCH, Problem, Record, Request, SCOPE, Status,
+    Value, board, json,
 };
+use crate::json_input::Unique;
 
 fn valid(s: &str) -> bool {
     !s.trim().is_empty() && s.len() <= 512 && !s.chars().any(char::is_control)
@@ -52,6 +53,29 @@ fn layers(rows: &[&Record], change: &Change) -> Result<(), Problem> {
             _ => false,
         },
         Change::ViaSize { .. } => {
+            // A two-layer board need not declare unused inner layers. When the
+            // board does have inner-layer evidence, require a matching declaration
+            // before deciding whether its lock is relevant to the through via.
+            for r in rows {
+                let layer = match r.header["type"].as_str() {
+                    Some("LAYER_PHYS") => {
+                        let code = board::key(r, 2).and_then(|k| k[1].as_i64()).ok_or(LAYER)?;
+                        if r.data.get("layerId").is_some_and(|v| v != code) {
+                            return Err(LAYER);
+                        }
+                        Some(code)
+                    }
+                    Some("LINE" | "ARC" | "PAD" | "POLY" | "FILL" | "REGION" | "STRING") => {
+                        r.data["layerId"].as_i64()
+                    }
+                    _ => None,
+                };
+                if let Some(inner @ 15..=46) = layer
+                    && !declarations.contains_key(&inner)
+                {
+                    return Err(LAYER);
+                }
+            }
             enabled(1, "TOP")
                 && enabled(2, "BOTTOM")
                 && declarations
@@ -73,7 +97,7 @@ fn layers(rows: &[&Record], change: &Change) -> Result<(), Problem> {
     if ok { Ok(()) } else { Err(LAYER) }
 }
 
-fn supported(d: &Value, kind: &str) -> bool {
+fn editable_field(kind: &str, key: &str) -> bool {
     let common = ["partitionId", "groupId", "locked", "zIndex"];
     let allowed: &[&str] = match kind {
         "LINE" => &[
@@ -110,13 +134,46 @@ fn supported(d: &Value, kind: &str) -> bool {
         ],
         _ => return false,
     };
+    common.contains(&key) || allowed.contains(&key)
+}
+
+fn supported(d: &Value, kind: &str) -> bool {
     d["groupId"] == 0
         && d["partitionId"].is_null()
         && flag(&d["locked"]) == Some(false)
-        && d.as_object().is_some_and(|obj| {
-            obj.keys()
-                .all(|k| common.contains(&k.as_str()) || allowed.contains(&k.as_str()))
-        })
+        && d.as_object()
+            .is_some_and(|obj| obj.keys().all(|k| editable_field(kind, k)))
+}
+
+// Only known top-level schema fields are structural. Keep checking their
+// values, and treat keys in opaque maps as possible primitive IDs.
+fn structural_field(kind: &str, key: &str) -> bool {
+    editable_field(kind, key)
+        || matches!(
+            (kind, key),
+            (
+                "LAYER",
+                "layerId" | "layerType" | "layerName" | "use" | "show" | "locked"
+            ) | (
+                "LAYER_PHYS",
+                "layerId" | "zIndex" | "material" | "thickness"
+            ) | ("CANVAS", "unit" | "originX" | "originY")
+                | ("ATTR", "parentId" | "key" | "value")
+                | ("META", "title" | "name" | "board")
+                | (
+                    "COMPONENT",
+                    "x" | "y" | "angle" | "layerId" | "locked" | "footprintPrimitives"
+                )
+                | ("ARC" | "POLY" | "PAD", "layerId" | "netName" | "locked")
+                | ("ARC" | "POLY", "width" | "angle")
+                | ("POLY" | "BOARD", "path")
+                | (
+                    "PAD",
+                    "num" | "centerX" | "centerY" | "padAngle" | "plated" | "defaultPad"
+                )
+                | ("PAD_NET", "padNet")
+                | ("FOOTPRINT_NET", "net")
+        )
 }
 
 pub(super) const OWNERSHIP: Problem = Problem {
@@ -149,7 +206,7 @@ fn possible_composite(data: &Value, id: &str) -> bool {
 
 fn references(r: &Record, id: &str) -> Result<bool, Problem> {
     let kind = r.header["type"].as_str().ok_or(SCOPE)?;
-    if possible_composite(&r.data, id) {
+    if possible_composite(&r.data, id) || possible_composite(&r.header, id) {
         return Ok(true);
     }
     if let Some(fields) = r.data.as_object() {
@@ -167,7 +224,7 @@ fn references(r: &Record, id: &str) -> Result<bool, Problem> {
             {
                 continue;
             }
-            if key == id || mentions(value, id) {
+            if (key == id && !structural_field(kind, key)) || mentions(value, id) {
                 return Ok(true);
             }
         }
@@ -175,28 +232,39 @@ fn references(r: &Record, id: &str) -> Result<bool, Problem> {
         return Ok(true);
     }
     if r.header.as_object().is_some_and(|obj| {
-        obj.iter()
-            .any(|(key, v)| !matches!(key.as_str(), "type" | "ticket" | "id") && mentions(v, id))
+        obj.iter().any(|(key, v)| {
+            !matches!(key.as_str(), "type" | "ticket" | "id") && (key == id || mentions(v, id))
+        })
     }) {
         return Ok(true);
     }
-    // PAD_NET and FOOTPRINT_NET store component and local IDs in the outer JSON array string.
+    // Mapping keys have separate component and local IDs. Pad numbers are
+    // labels, so a numeric-looking primitive ID need not match them.
     if matches!(kind, "PAD_NET" | "FOOTPRINT_NET") {
         let size = if kind == "PAD_NET" { 4 } else { 3 };
         let key = board::key(r, size).ok_or(SCOPE)?;
+        if size == 4 && !key[2].is_string() && !key[2].is_i64() && !key[2].is_u64() {
+            return Err(SCOPE);
+        }
         let owner = key[1].as_str().filter(|v| valid(v)).ok_or(SCOPE)?;
-        let local = key[size - 1].as_str().ok_or(SCOPE)?;
+        let local = key[size - 1].as_str().filter(|v| valid(v)).ok_or(SCOPE)?;
         return Ok(owner == id || id.strip_prefix(owner) == Some(local));
     }
-    if let Some(raw) = r.header["id"]
-        .as_str()
-        .filter(|v| v.trim_start().starts_with('['))
-        && !matches!(
+    if let Some(raw) = r.header["id"].as_str().map(str::trim_start)
+        && raw.starts_with(['[', '{'])
+    {
+        let Unique(decoded) = serde_json::from_str(raw).map_err(|_| SCOPE)?;
+        let Some(key) = decoded.as_array() else {
+            return Ok(mentions(&decoded, id));
+        };
+        if matches!(
             kind,
             "NET" | "LAYER" | "LAYER_PHYS" | "LAYER_FILL" | "PRIMITIVE"
-        )
-    {
-        let key: Vec<Value> = serde_json::from_str(raw).map_err(|_| SCOPE)?;
+        ) && key.first().is_some_and(|v| v == kind)
+            && key.iter().all(|v| !v.is_array() && !v.is_object())
+        {
+            return Ok(false);
+        }
         // An opaque keyed record may store an owner and local ID separately.
         return Ok(key.iter().any(|v| mentions(v, id))
             || id.char_indices().skip(1).any(|(i, _)| {
@@ -340,6 +408,21 @@ impl Request {
             })
         {
             return Err(SCOPE);
+        }
+        // Same-ticket copies with identical data can carry different header
+        // extensions. A physical reordering must not hide an owner or a link.
+        for duplicate in log
+            .records
+            .iter()
+            .filter(|r| r.document_id == self.document_id && r.status == Status::Duplicate)
+        {
+            if duplicate.header["id"] == self.record_id {
+                if duplicate.header != row.header {
+                    return Err(SCOPE);
+                }
+            } else if references(duplicate, &self.record_id)? {
+                return Err(SCOPE);
+            }
         }
         for &other in &rows {
             if row.line == other.line {

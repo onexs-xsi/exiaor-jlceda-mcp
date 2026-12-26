@@ -321,3 +321,170 @@ fn actual_composite_ids_or_unresolved_component_ownership_block_revision() {
     }
     assert!(!dir.path().join("copy").exists());
 }
+
+#[test]
+fn duplicate_target_headers_and_hidden_references_cannot_depend_on_record_order() {
+    let (dir, req) = fixture();
+    let pcb = dir.path().join("input").join(PCB);
+    let line = BOARD
+        .lines()
+        .find(|s| s.contains(r#""ticket":5}"#))
+        .unwrap();
+    let extended = line.replace(r#""ticket":5"#, r#""ticket":5,"ownerId":"u""#);
+    for pair in [format!("{line}\n{extended}"), format!("{extended}\n{line}")] {
+        fs::write(&pcb, BOARD.replace(line, &pair)).unwrap();
+        assert_eq!(preview(&req).unwrap_err(), SCOPE);
+    }
+    let other = BOARD
+        .lines()
+        .find(|s| s.contains(r#""ticket":8}"#))
+        .unwrap();
+    let linked = other.replace(r#""ticket":8"#, r#""ticket":8,"parentId":"track""#);
+    fs::write(&pcb, BOARD.replace(other, &format!("{other}\n{linked}"))).unwrap();
+    assert_eq!(preview(&req).unwrap_err(), SCOPE);
+    assert!(!dir.path().join("copy").exists());
+    fs::write(&pcb, BOARD.replace(line, &format!("{line}\n{line}"))).unwrap();
+    let output = apply(&preview(&req).unwrap()).unwrap();
+    assert_eq!(output["verified"], true);
+}
+
+#[test]
+fn nested_or_ambiguous_header_ids_and_split_header_references_block_revision() {
+    let (dir, mut req) = fixture();
+    let pcb = dir.path().join("input").join(PCB);
+    for key in [
+        r#"{"parentId":"track"}"#,
+        r#"["FUTURE",{"links":{"track":1}}]"#,
+        r#"["FUTURE",{"parentId":"track","parent\u0049d":"other"}]"#,
+        r#"{"parentId":"track""#,
+    ] {
+        let raw = BOARD.replace(r#""id":"other""#, &format!(r#""id":{}"#, json!(key)));
+        fs::write(&pcb, raw).unwrap();
+        assert_eq!(preview(&req).unwrap_err(), SCOPE);
+    }
+    req["record_id"] = json!("u7");
+    for raw in [
+        prefixed_id().replace(r#"\"7\",\"land\""#, r#"{\"parentId\":\"u7\"},\"land\""#),
+        prefixed_id().replace(r#"\"land\""#, r#"\"\""#),
+        prefixed_id().replace(
+            r#""ticket":8"#,
+            r#""ticket":8,"componentId":"u","primitiveId":"7""#,
+        ),
+        prefixed_id().replace(
+            r#""id":"other""#,
+            r#""id":"{\"componentId\":\"u\",\"localId\":\"7\"}""#,
+        ),
+    ] {
+        fs::write(&pcb, raw).unwrap();
+        assert_eq!(preview(&req).unwrap_err(), SCOPE);
+    }
+    assert!(!dir.path().join("copy").exists());
+}
+
+#[test]
+fn via_needs_inner_layer_state_when_geometry_or_the_physical_stack_mentions_it() {
+    let (dir, mut req) = fixture();
+    req["record_id"] = json!("v");
+    req["change"] = json!({"kind":"via_size","net":"SIG","old_diameter_mil":20,"old_hole_mil":10,
+        "new_diameter_mil":20,"new_hole_mil":12});
+    let pcb = dir.path().join("input").join(PCB);
+    let physical = r#"{"type":"LAYER_PHYS","id":"[\"LAYER_PHYS\",15]","ticket":18}||{"zIndex":2,"material":"copper","thickness":0.35}|"#;
+    let track = r#"{"type":"LINE","id":"inner","ticket":19}||{"groupId":0,"locked":false,"layerId":15,"netName":"SIG","startX":0,"startY":2,"endX":16,"endY":2,"width":6}|"#;
+    let layer = r#"{"type":"LAYER","id":"[\"LAYER\",15]","ticket":20}||{"layerType":"SIGNAL","use":1,"locked":0}|"#;
+    let insert = |extra: &str| {
+        let anchor = r#"{"type":"CANVAS""#;
+        fs::write(&pcb, BOARD.replace(anchor, &format!("{extra}\n{anchor}"))).unwrap();
+    };
+    for evidence in [physical, track] {
+        insert(evidence);
+        assert_eq!(preview(&req).unwrap_err(), LAYER);
+    }
+    let complete = format!("{physical}\n{track}\n{layer}");
+    insert(&complete.replace(r#""locked":0"#, r#""locked":1"#));
+    assert_eq!(preview(&req).unwrap_err(), LAYER);
+    assert!(!dir.path().join("copy").exists());
+    insert(&complete);
+    let output = apply(&preview(&req).unwrap()).unwrap();
+    assert_eq!(output["change"]["after"], json!({"holeDiameter":12.0}));
+}
+
+#[test]
+fn structural_field_names_are_not_links_but_opaque_keys_and_reference_values_are() {
+    let (dir, mut req) = fixture();
+    let pcb = dir.path().join("input").join(PCB);
+    for id in ["x", "locked", "use", "unit"] {
+        req["record_id"] = json!(id);
+        let raw = BOARD.replacen(r#""id":"track""#, &format!(r#""id":"{id}""#), 1);
+        fs::write(&pcb, &raw).unwrap();
+        assert!(preview(&req).is_ok());
+    }
+    req["record_id"] = json!("x");
+    let raw = BOARD.replacen(r#""id":"track""#, r#""id":"x""#, 1);
+    for linked in [
+        raw.replace(r#""opaque":["#, r#""refs":{"x":true},"opaque":["#),
+        raw.replace(r#""opaque":["#, r#""x":1,"opaque":["#),
+        raw.replace(r#""fontSize":16"#, r#""fontSize":16,"parentId":"x""#),
+    ] {
+        fs::write(&pcb, linked).unwrap();
+        assert_eq!(preview(&req).unwrap_err(), SCOPE);
+    }
+    fs::write(&pcb, raw).unwrap();
+    assert_eq!(
+        apply(&preview(&req).unwrap()).unwrap()["change"]["record_id"],
+        "x"
+    );
+}
+
+#[test]
+fn same_board_title_and_primitive_id_in_another_pcb_do_not_affect_the_target() {
+    let (dir, req) = fixture();
+    let source = dir.path().join("input");
+    let other = "pcb/second.epcb2";
+    let anchor = r#"{"type":"CANVAS""#;
+    let first = BOARD.replace(
+        anchor,
+        &format!(
+            "{}\n{anchor}",
+            r#"{"type":"META","ticket":17}||{"title":"Shared"}|"#
+        ),
+    );
+    let second = first
+        .split_once(r#"{"type":"DOCHEAD"}||{"docType":"FOOTPRINT""#)
+        .unwrap()
+        .0
+        .replace(r#""uuid":"b""#, r#""uuid":"b2""#)
+        .replace(r#""opaque":["#, r#""parentId":"track","opaque":["#);
+    fs::write(source.join(PCB), &first).unwrap();
+    fs::write(source.join(other), &second).unwrap();
+    let result = apply(&preview(&req).unwrap()).unwrap();
+    assert_eq!(result["change"]["document_id"], "b");
+    assert_eq!(result["change"]["file"], PCB);
+    let output = dir.path().join("copy");
+    assert_eq!(fs::read_to_string(source.join(PCB)).unwrap(), first);
+    assert_eq!(fs::read_to_string(source.join(other)).unwrap(), second);
+    assert_eq!(fs::read_to_string(output.join(other)).unwrap(), second);
+    let copy = Project::read(&output).unwrap();
+    for (doc, width) in [("b", 8.25), ("b2", 6.0)] {
+        let row = copy
+            .log
+            .effective()
+            .find(|r| r.document_id == doc && r.header["id"] == "track")
+            .unwrap();
+        assert_eq!(row.data["width"].as_f64(), Some(width));
+    }
+}
+
+#[test]
+fn equal_replacements_never_create_a_plan_or_destination() {
+    let (dir, mut req) = fixture();
+    req["change"]["new_width_mil"] = json!(6.0);
+    assert_eq!(preview(&req).unwrap_err(), INVALID);
+    req["record_id"] = json!("v");
+    req["change"] = json!({"kind":"via_size","net":"SIG","old_diameter_mil":20,"old_hole_mil":10,
+        "new_diameter_mil":20,"new_hole_mil":10});
+    assert_eq!(preview(&req).unwrap_err(), INVALID);
+    req["record_id"] = json!("mark");
+    req["change"] = json!({"kind":"silk_text","layer_id":3,"old_text":"REV A","new_text":"REV A"});
+    assert_eq!(preview(&req).unwrap_err(), INVALID);
+    assert!(!dir.path().join("copy").exists());
+}
