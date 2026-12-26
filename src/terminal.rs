@@ -16,7 +16,7 @@ const USAGE: Problem = Problem {
 };
 const INVALID_INPUT: Problem = Problem {
     code: "invalid_json",
-    message: "Provide one UTF-8 JSON object with unique keys via --stdin or --json (read: 1 MiB, write: 1.25 MiB).",
+    message: "Provide one UTF-8 JSON object with unique keys via --stdin or --json (read: 1 MiB, write: 2 MiB).",
 };
 
 pub(crate) fn help() {
@@ -34,8 +34,9 @@ schema    Show one input schema and its effects. Use --kind for one operation.
 read      Call an eda_read capability. Use {{}} for an empty argument object.
 write     Call an eda_write capability. May create files, edit or save a document.
 
-Pass one UTF-8 JSON object with unique keys (read: 1 MiB, write: 1.25 MiB).
---stdin reads through EOF. Use compact JSON when returning a large preview plan.
+Pass one UTF-8 JSON object with unique keys (read: 1 MiB, write: 2 MiB).
+--stdin reads through EOF. Return request and plan_id as compact JSON.
+The byte limits include any UTF-8 BOM and trailing newline.
 Prefer --stdin for private arguments. --json may appear in history and process lists.
 Results go to stdout as JSON. Errors go to stderr as JSON (1 tool, 2 usage)."
     );
@@ -133,6 +134,12 @@ pub(crate) async fn run(args: &[&str]) -> ExitCode {
     };
     if result.is_error == Some(true) {
         eprintln!("{value}");
+        return ExitCode::FAILURE;
+    }
+    if args.first() == Some(&"read")
+        && let Err(err) = json_input::check_preview(&value, json_input::LocalInput::Terminal)
+    {
+        eprintln!("{}", json!({"code":err.code,"message":err.message}));
         return ExitCode::FAILURE;
     }
     println!("{value}");

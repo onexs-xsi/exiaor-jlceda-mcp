@@ -133,6 +133,7 @@
     return note.filter(Boolean).join(' ');
   }
   function errorText(error) {
+    if (error.code === 'preview_too_large') return '补齐默认值和计划号后，写入请求超过 2 MiB。请缩小范围后重新预览。';
     return (error.code ? error.code + ' · ' : '') + error.message;
   }
 

@@ -1,16 +1,77 @@
 //! Decode raw JSON with unique keys, before a map can hide repeated fields.
+use crate::catalog::Problem;
 use serde::{
-    Deserialize, Deserializer,
+    Deserialize, Deserializer, Serialize,
     de::{self, MapAccess, SeqAccess, Visitor},
 };
 use serde_json::{Map, Value};
 use std::fmt;
 
 // Byte limits for a one-shot terminal input or the complete console message.
-// Writes must fit a preview's normalized request (including empty page lists)
-// plus its plan ID. The independent stdio MCP transport keeps its own framing.
+// Pages and placements gain defaults when serialized. Check the actual plan
+// below too. The independent stdio MCP transport keeps its own framing.
 pub(crate) const READ_LIMIT: usize = 1024 * 1024;
-pub(crate) const WRITE_LIMIT: usize = 1280 * 1024;
+pub(crate) const WRITE_LIMIT: usize = 2 * READ_LIMIT;
+
+pub(crate) enum LocalInput<'a> {
+    Terminal,
+    /// Preview capability ID, used to size the corresponding write envelope.
+    #[cfg_attr(not(all(windows, feature = "desktop")), allow(dead_code))]
+    Console(&'a str),
+}
+
+const PREVIEW_TOO_LARGE: Problem = Problem {
+    code: "preview_too_large",
+    message: "The normalized plan exceeds the 2 MiB local write limit. Reduce the request and preview again.",
+};
+
+fn console_overhead(preview: &str) -> usize {
+    let id = match preview {
+        "file.preview" => "file.apply",
+        "file.create_preview" => "file.create",
+        "file.design_preview" => "file.design",
+        "file.wiring_preview" => "file.wiring",
+        "file.board_preview" => "file.board_apply",
+        "schematic.preview" | "schematic.module" => "schematic.apply",
+        "pcb.preview" => "pcb.apply",
+        "project.page_preview" => "project.page_apply",
+        // Leave room for the longest current write ID on other plan results.
+        _ => "project.page_apply",
+    };
+    // A later submission can have a longer sequence number. Reserve all 16
+    // digits and replace the empty object with the compact arguments below.
+    let envelope = serde_json::json!({
+        "seq":9_007_199_254_740_991_u64,"op":"write",
+        "args":{"id":id,"args":{}},"confirmed":true
+    });
+    envelope.to_string().len() - 2
+}
+
+/// Check only what a local caller must send back. Large evidence tables,
+/// completed modules without a next step and write receipts are not plans.
+pub(crate) fn check_preview(value: &Value, target: LocalInput<'_>) -> Result<(), Problem> {
+    #[derive(Serialize)]
+    struct Plan<'a> {
+        request: &'a Value,
+        plan_id: &'a str,
+    }
+    let request = &value["request"];
+    let Some(plan_id) = value["plan_id"].as_str() else {
+        return Ok(());
+    };
+    if value["applied"] != false || !request.is_object() {
+        return Ok(());
+    }
+    let overhead = match target {
+        LocalInput::Terminal => 0,
+        LocalInput::Console(preview) => console_overhead(preview),
+    };
+    let bytes = serde_json::to_vec(&Plan { request, plan_id }).map_err(|_| PREVIEW_TOO_LARGE)?;
+    if bytes.len() > WRITE_LIMIT - overhead {
+        return Err(PREVIEW_TOO_LARGE);
+    }
+    Ok(())
+}
 
 pub(crate) struct Unique(pub(crate) Value);
 
@@ -73,6 +134,51 @@ pub(crate) fn parse(bytes: &[u8]) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn compact_plan_counts_utf8_escapes_and_the_complete_console_envelope() {
+        let mut args =
+            json!({"request":{"label":"私密\"\\\n","padding":""},"plan_id":"private-id"});
+        let frame = json!({"seq":9_007_199_254_740_991_u64,"op":"write",
+            "args":{"id":"file.design","args":args},"confirmed":true});
+        let padding = WRITE_LIMIT - frame.to_string().len();
+        let overhead = frame.to_string().len() - args.to_string().len();
+        args["applied"] = json!(false);
+        args["request"]["padding"] = json!("x".repeat(padding));
+        check_preview(&args, LocalInput::Console("file.design_preview")).unwrap();
+        args["request"]["padding"] = json!("x".repeat(padding + 1));
+        let error = check_preview(&args, LocalInput::Console("file.design_preview")).unwrap_err();
+        assert_eq!(error.code, "preview_too_large");
+        assert!(!error.message.contains("私密") && !error.message.contains("private-id"));
+        args["request"]["padding"] = json!("x".repeat(padding + overhead));
+        check_preview(&args, LocalInput::Terminal).unwrap();
+        args["request"]["padding"] = json!("x".repeat(padding + overhead + 1));
+        assert_eq!(
+            check_preview(&args, LocalInput::Terminal),
+            Err(PREVIEW_TOO_LARGE)
+        );
+        args["applied"] = json!(true);
+        check_preview(&args, LocalInput::Terminal).unwrap();
+    }
+
+    #[test]
+    fn evidence_and_finished_module_are_not_part_of_a_write() {
+        let mut result = json!({"applied":false,"request":null,"plan_id":null,
+            "before":"x".repeat(WRITE_LIMIT + 1)});
+        check_preview(&result, LocalInput::Console("schematic.module")).unwrap();
+        result["request"] = json!({"page_id":"A"});
+        result["plan_id"] = json!("p");
+        for id in [
+            "schematic.module",
+            "schematic.preview",
+            "pcb.preview",
+            "project.page_preview",
+        ] {
+            check_preview(&result, LocalInput::Console(id)).unwrap();
+        }
+    }
+
     #[test]
     fn unrelated_maps_can_reuse_keys_and_values_keep_their_types() {
         let text=r#"{"items":[{"x":-1,"y":1.25,"z":null},{"x":0,"y":1e3,"z":true}],"v":"信号","n":18446744073709551615}"#.as_bytes();

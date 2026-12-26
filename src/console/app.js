@@ -72,9 +72,9 @@
   const unsent=(code,message)=>Object.assign(error(code,message),{notSent:true});
   function sizeError(op,request) {
     // A preview returns normalized defaults and a plan ID in addition to user data.
-    const limit=op==='write'?1280:1024;
+    const limit=op==='write'?2048:1024;
     return new TextEncoder().encode(request).length>limit*1024 ?
-      '请求超过 '+(op==='write'?'1.25':'1')+' MiB，请缩小范围。':'';
+      '请求超过 '+(op==='write'?'2':'1')+' MiB，请缩小范围。':'';
   }
   function preflight(op,args) {
     return sizeError(op,JSON.stringify({seq:seq+1,op,args,confirmed:op==='write'}));

@@ -53,6 +53,7 @@ async fn redirected_default_command_prints_help_without_waiting_for_stdin() {
         assert!(output.status.success());
         assert!(output.stderr.is_empty());
         let help = String::from_utf8(output.stdout).unwrap();
+        assert!(help.contains("read: 1 MiB, write: 2 MiB"));
         for command in ["serve", "find", "schema", "read", "write"] {
             assert!(help.contains(&format!("{} {command}", env!("CARGO_PKG_NAME"))));
         }
@@ -181,7 +182,7 @@ fn stdin_rejects_malformed_input_and_enforces_separate_byte_limits() {
     assert_eq!(invoke(&args, &large, 0)["name"], env!("CARGO_PKG_NAME"));
     large.push(b' ');
     assert_eq!(invoke(&args, &large, 2)["code"], "invalid_json");
-    large.resize(1280 * 1024, b' ');
+    large.resize(2 * 1024 * 1024, b' ');
     assert_eq!(
         invoke(&["write", "server.info", "--stdin"], &large, 1)["code"],
         "wrong_tool"

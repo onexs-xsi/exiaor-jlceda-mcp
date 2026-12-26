@@ -66,7 +66,16 @@ async fn invoke(server: &Server, envelope: Value) -> Result<CallToolResult, Prob
         "connection" => CallToolResult::structured(connection::check().await?),
         "find" => server.eda_find(parameters(args)?),
         "schema" => server.eda_schema(parameters(args)?),
-        "read" => server.eda_read(parameters(args)?).await,
+        "read" => {
+            let id = args["id"].as_str().unwrap_or_default().to_owned();
+            let result = server.eda_read(parameters(args)?).await;
+            if result.is_error != Some(true)
+                && let Some(value) = &result.structured_content
+            {
+                json_input::check_preview(value, json_input::LocalInput::Console(&id))?;
+            }
+            result
+        }
         "write" if confirmed => server.eda_write(parameters(args)?).await,
         "write" => return Err(UNCONFIRMED),
         _ => return Err(INVALID),
@@ -135,7 +144,7 @@ pub(super) async fn dispatch(server: &Server, raw: &str) -> Value {
         result["error"]["not_sent"] = json!(true);
         result
     };
-    const TOO_LARGE: &str = "Use up to 1 MiB per message or 1.25 MiB for writes.";
+    const TOO_LARGE: &str = "Use up to 1 MiB per message or 2 MiB for writes.";
     if raw.len() > json_input::WRITE_LIMIT {
         return reject("message_too_large", TOO_LARGE);
     }
