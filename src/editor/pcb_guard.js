@@ -1,6 +1,6 @@
 const q = req.input;
 const active = () => eda.dmt_SelectControl.getCurrentDocumentInfo();
-const first = await active();
+const first = {...await active()};
 if (first?.documentType !== 3 || first.parentProjectUuid !== uuid)
     return {issue:"no_active_pcb"};
 if (!first.tabId || !first.uuid || (q.pcb_id != null && q.pcb_id !== first.uuid))
@@ -18,8 +18,12 @@ const page = rows => {
     const end = q.offset + items.length;
     return {items, total:rows.length, offset:q.offset, next_offset:end < rows.length ? end : null};
 };
-const readPcb = async read => {
+const readPcb = async (read,writing=false) => {
     const result = await read();
-    if (!(await sameTab())) return {issue:"pcb_changed"};
+    if (!await sameTab().catch(()=>false)) {
+        if (!writing) return {issue:"pcb_changed"};
+        const {id,accepted,applied,saved,phase}=result;
+        return {pcb:{id:pcb.uuid},state:"unknown",verified:false,id,accepted,applied,saved,phase};
+    }
     return {pcb:{id:pcb.uuid, name:pcb.name, board_name:pcb.parentBoardName ?? null}, ...result};
 };

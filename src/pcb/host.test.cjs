@@ -7,7 +7,7 @@ const script = name => readFileSync(join(__dirname, "..", "editor", name), "utf8
 const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
 const withGuard = name => new AsyncFunction("req", "uuid", "eda",
     script("pcb_guard.js") + "\n" + script(name));
-const inspect = withGuard("pcb_inspect.js");
+const inspect = new AsyncFunction("req","uuid","eda",["pcb_guard.js","pcb_source.js","pcb_inspect.js"].map(script).join("\n"));
 const drc = withGuard("pcb_drc.js");
 const input = args => ({input:{offset:0, limit:20, ...args}});
 const doc = {documentType:3, parentProjectUuid:"project", uuid:"pcb", tabId:"tab"};
@@ -92,4 +92,23 @@ test("cached DRC avoids a fresh check and preserves the host total independently
     assert.equal(result.total, 2);
     const interrupted = host({pcb_Drc:{checkDetailed:async () => {throw {code:"INCOMPLETE_RESULT"};}}});
     assert.equal((await drc(input({mode:"run"}), "project", interrupted)).issue, "incomplete_drc");
+});
+
+test("board pad widths are taken from matching source geometry, never inferred from a mixed native tuple", async()=>{
+    const raw={PrimitiveId:"pad",PrimitiveType:"Pad",PrimitiveLock:false,X:400,Y:400,Rotation:0,
+        Layer:12,Net:"",PadNumber:"MH",PadType:0,Pad:["ELLIPSE",3.048,120],Hole:["ROUND",90],Metallization:false};
+    const row={num:"MH",centerX:400,centerY:400,layerId:12,plated:false,defaultPad:{padType:"ELLIPSE",width:120,height:120}};
+    const record='{"type":"PAD","id":"pad"}||'+JSON.stringify(row);
+    const source='{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"pcb"}|\n'+record;
+    const query=async s=>inspect(input({view:"pads"}),"project",host({
+        pcb_PrimitivePad:{getAll:async()=>[object(raw)]},
+        sys_FileManager:{getDocumentSource:async()=>s}
+    }));
+    const a=(await query(source)).items[0];
+    assert.deepEqual(a.default_pad_mil,{type:"ELLIPSE",width:120,height:120});
+    assert.deepEqual(a.shape,raw.Pad);
+    assert.equal(a.shape_units,"raw_native_unverified");
+    for(const bad of [null,source.replace("400","0"),source.replace('"pcb"','"wrong"'),source+"|\n"+record]){
+        assert.equal((await query(bad)).items[0].default_pad_mil,null);
+    }
 });

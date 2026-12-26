@@ -50,6 +50,37 @@ const FILE_WIRES: &[Hint] = &[
     ("rename_wire", "改网名 修改网络名 重命名导线 更改网络名"),
     ("remove_wire", "移除导线 删除导线 删除线段 删除连线"),
 ];
+const PCB: &[Hint] = &[
+    (
+        "add_outline_rect",
+        "矩形板框 添加板框 新建板框 画板框 画矩形板框 绘制板框",
+    ),
+    (
+        "add_text",
+        "添加丝印 添加丝印文字 新增丝印 放置丝印 新增文字",
+    ),
+    (
+        "add_npth_pad",
+        "安装孔 非金属化孔 添加安装孔 添加非金属化孔 npth",
+    ),
+    (
+        "move_component",
+        "移动封装 移动器件 旋转封装 旋转器件 器件布局",
+    ),
+    (
+        "add_track",
+        "走线 添加走线 布线 新增走线 画走线 放置走线 铜线",
+    ),
+    ("add_via", "过孔 添加过孔 放置过孔 新增过孔 打孔"),
+    (
+        "add_pour_rect",
+        "覆铜 铺铜 添加铺铜 添加覆铜 矩形覆铜 矩形铺铜",
+    ),
+    (
+        "remove",
+        "删除走线 删除板框 删除丝印 删除安装孔 删除过孔 取消铺铜 删除覆铜 删除铺铜",
+    ),
+];
 const PAGE: &[Hint] = &[
     ("add_page", "添加图页 新增图页 新建图页 新建页面 添加页面"),
     ("rename_page", "重命名图页 重命名页面 修改图页名称 图页改名"),
@@ -58,6 +89,7 @@ const PAGE: &[Hint] = &[
 fn hints(id: &str) -> &'static [Hint] {
     match id {
         "schematic.preview" | "schematic.apply" => SCHEMATIC,
+        "pcb.preview" | "pcb.apply" => PCB,
         "file.wiring_preview" | "file.wiring" => FILE_WIRES,
         "project.page_preview" | "project.page_apply" => PAGE,
         _ => &[],

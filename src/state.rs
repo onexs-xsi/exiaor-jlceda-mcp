@@ -386,6 +386,40 @@ mod tests {
     }
 
     #[test]
+    fn pcb_delta_flags_cannot_hide_arbitrary_nested_data_in_a_receipt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        let id = key();
+        let lease = Lease::at(base, "p", &id).unwrap();
+        let rev = "1".repeat(64);
+        lease
+            .begin(
+                "private",
+                json!({"project_id":"p","pcb_id":"board","document_type":"pcb",
+            "revision":rev,"operation":"add_npth_pad","time_unix":1,"save":true}),
+            )
+            .unwrap();
+        let mut receipt = json!({"plan_id":id,"pcb_id":"board","state":"verified","verified":true,
+            "saved":true,"applied":true,"primitive_id":"pad","operation":"add_npth_pad","before_revision":rev,
+            "source_delta":{"initialized_unassigned_net":true,"removed_unused_unassigned_net":false,"sequential_tickets":true}});
+        lease.finish(&receipt).unwrap();
+        let record = status(base, &id).unwrap();
+        assert_eq!(record["result"], receipt);
+        assert_eq!(record["state"], "verified");
+        let path = base.join(&id).join("result.json");
+        for (k, v) in [
+            ("source", json!("forbidden")),
+            ("sequential_tickets", json!(["forbidden"])),
+            ("removed_unused_unassigned_net", json!(true)),
+        ] {
+            receipt["source_delta"] = record["result"]["source_delta"].clone();
+            receipt["source_delta"][k] = v;
+            fs::write(&path, receipt.to_string()).unwrap();
+            assert_eq!(status(base, &id).unwrap_err().code, "invalid_record");
+        }
+    }
+
+    #[test]
     fn pcb_revision_check_and_page_creation_receipt_use_the_native_shapes() {
         let temp = tempfile::tempdir().unwrap();
         let base = temp.path();

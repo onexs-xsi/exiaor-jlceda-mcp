@@ -12,6 +12,23 @@ const CORRUPT: Problem = Problem {
 const MAX_METADATA: u64 = 64 * 1024;
 const MAX_SOURCE: u64 = 16 * 1024 * 1024;
 
+// PCB comparison adds exactly three flags. No text or source fragments
+// are permitted in this nested field.
+fn pcb_delta(value: &Value) -> bool {
+    value.as_object().is_some_and(|o| {
+        o.len() == 3
+            && [
+                "initialized_unassigned_net",
+                "removed_unused_unassigned_net",
+                "sequential_tickets",
+            ]
+            .iter()
+            .all(|&key| value[key].is_boolean())
+            && !(value["initialized_unassigned_net"] == true
+                && value["removed_unused_unassigned_net"] == true)
+    })
+}
+
 fn metadata(dir: &Path, file: &str) -> Result<Option<Value>, Problem> {
     let Some(raw) = storage::read(&dir.join(file), MAX_METADATA)? else {
         return Ok(None);
@@ -20,7 +37,10 @@ fn metadata(dir: &Path, file: &str) -> Result<Option<Value>, Problem> {
     // Keep receipts metadata-only even when a manually changed file has a
     // syntactically valid JSON payload. Never surface embedded source objects.
     if !value.as_object().is_some_and(|obj| {
-        obj.values().all(|v| {
+        obj.iter().all(|(key, v)| {
+            if key == "source_delta" && !v.is_null() {
+                return file == "result.json" && text(&value["pcb_id"]) && pcb_delta(v);
+            }
             v.is_null()
                 || v.is_boolean()
                 || v.is_number()

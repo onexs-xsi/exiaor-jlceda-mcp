@@ -82,17 +82,29 @@ return readPcb(async () => {
             pads = await eda.pcb_PrimitivePad.getAll(layer, net);
         } else {
             const part = await eda.pcb_PrimitiveComponent.get(q.component_id);
-            if (!part || id(part) !== q.component_id) return {issue:"component_missing"};
+            if (!part || Array.isArray(part) || id(part) !== q.component_id) return {issue:"component_missing"};
             if (!(await sameTab())) return {issue:"pcb_changed"};
             pads = await part.getAllPins();
             if (pads.some(p => p.getState_ParentComponentPrimitiveId() !== q.component_id))
                 return {issue:"invalid_data"};
         }
-        return {...primitives(pads, p => ({
+        const resultPads=primitives(pads, p => ({
             ...basic(p), ...positioned(p), layer:p.getState_Layer(), number:p.getState_PadNumber(),
             net:p.getState_Net() ?? null, pad_type:p.getState_PadType(), shape:p.getState_Pad() ?? null,
             hole:p.getState_Hole(), plated:p.getState_Metallization()
-        })), scope:q.component_id == null ? "native_all_pads" : "component_pads", component_id:q.component_id};
+        }));
+        let dims=null;
+        if (q.component_id==null && resultPads.items.length && await sameTab()) {
+            try {
+                const source=await eda.sys_FileManager.getDocumentSource();
+                dims=pcbPadDimensions(source,new Map(resultPads.items.map(row=>[row.id,row])));
+            } catch { /* No source dimensions can be confirmed. */ }
+        }
+        for (const row of resultPads.items) {
+            row.default_pad_mil=dims?.get(row.id)??null;
+            row.shape_units="raw_native_unverified";
+        }
+        return {...resultPads,scope:q.component_id==null?"native_all_pads":"component_pads",component_id:q.component_id};
     }
     case "tracks":
     case "arcs": {
@@ -117,7 +129,8 @@ return readPcb(async () => {
         const pours = await eda.pcb_PrimitivePour.getAll(net, layer);
         return primitives(pours, p => ({
             ...basic(p), layer:p.getState_Layer(), net:p.getState_Net(), name:p.getState_PourName(),
-            priority:p.getState_PourPriority(), boundary:p.getState_ComplexPolygon().getSource()
+            priority:p.getState_PourPriority(), native_line_width:p.getState_LineWidth(), fill:p.getState_PourFillMethod(),
+              preserve_silos:p.getState_PreserveSilos(), boundary:p.getState_ComplexPolygon().getSource()
         }));
     }
     case "texts": {

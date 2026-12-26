@@ -436,6 +436,22 @@ cargo run --locked -- schema schematic.preview --kind add_wire
 
 检查对象包括启用信号层上的直线和普通通孔的表层铜环。焊盘铜面、弧线、铺铜、填充、平面层和内层过孔连接均未加入连接计算。按 `coverage` 复核缺失范围，需电气规则结果时另用 `pcb.drc`。
 
+### 预览、执行和复查 PCB 变更
+
+在 `project.documents` 核对工程 ID 和活动 PCB ID。先用 `eda_read` 预览单个对象的操作。下面的示例在顶层丝印放置文字，位置和尺寸用 mil，角度用度。
+
+```json
+{"id":"pcb.preview","args":{"project":"示例电源板","project_id":"<工程 ID>","pcb_id":"<活动 PCB ID>","change":{"kind":"add_text","at":{"x":500,"y":400},"layer":3,"text":"REV B","font_size":60,"line_width":6,"rotation":0,"mirror":false},"save":false}}
+```
+
+将返回的 `request` 对象和 `plan_id` 原样作为 `pcb.apply` 的参数，入口为 `eda_write`。工具会重新检查窗口、文档、内容和操作前提，在本机备份板源后执行。默认不保存。`save: true` 会在读回通过后保存整块活动 PCB，包括预览时已有的未保存修改。确认没有无关改动后再选择保存。
+
+- `add_outline_rect` 以最小、最大坐标创建矩形板框。`add_text` 创建顶层或底层丝印。`add_npth_pad` 创建独立非金属化圆孔焊盘，必须指定编号、孔径和焊盘直径。
+- `move_component` 在原层面移动和旋转未锁定的封装。`add_track` 创建直线，拒绝已发现的同层线段内部相交或重叠。`add_via` 创建普通通孔。网络名必须已存在，也可显式传空字符串表示不指定网络。
+- `add_pour_rect` 在已有命名网络上定义矩形铺铜区域，不重新铺铜。编辑器分配名称、优先级和绘制线宽。用 `pcb.inspect` 的 `copper` 视图核对实际值。`remove` 通过原语类型和精确 ID 删除板级对象，不能删除封装实例或封装内焊盘。
+- 桌面端可能随无网络图元初始化或移除空网络及其默认规则。回执 `source_delta` 分别记录初始化、移除和快照的顺序编号。对象查询返回的过孔与圆孔直径用 mil。焊盘的原生 `shape` 数组可能混用单位，应优先查看 `default_pad_mil`。该字段只给出板源中能独立匹配的默认焊盘形状和尺寸，无法核实时为 `null`。
+- 操作以图元回读和整板变更范围核对为准。保存与手工编辑之间仍有竞争可能。遇到 `outcome_unknown`、保存失败或超时，用相同的计划编号读取 `operation.status` 并核对原生图元。已产生的变更不会自动撤销，不应直接重试。重开后编辑器可能重写显示、层属性和默认规则。需要验证持久化时，重开后逐项检查图元和规则。按需另行运行 `pcb.drc`，核实连通、布局和制造规则。
+
 ### 导出 PCB 资料
 
 用 `eda_write` 调用 `pcb.export`。从 `project.documents` 取工程和已激活 PCB 的 ID。目标必须是现有本地目录里的新文件，扩展名与格式匹配。每次导出一个文件，上限 10 MiB。

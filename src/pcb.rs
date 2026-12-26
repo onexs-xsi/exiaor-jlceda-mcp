@@ -1,6 +1,8 @@
-//! Read the selected project's active PCB without navigating the editor.
+//! Read and edit the selected project's active PCB without navigating the editor.
 pub mod audit;
+mod change;
 pub mod export;
+pub mod write;
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -14,6 +16,8 @@ use crate::{
 
 const INSPECT: &str = concat!(
     include_str!("editor/pcb_guard.js"),
+    "\n",
+    include_str!("editor/pcb_source.js"),
     "\n",
     include_str!("editor/pcb_inspect.js")
 );
@@ -35,7 +39,7 @@ enum View {
     Outline,
     /// Placement coordinates (mil), rotation (degrees), layer and footprint. Side follows the layer. No mirror transform is inferred.
     Components,
-    /// All native pads by default, including component pads. Restrict to one instance with component_id.
+    /// All native pads by default, including component pads. Restrict to one instance with component_id. shape is the raw native tuple with unverified units. default_pad_mil gives independently matched direct-pad dimensions when available.
     Pads,
     /// Straight line primitives on copper layers, with net, endpoints and width in mil.
     Tracks,
