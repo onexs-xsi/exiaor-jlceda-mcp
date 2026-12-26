@@ -38,7 +38,7 @@ enum View {
     Layers,
     /// BOARD paths, explicit outline polygons and outline-layer candidates. No closure or area validation.
     Outlines,
-    /// Direct placements and component ATTR references to embedded documents.
+    /// Placements, embedded links and separate COMPONENT.attrs and DEVICE.META.attributes model declarations. No model loading or assembly checks.
     Components,
     /// Distinct names per board from NET settings and inspected primitive or mapping fields.
     Nets,
@@ -141,6 +141,9 @@ struct Report<'a> {
 impl Report<'_> {
     // Keep only one requested page even on dense boards.
     fn push(&mut self, view: View, value: Value) {
+        self.push_with(view, value, |_| {});
+    }
+    fn push_with(&mut self, view: View, mut value: Value, enrich: impl FnOnce(&mut Value)) {
         *self.counts.entry(view).or_default() += 1;
         if self.query.view != view
             || self.query.net.as_ref().is_some_and(|n| value["net"] != *n)
@@ -154,6 +157,7 @@ impl Report<'_> {
         if self.total >= self.query.page.offset as usize
             && self.items.len() < self.query.page.limit as usize
         {
+            enrich(&mut value);
             self.items.push(value);
         }
         self.total += 1;
@@ -270,7 +274,7 @@ impl Inspect {
         {
             records.entry(&r.document_id).or_default().push(r);
         }
-        let library = links::Library::new(&project);
+        let library = links::Library::new(&project, self.view == Components);
         for doc in project.log.docs.values().filter(|d| {
             d.doc_type == "PCB" && d.deleted != Some(true) && matches(&self.document_id, &d.id)
         }) {
@@ -306,10 +310,16 @@ impl Inspect {
             report.counts.entry(view).or_default();
         }
         let end = self.page.offset as usize + report.items.len();
-        Ok(project.report(json!({"view":self.view,"summary":report.counts,"total":report.total,"offset":self.page.offset,
+        let mut page = json!({"view":self.view,"summary":report.counts,"total":report.total,"offset":self.page.offset,
             "items":report.items,"next_offset":(end<report.total).then_some(end),
             "units":{"coordinates":"mil","lengths":"mil","angles":"deg CCW","thickness_raw":"0.1 mm"},
-            "scope":"Effective PCB records only. Counts precede net and layer filters. Layer and route candidates, path tokens and name references do not establish a closed outline, physical connectivity, DRC or manufacturability. Footprint geometry stays local."})))
+            "scope":"Effective PCB records only. Counts precede net and layer filters. Layer and route candidates, path tokens and name references do not establish a closed outline, physical connectivity, DRC or manufacturability. Footprint geometry stays local."});
+        if self.view == Components {
+            page["model_scope"] = json!(
+                "Compare COMPONENT.attrs and linked DEVICE META.attributes by exact ID only (1-64 ASCII letters, digits, hyphens or underscores, starting with a letter or digit). Single-sided declarations remain unverified. nine_numbers indicates syntax only. No override selection, model lookup, transform evaluation or assembly check."
+            );
+        }
+        Ok(project.report(page))
     }
 }
 impl Action for Inspect {

@@ -194,6 +194,7 @@ cargo run --locked -- schema schematic.preview --kind add_wire
 
 - `layers` 分列图层声明和物理层叠，`outlines` 区分板框声明、显式板框及板框层候选。坐标与长度用 mil，角度为逆时针度数，`thickness_raw` 的单位是 0.1 mm。
 - `components` 核对放置与引用。用 `nets`、`tracks`、`pads`、`vias` 和 `mappings` 追踪网名和明确的映射。`pads` 只统计板级焊盘，封装内部焊盘通过 `file.library` 查局部坐标。
+- 在 `components` 视图中，`model_evidence` 分列板上实例与内嵌器件的模型声明及来源。`reference_comparison` 只比较两个明确的短标识。单侧缺失、来源冲突或字段不适用时返回 `unavailable`。`nine_numbers` 仅表示九个有限数值。此视图不读取外部模型，也不推断最终生效的变换、实际几何或装配情况。
   板级焊盘的 `number_status` 区分 `present`、`missing` 和 `invalid`。映射按同一器件、封装及局部原语 ID 核对，整数 `1` 可匹配文本 `"1"`。映射保留原始字符串，`"01"` 和 `" 1 "` 不等于 `"1"`。浮点值不能作为精确的板级焊盘编号。
 - `issues` 和 `unknown` 分别列出问题和未解释的记录。路径只给出有限长度的预览。不能用这些记录证明板框闭合、网络连通、间距合格或可制造。
 

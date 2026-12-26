@@ -693,14 +693,15 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::eprj::board::Inspect>(
             "file.board",
             Channel::File,
-            "Inspect PCB records in a local .eprj3 directory. Read board or layer declarations, outline evidence, placements, nets, tracks, board pads, vias, references and unparsed items. Coordinates in mil. No desktop, edits, net inference, DRC or fabrication checks.",
-            "file eprj3 pcb board copper inspect outline tracks layers via placements nets pads 文件读板 文件PCB 电路板 板框 层叠 板层 铜层 走线 过孔 元件 焊盘 布局 离线文件",
+            "Inspect PCB records in a local .eprj3 directory. Read board or layer declarations, outline evidence, placements, nets, tracks, board pads, vias, references and unparsed items. Coordinates in mil. Components compare declared instance and device model IDs only. No desktop, editing, model loading, assembly, net inference, DRC or fabrication checks.",
+            "file eprj3 pcb board copper inspect outline tracks layers via placements nets pads model instance modelid 文件读板 文件PCB 电路板 板框 层叠 板层 铜层 走线 过孔 元件 焊盘 布局 离线文件 板上模型 模型标识 模型声明",
             &[
                 "project",
                 "view",
                 "summary",
                 "units",
                 "scope",
+                "model_scope",
                 "total",
                 "items",
                 "offset",

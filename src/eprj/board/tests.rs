@@ -88,6 +88,121 @@ fn mapped_local_pads_are_not_counted_as_board_pads_or_projected() {
 }
 
 #[test]
+fn model_ids_are_board_local_and_independent_of_transform_syntax() {
+    let first = model_rows(
+        json!({"3D Model":"mesh_A","3D Model Transform":"1,2,3,4,5,6,7,8,9"}),
+        json!({"3D Model":"mesh_B","3D Model Transform":"v2:opaque"}),
+    );
+    let next = r#"{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"other"}|
+{"type":"COMPONENT","id":"u","ticket":6}||{"attrs":{"3D Model":"discarded"}}|
+{"type":"COMPONENT","id":"u","ticket":9}||{"attrs":{"3D Model":"mesh_B","3D Model Transform":"1,2,NaN,4,5,6,7,8,9"}}|
+{"type":"ATTR","id":"ub","ticket":8}||{"parentId":"u","key":"Device","value":"dev"}|"#;
+    let dir = fixture(&format!("{first}\n{next}"));
+    let path = dir.path().join("pcb/layout.epcb2");
+    let original = fs::read(&path).unwrap();
+    let page = query(&dir, json!({"view":"components","limit":1})).unwrap();
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["next_offset"], 1);
+    let evidence = &page["items"][0]["model_evidence"];
+    assert_eq!(evidence["instance"]["source"]["document_id"], "b");
+    assert_eq!(evidence["device"]["source"]["document_id"], "dev");
+    assert_eq!(evidence["instance"]["model_id"], "mesh_A");
+    assert_eq!(evidence["device"]["model_id"], "mesh_B");
+    assert_eq!(evidence["instance"]["transform_format"], "nine_numbers");
+    assert_eq!(evidence["device"]["transform_format"], "unsupported_matrix");
+    assert_eq!(evidence["reference_comparison"], "different_id");
+    assert_eq!(evidence["geometry_checked"], false);
+    assert!(!page.to_string().contains("opaque"));
+    let page = query(&dir, json!({"view":"components","document_id":"other"})).unwrap();
+    let evidence = &page["items"][0]["model_evidence"];
+    assert_eq!(evidence["instance"]["source"]["document_id"], "other");
+    assert_eq!(evidence["instance"]["transform_format"], "invalid");
+    assert_eq!(evidence["reference_comparison"], "same_id");
+    assert_eq!(evidence["model_loaded"], false);
+    assert_eq!(evidence["assembly_checked"], false);
+    assert!(!page.to_string().contains("discarded"));
+    assert_eq!(fs::read(path).unwrap(), original);
+}
+
+const DEVICE_HEAD: &str = r#"{"type":"DOCHEAD"}||{"docType":"DEVICE","uuid":"dev"}|"#;
+fn model_rows(instance: Value, device: Value) -> String {
+    let meta = json!({"type":"META","ticket":1});
+    let data = json!({"attributes":device});
+    INSTANCE
+        .replace(
+            r#""angle":90"#,
+            &format!(r#""angle":90,"attrs":{instance}"#),
+        )
+        .replace(DEVICE_HEAD, &format!("{DEVICE_HEAD}\n{meta}||{data}|"))
+}
+
+fn evidence(rows: &str) -> Value {
+    let dir = fixture(rows);
+    let result = query(&dir, json!({"view":"components"})).unwrap();
+    result["items"][0]["model_evidence"].clone()
+}
+
+#[test]
+fn ambiguous_or_deleted_model_sources_do_not_supply_a_comparison() {
+    let rows = model_rows(json!({"3D Model":"same"}), json!({"3D Model":"same"}));
+    let attr = r#"{"type":"ATTR","id":"second","ticket":17}||{"parentId":"u","key":"Device","value":"dev"}|"#;
+    let add = |v: &str| rows.replace(DEVICE_HEAD, &format!("{v}\n{DEVICE_HEAD}"));
+    let meta = r#"{"type":"META","ticket":1}||{"attributes":{"3D Model":"other"}}|"#;
+    let insert = |v: &str| rows.replace(DEVICE_HEAD, &format!("{DEVICE_HEAD}\n{v}"));
+    for (raw, reason) in [
+        (add(attr), "ambiguous_or_invalid_device_reference"),
+        (insert(meta), "conflict"),
+        (
+            insert(&meta.replace(r#""ticket":1"#, r#""ticket":1,"id":"extra""#)),
+            "ambiguous_metadata",
+        ),
+        (
+            insert(r#"{"type":"DELETE_DOC","ticket":20}||{"isDelete":true}|"#),
+            "deleted",
+        ),
+    ] {
+        let model = evidence(&raw);
+        assert_eq!(model["device"]["status"], reason);
+        assert_eq!(model["device"]["model_status"], "unavailable");
+        assert_eq!(model["instance"]["model_id"], "same");
+        assert_eq!(model["reference_comparison"], "unavailable");
+    }
+    let model = evidence(&add(&attr.replace("Device", "3D Model")));
+    assert_eq!(model["instance"]["status"], "separate_model_attributes");
+    assert_eq!(model["device"]["model_id"], "same");
+    assert_eq!(model["reference_comparison"], "unavailable");
+}
+
+#[test]
+fn placement_model_fields_omit_paths_payloads_and_one_sided_matches() {
+    for (reference, expected) in [
+        (json!("folder/hidden.step"), "value_omitted"),
+        (json!("/fixtures/hidden.step"), "value_omitted"),
+        (
+            json!("data:application/octet-stream,hidden"),
+            "value_omitted",
+        ),
+        (json!("hidden".repeat(1000)), "value_omitted"),
+        (json!({"nested":"hidden"}), "invalid"),
+        (Value::Null, "absent"),
+    ] {
+        let row = json!({"3D Model":reference,"3D Model Title":"hidden","3D Model Transform":"hidden".repeat(1000)});
+        let model = evidence(&model_rows(row.clone(), row));
+        for side in ["device", "instance"] {
+            assert_eq!(model[side]["model_status"], expected);
+            assert!(model[side]["model_id"].is_null());
+            assert_eq!(model[side]["transform_format"], "value_omitted");
+        }
+        assert_eq!(model["reference_comparison"], "unavailable");
+        assert!(!model.to_string().contains("hidden"));
+    }
+    let model = evidence(&model_rows(json!({}), json!({"3D Model":"mesh"})));
+    assert_eq!(model["instance"]["model_status"], "absent");
+    assert_eq!(model["device"]["model_status"], "declared");
+    assert_eq!(model["reference_comparison"], "unavailable");
+}
+
+#[test]
 fn settings_and_geometry_share_names_only_within_each_pcb() {
     let dir = fixture(
         r#"{"type":"NET","id":"[\"NET\",\"供||电\"]","ticket":6}||{"netType":null}|
