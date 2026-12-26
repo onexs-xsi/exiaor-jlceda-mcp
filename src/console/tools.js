@@ -954,23 +954,23 @@
             } else if (id === 'pcb.preview') {
               output.prepend(el('p', 'muted', '无法核对当前 PCB 预览或计划已过期，未带入写入参数。请核对原始结果后重新预览。'));
             }
+            const nextPage = () => id === 'pcb.drc' ? drcPage(data, response) :
+              id === 'schematic.drc' ? window.nextSchematicDrc?.(data, response) :
+                window.boundReadPage?.(id, data, response);
             if (!writing && Number.isSafeInteger(response?.next_offset) && response.next_offset >= 0
-                && (id !== 'pcb.drc' || drcPage(data, response))
-                && (id !== 'schematic.drc' || window.nextSchematicDrc?.(data, response))
-                && active.some(f => f.keys.length === 1 && f.key === 'offset')) {
+                && active.some(f => f.keys.length === 1 && f.key === 'offset') && nextPage()) {
               actions.append(button('带入下一页', () => {
                 try {
                   const args = readArgs();
                   if (!sameValues(args, data)) throw new Error('参数已变更，请先重新读取。');
-                  const following = id === 'pcb.drc' ? drcPage(data, response) :
-                    id === 'schematic.drc' ? window.nextSchematicDrc?.(data, response) : { ...data, offset: response.next_offset };
-                  if (!following) throw new Error('无法核实规则检查批次，请重新读取首页。');
+                  const following = nextPage();
+                  if (!following) throw new Error('无法核实分页目标，请重新读取首页。');
                   replace(following, structured);
                   invalidate();
                   updateHint();
                   dirty = true;
                   ui.notify(id === 'pcb.drc' ? '已带入同一批次，请手动读取上次结果。' :
-                    id === 'schematic.drc' ? '已带入检查批次，执行检查后复核下一页。' : '已更新偏移量，请手动读取下一页。');
+                    id === 'schematic.drc' ? '已带入检查批次，执行检查后复核下一页。' : '已带入原目标和偏移量。内容和顺序可能变化，请手动读取下一页。');
                 } catch (e) { message.textContent = errorText(e); }
               }));
             }

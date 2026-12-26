@@ -222,7 +222,9 @@
       }
       function openTool(tool,doc) {
         if (!bound()) {ui.notify("工程选择已变化，请重新核对目录。","error");return;}
-        ui.go("tools",{id:tool,args:{...projectArgs,[doc.kind === "pcb" ? "pcb_id" : "page_id"]:doc.id,view:"summary"}});
+        const args = {...projectArgs,[doc.kind === "pcb" ? "pcb_id" : "page_id"]:doc.id};
+        if (tool !== "schematic.audit") args.view = "summary";
+        ui.go("tools",{id:tool,args});
       }
       function activeDisplay(active) {
         activeBox.replaceChildren();
@@ -331,7 +333,7 @@
           }
           render(cache);
         } catch (error) {feedback.replaceChildren(errorBox(error));}
-      } else feedback.textContent = "尚未读取工程目录。点击「刷新目录」核对当前窗口。";
+      } else query(0);
     }
     const context = ui.context() || {};
     if (context.project && context.project_id) connected(context.project,context.project_id,ui.documents());

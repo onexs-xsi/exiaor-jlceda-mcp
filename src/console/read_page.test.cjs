@@ -1,0 +1,95 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { boundReadPage } = require('./read_page.js');
+
+const editor = { project:'Demo', project_id:'pr' };
+const page = { id:'a', schematic_id:'sch' }, pcb = { id:'board' };
+const project = { entry:'sample.eprj3', sha256:'a'.repeat(64) };
+const rows = (row, extra={}) => ({ items:[row], total:3, offset:0, next_offset:1, ...extra });
+function check(id, args, result, extra={}) {
+  const snapshot = structuredClone(args);
+  assert.deepEqual(boundReadPage(id, args, result), { ...args, ...extra, offset:result.next_offset }, id);
+  assert.deepEqual(args, snapshot);
+}
+
+test('ordinary desktop continuation binds the observed project and document, including an initially unbound read', () => {
+  const base = { project:'Demo', limit:1 };
+  check('project.documents', {...base,kind:'page',name:'AMP'}, rows({kind:'page',name:'Amp 1',id:'a'}, {editor}), {project_id:'pr'});
+  check('schematic.page', {...base,view:'wires',net:'N'}, rows({id:'w',net:'N'}, {editor,page,view:'wires'}), {project_id:'pr',page_id:'a'});
+  check('schematic.netlist', {...base,view:'pins',net:''}, rows({pin:{net:''}}, {editor,page,view:'pins'}), {project_id:'pr',page_id:'a'});
+  check('schematic.audit', {...base,issue:'pin_contact',id:'u',grid:2}, rows({issue:'pin_contact',first:{kind:'pin',id:'p',component_id:'u'}},
+    {editor,page,units:{xy:'10 mil',grid:2},summary:{observations:100}}), {project_id:'pr',page_id:'a'});
+  check('pcb.inspect', {...base,view:'pads',component_id:'u'}, rows({id:'pad'}, {editor,pcb,view:'pads',component_id:'u',scope:'component_pads'}),
+    {project_id:'pr',pcb_id:'board'});
+  check('pcb.audit', {...base,view:'contacts',id:'v',net:'',relation:'unnamed'}, rows({first:'t',second:'v',first_net:'A',second_net:'',relation:'unnamed'},
+    {editor,pcb,view:'contacts'}), {project_id:'pr',pcb_id:'board'});
+  const v = rows({id:'w'}, {editor,page,view:'wires'});
+  for (const patch of [{project:'Other'},{project_id:'wrong'},{page_id:'b'},{view:'components'},{id:'other'},{pcb_id:'board'}])
+    assert.equal(boundReadPage('schematic.page',{...base,view:'wires',...patch},v),null);
+  assert.equal(boundReadPage('schematic.page',{...base,view:'wires'},{...v,page:undefined}),null);
+  assert.equal(boundReadPage('pcb.inspect',{...base,view:'pads',component_id:'u'},
+    rows({id:'pad'}, {editor,pcb,view:'pads',scope:'native_all_pads'})),null);
+});
+
+test('catalog devices and cross-page/source reports stay in their actual selection scope', () => {
+  const base = {project:'Demo',limit:1};
+  const props = { ...base,device_id:'d',expected_part:'c12',sub_part:'A',view:'attributes' };
+  const device = {id:'d',part:'C12',source:'system',selected_sub_part:'A'};
+  const catalog = rows({key:'Value',value:'1'}, {editor,device,view:'attributes'});
+  check('parts.inspect',props,catalog,{project_id:'pr'});
+  assert.equal(boundReadPage('parts.inspect',{...props,device_id:'other'},catalog),null);
+  assert.equal(boundReadPage('parts.inspect',{...props,sub_part:'B'},catalog),null);
+  const exact = {...base,page_id:'a',project_id:'pr'};
+  const candidate = {id:'d',part:'C12',unit:'A'};
+  const change = {...exact,id:'u',device_id:'d',expected_part:'c12',sub_part:'A',view:'units'};
+  const compared = rows('A',{editor,page,placed:{id:'u'},candidate,view:'units'});
+  check('schematic.substitution',change,compared);
+  assert.equal(boundReadPage('schematic.substitution',{...change,id:'v'},compared),null);
+  const scope = {...exact,target_page:'Sibling',view:'source',designator:'R1'};
+  const source = rows({status:'no_source_match'}, {editor,page,schematic:{id:'sch'},view:'source'});
+  check('schematic.interfaces',scope,source);
+  assert.equal(boundReadPage('schematic.interfaces',scope,{...source,schematic:{id:'other'}}),null);
+  assert.equal(boundReadPage('schematic.interfaces',{...scope,project_id:null},source),null);
+});
+
+test('all paginated file tools preserve submitted paths, views and filters without adding a desktop or snapshot parameter', () => {
+  const base = {path:'/samples/before',limit:1};
+  for (const [id, view, filters] of [
+    ['file.inspect','documents',{doc_type:'PCB'}],['file.review','components',{designator:'R1'}],
+    ['file.connections','pins',{document_id:'p'}],['file.board','tracks',{layer_id:1,net:''}],
+    ['file.library','pads',{document_id:'f',number:'01'}]
+  ]) check(id,{...base,view,...filters},rows({id:'r'},{project,view}));
+  check('file.inspect',base,rows({id:'r'},{project,view:'documents'}));
+  check('file.records',{...base,history:true,record_id:10},rows({data:{}},{project,history:true}));
+  assert.equal(boundReadPage('file.records',{...base,history:true},rows({data:{}},{project,history:false})),null);
+  const diff={...base,other_path:'/samples/after',record_type:'META'};
+  check('file.diff',diff,rows({record_id:10},{before:project,after:project,view:'records'}));
+  assert.equal(boundReadPage('file.diff',diff,rows({},{before:project,after:{},view:'records'})),null);
+  const libs={...base,other_path:base.path,device_id:'d1',other_device_id:'d2',number:'01'};
+  const comparison=rows({number:'01'},{view:'numbers',before:{sha256:project.sha256,device_id:'d1'},after:{sha256:project.sha256,device_id:'d2'}});
+  check('file.compare_library',libs,comparison);
+  assert.equal(boundReadPage('file.compare_library',{...libs,other_device_id:'d1'},comparison),null);
+});
+
+test('receipt history stays local; native DRC, page-number searches, writes and unknown IDs have no generic continuation', () => {
+  const a={project_id:'pr',offset:2,limit:1};
+  const r=rows({state:'pending_or_unknown'},{offset:2,next_offset:3,total:4,project_id:'pr',incomplete:true});
+  check('operation.history',a,r);
+  assert.equal(boundReadPage('operation.history',{...a,project_id:'other'},r),null);
+  for (const id of ['pcb.drc','schematic.drc','parts.search','file.export','new.read','toString'])
+    assert.equal(boundReadPage(id,a,r),null);
+});
+
+test('uses the filtered total and only offers a complete non-final slice with an exact next offset', () => {
+  const a={project:'Demo',view:'texts',offset:2,limit:1};
+  const r=rows({id:'t'},{editor,page,view:'texts',offset:2,total:4,next_offset:3});
+  for (const bad of [{items:[]},{items:[null]},{items:[{},{}]},{offset:0},{next_offset:4},{next_offset:null},
+    {total:3},{total:4.5},{ok:false},{code:'failed'},{view:'summary'},{editor:{project:'Demo'}}])
+    assert.equal(boundReadPage('schematic.page',a,{...r,...bad}),null);
+  for (const patch of [{limit:0},{limit:null},{limit:101},{offset:'2'},{offset:0x100000000}])
+    assert.equal(boundReadPage('schematic.page',{...a,...patch},r),null);
+  const implicit = {project:'Demo', view:'texts'};
+  check('schematic.page', implicit, {editor,page,view:'texts',items:Array.from({length:20},(_,id)=>({id:String(id)})),offset:0,total:21,next_offset:20},
+    {project_id:'pr',page_id:'a'});
+});

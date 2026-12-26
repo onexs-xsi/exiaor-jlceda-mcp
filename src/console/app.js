@@ -161,7 +161,7 @@
     // Counts and active always describe the project. A filtered slice must
     // never be shown as the complete first page when the user comes back.
     const {editor,counts,active}=data;
-    documents=fullFirstPage ? data : {...documents,editor,counts,active};
+    documents=fullFirstPage ? data : {editor,counts,active};
   }
   function setFile(path,result){ selectedPath=path; selectedFile=result; }
   let screen='home';
@@ -187,7 +187,7 @@
                   tools:window.renderTools,records:window.renderRecords}[id];
     render(page,ui,initial);
   }
-  const ui={call,preflight,icon,notify,confirm,go,pickFile,context,connect,disconnect,syncDirectory,setFile,documents:()=>documents};
+  const ui={call,preflight,icon,notify,confirm,go,pickFile,context,connect,disconnect,syncDirectory,setFile,documents:()=>Array.isArray(documents?.items)?documents:null};
   function mount() {
     for (const [id,title,name,group] of nav) {
       if (group) $('nav').append(element('div','nav-group',group));

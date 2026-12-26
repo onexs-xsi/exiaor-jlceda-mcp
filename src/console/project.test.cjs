@@ -77,10 +77,28 @@ test("actual parent IDs determine visible nesting and only the active document o
   assert.deepEqual(app.navigation,[["tools",{id:"schematic.page",args:{
     project:"目录样板",project_id:"project-1",page_id:page.id,view:"summary",
   }}]]);
+  await named(app.root,"审查导线与引脚").fire();
+  assert.deepEqual(app.navigation[1],["tools",{id:"schematic.audit",args:{
+    project:"目录样板",project_id:"project-1",page_id:page.id,
+  }}]);
   app.context.project_id = "another";
   await named(app.root,"审查导线与引脚").fire();
-  assert.equal(app.navigation.length, 1);
+  assert.equal(app.navigation.length, 2);
   assert.match(app.notifications.at(-1)[0],/工程选择已变化/);
+});
+
+test("a returning project without a full page reloads unfiltered data for the same identity", async () => {
+  const renamed = {...page,name:"修改后的图页"};
+  const result = docs({active:renamed,items:[renamed],total:1});
+  const app = mount({cached:null,onCall:async () => result});
+  await settle();
+  assert.equal(app.calls.length,1);
+  const expected = app.calls[0][1].args;
+  assert.deepEqual(expected,{project:"目录样板",project_id:"project-1",offset:0,limit:expected.limit});
+  assert.ok(expected.limit > 0 && expected.limit <= 100);
+  assert.match(cls(app.root,"pr-active").textContent,/修改后的图页/);
+  assert.match(cls(app.root,"pr-list").textContent,/修改后的图页/);
+  assert.equal(app.synced[0].fullFirstPage,true);
 });
 
 test("a selected parent uses the real parent_id and pagination retains the query and full-project active PCB", async () => {
