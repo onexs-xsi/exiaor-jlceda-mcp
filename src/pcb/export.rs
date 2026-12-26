@@ -212,7 +212,7 @@ fn crc32(bytes: &[u8]) -> u32 {
         (crc >> 8) ^ TABLE[((crc ^ u32::from(*b)) & 255) as usize]
     })
 }
-fn png_size(bytes: &[u8]) -> Option<Value> {
+pub(crate) fn png_size(bytes: &[u8]) -> Option<Value> {
     let mut chunks = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n")?;
     let mut size = None;
     let mut image_data = false;

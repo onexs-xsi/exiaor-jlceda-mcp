@@ -101,6 +101,38 @@ const FILE_BOARD: &[Hint] = &[
         "修改丝印 更改丝印文字 修改丝印文字 替换丝印 修改丝印文本 replace_silkscreen_text",
     ),
 ];
+const NAVIGATE: &[Hint] = &[
+    (
+        "activate_tab",
+        "激活标签 激活图页 激活已有标签 切换标签 切换标签页 activate_document",
+    ),
+    (
+        "open_document",
+        "打开文档 打开图页 打开图纸 打开已有图页 切换图纸 打开pcb open_page open_pcb",
+    ),
+];
+const VIEW: &[Hint] = &[
+    (
+        "set_selection",
+        "选中图元 替换选择 选择图元 选中指定对象 定位对象 选中并缩放 select_primitives",
+    ),
+    (
+        "clear_selection",
+        "清空选择 取消选中 清除选择 取消选择 清除选中",
+    ),
+    (
+        "fit_selection",
+        "缩放到选中对象 定位选中对象 聚焦选中 缩放选择 zoom_to_selection",
+    ),
+    (
+        "fit_all",
+        "缩放到全部 适应全部 缩放全部 缩放到全部图元 zoom_all",
+    ),
+    (
+        "fit_region",
+        "缩放到区域 缩放区域 区域定位 缩放到矩形 zoom_region",
+    ),
+];
 const PAGE: &[Hint] = &[
     ("add_page", "添加图页 新增图页 新建图页 新建页面 添加页面"),
     ("rename_page", "重命名图页 重命名页面 修改图页名称 图页改名"),
@@ -108,6 +140,8 @@ const PAGE: &[Hint] = &[
 
 fn hints(id: &str) -> &'static [Hint] {
     match id {
+        "editor.navigate" => NAVIGATE,
+        "editor.view" => VIEW,
         "schematic.preview" | "schematic.apply" => SCHEMATIC,
         "pcb.preview" | "pcb.apply" => PCB,
         "file.board_preview" | "file.board_apply" => FILE_BOARD,

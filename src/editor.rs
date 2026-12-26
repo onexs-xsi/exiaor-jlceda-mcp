@@ -11,14 +11,20 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use rmcp::schemars;
 use serde::Deserialize;
 mod windows;
+mod map;
+mod workspace;
+pub use map::MapQuery;
+mod viewport;
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::Command,
     time::timeout,
 };
+pub use viewport::Viewport;
 pub use windows::Windows;
 use windows::{Window, select_window};
+pub use workspace::{Navigate, Selection, Tabs, View};
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]

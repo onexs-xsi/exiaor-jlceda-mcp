@@ -1,5 +1,6 @@
 //! Direct terminal calls and sequential JSON Lines, without an MCP session.
 mod batch;
+mod output;
 
 use std::{
     io::{self, Read},
@@ -25,9 +26,9 @@ pub(crate) fn help() {
     println!(
         "
 Capability diagnostics:
-  {NAME} find <query> [--channel <channel>] [--access read|write] [--offset N] [--limit 1..25]
-  {NAME} schema <id> [--kind <operation>]
-  {NAME} read <id> (--stdin | --json <object>)
+  {NAME} find <query> [--channel <channel>] [--access read|write] [--offset N] [--limit 1..25] [--output <file>]
+  {NAME} schema <id> [--kind <operation>] [--output <file>]
+  {NAME} read <id> (--stdin | --json <object>) [--output <file>]
   {NAME} write <id> (--stdin | --json <object>)
   {NAME} batch --stdin [--allow-write]
 
@@ -42,6 +43,9 @@ read/write --stdin reads through EOF. Return request and plan_id as compact JSON
 The byte limits include any UTF-8 BOM and trailing newline.
 Prefer --stdin for private arguments. --json may appear in history and process lists.
 Single calls use stdout for results and stderr for errors (1 tool, 2 usage).
+--output  Save one find/schema/read result to a new absolute .json file (32 MiB).
+          For read editor.viewport, .png saves just the image (8 MiB).
+          Only a file receipt goes to stdout. Protect files with project data.
 
 batch     Send one UTF-8 JSON object per line. Example:
           {{\"op\":\"read\",\"args\":{{\"id\":\"server.info\"}}}}
@@ -151,7 +155,19 @@ pub(crate) async fn run(args: &[&str]) -> ExitCode {
     if let ["batch", options @ ..] = args {
         return batch::run(options).await;
     }
-    let result = match dispatch(args).await {
+    let mut args = args.to_vec();
+    let output = match output::Output::extract(&mut args) {
+        Ok(destination) => destination,
+        Err(problem) => {
+            eprintln!("{}", error(problem));
+            return if problem == USAGE {
+                ExitCode::from(2)
+            } else {
+                ExitCode::FAILURE
+            };
+        }
+    };
+    let result = match dispatch(&args).await {
         Ok(result) => result,
         Err(err) => {
             eprintln!("{}", error(err));
@@ -159,7 +175,11 @@ pub(crate) async fn run(args: &[&str]) -> ExitCode {
         }
     };
     let preview = (args.first() == Some(&"read")).then_some(json_input::LocalInput::Terminal);
-    match unpack(result, preview) {
+    let response = unpack(result, preview).and_then(|value| match output {
+        Some(destination) => destination.save(value).map_err(error),
+        None => Ok(value),
+    });
+    match response {
         Ok(value) => {
             println!("{value}");
             ExitCode::SUCCESS

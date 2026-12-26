@@ -176,3 +176,68 @@ fn reference_cycles_and_literal_data_do_not_invent_operations_or_drop_required_d
     input["$defs"]["Anchor"]["properties"]["next"] = json!({"$ref":"https://example.org/schema"});
     assert_eq!(focus(&input, "add_wire"), Err(UNSUPPORTED));
 }
+
+fn catalog_schema(id: &str) -> &'static Value {
+    &crate::catalog::lookup(id).unwrap().schema
+}
+
+#[test]
+fn concurrent_focus_reuses_only_the_same_capability_and_exact_kind() {
+    let cache = Views::default();
+    let operations = [
+        ("schematic.preview", "add_part"),
+        ("schematic.preview", "add_part"),
+        ("schematic.apply", "add_part"),
+        ("schematic.preview", "save_document"),
+    ];
+    let start = std::sync::Barrier::new(operations.len());
+    let views = std::thread::scope(|scope| {
+        let jobs = operations.map(|(id, kind)| {
+            let (cache, start) = (&cache, &start);
+            scope.spawn(move || {
+                start.wait();
+                cache
+                    .get(crate::catalog::lookup(id).unwrap(), kind)
+                    .unwrap()
+            })
+        });
+        jobs.map(|job| job.join().unwrap())
+    });
+    assert!(Arc::ptr_eq(&views[0], &views[1]));
+    assert_eq!(cache.0.lock().unwrap().len(), 3);
+    for ((id, kind), view) in operations.into_iter().zip(views) {
+        assert_eq!(*view, focus(catalog_schema(id), kind).unwrap());
+    }
+}
+
+#[test]
+fn unknown_kinds_and_search_aliases_never_create_cache_entries() {
+    let cache = Views::default();
+    let cap = crate::catalog::lookup("schematic.preview").unwrap();
+    for name in [
+        "",
+        "add_wire ",
+        "ADD_WIRE",
+        "draw_wire",
+        "画导线",
+        "PRIVATE_INPUT",
+    ] {
+        assert_eq!(cache.get(cap, name), Err(UNKNOWN));
+    }
+    let filter = crate::catalog::lookup("project.documents").unwrap();
+    assert_eq!(cache.get(filter, "page"), Err(UNKNOWN));
+    assert!(cache.0.lock().unwrap().is_empty());
+}
+
+#[test]
+fn editing_a_reply_cannot_change_another_reply_or_the_complete_schema() {
+    let cap = crate::catalog::lookup("schematic.apply").unwrap();
+    let original = cap.schema.clone();
+    let mut reply = focused_input(cap, "save_document").unwrap();
+    reply["properties"]["plan_id"] = json!("PRIVATE_INPUT");
+    assert_eq!(
+        focused_input(cap, "save_document"),
+        focus(&original, "save_document")
+    );
+    assert_eq!(*cap.schema, original);
+}

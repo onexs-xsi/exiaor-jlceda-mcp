@@ -3,7 +3,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::{
     catalog::{Access, Action, Outcome, Problem},
@@ -116,15 +116,28 @@ impl Action for Export {
         {
             return Err(INVALID_REPLY);
         }
-        if outputs::check_file(&self.output, self.format.extension())? != path {
-            return Err(outputs::INVALID_PATH);
-        }
-        let hash = outputs::publish(&path, &bytes)?;
-        Ok(
-            json!({"editor":info,"page":data["page"],"format":self.format,"output":self.output,
-                "bytes":bytes.len(),"sha256":hash,"verified":true}),
-        )
+        publish(&self.output, &path, self.format.extension(), &bytes,
+            json!({"editor":info,"page":data["page"]}))
     }
+}
+
+pub(crate) fn publish(
+    output: &Path,
+    path: &Path,
+    extension: &str,
+    bytes: &[u8],
+    mut result: Value,
+) -> Outcome {
+    if outputs::check_file(output, extension)? != path {
+        return Err(outputs::INVALID_PATH);
+    }
+    let hash = outputs::publish(path, bytes)?;
+    result["format"] = json!(extension);
+    result["output"] = json!(output);
+    result["bytes"] = json!(bytes.len());
+    result["sha256"] = json!(hash);
+    result["verified"] = json!(true);
+    Ok(result)
 }
 
 #[cfg(test)]

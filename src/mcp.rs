@@ -6,7 +6,7 @@ use std::{
 use rmcp::{
     ServerHandler, ServiceExt,
     handler::server::wrapper::Parameters,
-    model::{CallToolResult, Implementation, ServerCapabilities, ServerConfig},
+    model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig},
     schemars, tool, tool_handler, tool_router,
 };
 use serde::Deserialize;
@@ -18,7 +18,10 @@ use crate::{
 };
 
 pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
-    let server = Server::default();
+    let server = Server {
+        image_blocks: true,
+        ..Server::default()
+    };
     let service = server.serve(rmcp::transport::stdio()).await?;
     service.waiting().await?;
     Ok(())
@@ -36,6 +39,9 @@ pub(crate) struct Server {
     recent: Mutex<Vec<Recent>>,
     // Scope revision tags to this connection, even for identical lists.
     recent_key: RandomState,
+    // Local JSON clients receive a single encoded field. Stdio clients get
+    // one image block and never pay for base64 in a text representation.
+    image_blocks: bool,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -208,7 +214,7 @@ impl Server {
             "tool":cap.access.tool(), "channel":cap.channel
         });
         info["inputSchema"] = if let Some(kind) = lookup_request.kind {
-            let focused = match crate::schema::focus(&cap.schema, &kind) {
+            let focused = match crate::schema::focused_input(cap, &kind) {
                 Ok(view) => view,
                 Err(e) if e.code == "unknown_kind" => return unknown_kind(cap),
                 Err(e) => return failure(e.code, e.message),
@@ -233,7 +239,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Execute a known write capability with explicit arguments. May create files or folders, add or rename a page, open its tab, edit a drawing or save pending edits. Check eda_schema for the exact effect and required target.",
+        description = "Execute a known write capability with explicit arguments. May create files, change tabs, selection or zoom, edit designs or save pending changes. Check eda_schema for the exact effect and required target.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -253,6 +259,7 @@ impl Server {
 fn operation(cap: &Capability, args: &Value) -> Option<&'static str> {
     let input = match cap.access {
         Access::Read => args,
+        Access::Write if matches!(cap.id, "editor.navigate" | "editor.view") => args,
         Access::Write => args.get("request")?,
     };
     let tag = match cap.id {
@@ -260,7 +267,9 @@ fn operation(cap: &Capability, args: &Value) -> Option<&'static str> {
         "schematic.preview" | "schematic.apply" if input["change"]["kind"] == "drawing" => {
             &input["change"]["edit"]
         }
-        "schematic.preview"
+        "editor.navigate"
+        | "editor.view"
+        | "schematic.preview"
         | "schematic.apply"
         | "pcb.preview"
         | "pcb.apply"
@@ -294,11 +303,31 @@ impl Server {
             Ok(value) => value,
             Err(err) => return failure(err.code, err.message),
         };
+        let response = if self.image_blocks && cap.id == "editor.viewport" {
+            viewport_response(result)
+        } else {
+            CallToolResult::structured(result)
+        };
+        if response.is_error == Some(true) {
+            return response;
+        }
         let mut recent = self.recent.lock().unwrap();
         recent.retain(|entry| entry.id != cap.id);
         recent.insert(0, Recent { id: cap.id, kind });
-        CallToolResult::structured(result)
+        response
     }
+}
+
+fn viewport_response(mut value: Value) -> CallToolResult {
+    let Some(Value::String(encoded)) = value.as_object_mut().and_then(|v| v.remove("png_base64"))
+    else {
+        return failure("invalid_reply", "Missing image data.");
+    };
+    let mut response = CallToolResult::structured(value);
+    response
+        .content
+        .push(ContentBlock::image(encoded, "image/png"));
+    response
 }
 
 #[tool_handler]
@@ -314,7 +343,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn viewport_is_one_image_and_never_repeated_in_text_or_structured_metadata() {
+        let result = viewport_response(json!({"bytes":3,"png_base64":"QUJD"}));
+        assert_eq!(result.structured_content, Some(json!({"bytes":3})));
+        let content = json!(result.content);
+        assert_eq!(content.as_array().unwrap().len(), 2);
+        assert_eq!(content[0]["text"], r#"{"bytes":3}"#);
+        assert_eq!(content[1]["type"], "image");
+        assert_eq!(content[1]["data"], "QUJD");
+    }
+
+    #[test]
     fn recent_action_uses_exact_focusable_tags_only_at_their_expected_locations() {
+        for (id, kind) in [
+            ("editor.navigate", "activate_tab"),
+            ("editor.view", "set_selection"),
+        ] {
+            assert_eq!(
+                operation(lookup(id).unwrap(), &json!({"change":{"kind":kind}})),
+                Some(kind)
+            );
+        }
         for (preview, apply, args, kind) in [
             (
                 "project.page_preview",

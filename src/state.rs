@@ -87,6 +87,30 @@ fn claim(path: &Path) -> Result<(), Problem> {
     check(path, true)?.then_some(()).ok_or(IO_ERROR)
 }
 
+// UI changes must not race a document save or another planned edit using
+// the same state directory. They do not consume a document plan.
+pub(crate) fn project_lock(project: &str) -> Result<File, Problem> {
+    project_lock_at(&root()?, project)
+}
+
+fn project_lock_at(base: &Path, project: &str) -> Result<File, Problem> {
+    directory(base)?;
+    let lock = base.join(format!("{}.lock", sha256(project.as_bytes())));
+    check(&lock, false)?;
+    let mut options = OpenOptions::new();
+    storage::private_file(&mut options);
+    let file = options
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock)
+        .map_err(|_| IO_ERROR)?;
+    storage::regular(&file)?;
+    file.try_lock().map_err(|_| BUSY)?;
+    Ok(file)
+}
+
 pub struct Lease {
     _lock: File,
     path: PathBuf,
@@ -100,20 +124,7 @@ impl Lease {
 
     fn at(base: &Path, project: &str, id: &str) -> Result<Self, Problem> {
         parse_plan(id)?;
-        directory(base)?;
-        let lock = base.join(format!("{}.lock", sha256(project.as_bytes())));
-        check(&lock, false)?;
-        let mut options = OpenOptions::new();
-        storage::private_file(&mut options);
-        let file = options
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&lock)
-            .map_err(|_| IO_ERROR)?;
-        storage::regular(&file)?;
-        file.try_lock().map_err(|_| BUSY)?;
+        let file = project_lock_at(base, project)?;
         let path = base.join(id);
         if check(&path, true)? {
             return Err(CONSUMED);

@@ -1,10 +1,13 @@
 //! Build a read-only view of a generated operation schema. Never synthesize
 //! parameters or use the reduced schema as an execution validator.
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    sync::{Arc, LazyLock, Mutex},
+};
 
 use serde_json::Value;
 
-use crate::catalog::Problem;
+use crate::catalog::{Capability, Problem};
 
 const UNKNOWN: Problem = Problem {
     code: "unknown_kind",
@@ -254,6 +257,35 @@ pub(crate) fn variants(schema: &Value) -> Vec<String> {
         .into_iter()
         .filter_map(|(key, picks)| picks.map(|_| key.to_owned()))
         .collect()
+}
+
+type Operation = (&'static str, &'static str);
+
+#[derive(Default)]
+struct Views(Mutex<BTreeMap<Operation, Arc<Value>>>);
+
+impl Views {
+    fn get(&self, cap: &'static Capability, kind: &str) -> Result<Arc<Value>, Problem> {
+        // Keep only canonical catalog keys. The catalog tests check these
+        // lists against every focusable branch, including nested operations.
+        let name = cap
+            .operation_kinds()
+            .into_iter()
+            .find(|&key| key == kind)
+            .ok_or(UNKNOWN)?;
+        let mut views = self.0.lock().unwrap();
+        let view = match views.entry((cap.id, name)) {
+            Entry::Occupied(hit) => hit.into_mut(),
+            Entry::Vacant(slot) => slot.insert(Arc::new(focus(&cap.schema, name)?)),
+        };
+        Ok(Arc::clone(view))
+    }
+}
+
+pub(crate) fn focused_input(cap: &'static Capability, kind: &str) -> Result<Value, Problem> {
+    static VIEWS: LazyLock<Views> = LazyLock::new(Views::default);
+    // Each reply owns its copy. Release the cache lock before cloning JSON.
+    Ok((*VIEWS.get(cap, kind)?).clone())
 }
 
 pub(crate) fn focus(schema: &Value, kind: &str) -> Result<Value, Problem> {

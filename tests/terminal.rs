@@ -262,3 +262,91 @@ fn duplicate_keys_are_rejected_even_inside_nested_changes_or_arrays() {
         }
     }
 }
+
+#[test]
+fn output_file_is_the_original_result_and_stdout_is_only_a_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    for (i, args) in [
+        &["find", "服务版本", "--limit", "1"][..],
+        &["schema", "schematic.preview", "--kind", "add_wire"],
+        &["read", "server.info", "--json", "{}"],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let original = invoke(args, b"", 0);
+        let path = dir.path().join(format!("结果-{i}.json"));
+        let mut command = args.to_vec();
+        command.splice(2..2, ["--output", path.to_str().unwrap()]);
+        let receipt = invoke(&command, b"", 0);
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), original);
+        assert_eq!(receipt["format"], "json");
+        assert_eq!(receipt["bytes"], bytes.len());
+        assert_eq!(receipt["verified"], true);
+        assert_eq!(receipt["sha256"].as_str().unwrap().len(), 64);
+        assert_eq!(receipt.as_object().unwrap().len(), 5);
+        assert_eq!(invoke(&command, b"", 1)["code"], "output_exists");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
+    let path = dir.path().join("preview.json");
+    let request = json!({"output_dir":dir.path().join("generated"),
+        "schematic":"private-value","pages":[{"title":"A"}]});
+    let receipt = invoke(
+        &[
+            "read",
+            "file.create_preview",
+            "--stdin",
+            "--output",
+            path.to_str().unwrap(),
+        ],
+        &serde_json::to_vec(&request).unwrap(),
+        0,
+    );
+    let preview: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(preview["request"]["schematic"], "private-value");
+    assert_eq!(preview["request"]["pages"][0]["wires"], json!([]));
+    assert!(receipt["plan_id"].is_string());
+    assert_eq!(receipt["plan_id"], preview["plan_id"]);
+    assert_eq!(receipt["expires_unix"], preview["expires_unix"]);
+    assert!(!receipt.to_string().contains("private-value"));
+    assert!(!dir.path().join("generated").exists());
+}
+
+#[test]
+fn output_rejects_invalid_targets_and_never_publishes_a_failed_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("private-value.json");
+    let out = path.to_str().unwrap();
+    let png = dir.path().join("image.png");
+    for args in [
+        &["write", "file.create", "--json", "{}", "--output", out][..],
+        &["batch", "--stdin", "--output", out],
+        &["find", "server.info", "--output", out, "--output", out],
+        &["schema", "server.info", "--output"],
+    ] {
+        assert_eq!(invoke(args, b"", 2)["code"], "invalid_arguments");
+    }
+    for args in [
+        &["find", "server.info", "--output", "relative.json"][..],
+        &[
+            "read",
+            "server.info",
+            "--json",
+            "{}",
+            "--output",
+            png.to_str().unwrap(),
+        ],
+    ] {
+        assert_eq!(invoke(args, b"", 1)["code"], "invalid_output");
+    }
+    let error = invoke(
+        &["read", "private-value", "--json", "{}", "--output", out],
+        b"",
+        1,
+    );
+    assert_eq!(error["code"], "unknown_capability");
+    assert!(!error.to_string().contains("private-value"));
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
