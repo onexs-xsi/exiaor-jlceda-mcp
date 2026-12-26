@@ -563,7 +563,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::eprj::library::Inspect>(
             "file.library",
             Channel::File,
-            "Inspect embedded device references, symbol pins (10 mil), footprint pads (mil), attributes or 3D model declarations in a local .eprj3 directory. Number comparisons cover all units together. No EDA, model downloads, fit checks or edits.",
+            "Inspect embedded device references, symbol pins (10 mil), footprint pads (mil), attributes or 3D model declarations in a local .eprj3 directory. Number comparisons cover all units together. Unnumbered pads are counted separately from invalid numbers. No EDA, model downloads, fit checks or edits.",
             "file eprj3 library symbol device footprint pin pad terminal compare model number embedded 文件库 器件库 内嵌库 符号引脚 封装焊盘 模型属性 编号对照",
             &[
                 "project",
@@ -847,7 +847,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::eprj::compare_library::Compare>(
             "file.compare_library",
             Channel::File,
-            "Compare two explicit embedded DEVICE IDs in .eprj3 folders by trimmed terminal number. Show duplicate or uncertain matches, symbol pin fields (10 mil), footprint pads (mil), attributes and model declarations. No editor, model loading, placement or fit validation.",
+            "Compare two explicit embedded DEVICE IDs in .eprj3 folders by trimmed terminal number. Report unnumbered pads separately and leave indeterminate count changes null. Show duplicate or uncertain matches, symbol pin fields (10 mil), footprint pads (mil), attributes and model declarations. No editor, model loading, placement or fit validation.",
             "file eprj3 compare library devices footprint symbol pins pads differences models attributes 文件 器件库 内嵌器件 比较器件 对比封装 引脚 焊盘 端子编号 差异 3D 模型 属性 替换核对",
             &[
                 "view",

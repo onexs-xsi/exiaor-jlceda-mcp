@@ -183,6 +183,8 @@ impl Side {
                 "uncertain_numbers":index.available.then_some(index.uncertain)});
             if pin && status == "present" {
                 summary[key]["canvas_axis"] = json!(index.canvas_axis);
+            } else if !pin && status == "present" {
+                summary[key]["unnumbered"] = json!(index.unnumbered_pads);
             }
             Ok(index)
         };
@@ -234,7 +236,7 @@ impl Compare {
         result["units"] = json!({"pins":"10 mil","pads":"mil","stored_rotation":"deg",
             "model_size_offset":"raw file parameters","model_rotation":"deg"});
         result["scope"] = json!(
-            "Selected embedded DEVICE attributes and local terminal fields only. Trimmed numbers preserve leading zeroes. Pin counts span all parts. Unmarked pin frames assume Y up. Compare raw coordinates and rotation only for matching fields and resolved CANVAS/PIN axes. No part alignment, board placement, full pad stack, external model, assembly or compatibility verification."
+            "Selected embedded DEVICE attributes and local terminal fields only. Trimmed numbers preserve leading zeroes. Unnumbered pads are listed separately in issues and excluded from numbered comparisons. Matching numbered rows do not prove complete correspondence. Pin counts span all parts. Unmarked pin frames assume Y up. Compare raw coordinates and rotation only for matching fields and resolved CANVAS/PIN axes. No part alignment, board placement, full pad stack, external model, assembly or compatibility verification."
         );
         Ok(result)
     }

@@ -61,6 +61,21 @@ pub(super) fn label(v: &Value) -> Option<String> {
     }
 }
 
+fn optional_number(value: &Value) -> Result<Option<String>, ()> {
+    match value {
+        Value::Null => Ok(None),
+        Value::String(s) if s.trim().is_empty() => Ok(None),
+        _ => label(value).map(Some).ok_or(()),
+    }
+}
+
+// A readable object can explicitly omit its number. A non-object PAD has
+// no usable fields, so its number cannot be ruled out as a competing match.
+pub(super) fn pad_number(data: &Value) -> Result<Option<String>, ()> {
+    let pad = data.as_object().ok_or(())?;
+    optional_number(pad.get("num").unwrap_or(&Value::Null))
+}
+
 fn pin_field(attrs: &[&Record], keys: [&str; 2], part: &Value) -> (Value, Value, bool) {
     let mut values = vec![];
     let mut sources = vec![];
@@ -96,7 +111,7 @@ pub(super) fn terminal(r: &Record, attrs: &[&Record]) -> Value {
     let data = &r.data;
     let is_pin = r.doc_type == "SYMBOL";
     let mut item = json!({"document_id":r.document_id,"id":r.header["id"],"source":source(r)});
-    let (value, sources, ambiguous) = if is_pin {
+    let (number, sources, ambiguous) = if is_pin {
         let (name, from, uncertain) = pin_field(attrs, ["Pin Name", "NAME"], &data["partId"]);
         item["name"] = name;
         item["name_sources"] = from;
@@ -104,24 +119,22 @@ pub(super) fn terminal(r: &Record, attrs: &[&Record]) -> Value {
         item["part_id"] = data["partId"].clone();
         item["length"] = data["length"].clone();
         item["rotation"] = data["rotation"].clone();
-        pin_field(attrs, ["Pin Number", "NUMBER"], &data["partId"])
+        let (value, sources, ambiguous) =
+            pin_field(attrs, ["Pin Number", "NUMBER"], &data["partId"]);
+        (optional_number(&value), sources, ambiguous)
     } else {
         item["rotation"] = data["padAngle"].clone();
         item["layer_id"] = data["layerId"].clone();
         item["shape"] = data["defaultPad"]["padType"].clone();
         item["width"] = data["defaultPad"]["width"].clone();
         item["height"] = data["defaultPad"]["height"].clone();
-        (data["num"].clone(), json!([source(r)]), false)
+        (pad_number(data), json!([source(r)]), false)
     };
-    let number = label(&value);
-    let status = if ambiguous {
-        "ambiguous"
-    } else if number.is_some() {
-        "present"
-    } else if value.is_null() || value.is_string() {
-        "missing"
-    } else {
-        "invalid"
+    let (number, status) = match number {
+        _ if ambiguous => (None, "ambiguous"),
+        Ok(Some(n)) => (Some(n), "present"),
+        Ok(None) => (None, "missing"),
+        Err(()) => (None, "invalid"),
     };
     item["number_status"] = json!(status);
     item["number"] = json!(number);
@@ -303,6 +316,14 @@ fn device(d: &Embedded, index: &Index, project: &Project) -> Value {
     let (footprint, pads) = link("Footprint", "FOOTPRINT");
     row["symbol"] = symbol;
     row["footprint"] = footprint;
+    if let Some(a) = pads.filter(|a| a.status == "present") {
+        row["footprint"]["unnumbered"] = json!(
+            a.terminals
+                .iter()
+                .filter(|t| t["number_status"] == "missing")
+                .count()
+        );
+    }
     row["number_comparison"] = Value::Null;
     let comparison = match (pins, pads) {
         _ if d.status != "present" || !attrs.is_object() => "unavailable_device",
@@ -311,6 +332,8 @@ fn device(d: &Embedded, index: &Index, project: &Project) -> Value {
                 "no_terminals"
             } else if p.uncertain_numbers() || a.uncertain_numbers() {
                 "uncertain_numbers"
+            } else if a.terminals.iter().all(|t| t["number_status"] == "missing") {
+                "no_numbered_pads"
             } else {
                 let values = |doc: &Embedded| {
                     doc.terminals
@@ -444,7 +467,7 @@ impl Inspect {
         result["view"] = json!(self.view);
         result["units"] = json!({"pins":"10 mil","pads":"mil","rotation":"deg"});
         result["summary"] = json!({"devices":count("DEVICE"),"symbols":count("SYMBOL"),"footprints":count("FOOTPRINT"),
-            "scope":"Embedded documents including deletion and conflict status. All symbol parts together. Terminal numbers use trimmed text or exact JSON integers. Number matches do not prove assembly or model fit."});
+            "scope":"Embedded documents including deletion and conflict status. All symbol parts together. Terminal numbers use trimmed text or exact JSON integers. Unnumbered pads are counted separately without inferring their purpose. Number matches do not prove a complete mapping, assembly or model fit."});
         Ok(project.report(result))
     }
 }

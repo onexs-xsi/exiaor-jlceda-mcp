@@ -110,6 +110,66 @@ fn floating_point_labels_do_not_match_explicit_numeric_text() {
 }
 
 #[test]
+fn unnumbered_pads_are_listed_without_hiding_numbered_pad_changes() {
+    let extra = r#"{"type":"PAD","ticket":4,"id":"h1"}||{"hole":{"diameter":5}}|
+{"type":"PAD","ticket":5,"id":"h2"}||{"num":"  "}|
+{"type":"PAD","ticket":6,"id":"h3"}||{"num":null}|"#;
+    let a = original();
+    let b = fixture(DEVICE, SYMBOL, &format!("{FP}\n{extra}"));
+    let numbers = compare(&a, &b, json!({})).unwrap();
+    assert_eq!(numbers["before"]["footprint"]["unnumbered"], 0);
+    assert_eq!(numbers["after"]["footprint"]["unnumbered"], 3);
+    assert_eq!(numbers["after"]["footprint"]["uncertain_numbers"], 0);
+    assert_eq!(numbers["items"][0]["after"]["status"], "one_each");
+    assert_eq!(numbers["items"][0]["counts_changed"], false);
+    let pads = compare(&a, &b, json!({"view":"pads"})).unwrap();
+    assert_eq!(pads["total"], 1);
+    assert_eq!(pads["items"][0]["status"], "same_fields");
+    let issues = compare(&a, &b, json!({"view":"issues","limit":1,"offset":1})).unwrap();
+    assert_eq!(issues["total"], 3);
+    let issue = &issues["items"][0];
+    assert_eq!(issue["reason"], "unnumbered_pad");
+    assert_eq!(issue["source"]["id"], "h2");
+    assert_eq!(issue["side"], "after");
+    let modified = fixture(
+        DEVICE,
+        SYMBOL,
+        &format!("{}\n{extra}", FP.replace("40", "35")),
+    );
+    let pads = compare(&a, &modified, json!({"view":"pads"})).unwrap();
+    assert_eq!(pads["items"][0]["changed_fields"], json!(["width"]));
+}
+
+#[test]
+fn missing_pin_numbers_and_unreadable_or_only_unnumbered_pads_keep_independent_uncertainty() {
+    let a = original();
+    let broken = fixture(
+        DEVICE,
+        SYMBOL,
+        &format!("{FP}\n{}", r#"{"type":"PAD","ticket":4,"id":"bad"}||null|"#),
+    );
+    let only = fixture(DEVICE, SYMBOL, &FP.replace(r#""num":"01""#, r#""num":"""#));
+    for (b, unnumbered, uncertain) in [(&broken, 0, 1), (&only, 1, 0)] {
+        let numbers = compare(&a, b, json!({})).unwrap();
+        assert_eq!(numbers["after"]["footprint"]["unnumbered"], unnumbered);
+        assert_eq!(
+            numbers["after"]["footprint"]["uncertain_numbers"],
+            uncertain
+        );
+        assert_eq!(numbers["items"][0]["after"]["status"], "uncertain");
+        assert!(numbers["items"][0]["counts_changed"].is_null());
+        let pads = compare(&a, b, json!({"view":"pads"})).unwrap();
+        assert_eq!(pads["items"][0]["status"], "uncertain");
+    }
+    let pins = fixture(DEVICE, &SYMBOL.replace(" 01 ", " "), FP);
+    let page = compare(&a, &pins, json!({"view":"pins"})).unwrap();
+    assert_eq!(page["items"][0]["status"], "uncertain");
+    assert_eq!(page["after"]["symbol"]["uncertain_numbers"], 1);
+    let issue = compare(&a, &pins, json!({"view":"issues"})).unwrap();
+    assert_eq!(issue["items"][0]["reason"], "unavailable_number");
+}
+
+#[test]
 fn repeated_and_unavailable_numbers_are_never_paired_by_position() {
     let extra = r#"{"type":"PART","ticket":6,"id":"B"}||{}|
 {"type":"PIN","ticket":7,"id":"q"}||{"partId":"B","dotX":1,"dotY":2}|

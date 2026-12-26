@@ -126,6 +126,42 @@ fn numerical_approximations_are_invalid_not_unnumbered_or_compared() {
 }
 
 #[test]
+fn unreadable_pad_bodies_are_not_reported_as_unnumbered_pads() {
+    for raw in ["null", "false", "5", "[]", r#""broken""#, r#"{"num":[]}"#] {
+        let fp = format!(
+            "{FOOTPRINT}\n{}||{raw}|",
+            r#"{"type":"PAD","ticket":6,"id":"bad"}"#
+        );
+        let dir = fixture(DEVICE, SYMBOL, &fp);
+        let pads = read(&dir, json!({"view":"pads"})).unwrap();
+        let bad = &pads["items"][0];
+        assert_eq!(bad["id"], "bad");
+        assert_eq!(bad["number_status"], "invalid", "{raw}");
+        let stats = read(&dir, json!({"view":"footprints"})).unwrap();
+        assert_eq!(stats["items"][0]["unnumbered"], 1);
+        assert_eq!(stats["items"][0]["uncertain_numbers"], 1);
+        let report = read(&dir, json!({})).unwrap();
+        let device = &report["items"][0];
+        assert_eq!(device["footprint"]["unnumbered"], 1);
+        assert_eq!(device["comparison_status"], "uncertain_numbers");
+        assert!(device["number_comparison"].is_null());
+    }
+}
+
+#[test]
+fn a_footprint_needs_a_numbered_pad_before_claiming_a_number_comparison() {
+    let fp = FOOTPRINT
+        .replace(r#""num":1"#, r#""num":null"#)
+        .replace(r#""num":"1""#, r#""hole":{"diameter":5}"#);
+    let dir = fixture(DEVICE, SYMBOL, &fp);
+    let result = read(&dir, json!({})).unwrap();
+    let device = &result["items"][0];
+    assert_eq!(device["footprint"]["unnumbered"], 3);
+    assert_eq!(device["comparison_status"], "no_numbered_pads");
+    assert!(device["number_comparison"].is_null());
+}
+
+#[test]
 fn source_coordinates_and_display_units_stay_distinct() {
     let dir = fixture(DEVICE, SYMBOL, FOOTPRINT);
     let pins = read(

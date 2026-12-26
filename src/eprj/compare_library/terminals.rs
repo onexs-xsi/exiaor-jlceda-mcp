@@ -41,6 +41,7 @@ pub(super) struct Index {
     pub groups: BTreeMap<String, Vec<Value>>,
     pub total: usize,
     pub uncertain: usize,
+    pub unnumbered_pads: usize,
 }
 
 fn numeric(v: &Value) -> Value {
@@ -140,6 +141,11 @@ impl Index {
                 .map_or(&[][..], Vec::as_slice);
             let t = library::terminal(r, related);
             let Some(number) = text(&t["number"]) else {
+                if !pin && t["number_status"] == "missing" {
+                    index.unnumbered_pads += 1;
+                    issues.push(json!({"kind":kind,"source":source(r),"reason":"unnumbered_pad","number_status":"missing"}));
+                    continue;
+                }
                 index.uncertain += 1;
                 issues.push(json!({"kind":kind,"source":source(r),"reason":"unavailable_number",
                     "number_status":if t["number_status"]=="present"{json!("oversized")}else{t["number_status"].clone()}}));
@@ -185,7 +191,7 @@ impl Index {
         self.groups.get(n).filter(|v| v.len() == 1).map(|v| &v[0])
     }
     fn complete(&self) -> bool {
-        self.available && self.uncertain == 0
+        self.available && self.uncertain == 0 && !self.groups.is_empty()
     }
 }
 

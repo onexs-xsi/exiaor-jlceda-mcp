@@ -66,13 +66,10 @@ struct PadNumbers {
 
 impl PadNumbers {
     fn observe(&mut self, data: &Value) {
-        let number = &data["num"];
-        if let Some(n) = library::label(number) {
-            *self.counts.entry(n).or_default() += 1;
-        } else if !(data.is_object() && (number.is_string() || number.is_null())) {
-            // A blank or absent number can belong to an unnumbered mechanical pad.
-            // An unreadable number cannot be excluded as an additional match.
-            self.invalid = true;
+        match library::pad_number(data) {
+            Ok(Some(n)) => *self.counts.entry(n).or_default() += 1,
+            Ok(None) => (),
+            Err(()) => self.invalid = true,
         }
     }
 
