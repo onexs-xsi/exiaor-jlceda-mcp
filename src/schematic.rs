@@ -30,6 +30,8 @@ enum View {
     Pins,
     /// Named nets on this page's wires only, with counts of wire objects.
     Nets,
+    /// Graphic rectangles, circles and polygons on the active page, including bound rectangles.
+    Graphics,
     /// Selected primitive IDs on this page.
     Selection,
 }
@@ -45,7 +47,7 @@ pub struct PageQuery {
     view: View,
     /// Primitive ID from the components view. Required only for pins.
     component_id: Option<String>,
-    /// Exact primitive ID for components, pins, wires, texts or selection.
+    /// Exact primitive ID for components, pins, wires, texts, graphics or selection.
     id: Option<String>,
     /// Exact designator in the components view.
     designator: Option<String>,

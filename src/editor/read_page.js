@@ -50,6 +50,21 @@ return readPage(async () => {
         rows = Array.from(counts, ([net,wires])=>({net,wires}));
         break;
     }
+    case "graphics": {
+        const [rects,circles,polys]=await Promise.all([
+            eda.sch_PrimitiveRectangle.getAll(),
+            eda.sch_PrimitiveCircle.getAll(),
+            eda.sch_PrimitivePolygon.getAll()
+        ]);
+        rows=[
+            ...rects.map(r=>({id:r.primitiveId,type:"rectangle",x:r.topLeftX,y:r.topLeftY,
+                width:r.width,height:r.height,radius:r.cornerRadius,rotation:r.rotation,
+                bound_page_id:r.bindSchematicPageUuid})),
+            ...circles.map(r=>({id:r.primitiveId,type:"circle",x:r.centerX,y:r.centerY,radius:r.radius})),
+            ...polys.map(r=>({id:r.primitiveId,type:"polygon",line:r.line}))
+        ];
+        break;
+    }
     case "selection":
         rows = (await selected()).map(id=>({id}));
         break;

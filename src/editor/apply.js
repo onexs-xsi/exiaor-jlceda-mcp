@@ -22,6 +22,17 @@ return readPage(async () => {
     let id = c.id ?? null;
     let accepted = false;
     switch(c.kind){
+        case "drawing": {
+            const r=await applyDrawing(c.edit,query.drawing_before,async()=>{
+                if(!await matches()) return false;
+                const now=await eda.sys_FileManager.getDocumentSource();
+                return !!now && guardSource(now)===query.guard && await matches() &&
+                    Date.now()<query.expires*1000;
+            });
+            id=r?.id;
+            accepted=!!id;
+            break;
+        }
         case "add_part":
         case "update_part":
         case "remove_part":
@@ -50,6 +61,7 @@ return readPage(async () => {
     const verify = async () => {
         if(!await matches()) return false;
         if(c.kind==="save_document") return true;
+        if(c.kind==="drawing") return verifyDrawing(c.edit,id,query.drawing_before);
         if(isPartChange(c)) return verifyPart(c,id,partBefore);
         const row = (await texts.getAll()).find(t=>t.primitiveId===id);
         if(c.kind==="remove_text") return !row;

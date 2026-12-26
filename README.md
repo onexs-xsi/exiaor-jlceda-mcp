@@ -224,6 +224,7 @@ cargo run --locked -- schema schematic.page
 | `pins` | 需要 `component_id`，取自器件行的 `id`。返回引脚号、名、位置与禁连标记，可按引脚 `id` 筛选 |
 | `wires` | 导线原语和宿主原始坐标数组，按 `id` 或 `net` 筛选 |
 | `nets` | 当前页导线上非空的网络名和对应导线对象数，可按 `net` 筛选。不能据此判断引脚连通性 |
+| `graphics` | 矩形、圆和多边形的 ID、几何及矩形绑定页，可按 `id` 筛选 |
 | `texts` / `selection` | 文本对象或当前选中的原语 ID，可按 `id` 筛选 |
 
 坐标单位为 10 mil，角度为度。分页与工程目录一致。多页工程中不要将活动页计数当成整份原理图的汇总。
@@ -242,7 +243,7 @@ cargo run --locked -- schema schematic.page
 
 ## 原生网表、物料与规则检查
 
-`schematic.netlist` 读取桌面 EDA 在当前原理图上下文生成的原生网表，范围可能跨页。可用 `page_id` 校验活动页。下列示例均为 `eda_read` 参数。
+`schematic.netlist` 读取桌面 EDA 在当前原理图上下文生成的原生网表，范围可能跨页。关闭「转 PCB」的器件可能不在原生网表内，几何接触仍可见。请结合当前页的 `pcb` 标志和实际引脚判断。可用 `page_id` 校验活动页。下列示例均为 `eda_read` 参数。
 
 ```json
 {"id":"schematic.netlist","args":{"project":"示例电源板","view":"pins","net":"GND"}}
@@ -354,6 +355,31 @@ cargo run --locked -- schema schematic.page
 - 放置后按回执的 `primitive_id` 重新读取 `schematic.page` 的 `components` 与 `pins`。图纸上的 `placed_device_id` 为文档内标识，不能直接当作系统库编号。回读核对新原语、器件名、料号、符号、封装、可用的厂商和型号、单元及引脚编号。
 - `update_part` 和 `remove_part` 使用当前页上普通器件的原语 `id`。更新至少一个字段，坐标成对传入。位号只查当前页重名。自定义属性仅接受字符串，禁止通过属性覆盖器件、符号、封装等受管字段。删除只传 `kind` 和 `id`。
 - 移动或删除器件可能改变电气连接。请在保存前复查引脚、导线、物料和原生网表。仅修改名称或自定义值不会替换系统库器件。
+
+### 导线、端口与图形
+
+`schematic.preview` 的 `change` 也可以使用 `drawing`，在 `edit` 中给出一项明确的操作。以下示例用实际引脚 ID 连接两个端点。整数坐标和长度的单位为 10 mil。
+
+```json
+{
+  "kind": "drawing",
+  "edit": {
+    "kind": "add_wire",
+    "points": [[100,100],[180,100],[180,150]],
+    "net": "SENSE",
+    "pins": [
+      {"component_id":"<part-a>","pin_id":"<pin-a>"},
+      {"component_id":"<part-b>","pin_id":"<pin-b>"}
+    ]
+  }
+}
+```
+
+- 新导线使用 2～16 个顶点，水平和垂直段交替。不能自交、接触已有导线或穿过其他网络标记。逐一声明接触的普通器件引脚，每个端点最多一个，不得使用禁连引脚。空端不填写引脚。范围仅限当前页，网络名可能影响其他页。
+- `rename_wire` 给出 `id` 和新 `net`，`remove_wire` 只需 `id`。两者都处理整条独立导线，包括其全部线段。预览列出接触的引脚。核对时允许段序和端点方向变化。对相交、含连接端口或无法核实几何的对象会拒绝操作。
+- `add_net_port` 需要 `net`、`direction`（`IN`、`OUT` 或 `BI`）、`x`、`y`。位置须是同名导线的唯一空闲端点。回读核对网络、位置、类型、旋转及镜像。方向按请求交给编辑器，未单独核验方向。删除端口用 `remove_net_port` 和该端口 `id`。
+- 矩形 `add_rectangle` 传入左上角 `x`、`y` 和正数 `width`、`height`。圆 `add_circle` 传入圆心 `x`、`y` 和正数 `radius`。`add_polygon` 的 `points` 为 3～64 个图形顶点。可用 `remove_rectangle`、`remove_circle`、`remove_polygon` 配合精确 `id` 删除图形，绑定图页的矩形除外。
+- 查看结果时，导线用 `schematic.page` 的 `wires`，端口用 `components`，图形用 `graphics`。另用 `schematic.audit` 查看接触，用 `schematic.netlist` 确认原生网络。
 
 ### 执行、备份和核对结果
 

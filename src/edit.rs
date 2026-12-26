@@ -1,4 +1,6 @@
 //! Bind preview and execution to a single live schematic tab and revision.
+mod drawing;
+
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rmcp::schemars;
@@ -16,6 +18,8 @@ const PREPARE: &str = concat!(
     include_str!("editor/page.js"),
     "\n",
     include_str!("editor/source_guard.js"),
+    "\n",
+    include_str!("editor/drawing.js"),
     "\n",
     include_str!("editor/components.js"),
     "\n",
@@ -81,6 +85,8 @@ enum Change {
     },
     /// Remove one ordinary part by primitive ID. Recheck connections and BOM after this change.
     RemovePart { id: String },
+    /// Edit a wire, net port or graphic. See edit.kind for the operation.
+    Drawing { edit: drawing::Drawing },
     /// Save the active native document, including pending edits. Requires save=true.
     SaveDocument,
 }
@@ -230,6 +236,7 @@ impl Request {
             Change::RemovePart { id } if id.trim().is_empty() => {
                 return Err(invalid("An exact part primitive ID is required."));
             }
+            Change::Drawing { edit } => edit.validate()?,
             Change::SaveDocument if !self.save => {
                 return Err(invalid("Use save=true to request saving the document."));
             }
@@ -274,6 +281,26 @@ impl Request {
                 "designator_used" => Problem {
                     code: "designator_used",
                     message: "Another part on the active page has this designator.",
+                },
+                "wire_missing" => Problem {
+                    code: "wire_missing",
+                    message: "No unique native wire with this ID on the active page.",
+                },
+                "wire_conflict" => Problem {
+                    code: "wire_conflict",
+                    message: "Use an isolated wire. A port must land at one free endpoint with exactly the requested net.",
+                },
+                "pin_mismatch" => Problem {
+                    code: "pin_mismatch",
+                    message: "Declare exactly the connected part and pin IDs, one per endpoint. Do not touch no-connect pins.",
+                },
+                "drawing_unavailable" => Problem {
+                    code: "drawing_unavailable",
+                    message: "Cannot verify the primitive API or geometry. Check that the page has at most 2000 parts and the target wire has at most 256 segments.",
+                },
+                "drawing_conflict" => Problem {
+                    code: "drawing_conflict",
+                    message: "Select the exact net port or an unbound graphic on the active page.",
                 },
                 "no_source" => Problem {
                     code: "missing_source",
@@ -343,6 +370,8 @@ const APPLY: &str = concat!(
     "\n",
     include_str!("editor/source_guard.js"),
     "\n",
+    include_str!("editor/drawing.js"),
+    "\n",
     include_str!("editor/components.js"),
     "\n",
     include_str!("editor/apply.js")
@@ -386,10 +415,14 @@ impl Action for Apply {
             return Err(STALE);
         }
         check_expiry(&self.plan_id)?;
-        let operation = json!(req.change)["kind"].clone();
+        let operation = match &req.change {
+            Change::Drawing { edit } => json!(edit)["kind"].clone(),
+            other => json!(other)["kind"].clone(),
+        };
         let payload = json!({
             "change":req.change,"page_id":req.page_id,"tab":snapshot.tab,"guard":snapshot.guard,
             "save":req.save,"version":snapshot.info.editor_version,"expires":expires,
+            "drawing_before":if matches!(&req.change,Change::Drawing{..}){Some(&snapshot.before)}else{None},
             "part_binding": {
                 "device_id": snapshot.before["device_id"], "part":snapshot.before["part"],
                 "unit": snapshot.before["unit"], "library_id":snapshot.before["library_id"],

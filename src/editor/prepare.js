@@ -6,6 +6,11 @@ return readPage(async () => {
         if (item?.primitiveId !== change.id) return {issue:"text_missing"};
         before = {id:item.primitiveId, text:item.content, x:item.x, y:item.y, rotation:item.rotation};
     }
+    if (change.kind==="drawing") {
+        const result=await inspectDrawing(change.edit);
+        if (result.issue) return result;
+        before=result.before;
+    }
     if (isPartChange(change)) {
         const result=await inspectPart(change);
         if (result.issue) return result;
