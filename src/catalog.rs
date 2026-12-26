@@ -317,6 +317,37 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "next_offset",
             ],
         ),
+        entry::<crate::eprj::review::Review>(
+            "file.review",
+            Channel::File,
+            "Review a local folder-format .eprj3 project by absolute path. Page through sheets, components, attributes, material fields, wire names, duplicate designators or references. Excludes unresolved records. No EDA, edits or electrical inference.",
+            "eprj3 file review schematic components bill materials bom nets duplicates references pages 文件审查 文件原理图 文件元件 物料清单 位号重复 网络名 文档关联 断链",
+            &[
+                "project",
+                "view",
+                "summary",
+                "total",
+                "offset",
+                "items",
+                "next_offset",
+            ],
+        ),
+        entry::<crate::eprj::diff::Compare>(
+            "file.diff",
+            Channel::File,
+            "Compare two local .eprj3 projects using absolute path and other_path. Separate effective record changes from document placement, index metadata, physical file changes and unresolved conflicts. No EDA or writes.",
+            "eprj3 file diff compare record history changes layout references 文件比较 工程对比 工程差异 变更记录 比较工程 文件变化",
+            &[
+                "before",
+                "after",
+                "view",
+                "summary",
+                "total",
+                "offset",
+                "items",
+                "next_offset",
+            ],
+        ),
     ]
 });
 

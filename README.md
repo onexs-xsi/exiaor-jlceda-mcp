@@ -112,6 +112,22 @@ cargo run --locked -- schema schematic.page
 
 格式依据 [EasyEDA 目录工程说明](https://github.com/easyeda/easyeda-eprj3-format) 和 [官方记录格式](https://github.com/easyeda/easyeda-api-skill/blob/main/format/index.md)。
 
+### 对照文件中的物料、网络和变更
+
+以下操作均属 `eda_read` 的 `file` 渠道。每次调用重新读取文件，分页明细限制为 1 到 100 条，汇总不受筛选影响。
+
+```json
+{"id":"file.review","args":{"path":"<absolute-path>/example.eprj3","view":"materials","designator":"R1"}}
+```
+
+`view` 可选 `pages`、`components`（默认，包括图框、标志）、`attributes`、`materials`、`nets`、`duplicates`、`references`。物料视图逐个列出元件及属性来源，显式属性优先于器件模板。引用视图核对索引、图页和已有文档的对应关系。未决记录、无法识别的对象 ID 和歧义需结合摘要及原始记录复查。重复位号可能属于多单元器件。同名线网不等同于跨页导通，也未核对变体或 BOM 资格。
+
+```json
+{"id":"file.diff","args":{"path":"<absolute-path>/before","other_path":"<absolute-path>/after","view":"records"}}
+```
+
+以第一份为修改前，第二份为修改后。默认比较有效记录 JSON，同值的历史更新不计为内容差异。`documents` 看文档归属和位置，`profile` 看索引声明，`files` 看实际文件字节摘要，`conflicts` 查看任一侧仍有争议的键。不会换算单位或检查忽略的外部文件。
+
 ## 工程目录与图页定位
 
 使用 `eda_find` 搜索「图页列表」。以下示例通过 `eda_read` 列出指定工程里的原理图页。

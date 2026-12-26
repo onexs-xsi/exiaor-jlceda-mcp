@@ -1,5 +1,7 @@
 //! Read-only inspection of a selected folder-format project.
+pub mod diff;
 mod log;
+pub mod review;
 mod source;
 #[cfg(test)]
 mod tests;
