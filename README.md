@@ -4,6 +4,19 @@
 
 第一次使用可按[Windows 便携包快速上手](QUICKSTART.zh-CN.md)完成连接自检、创建单页示例并核对文件指纹。
 
+### 按任务查用法
+
+| 想完成的任务 | 入口 |
+|---|---|
+| 核实同名窗口、切换图纸、查询选区、查看原生画布、保存与重开 | [桌面窗口与图面](docs/desktop.md) |
+| 在同一终端进程中顺序查找、调用和检查结果 | [连续请求和大结果写出](docs/terminal-batch.md) |
+| 按脚号接线、带线移动、批改图形、标注和位号、重复放置 | [原理图操作](docs/schematic-workflows.md) |
+| 由实例追溯库对象、按规格选型、对照料号和用量 | [器件和用料报告](docs/parts-and-report.md) |
+| 从焊盘和网表查到指定路径、摆件和覆铜 | [桌面 PCB 操作](docs/pcb-workflows.md) |
+| 不运行桌面客户端，处理一份目录工程 | [独立文件渠道](#独立读取-eprj3-目录工程) |
+
+桌面 CLI 直接处理在线或离线窗口里的工程，图页与 PCB 的后续操作仍在该窗口内进行。文件工具只处理指定路径。两个渠道不会相互切换。
+
 ## 打开 Windows 中控台
 
 在资源管理器中双击默认构建的 `exiaor-jlceda-mcp.exe`，或在终端运行以下命令。界面使用本机 Microsoft Edge WebView2 运行时。页面随程序编译，不需要另外启动网页服务。
@@ -15,7 +28,8 @@
 | 页面 | 可以做什么 |
 |---|---|
 | 工作概览 | 检查本机运行状态，按完整工程名读取已打开的桌面工程，回到本次会话用过的工具 |
-| 桌面工程 | 可额外指定工程 ID，查看目录和读取时的活动文档。切换 EDA 文档后点击“刷新目录”再操作 |
+| 桌面工程 | 选择同名窗口，核对工程 UUID、打开的标签和图纸目录，切换后刷新当前目标 |
+| 图面查看 | 查询活动文档的原生画面或几何视图，按网络、图层和位号筛选几何并准备定位 |
 | 文件工程 | 选择本机 `.eprj3` 入口或输入目录路径，查看文档和物料。也可用“构建示例”预览新工程 |
 | 工具目录 | 搜索工具，按需查看参数，用表单或 JSON 编辑。读取结果和预览计划只在点击执行后生成 |
 | 操作记录 | 按工程查询保存在本机的变更记录，核对指定操作的状态或取消仍可取消的计划 |
@@ -35,6 +49,7 @@
 cargo build --locked
 cargo run --locked -- --help
 cargo run --locked -- --version
+cargo run --locked -- check
 cargo test --locked
 ```
 
@@ -74,12 +89,13 @@ $projectName = Read-Host '输入已打开的完整工程名'
 | `project` | 当前工程的显示名称 |
 | `project_id` | 当前工程的唯一标识 |
 | `mode` | 所选窗口的运行模式 |
+| `window_id` | 绑定工程名、会话与模式的窗口标识，重开客户端后请重新获取 |
 
-仅使用用户打开的、运行中且非隐藏的窗口，按窗口标题中的工程名精确匹配。已知工程 ID 时可在输入对象中增加 `project_id`。还可用 `inspect --project <name> [--project-id <id>]` 查询，命令行参数可能出现在进程列表和历史记录中。没有匹配窗口、多个窗口重名或两次读取不一致时停止，错误写入标准错误，退出码为 1。不会自动打开工程、切换模式、导出文件或保存改动。工程名和 ID 属于本地工程信息，公开分享输出前请移除。
+仅使用用户打开的、运行中且非隐藏的窗口，按窗口标题中的工程名精确匹配。已知工程 ID 时可在输入对象中增加 `project_id`。同名时先用 `read editor.windows` 传入完整工程名，按目标选择 `window_id`，再用 `editor.info` 核实工程身份。还可用 `inspect --project <name> [--project-id <id>] [--window-id <id>]` 查询，命令行参数可能出现在进程列表和历史记录中。没有匹配窗口、仍有重名歧义或两次读取不一致时停止，错误写入标准错误，退出码为 1。不会自动打开工程、切换模式、导出文件或保存改动。工程名和 ID 属于本地工程信息，公开分享输出前请移除。
 
 ## 直接在终端查找和调用
 
-每次终端调用处理一个请求，使用下方 MCP 章节中的同一套能力 ID、参数和读写规则。以下示例适用于 PowerShell 7。
+`find`、`schema`、`read` 和 `write` 每次处理一个请求，使用下方 MCP 章节中的同一套能力 ID、参数和读写规则。连续调用可用 [batch --stdin](docs/terminal-batch.md)，每行一条 JSON，复用最近记录，失败即停。以下示例适用于 PowerShell 7。
 
 ```powershell
 cargo run --locked -- find "原理图" --channel cli --access read --limit 3
@@ -91,6 +107,7 @@ $projectName = Read-Host '输入已打开的完整工程名'
 ```
 
 - `find` 返回候选摘要，`schema` 只查看一项。两者不连接编辑器。命令行进程退出后没有最近使用列表。
+- 单次 `find`、`schema`、`read` 可用 `--output` 将完整结果写入本机绝对路径下的新 JSON 文件，终端只显示摘要。读取 `editor.viewport` 时还可直接指定新 PNG。写入和批处理命令不支持这个选项。
 - `read <id>` 和 `write <id>` 分别对应 `eda_read` 和 `eda_write`。只传入示例里的 `args` 对象，使用 `--stdin` 输入 UTF-8 JSON 直到文件结尾，或用 `--json '{}'` 传入内联参数。终端会拒绝同一对象中重复的键，含嵌套对象。私有信息请走标准输入，直接输入的参数会受命令行长度限制，也可能留在历史记录和进程列表里。
 - 终端读取输入上限为 1 MiB，写入上限为 2 MiB，给预览补齐的默认值和计划编号留出空间。中控台对完整本机消息使用相同的字节上限。两个入口都会复核规范化后的写入请求体积。若收到 `preview_too_large`，请缩小范围并重新预览。回送大计划时保留全部参数并用紧凑 JSON。两者的输入限制不适用于独立的 MCP 标准输入输出连接。
 - 上述命令成功时向标准输出写一行 JSON，失败时向标准错误写一行 JSON。调用失败返回 1，命令或参数格式错误返回 2。执行写入前请阅读相应操作的副作用和核验步骤。
@@ -122,7 +139,7 @@ $projectName = Read-Host '输入已打开的完整工程名'
 |---|---|---|
 | `eda_find` | `{"query":"EDA 版本"}` | 返回匹配的能力 ID 和摘要 |
 | `eda_schema` | `{"id":"editor.info"}` | 返回所选能力的说明、输入结构和返回字段 |
-| `eda_read` | `{"id":"editor.info","args":{"project":"示例电源板"}}` | 通过桌面 CLI 读取上表中的四个字段 |
+| `eda_read` | `{"id":"editor.info","args":{"project":"示例电源板"}}` | 通过桌面 CLI 核实工程身份、版本与窗口 |
 
 也可在 `args` 中传入已知的 `project_id`。每次调用都重新核对窗口和工程，ID 不符时返回 `target_mismatch`。工具执行失败时请检查 `isError` 和 `structuredContent` 中的 `code`、`message`。
 
@@ -409,7 +426,7 @@ $target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
 - `items` 包含类型、ID、名称和父级 ID。图页的父级是原理图，原理图和 PCB 的父级是板。没有唯一对应的板时父级为空。每次默认返回 20 行，`limit` 为 1 到 100。保持过滤条件不变，将 `next_offset` 传给下一次的 `offset`，为空即读完。每次都从当前工程重新获取，工程变化后请从头查询。
 - `total` 为匹配数。`editor`、整个工程的 `counts` 及当前图页或 PCB 的 `active` 不受筛选影响。没有匹配的活动文档时 `active` 为空。该操作不打开或切换标签，不读取图纸内容。
 
-### 在当前原理图中新增或重命名图页
+### 在当前原理图中新增、重命名或排序图页
 
 先用 `eda_read` 调用 `project.page_preview`，传入工程、父原理图、当前页和新名称。预览会绑定原页内容及项目中原理图和图页的清单。ID 可从 `project.documents` 中取得。
 
@@ -430,7 +447,9 @@ $target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
 核对完预览后，用 `eda_write` 调用 `project.page_apply`，只传入原样的 `request` 和 `plan_id`。计划十分钟内有效，使用一次。名称在同一父原理图内必须唯一。
 
 - `add_page` 立即改变工程树，按宿主行为打开新的图页标签。创建与命名为独立步骤。命名或读回失败时可能已经新增一页。请用 `operation.status` 核对 `target_page_id`，对照 `project.documents` 中的实际名称和父级，避免再次创建。
-- `rename_page` 仅重命名当前图页，保留页面 ID 和父级。两种操作均不调用当前图纸的保存接口。备份覆盖操作前的当前页，不含完整工程。
+- `rename_page` 仅重命名当前图页，保留页面 ID 和父级。
+- `reorder_pages` 省略 `name`，在 `page_ids` 中依目标顺序列出当前原理图全部图页 ID，包含活动页。接受 2～256 个不同 ID，预览中的 `previous_order` 是原顺序。执行按宿主原始图页对象重新排序并读回。顺序只涉及同一原理图。
+- 三种操作均不调用当前图纸的保存接口。备份只覆盖操作前的活动页。
 
 ## 当前原理图页
 
@@ -449,6 +468,8 @@ $target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
 | `nets` | 当前页导线上非空的网络名和对应导线对象数，可按 `net` 筛选。不能据此判断引脚连通性 |
 | `graphics` | 矩形、圆和多边形的 ID、几何及矩形绑定页，可按 `id` 筛选 |
 | `texts` / `selection` | 文本对象或当前选中的原语 ID，可按 `id` 筛选 |
+| `annotations` / `no_connect` / `net_markers` | 属性标注、引脚禁连及网络标记，详见[按对象读取](docs/schematic-workflows.md) |
+| `bbox` / `placement` | 查询对象范围与当前页的摆放信息，留意覆盖情况 |
 
 坐标单位为 10 mil，角度为度。分页与工程目录一致。多页工程中不要将活动页计数当成整份原理图的汇总。
 
@@ -494,9 +515,9 @@ $target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
 
 | `view` | 内容 |
 |---|---|
-| `summary` | 默认返回一行汇总，包含器件、引脚、无网络名引脚、网络、物料和待核对项数量 |
+| `summary` | 默认返回一行汇总，包含器件、引脚、明确空网名引脚、网络、物料和待核对项数量。每个视图的 `pin_coverage` 均按整份网表统计可见范围、缺失引脚表、缺号及未知网名 |
 | `components` | 按原生网表列出器件与物料属性，可按位号 `designator` 筛选 |
-| `pins` | 器件、位号、引脚号、名称和宿主网络，可按 `designator`、`net` 精确筛选 |
+| `pins` | 器件、位号、引脚号、名称和宿主网络。区分未知网名 `null` 和明确的空网名 `""`，可按 `designator`、`net` 精确筛选 |
 | `nets` | 非空网络名及对应引脚数，可按 `net` 精确筛选 |
 | `bom` | 仅汇总原生 BOM 标志为 `yes` 的器件。按制造商及其料号、供应商及其料号和封装分组，缺少有效识别信息时按器件 ID 分开 |
 | `findings` | 列出缺失或重复位号、无网络名的引脚、单引脚网络和未知 BOM 标志等需人工核对的现象。预留脚也可能出现在其中 |
@@ -511,7 +532,7 @@ $target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
 
 ## 系统库选型与引脚核对
 
-通过已打开工程的桌面 CLI 访问系统器件库，在线查询可能联系器件库服务。两个入口均使用 `eda_read`，不会访问个人库或放置元件。
+通过已打开工程的桌面 CLI 访问系统器件库，在线查询可能联系器件库服务。以下两个入口使用 `eda_read`，不会写入个人库或放置元件。另可通过 [库和实例查询](docs/parts-and-report.md) 核实工程器件、符号、封装，或用 `parts.compare` 比较两件候选。
 
 ```json
 {"id":"parts.search","args":{"project":"示例电源板","codes":["C25804","C14663"],"attributes":["Value","Tolerance"]}}
@@ -524,6 +545,8 @@ $target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
 ```json
 {"id":"parts.inspect","args":{"project":"示例电源板","device_id":"<device-id>","expected_part":"C25804"}}
 ```
+
+器件详情的 `device.symbol_geometry_status` 和 `device.footprint_geometry_status` 分别标明符号、封装证据。选择多单元符号时须能核实所选单元。系统库给出的手册地址只有在域名和 HTTPS 链接符合条件时才展示，状态见 `device.datasheet_status`。工具不会下载手册。关键词和料号查询的属性名、过滤字段名限定为 1 至 128 个字符，忽略空值，拒绝凭据、网址、手册及三维模型字段。
 
 `view` 可选 `summary`、`pins`、`pads` 或 `attributes`，支持 `offset` 和 `limit`。符号局部坐标单位为 10 mil，封装局部坐标为 mil。多单元符号先从 `device.sub_parts` 中选取 `sub_part`，比较仅针对选中单元。几何不可用时比较结果为空。编号差异需复核，编号一致也不能保证电气或机械兼容。
 
@@ -566,6 +589,12 @@ $target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
 
 若返回 `next_offset`，保持工程和 PCB 不变，改用 `mode: "last"`，把上次的 `batch_id` 原样带回，将 `offset` 设为 `next_offset`。批次比对覆盖当前板源、检查时间、状态和全部有序明细。批次不同会拒绝续页，避免拼接两次检查。没有有效时间戳时只显示首页。批次相同也无法证明缓存的原始归属。
 
+### 从焊盘查到路径
+
+`pcb.inspect` 可查 `pad_links`、`netlist`、`net_objects`、`rules` 和 `component_bounds`。这些观察的续页需带回原来的 `expected_snapshot`。要对照同一逻辑板两侧，先在原理图用 `board.capture_schematic` 取得本机 15 分钟有效的标识，再切换到 PCB 读 `board.compare_netlist`。两次读取独立，网名相同不能证明已经布通。
+
+`pcb.route` 核对给定折点、过孔、首尾焊盘及可选板边条件。`pcb.placement` 根据明确起点和目标位置检查移动清单。清单只生成一项可带入的预览参数。执行后需核对回执再继续。详见[手动布线、摆件、图形、原位修改和覆铜](docs/pcb-workflows.md)。
+
 ### 按几何核对走线和孔距
 
 ```json
@@ -590,6 +619,7 @@ $target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
 
 将返回的 `request` 对象和 `plan_id` 原样作为 `pcb.apply` 的参数，入口为 `eda_write`。工具会重新检查窗口、文档、内容和操作前提，在本机备份板源后执行。默认不保存。`save: true` 会在读回通过后保存整块活动 PCB，包括预览时已有的未保存修改。确认没有无关改动后再选择保存。
 
+- `add_outline_polygon` 接受不重复首点的直边闭合轮廓。`modify_npth_pad` 按原语 ID 调整独立非金属化圆孔的位置或孔径，保留默认盘径与编号。[板框与孔位操作](docs/pcb-workflows.md)
 - `add_outline_rect` 以最小、最大坐标创建矩形板框。`add_text` 创建顶层或底层丝印。`add_npth_pad` 创建独立非金属化圆孔焊盘，必须指定编号、孔径和焊盘直径。
 - `move_component` 在原层面移动和旋转未锁定的封装。位置及等效角度都不变时返回 `no_change`，不生成可执行计划。`add_track` 创建直线。检查板源记录与原生线段列表，拒绝同层内部交叉、T 形接点或重叠。仅共用端点或不同层的交叉不因此被拒绝。`add_via` 创建普通通孔，要求两面铜层启用、所需层信息唯一、已启用铜层未锁定。网络名必须已存在，也可显式传空字符串表示不指定网络。
 - `add_pour_rect` 在已有命名网络上定义矩形铺铜区域，不重新铺铜。编辑器分配名称、优先级和绘制线宽。用 `pcb.inspect` 的 `copper` 视图核对实际值。`remove` 通过原语类型和精确 ID 删除板级对象。源记录须能证明目标独立、未锁定、不属于分组或分区，且关键属性必须与原生接口相符。不能删除封装实例或封装内焊盘。删除独立非金属化孔只支持无网络、居中圆孔和可核实的默认焊盘形状，不支持分层特殊焊盘。
@@ -609,6 +639,7 @@ $target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
 | `viewport_png` | 当前缩放下的可见图面。检查 PNG 块、校验码和解压的扫描行。 |
 | `bom_csv` | 原生物料表。核对表头及每一行的列数。 |
 | `pick_place_csv` | 以 mm 请求的贴片坐标。检查位号和两轴数值，回执说明单位是否在文件内得到确认。 |
+| `pads_netlist_asc` | 按同一活动标签与板源连续读两次 PADS 声明。比对通过后把第一次的完整正文写入新 `.asc` 文件。实际编码 UTF-8，头内如有 CP936 声明会单独报告。 |
 | `gerber_zip` | 请求毫米制光绘和金属化、非金属化钻孔资料。光绘 X/Y 各为 4 位整数、5 位小数。核对压缩包结构、各成员长度、CRC 和已识别制造文件的结束标记。 |
 
 `gerber_zip` 要求每个已识别的光绘文件声明 mm 和 `X45Y45`，每个已识别的钻孔文件声明 mm。声明冲突、缺失、不支持或与请求不符时不写出文件。`format_check` 单列光绘坐标格式、钻孔单位及辅助文件数量。可能没有识别到钻孔文件，不能据此断言钻孔资料齐全或不需要打孔。未验证钻孔坐标格式、金属化分类与覆盖率。
@@ -632,7 +663,19 @@ CSV 按原字节保存，可能采用 UTF‑16LE 和制表符。导入表格软�
 }
 ```
 
-可选 `png`、`svg` 导出图面，`csv` 导出原生物料表，`json` 导出原生网表。范围由桌面 EDA 的生成接口决定。单个文件上限为 10 MiB，输出目录须已存在，扩展名与格式一致。请选择本机磁盘路径，Windows 下拒绝 UNC、设备与备用数据流路径、保留名、路径回退和含重解析点的目录。创建前会再次检查目标，避免覆盖已有内容。请勿在导出过程中替换目录。按宿主原始编码写入，已有文件不会被替换。成功时返回路径、大小和从磁盘复核过的 SHA-256。此操作只创建本机文件，不保存或修改图纸。只读入口拒绝写入能力，写入入口也拒绝只读能力。
+| 格式 | 可选范围 | 保存影响 |
+|---|---|---|
+| `png` 不传 `scope` | 由宿主默认图面接口决定 | 无需 `confirmed_scope` |
+| `svg` 不传 `scope` | 由宿主默认矢量接口决定 | 可能触发保存，须确认 |
+| `png`、`svg` 指定 `scope` 及 `pdf` | `page` 或 `schematic`，PDF 默认当前页 | 可能触发保存，须确认 |
+| `csv`、`xlsx` | 原理图上下文的原生 BOM | 无需 `confirmed_scope` |
+| `json` | 原理图上下文的原生网表 | 可能触发保存，须确认 |
+
+先用 `editor.save_scope` 读取同一工程和图页，参数 `document_id` 填 `page_id` 的值。对需要确认的格式，核对其 `open_documents` 和所有待保存编辑，确认 `can_confirm_export_scope` 为真后，将 `scope_id` 作为 `confirmed_scope` 交给导出请求。此时无需执行 `editor.save`。未触发确认的格式请省略 `confirmed_scope`。原生生成器可能在文件写出前保存内容，即使导出失败也应先检查编辑器。`host_saved: null` 表示无法核实实际保存状态。
+
+目标须是已有本机目录中的新文件，后缀与格式一致，单个文件最多 10 MiB。Windows 下拒绝 UNC、设备、备用数据流、路径回退和经过重解析点的目录。请勿在导出时替换目录。成功后核对范围、文件大小、格式检查与磁盘回读的 SHA-256。若宿主未提供所选生成器，或多页返回了压缩包，将停止并说明原因。不会自动改换格式。图页清单不能证明所有内容都进入了导出物，交付前请检查页数、内容和单位。
+
+只想查看当前画面可用 `eda_read` 调用 `editor.viewport`。按指定料号、数量、型号、封装核对原生网表并生成 HTML 或 JSON 报告，请使用 [`schematic.report`](docs/parts-and-report.md)。
 
 ## 核对原理图变更
 
@@ -685,6 +728,8 @@ CSV 按原字节保存，可能采用 UTF‑16LE 和制表符。导入表格软�
 4. 全部器件放好后，用实际引脚识别两端。核实示例中的引脚确实相向且能直连，必要时调整编号和拐点。每个引脚只用一次，按字符串保留前导零。每条独立路径最多 14 个直角拐点，不得与其他导线或第三个引脚接触。将逐条确认的导线原语 ID 按顺序放入 `wire_ids`，再次预览。
 5. `complete:true` 表示当前页可核对所有绑定对象，此时没有下一步计划。之前由谁执行、是否已保存、跨页同名网络的连接效果及规则检查须分别核实。器件中心不同仍可能有图形重叠。
 
+只摆件时可用 `repeat` 指定重复组数和间距，总数最多 64 个实例。核对 `expanded_parts` 后按顺序逐个执行。详见[重复组与批量编辑](docs/schematic-workflows.md)。
+
 ### 放置和修改器件
 
 以下每一行都是一个独立的 `change` 示例。先用 `parts.search` 确认系统库的 `device_id` 和料号，多单元器件还须通过 `parts.inspect` 核对要放置的 `sub_part`。放置坐标单位为 10 mil，旋转角可取 0、90、180 或 270 度。
@@ -733,9 +778,12 @@ CSV 按原字节保存，可能采用 UTF‑16LE 和制表符。导入表格软�
 - 新导线使用 2～16 个顶点，水平和垂直段交替。不能自交、接触已有导线或穿过其他网络标记。逐一声明接触的普通器件引脚，每个端点最多一个，不得使用禁连引脚。空端不填写引脚。范围仅限当前页，网络名可能影响其他页。
 - 预览与创建前分别检查原生导线列表和图页源记录。任一侧发现已占用的路径或无法核实的导线时，停止新增。创建后再检查新增导线和相邻分支，发现额外接触时停止后续保存并要求复查。小数斜线等无法精确区分的接触按可能相交处理。
 - `rename_wire` 给出 `id` 和新 `net`，`remove_wire` 只需 `id`。两者都处理整条独立导线，包括其全部线段。预览列出接触的引脚。核对时允许段序和端点方向变化。对相交、含连接端口或无法核实几何的对象会拒绝操作。
+- `add_net_flag`、`remove_net_flag` 在单页原理图中按导线 ID 和明确网名增删电源或地标志。只支持可独立核对的空闲端点及原生标志。请核对[标志样式与位置限制](docs/schematic-workflows.md)。
 - `add_net_port` 需要 `net`、`direction`（`IN`、`OUT` 或 `BI`）、`x`、`y`。位置须是同名导线的唯一空闲端点。回读核对网络、位置、类型、旋转及镜像。方向按请求交给编辑器，未单独核验方向。删除端口用 `remove_net_port` 和该端口 `id`。
 - 矩形 `add_rectangle` 传入左上角 `x`、`y` 和正数 `width`、`height`。圆 `add_circle` 传入圆心 `x`、`y` 和正数 `radius`。`add_polygon` 的 `points` 为 3～64 个图形顶点。可用 `remove_rectangle`、`remove_circle`、`remove_polygon` 配合精确 `id` 删除图形，绑定图页的矩形除外。
 - 查看结果时，导线用 `schematic.page` 的 `wires`，端口用 `components`，图形用 `graphics`。另用 `schematic.audit` 查看接触，用 `schematic.netlist` 确认原生网络。
+
+按明确器件与脚号连接可选 `connect_pins`。带线移动器件、延长或重走导线、移动网络端口、整网更名、禁连标记、成组图形、批量位号与属性标注的请求示例见[原理图操作](docs/schematic-workflows.md)。成组请求可能只完成一部分。请核对已确认步骤和实际文档。
 
 ### 执行、备份和核对结果
 
@@ -749,6 +797,8 @@ CSV 按原字节保存，可能采用 UTF‑16LE 和制表符。导入表格软�
 - `saved` 记录宿主的保存应答。已收到确认后切换了标签，可能看到 `saved: true` 和 `state: "unknown"`。此时最终内容尚未核实。`saved: null` 表示未能确认保存结果。仅明确拒绝保存才会标记 `save_failed`。
 - Windows 默认记录目录为 `%LOCALAPPDATA%\exiaor-jlceda-mcp\operations`，可用 `EXIAOR_JLCEDA_STATE` 指定独立的本地磁盘绝对路径作为 `operations` 的父目录。不接受 UNC 共享、设备路径或重解析点。多个客户端应共用同一目录。锁不阻止用户手工编辑或其他系统写入。
 - 备份 `before.txt` 是当前页的原生源码，可能包含私有设计，不是完整工程备份。记录保留在本机，未实现自动还原。请勿公开分享原始回执和备份文件。
+
+如需单独保存、核对潜在关联页，或在保存后关闭并重开该标签，先读取 `editor.save_scope`。保存、改动和异常复核示例见[保存范围与操作复查](docs/desktop.md)。`operation.recheck` 在原窗口、原工程和活动文档中对照备份与回执，不重试修改。
 
 ### 查找本机记录和中止尚未开始的计划
 

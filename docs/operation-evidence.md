@@ -1,0 +1,70 @@
+# 原理图操作中断后，逐项核对当前图页
+
+成组修改可能只执行了一部分。例如移动带线器件时，器件位置已变，第二条线仍在原处。遇到超时、保存失败或不确定的回执，先暂停后续写入，保留原窗口和图页。**不要重发原计划，也不要根据已确认的步骤数直接跳到下一项。**
+
+## 先查回执，再查现场
+
+以下 PowerShell 7 示例从程序目录运行。使用原操作的完整计划编号。遗失编号时可先用 `operation.history` 按已核实的工程 UUID 翻查本机记录。
+
+```powershell
+$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$exe = (Get-Item -LiteralPath '.\exiaor-jlceda-mcp.exe').FullName
+$plan = Read-Host '原计划编号'
+$reply = @{plan_id=$plan} | ConvertTo-Json -Compress | & $exe read operation.status --stdin
+if ($LASTEXITCODE -ne 0) { throw '无法取得本机回执' }
+$receipt = $reply | ConvertFrom-Json -AsHashtable -Depth 60
+$receipt | Select-Object state,backup_verified,recovery
+$receipt.intent | Select-Object operation,project_id,page_id,window_id
+```
+
+`operation.status` 不访问编辑器。核对工程、窗口和图页身份，确认原图页仍在同一窗口的活动标签中，再执行第二段。`operation.recheck` 只读当前图页，不会切换标签。若窗口或备份无法核实，请先查看[窗口与保存说明](desktop.md)。
+
+```powershell
+$intent = $receipt.intent
+if (!$receipt.backup_verified -or !$intent.page_id) { throw '缺少可信备份或图页标识' }
+$request = @{
+  project = Read-Host '原窗口中的完整工程名'
+  project_id = $intent.project_id
+  document_id = $intent.page_id
+  plan_id = $plan
+}
+if ($intent.window_id) { $request.window_id = $intent.window_id }
+$reply = $request | ConvertTo-Json -Compress | & $exe read operation.recheck --stdin
+if ($LASTEXITCODE -ne 0) { throw '未能核实活动文档，请检查错误信息' }
+$live = $reply | ConvertFrom-Json -AsHashtable -Depth 60
+$live | Select-Object recorded_state,recorded_saved,source_relation,tab_matches,observed_at
+if ($null -eq $live.item_evidence) {
+  Write-Warning '没有逐项证据，请按整页修订和原计划核查'
+} else {
+  $live.item_evidence.counts
+  $live.item_evidence.items | Format-Table id,kind,relation -Wrap
+}
+```
+
+## 逐项结果怎样看
+
+`source_relation` 比较整份图页源记录。`item_evidence` 只比较下表列出的字段。`items` 保留目标清单顺序，`counts` 按四种 `relation` 统计。
+
+| 关系 | 当前观察 |
+| --- | --- |
+| `matches_target` | 选定字段与预览目标一致 |
+| `matches_before` | 选定字段与操作前一致，不能排除曾修改后又还原 |
+| `other` | 能读到明确的字段，但与两种状态都不同 |
+| `unknown` | 图元缺失、类型不符、属性有歧义，或无法可靠解析当前记录 |
+
+| 操作 | 列表中的 `kind` 与比对范围 |
+| --- | --- |
+| `renumber_parts` | `designator` 按器件 ID 核对唯一位号属性的身份和值。原记录中明确的空值只按空值核对，无法还原占位符文字。 |
+| `rename_net` | `wire_net` 和 `marker_net` 分别按导线 ID 和已声明的网络标记 ID 核对唯一直接 NET 属性的身份和值。 |
+| `adjust_annotations` | `annotation` 采用属性自身 ID，核对父对象、属性名、值、位置、转角与键值显隐。 |
+| `move_connected_part` | 首项 `part_pose` 核对位置、角度和镜像。其余 `wire_path` 逐条核对网名和线段。 |
+| `reroute_wire` | `wire_path` 核对网名和完整线段集合。忽略线段次序和方向，保留每个分段点。 |
+| `update_graphics` | `text` 核对位置、转角和内容，`rectangle` 核对左上角与宽高，`circle` 核对圆心与半径，`polygon` 核对有序顶点。 |
+
+坐标按编辑器每单位 10 mil 比对，图页源记录的 Y 方向相反。角度单位为度。这里只核对本次目标的指定字段，不能判断电气连通、未列出的图元、样式或跨页影响。改线后还需按实际任务核对引脚接触、网表和规则。即使全部匹配目标，也不能推断执行者、保存结果或持久化状态。复查不会更新原回执、回滚、补写或解锁原计划。
+
+## 本机记录范围
+
+支持的操作在执行前可将 `intent.item_manifest` 写入本机操作记录。清单至多 48 KiB、64 项，仅含格式版本、操作名、原语 ID、固定类型及操作前和目标字段的 SHA-256 指纹。清单不含图纸正文、路径或拟写文字。原有备份仍包含图纸，操作目录应妥善保管。
+
+较早的回执、不支持的操作、无法完整识别目标或清单超限时，`item_evidence` 可能为 `null`。这表示缺少可用的逐项证据，不能按零项变更处理。通过文档身份核查后，若当前图页正文有重复 JSON 键或重复原语 ID，则无法安全区分对象，清单各项均记为 `unknown`。

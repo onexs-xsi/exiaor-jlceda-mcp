@@ -17,6 +17,7 @@
 ```powershell
 $OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $exe = (Get-Item -LiteralPath '.\exiaor-jlceda-mcp.exe').FullName
+& $exe check
 '{}' | & $exe read server.info --stdin
 ```
 
@@ -112,10 +113,12 @@ $projectName = Read-Host '输入已打开的完整工程名'
 @{project=$projectName} | ConvertTo-Json -Compress | & $exe read editor.info --stdin
 ```
 
-工程名称通过标准输入传递，查询结果仍包含工程名称和 ID。核对 `project`、`project_id`、`mode` 和 `editor_version`，对外分享前移除私有信息。遇到多个同名窗口时先核实目标，确保只有一个窗口匹配。也可在「桌面工程」输入完整名称读取目录。切换图纸后点击「刷新目录」。
+工程名称通过标准输入传递，查询结果仍包含工程名称和 ID。核对 `project`、`project_id`、`mode` 和 `editor_version`，对外分享前移除私有信息。有重名窗口时，在「桌面工程」输入准确的工程名，点「查找同名窗口」。选择目标窗口，再用工程 UUID 确认身份。终端中可先调用 `editor.windows`，再在 `editor.info` 中指定 `window_id`。切换图纸后点击「刷新目录」。
+
+从「桌面工程」点「查看图面」可以查看几何索引，平移或缩放不影响编辑器。点「原生画面」可查看当前画布。需要确认当前选中项时，在「桌面工程」选「选中对象」。`editor.view` 和 `editor.navigate` 会改变选区、视图或焦点，执行前请核对目标。
 
 ## 5. 取消、查回执和卸载
 
 - 放弃文件预览时省略写入步骤即可。要阻止未开始且未过期的桌面变更计划，在「操作记录」核对完整 `plan_id` 后确认取消。对应的 `operation.cancel` 仅在同一本机状态目录生效，无法核验工程归属、终止执行中的操作或撤销修改。
-- 桌面写入超时或结果不明时，先点「查看操作回执」，也可以用原编号查「操作记录」或调用 `eda_read` 的 `operation.status`，再核对原文档。避免重复提交。回执只反映本机记录，备份可能含私有图纸。
+- 桌面写入超时或结果不明时，先点「查看操作回执」，也可以用原编号查「操作记录」或调用 `eda_read` 的 `operation.status`，再用 `operation.recheck` 核对原窗口中同一活动文档的当前源码。避免重复提交。回执只反映本机记录，备份可能含私有图纸。
 - 卸载前等写入结束，移除客户端中的服务配置并停止服务，关闭中控台，删除解压目录。保留自己的工程、导出物和需核对的回执。界面数据位于 `%LOCALAPPDATA%\exiaor-jlceda-mcp\webview`，回执和备份默认位于同级 `operations`。自定义 `EXIAOR_JLCEDA_STATE` 时，记录位于该目录下的 `operations`。

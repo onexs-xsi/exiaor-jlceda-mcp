@@ -1,0 +1,67 @@
+# 终端批量调用与单次结果保存
+
+`batch --stdin` 按输入顺序处理 JSON Lines。每收到一个完整请求就执行、输出并刷新一行结果。可以保持标准输入打开，读完回执再决定下一步。已知能力 ID 时可直接发 `read`，无需先查找。需要 MCP 协议握手的客户端仍使用 `serve`。
+
+## 先试只读查询
+
+在可执行文件所在目录运行以下 PowerShell 7 示例。四步都在本地完成，无需打开 EDA。
+
+```powershell
+$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+@(
+  '{"op":"find","args":{"query":"服务版本","channel":"local","limit":1}}'
+  '{"op":"schema","args":{"id":"server.info"}}'
+  '{"op":"read","args":{"id":"server.info"}}'
+  '{"op":"find","args":{"recent":true}}'
+) | .\exiaor-jlceda-mcp.exe batch --stdin
+if ($LASTEXITCODE -ne 0) { throw '批量调用已停止，请查看最后的响应。' }
+```
+
+第三行的 `result` 含程序名称和版本。第四行的 `result.items` 包含刚调用的 `server.info`。最近列表仅在本进程内记录成功执行的能力 ID 和适用的操作名，不缓存参数或结果。用 `offset` 接续 `next_offset`，翻阅最近列表时可一并传回 `recent_revision`。遇到 `stale_recent` 时重新查询第一页。
+
+## 请求与确认
+
+每行的 `args` 与相应 MCP 工具的参数相同。执行具体能力时，能力参数放在内层 `args`，空对象可省略。
+
+| `op` | 对应工具 | 一行请求示例 |
+| --- | --- | --- |
+| `find` | `eda_find` | `{"op":"find","args":{"query":"file.create","access":"write"}}` |
+| `schema` | `eda_schema` | `{"op":"schema","args":{"id":"schematic.preview","kind":"save_document"}}` |
+| `read` | `eda_read` | `{"op":"read","args":{"id":"server.info","args":{}}}` |
+| `write` | `eda_write` | `{"op":"write","confirmed":true,"args":{"id":"file.create","args":{"request":{},"plan_id":"示意占位"}}}` |
+
+最后一行仅展示层级，不能直接写入。默认禁止写入。仅在确实需要时使用 `batch --stdin --allow-write`，并对每次写入单独核对目标、范围和副作用，再在该行顶层给出布尔值 `"confirmed":true`。其余三种操作省略该字段。
+
+例如新建目录工程时，先用 `file.create_preview` 指定新的绝对输出目录、原理图和图页。检查回执后，把 `result.request` 原对象与 `result.plan_id` 原字符串放入 `file.create` 的内层 `args`。批量入口不会替换占位符或串接上一步的参数。确认字段不替代能力要求的计划、工程身份或保存范围。成功结果可能包含工程内容，请谨慎保存输出。
+
+## 输入限制和中断处理
+
+- 每行一个 UTF-8 JSON 对象，键名在各自对象内唯一。允许首行 UTF-8 BOM、LF、CRLF 及无换行的最后一行。空行、注释、多行对象会中止执行。空输入直接结束。
+- `find`、`schema`、`read` 每行最多 1 MiB，开启写入时 `write` 每行最多 2 MiB。按字节计入外层对象、空格、BOM 和行尾。提交预览计划时使用紧凑的 UTF-8 JSON。
+- 标准输出每行包含从 1 开始的 `line`。成功返回 `{"line":1,"ok":true,"result":{…}}`，失败返回 `{"line":2,"ok":false,"error":{"code":"…","message":"…"}}`。调用方应持续读取标准输出，避免长管道同时等待写入与读取。启动参数错误和流中断写到标准错误。
+- 退出码 0 表示所有已读请求执行完成，1 表示工具失败、写入未核实或输入输出中断，2 表示用法、请求格式、长度或写入许可错误。`ok` 只表示调用结果，审查发现和验证范围以 `result` 为准。
+- 遇到首个错误就停止，不自动重试或回滚。早先成功的写入仍然有效。若出现 `batch_write_unverified`、响应丢失或其他结果不明的情况，先在原渠道核查当前状态和已完成的操作，切勿整批重放。
+
+## 保存一次调用的完整结果
+
+单独执行 `find`、`schema` 或 `read` 时，把 `--output` 和绝对路径放在查询词或能力 ID 之后。仅创建新文件，目录必须已存在。未指定该选项时仍直接输出原结果。`write` 与 `batch` 不接受此选项。
+
+以下 PowerShell 7 示例把一份参数说明保存到当前目录，在本机校验哈希，再取出需要的字段。重新运行会使用新文件名。
+
+```powershell
+$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$file = Join-Path $PWD.Path ("接线参数-" + [guid]::NewGuid().ToString("N") + ".json")
+$reply = & .\exiaor-jlceda-mcp.exe schema schematic.preview --kind add_wire --output $file
+if ($LASTEXITCODE -ne 0) { throw '结果未核实，请检查错误与目标文件。' }
+$receipt = $reply | ConvertFrom-Json
+if (!$receipt.verified -or (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $receipt.sha256) {
+  throw '文件校验失败'
+}
+$saved = Get-Content -LiteralPath $file -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable -Depth 100
+$saved.inputSchema
+```
+
+- `.json` 保存本次调用的原结果，紧凑 UTF-8，最多 32 MiB。分页只保存本次返回的页，后续页须另行查询。预览的完整 `request`、`plan_id` 留在文件中。提交前仍需检查目标和有效期，不能把整个预览或文件回执当作写入参数。
+- 仅 `read editor.viewport` 另可使用 `.png`，保存当前缩放下的原生画布图像，最多 8 MiB、3200 万像素。程序检查图片尺寸、分块校验值和 SHA-256。画面可能滞后，不能据此确认几何正确。需要文档身份和完整捕获信息时用 `.json`。
+- 成功时标准输出只给文件回执，含 `output`、`format`、`bytes`、`sha256`、`verified`。待执行的预览还带计划编号和到期时间。这里的 `verified` 仅说明文件读回一致。工具失败不发布结果，发布后校验失败应先检查目标文件。错误写入标准错误，不把原结果回送到标准输出。
+- 选择受信任的本地目录，避免链接和重解析点。文件可能包含完整图纸信息、用户输入和计划参数。输出路径会出现在命令历史、进程参数及成功回执里。
