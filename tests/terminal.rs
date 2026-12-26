@@ -25,7 +25,38 @@ fn invoke(args: &[&str], input: &[u8], exit: i32) -> Value {
         (output.stderr, output.stdout)
     };
     assert!(unused.is_empty());
+    assert_eq!(std::str::from_utf8(&result).unwrap().lines().count(), 1);
     serde_json::from_slice(&result).unwrap()
+}
+
+#[tokio::test]
+async fn redirected_default_command_prints_help_without_waiting_for_stdin() {
+    for args in [&[][..], &["--help"][..]] {
+        let mut command = tokio::process::Command::new(EXE);
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        let mut child = command
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        // Keep the pipe open so an accidental stdio session cannot exit on EOF.
+        let _input = child.stdin.take().unwrap();
+        let output =
+            tokio::time::timeout(std::time::Duration::from_secs(10), child.wait_with_output())
+                .await
+                .expect("help should exit without input")
+                .unwrap();
+        assert!(output.status.success());
+        assert!(output.stderr.is_empty());
+        let help = String::from_utf8(output.stdout).unwrap();
+        for command in ["serve", "find", "schema", "read", "write"] {
+            assert!(help.contains(&format!("{} {command}", env!("CARGO_PKG_NAME"))));
+        }
+    }
 }
 
 #[test]
@@ -94,10 +125,18 @@ fn tool_errors_and_access_checks_survive_dispatch() {
     );
     assert_eq!(denied["code"], "cli_unavailable");
     assert!(!denied.to_string().contains("示例工程"));
+
+    let private = r#"{"project":"保密样例工程","path":"样例集/私有目录/样本.eprj3"}"#;
+    let error = invoke(&["read", "server.info", "--stdin"], private.as_bytes(), 1);
+    assert_eq!(error["code"], "invalid_args");
+    for value in ["保密样例工程", "私有目录", "样本.eprj3"] {
+        assert!(!error.to_string().contains(value));
+    }
 }
 
 #[test]
 fn reject_bad_options_and_ambiguous_sources_before_execution() {
+    assert_eq!(invoke(&["find", " \t "], b"", 1)["code"], "missing_query");
     for args in [
         &["find", "server", "--limit", "-1"][..],
         &["find", "server", "--channel", "private-value"],
@@ -120,7 +159,7 @@ fn reject_bad_options_and_ambiguous_sources_before_execution() {
 }
 
 #[test]
-fn malformed_or_oversized_input_never_echoes_arguments() {
+fn stdin_accepts_one_mib_and_rejects_malformed_or_larger_input() {
     let run = |bytes: &[u8]| {
         let error = invoke(&["write", "schematic.apply", "--stdin"], bytes, 2);
         assert_eq!(error["code"], "invalid_json");
@@ -128,6 +167,7 @@ fn malformed_or_oversized_input_never_echoes_arguments() {
     };
     for bytes in [
         b"".as_slice(),
+        b" \r\n\t ",
         b"[]",
         b"{} {}",
         b"\xff",
@@ -136,7 +176,10 @@ fn malformed_or_oversized_input_never_echoes_arguments() {
         run(bytes);
     }
     let mut large = b"{}".to_vec();
-    large.resize(1024 * 1024 + 1, b' ');
+    large.resize(1024 * 1024, b' ');
+    let args = ["read", "server.info", "--stdin"];
+    assert_eq!(invoke(&args, &large, 0)["name"], env!("CARGO_PKG_NAME"));
+    large.push(b' ');
     run(&large);
 }
 
