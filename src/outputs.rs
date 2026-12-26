@@ -1,9 +1,10 @@
 //! Publish complete files without overwriting an existing destination.
+pub(crate) mod local;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{ErrorKind, Write},
-    path::Path,
+    io::{ErrorKind, Read, Write},
+    path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
 
@@ -35,33 +36,26 @@ const VERIFY_FAILED: Problem = Problem {
     message: "The output was published but verification failed. Inspect the destination before retrying.",
 };
 
-pub fn check_file(path: &Path, extension: &str) -> Result<(), Problem> {
-    if !path.is_absolute()
-        || !path.parent().is_some_and(Path::is_dir)
-        || !path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
-        || path
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
-        || path
-            .file_name()
-            .is_none_or(|name| name.to_string_lossy().contains(':'))
+pub fn check_file(path: &Path, extension: &str) -> Result<PathBuf, Problem> {
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
     {
         return Err(INVALID_PATH);
     }
-    match path.symlink_metadata() {
-        Ok(_) => Err(EXISTS),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        Err(_) => Err(INVALID_PATH),
-    }
+    local::destination(path)
 }
 
 pub fn publish(path: &Path, bytes: &[u8]) -> Result<String, Problem> {
+    let resolved = local::destination(path)?;
+    let path = resolved.as_path();
     let parent = path.parent().ok_or(INVALID_PATH)?;
     let mut file = NamedTempFile::new_in(parent).map_err(|_| WRITE_FAILED)?;
     file.write_all(bytes).map_err(|_| WRITE_FAILED)?;
     file.as_file().sync_all().map_err(|_| WRITE_FAILED)?;
+    if local::destination(path)? != resolved {
+        return Err(INVALID_PATH);
+    }
     file.persist_noclobber(path).map_err(|e| {
         if e.error.kind() == ErrorKind::AlreadyExists {
             EXISTS
@@ -70,7 +64,13 @@ pub fn publish(path: &Path, bytes: &[u8]) -> Result<String, Problem> {
         }
     })?;
     let original = sha256(bytes);
-    let actual = fs::read(path).map_err(|_| VERIFY_FAILED)?;
+    if !local::regular_file(path, bytes.len() as u64) {
+        return Err(VERIFY_FAILED);
+    }
+    let mut actual = Vec::with_capacity(bytes.len());
+    fs::File::open(path)
+        .and_then(|f| f.take(bytes.len() as u64 + 1).read_to_end(&mut actual))
+        .map_err(|_| VERIFY_FAILED)?;
     if actual.len() != bytes.len() || sha256(&actual) != original {
         return Err(VERIFY_FAILED);
     }

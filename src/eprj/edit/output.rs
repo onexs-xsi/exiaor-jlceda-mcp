@@ -17,32 +17,7 @@ pub(in crate::eprj) const UNVERIFIED: Problem = Problem {
     message: "A new output directory may be incomplete or changed. Inspect it before any further action. No rollback or retry was attempted.",
 };
 
-fn valid_name(name: &str) -> bool {
-    if name.is_empty()
-        || name.ends_with([' ', '.'])
-        || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
-        || name.chars().any(char::is_control)
-    {
-        return false;
-    }
-    let stem = name
-        .split('.')
-        .next()
-        .unwrap_or("")
-        .trim_end()
-        .to_ascii_uppercase();
-    !matches!(
-        stem.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) && !["COM", "LPT"].iter().any(|prefix| {
-        stem.strip_prefix(prefix).is_some_and(|n| {
-            matches!(
-                n,
-                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-            )
-        })
-    })
-}
+use crate::outputs::local::{self, valid_name};
 
 fn comparable(path: &Path) -> PathBuf {
     #[cfg(windows)]
@@ -59,16 +34,20 @@ pub(in crate::eprj) fn destination(
     output: &Path,
     source: Option<&Path>,
 ) -> Result<PathBuf, Problem> {
-    let name = output
+    if !output
         .file_name()
-        .and_then(|n| n.to_str())
-        .filter(|s| valid_name(s))
-        .ok_or(BAD_PATH)?;
-    let parent = output.parent().ok_or(BAD_PATH)?;
-    if !check_target(parent).map_err(|_| BAD_PATH)?.is_dir() {
+        .and_then(|s| s.to_str())
+        .is_some_and(valid_name)
+    {
         return Err(BAD_PATH);
     }
-    let full = parent.canonicalize().map_err(|_| BAD_PATH)?.join(name);
+    let full = local::destination(output).map_err(|e| {
+        if e == crate::outputs::EXISTS {
+            e
+        } else {
+            BAD_PATH
+        }
+    })?;
     if let Some(source) = source {
         let source = comparable(&source.canonicalize().map_err(|_| BAD_PATH)?);
         let dest = comparable(&full);
@@ -76,11 +55,7 @@ pub(in crate::eprj) fn destination(
             return Err(BAD_PATH);
         }
     }
-    match full.symlink_metadata() {
-        Ok(_) => Err(crate::outputs::EXISTS),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(full),
-        Err(_) => Err(BAD_PATH),
-    }
+    Ok(full)
 }
 
 fn valid_relative(file: &str) -> bool {

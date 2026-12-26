@@ -78,7 +78,7 @@ impl Action for Export {
         if self.page_id.trim().is_empty() {
             return Err(invalid("An exact active page_id is required."));
         }
-        outputs::check_file(&self.output, self.format.extension())?;
+        let path = outputs::check_file(&self.output, self.format.extension())?;
         let target = Target {
             project: self.project,
             project_id: Some(self.project_id),
@@ -112,7 +112,10 @@ impl Action for Export {
         {
             return Err(INVALID_REPLY);
         }
-        let hash = outputs::publish(&self.output, &bytes)?;
+        if outputs::check_file(&self.output, self.format.extension())? != path {
+            return Err(outputs::INVALID_PATH);
+        }
+        let hash = outputs::publish(&path, &bytes)?;
         Ok(
             json!({"editor":info,"page":data["page"],"format":self.format,"output":self.output,
                 "bytes":bytes.len(),"sha256":hash,"verified":true}),
