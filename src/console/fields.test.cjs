@@ -50,6 +50,15 @@ test('schematic and PCB coordinates use their own units and paths', () => {
   assert.match(tip('pcb.preview', 'change.rect.max.y', 'add_pour_rect').hint, /大于同一轴/);
 });
 
+test('空网络副作用提示仅覆盖相关 PCB 原语', () => {
+  for (const kind of ['add_track', 'add_via']) {
+    assert.match(tip('pcb.preview', 'change.net', kind).hint, /空字符串.*可能初始化空网络.*规则选择器/);
+  }
+  assert.match(tip('pcb.preview', 'change.number', 'add_npth_pad').hint, /可能初始化空网络/);
+  assert.match(tip('pcb.apply', 'request.change.primitive', 'remove').hint, /可能.*移除.*空网络.*规则选择器/);
+  assert.doesNotMatch(tip('pcb.preview', 'change.net', 'add_pour_rect').hint, /空网络/);
+});
+
 test('layer, via and net constraints stay specific to the action and channel', () => {
   assert.match(tip('pcb.preview', 'change.layer', 'add_track').hint, /15 到 44/);
   assert.match(tip('file.board_preview', 'change.layer_id', 'line_width').hint, /15 到 46/);
@@ -126,6 +135,8 @@ test('文件记录、导出格式及自定义器件的字段保留真实作用�
   assert.match(tip('file.inspect', 'document_id').hint, /索引.*files/);
   assert.match(tip('file.records', 'record_type').hint, /DOCHEAD.*历史/);
   assert.match(tip('file.records', 'parent_id').hint, /data\.parentId/);
+  assert.match(tip('file.records', 'record_id').hint, /"1".*数字 1.*9007199254740991.*--stdin/);
+  assert.doesNotMatch(tip('file.preview', 'record_id').hint, /--stdin/);
   assert.match(tip('file.diff', 'record_type').hint, /records.*conflicts/);
   assert.match(tip('file.export', 'format').hint, /materials_csv.*connections_json/);
   assert.match(tip('file.design', 'request.body_width').hint, /正偶数.*10 mil/);

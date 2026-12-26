@@ -135,7 +135,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
             "project.documents",
             Channel::Cli,
             "List boards, schematics, pages and PCBs in one open JLCEDA Pro project via CLI. Requires its exact name. Counts and the active page or PCB (null if neither) ignore row filters. No tab changes.",
-            "documents tree list hierarchy board schematic pages pageid pageuuid documentid pcb active tab cli current 工程目录 工程结构 工程文档 图页ID 页面ID 原理图页ID 文档ID 图页UUID 图页列表 原理图列表 电路板 当前图页 活动文档",
+            "documents tree list hierarchy board schematic pages pageid pageuuid page_id documentid documentuuid pcb pcbid pcbuuid pcb_id schematicid schematicuuid schematic_id boardid boarduuid active tab cli current 工程目录 工程文档目录 工程结构 工程文档 图页ID 页面ID 原理图页ID 文档ID 图页UUID 文档UUID 原理图ID 原理图UUID PCBID PCBUUID 逻辑板ID 逻辑板UUID 图页列表 原理图列表 电路板 当前图页 活动文档",
             &[
                 "editor",
                 "active",
@@ -567,7 +567,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::eprj::create::design::Apply>(
             "file.design",
             Channel::File,
-            "Write file.design_preview to a new .eprj3 directory. Re-read links, pin numbers and pads from disk. No system or personal library changes, desktop validation, PCB placement or connectivity checks.",
+            "Write file.design_preview to a new .eprj3 directory. Re-read links, pin numbers and pads from disk. An interrupted write can leave an incomplete directory. No system or personal library changes, desktop validation, PCB placement or connectivity checks.",
             "file eprj3 design write create custom device symbol pin footprint pad 文件生成器件 创建符号 写入封装 焊盘 落盘",
             &[
                 "plan_id",
@@ -765,7 +765,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::pcb::write::Apply>(
             "pcb.apply",
             Channel::Cli,
-            "Apply one pcb.preview plan after backing up its PCB source. Verify the requested primitive and full document delta. An optional save includes all pending edits in the active PCB. Check operation.status after an uncertain result.",
+            "Apply one pcb.preview plan after backing up its PCB source. Verify the requested primitive and full document delta. The editor may initialize or remove an unused empty net and its default rule selector. An optional save includes all pending edits in the active PCB. Check operation.status after an uncertain result.",
             "PCB 应用 写入 设计 移动 封装 板框 丝印 孔 走线 过孔 覆铜 铺铜 线路 布线 直线 铜线 placement edit layout outline track via pour silkscreen",
             &[
                 "plan_id",
@@ -906,6 +906,33 @@ mod tests {
             );
         }
         assert!(!lookup("operation.cancel").unwrap().matches("撤销"));
+    }
+
+    #[test]
+    fn document_identity_queries_target_the_project_inventory() {
+        for query in [
+            "PCB ID",
+            "PCB UUID",
+            "pcb_id",
+            "原理图 ID",
+            "schematic UUID",
+            "schematic_id",
+            "board ID",
+            "逻辑板 UUID",
+            "document UUID",
+            "工程文档目录",
+        ] {
+            let hits: Vec<_> = CATALOG
+                .iter()
+                .filter(|cap| cap.matches(&query.to_lowercase()))
+                .map(|cap| cap.id)
+                .collect();
+            assert_eq!(hits, ["project.documents"], "{query}");
+        }
+        let docs = lookup("project.documents").unwrap();
+        for query in ["project id", "device id", "footprint uuid"] {
+            assert!(!docs.matches(query), "{query}");
+        }
     }
 
     #[test]

@@ -47,6 +47,14 @@ test('八项预览说明计划和副作用，文件执行另写新目录', () =>
   }
 });
 
+test('中英文执行摘要都指出空网络变更和工程目录残留', () => {
+  const summary = id => entries.find(entry => entry.id === id).summary;
+  assert.match(summary('pcb.apply'), /initialize.*remove.*empty net.*rule selector/);
+  assert.match(describeTool('pcb.apply'), /初始化空网络.*默认规则选择器.*移除/);
+  assert.match(summary('file.design'), /interrupted.*incomplete directory/);
+  assert.match(describeTool('file.design'), /中断.*新目录.*不完整/);
+});
+
 test('桌面保存、本机取消和直接导出的影响范围不同', () => {
   for (const id of ['schematic.apply', 'pcb.apply']) {
     assert.match(describeTool(id), /备份.*全部待保存修改.*回执/);

@@ -73,7 +73,31 @@ test('rule checks and active document changes describe the actual side effects',
   assert.match(impact('add_npth_pad', undefined, true), /未分配网络.*整份/);
   assert.match(impact('add_via', '', false), /未分配网络.*不自动保存/);
   assert.doesNotMatch(impact('add_track','GND',true), /未分配网络/);
+  const removal = primitive => effect('pcb.apply', {request:{change:{kind:'remove',primitive}}});
+  for (const item of ['npth_pad','copper_line','through_via']) {
+    assert.match(removal(item), /空网络.*一并移除.*默认规则/);
+  }
+  assert.doesNotMatch(removal('silkscreen_text'), /默认规则/);
   assert.match(effect('schematic.apply',{request:{change:{kind:'replace_part'},save:true}}), /换件.*整份/);
+});
+
+test('saving a whole page needs an explicit true for replacement and save actions', () => {
+  const entry = info('schematic.preview', 'cli', obj({
+    change: { type: 'object' }, save: { type: 'boolean', default: false }
+  }, ['change']));
+  for (const kind of ['save_document', 'replace_part', 'add_part']) {
+    const change = { kind };
+    const focused = prepare(entry.id, kind, entry, { ...entry, kind }, {}, {});
+    assert.equal(focused.active.find(f => f.key === 'save').required, kind !== 'add_part');
+    assert.equal(focused.args.save, undefined);
+    for (const state of [focused, start(entry)]) {
+      validateArgs(state.active, { change, save: true });
+      for (const data of [{ change }, { change, save: false }, { change, save: 'true' }]) {
+        if (kind !== 'add_part') assert.throws(() => validateArgs(state.active, data), /save.*整个图页/);
+        else if (typeof data.save !== 'string') validateArgs(state.active, data);
+      }
+    }
+  }
 });
 
 test('optional kind filters are not operations, required enum alternatives are', () => {

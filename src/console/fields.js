@@ -192,7 +192,7 @@
     'change.id': ['封装实例标识', '填写当前 PCB 上未锁定的封装实例 id。移动和旋转保持原板面。']
   }, 'move_component');
   add('pcb.preview', {
-    'change.primitive': ['待移除原语类别', '须与指定标识的实际板级原语类别一致。仅限未锁定的对象。'],
+    'change.primitive': ['待移除原语类别', '须与指定标识的实际板级原语类别一致。仅限未锁定的对象。移除无网络的非金属化孔焊盘、直线走线或贯通过孔时，编辑器可能一并移除不再使用的空网络及默认规则选择器。'],
     'change.id': ['待移除原语标识', '填写当前 PCB 上与所选原语类别匹配的完整 id。']
   }, 'remove');
   add('pcb.preview', {
@@ -203,7 +203,7 @@
     'change.font_size': ['文字大小', '填正数，单位为 mil。']
   }, 'add_text');
   add('pcb.preview', {
-    'change.net': ['网络名', '精确匹配已有网络。未分配网络请在 JSON 中填空字符串，编辑器可能初始化空网络及规则。']
+    'change.net': ['网络名', '精确匹配已有网络。未分配网络请在 JSON 中填空字符串，编辑器可能初始化空网络及默认规则选择器。']
   }, 'add_track add_via');
   add('pcb.preview', {
     'change.net': ['覆铜网络名', '须为已有的具名网络。本操作只添加区域定义，不重新铺铜。']
@@ -216,7 +216,7 @@
     'change.diameter': ['过孔外径', '单位为 mil，须大于孔径。']
   }, 'add_via');
   add('pcb.preview', {
-    'change.number': ['焊盘编号', '填写非空编号。此操作新增带非金属化圆孔的无网络多层焊盘。'],
+    'change.number': ['焊盘编号', '填写非空编号。此操作新增带非金属化圆孔的无网络多层焊盘。编辑器可能初始化空网络及默认规则选择器。'],
     'change.hole_diameter': ['非金属化孔径', '单位为 mil，须为正数且不超过焊盘直径。'],
     'change.pad_diameter': ['圆形焊盘直径', '单位为 mil，须大于或等于孔径。']
   }, 'add_npth_pad');
@@ -262,7 +262,7 @@
     doc_type: ['记录所属文档类型', '按 DOCHEAD 中的类型精确筛选，例如 SCH_PAGE、SYMBOL 或 DEVICE。'],
     record_type: ['记录类型', '例如 COMPONENT、ATTR、WIRE 或 META。查询 DOCHEAD 时须启用历史记录。'],
     parent_id: ['上级记录标识', '精确匹配 data.parentId。例如查询组件的属性时填写组件标识。'],
-    record_id: ['记录外层标识', '按 JSON 字符串或整数填写。文本 "1" 和数字 1 是不同标识。'],
+    record_id: ['记录外层标识', '按 JSON 字符串或整数填写。文本 "1" 和数字 1 是不同标识。中控台支持的整数范围为 -9007199254740991 到 9007199254740991。超出时请在终端通过 --stdin 传入原始整数。'],
     history: ['包含历史记录', '开启后按文件和行号返回物理记录，包括文档头、冲突及删除记录。'],
     include_large_data: ['显示大记录内容', '要读取超过 16 KiB 的记录内容，需指定 document_id 并将 limit 设为 1。']
   });

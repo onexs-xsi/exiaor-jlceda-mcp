@@ -98,7 +98,11 @@
     const note = [kindLabel(change.kind)];
     if (id === 'pcb.apply' && (change.kind === 'add_npth_pad' ||
         (['add_track', 'add_via'].includes(change.kind) && change.net === ''))) {
-      note.push('编辑器可能同时创建默认未分配网络。');
+      note.push('编辑器可能同时创建默认未分配网络及其默认规则选择器。');
+    }
+    if (id === 'pcb.apply' && change.kind === 'remove' &&
+        ['npth_pad', 'copper_line', 'through_via'].includes(change.primitive)) {
+      note.push('若移除后空网络不再使用，编辑器可能一并移除未分配网络及其默认规则选择器。');
     }
     if (change.kind === 'replace_part') note.push('换件可能重置属性或影响连接。');
     note.push(request.save ? '将保存整份当前文档，包含其他待保存修改。' : '本次修改保留在编辑器中，不自动保存。');
@@ -238,6 +242,13 @@
     const writing = info.tool === 'eda_write';
     const { fields, kinds } = describe(full.inputSchema);
     const active = kind ? describe(info.inputSchema).fields : fields;
+    if (id === 'schematic.preview') {
+      const save = active.find(f => f.key === 'save' && f.keys.length === 1);
+      if (save) {
+        save.checkSave = true;
+        if (['replace_part', 'save_document'].includes(kind)) save.required = true;
+      }
+    }
     const args = object(seed) ? parse(pretty(seed)) : {};
     const scopes = { cli: ['project', 'project_id', 'page_id', 'schematic_id', 'pcb_id'], local: ['project_id'], file: ['path'] };
     const contextKeys = scopes[info.channel].filter(k => active.some(f => f.keys.length === 1 && f.key === k));
@@ -254,6 +265,9 @@
   function validateArgs(fields, data) {
     for (const f of fields) {
       const value = atPath(data, f.keys);
+      if (f.checkSave && ['replace_part', 'save_document'].includes(data.change?.kind) && value !== true) {
+        throw new Error('此操作要求将 save 设为“是”。执行时将保存整个图页，包含其他待保存修改。');
+      }
       if (f.required && value === undefined) throw new Error('请填写 ' + f.keys.join('.') + '。');
       if (f.fixed !== undefined && value !== undefined && value !== f.fixed) {
         throw new Error('参数 ' + f.keys.join('.') + ' 与聚焦操作不一致。');
