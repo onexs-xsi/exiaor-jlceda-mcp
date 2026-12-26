@@ -51,9 +51,11 @@
     if (!saveOnly && !text(v.primitive_id)) return null;
     if (pcb) {
       const d = v.source_delta;
+      const init = op === 'add_npth_pad' || (['add_track','add_via'].includes(op) && r.change.net === '');
+      const clear = op === 'remove' && ['npth_pad','copper_line','through_via'].includes(r.change.primitive);
       if (v.accepted !== true || v.applied !== true || v.phase !== 'complete' || !obj(d) ||
           Object.keys(d).length !== 3 || [d.initialized_unassigned_net,d.removed_unused_unassigned_net,d.sequential_tickets].some(x=>typeof x !== 'boolean') ||
-          (d.initialized_unassigned_net && d.removed_unused_unassigned_net) ||
+          (d.initialized_unassigned_net && !init) || (d.removed_unused_unassigned_net && !clear) ||
           ((d.initialized_unassigned_net || d.removed_unused_unassigned_net) && !d.sequential_tickets)) return null;
       rows.push(['文档差异','已核对目标及其他源记录']);
       if (d.initialized_unassigned_net) rows.push(['空网记录','新增默认网络及规则选择器']);
@@ -164,15 +166,24 @@
       }
       return rows;
     }
-    if (format==='gerber_zip' && c.all_member_crcs_verified===true && c.recognized_artwork_settings_match_request===true &&
-        c.requested?.unit==='mm' && c.requested?.artwork_coordinate_format==='X45Y45' &&
-        count(c.recognized_gerber_files) && c.recognized_gerber_files>0 && count(c.recognized_drill_files) &&
-        c.artwork_coordinate_format_counts?.X45Y45===c.recognized_gerber_files &&
-        Object.keys(c.artwork_coordinate_format_counts).length===1 &&
-        c.recognized_member_unit_counts?.mm===c.recognized_gerber_files+c.recognized_drill_files &&
-        Object.keys(c.recognized_member_unit_counts).length===1)
-      return [['已识别图层文件',c.recognized_gerber_files],['已识别钻孔文件',c.recognized_drill_files],
-              ['图层声明','毫米，X/Y 各 4 位整数、5 位小数']];
+    if (format==='gerber_zip') {
+      const artwork=c.recognized_gerber_files, drills=c.recognized_drill_files;
+      const tally=(map,key,n)=>obj(map) && (n===0 ? !Object.keys(map).length :
+        Object.keys(map).length===1 && map[key]===n);
+      if (c.all_member_crcs_verified!==true || c.recognized_artwork_settings_match_request!==true ||
+          c.requested?.unit!=='mm' || c.requested.artwork_coordinate_format!=='X45Y45' ||
+          c.requested.metallic_drilling_information!==true || c.requested.non_metallic_drilling_information!==true ||
+          !count(artwork) || !artwork || !count(drills) || !count(c.auxiliary_files_or_directories) ||
+          !count(c.zip_entries) || c.zip_entries!==artwork+drills+c.auxiliary_files_or_directories ||
+          !tally(c.artwork_coordinate_format_counts,'X45Y45',artwork) ||
+          !tally(c.recognized_member_unit_counts,'mm',artwork+drills) || !tally(c.drill_unit_counts,'mm',drills) ||
+          c.drill_coordinate_format_checked!==false || c.requested_drill_coverage_checked!==false ||
+          c.artwork_geometry_or_drill_positions_compared!==false || c.layer_stack_completeness_checked!==false) return null;
+      const rows=[['已识别 Gerber 图形文件',artwork],['图形坐标声明','毫米，X/Y 各 4 位整数、5 位小数'],
+        ['已识别钻孔文件',drills]];
+      if (drills) rows.push(['钻孔单位声明','毫米']);
+      return rows;
+    }
     return null;
   }
 
@@ -180,7 +191,7 @@
     if (!matching(v.format,s.format) || !Object.hasOwn(formatNames,v.format) ||
         !localPath(s.output) || !sameOutput(v.output,s.output) || !hash(v.sha256) || !count(v.bytes) || v.bytes===0) return null;
     const rows=[['输出文件',v.output],['格式',formatNames[v.format]],['文件字节数',v.bytes]];
-    let note='';
+    let note='', tone='good';
     if (id==='file.export') {
       if (!['connections_json','materials_csv'].includes(v.format) || !['project','page'].includes(s.scope) ||
           !localPath(s.path) || s.scope!==v.scope || v.document_id!==(s.document_id??null) ||
@@ -202,15 +213,20 @@
         if (!checked || v.readback_verified!==true || v.source_stability?.body_equal!==true ||
             v.source_stability.canonical_header_equal!==true || !count(v.source_stability.body_utf16_units)) return null;
         rows.push(...checked);
-        note=v.format==='gerber_zip'?'已核对归档成员及已识别图层设置。层叠完整性、钻孔覆盖和钻孔坐标需另行核对。':
-          v.format==='viewport_png'?'仅导出当前可视区域。请在图像中复核缩放范围和绘图内容。':'已解析文件记录。物料或贴装数据仍需与板上器件清单核对。';
+        if (v.format==='gerber_zip') {
+          if (!v.format_check.recognized_drill_files) {
+            tone='warn';
+            note='未识别到钻孔文件。';
+          }
+          note+='金属化及非金属化钻孔覆盖、钻孔坐标格式与孔位、图形几何及层叠完整性均未核查。';
+        } else note=v.format==='viewport_png'?'仅导出当前可视区域。请在图像中复核缩放范围和绘图内容。':'已解析文件记录。物料或贴装数据仍需与板上器件清单核对。';
       } else {
         if (!['png','svg','csv','json'].includes(v.format) || v.verified!==true) return null;
         note=['csv','json'].includes(v.format)?'原生物料表或网表可能包含同一原理图的其他图页，请核对导出范围。':'文件已通过基本格式检查及磁盘读回，请核对图面范围。';
       }
     }
     rows.push(['文件 SHA-256',v.sha256]);
-    return answer('导出文件已写出并读回',rows,note);
+    return answer('导出文件已写出并读回',rows,note,tone);
   }
 
   function failure(id,e,s) {

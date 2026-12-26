@@ -111,6 +111,10 @@ test('rule checks and active document changes describe the actual side effects',
   assert.match(effect('schematic.drc',{}), /不保存/);
   const impact = (kind, net, save) => effect('pcb.apply', {request:{change:{kind,net},save}});
   assert.match(impact('add_npth_pad', undefined, true), /未分配网络.*整份/);
+  assert.match(impact('add_npth_pad', undefined, false), /多层焊盘.*非金属化圆孔.*mil/);
+  assert.match(impact('add_pour_rect', 'GND', false), /定义.*不重新铺铜/);
+  assert.match(impact('add_via', 'GND', true), /顶底信号层.*活动铜层.*未锁定/);
+  assert.match(effect('pcb.export',{format:'gerber_zip'}), /非金属化.*没有识别到钻孔文件/);
   assert.match(impact('add_via', '', false), /未分配网络.*不自动保存/);
   assert.doesNotMatch(impact('add_track','GND',true), /未分配网络/);
   const removal = primitive => effect('pcb.apply', {request:{change:{kind:'remove',primitive}}});
@@ -229,6 +233,60 @@ test('preview transfer accepts only live, unapplied, matching requests and known
   assert.equal(transfer({}, { ...request, change: { kind: 'remove_wire' } }), null);
   assert.equal(previewTarget('file.wiring_preview', true, result, request, request, 10), null);
   assert.equal(previewTarget('file.inspect', false, result, request, request, 10), null);
+});
+
+function boardPlan(change, before, save = false) {
+  const digest = 'b'.repeat(64);
+  const editor = { project: '示意图', project_id: 'p', mode: 'OFFLINE', editor_version: '4' };
+  return { request: { project: editor.project, project_id: editor.project_id, pcb_id: 'b', change, save },
+    before, applied: false, editor, pcb: { id: 'b' }, expires_unix: 60, plan_id: '60-' + digest, revision: digest,
+    units: { length: 'mil', rotation: 'degree' }, save_scope: save ? 'entire_active_pcb_including_pending_edits' : 'none',
+    may_initialize_unassigned_net: false };
+}
+const boardTransfer = (submission, result) =>
+  previewTarget('pcb.preview', false, result, submission, submission, 10);
+
+test('PCB previews bind the active board, plan, units, save scope and empty-net behavior', () => {
+  const via = { kind:'add_via', net:'', at:{x:100,y:20}, diameter:24, hole_diameter:12 };
+  const v = { ...boardPlan(via, null), may_initialize_unassigned_net:true };
+  const submitted = { ...v.request };
+  delete submitted.save;
+  assert.deepEqual(boardTransfer(submitted,v), { id:'pcb.apply', args:{ request:v.request, plan_id:v.plan_id } });
+  const saved = { ...boardPlan(via, null, true), may_initialize_unassigned_net:true };
+  assert.equal(boardTransfer(saved.request, saved).id, 'pcb.apply');
+  assert.equal(boardTransfer(submitted, saved), null);
+  for (const patch of [
+    { editor:{ ...v.editor, project:'other' } }, { editor:{ ...v.editor, project_id:'other' } },
+    { pcb:{ id:'other' } }, { units:{ ...v.units, length:'mm' } }, { units:{ ...v.units, rotation:'rad' } },
+    { before:{} }, { revision:'not-a-hash' }, { expires_unix:61 }, { may_initialize_unassigned_net:false },
+    { save_scope:saved.save_scope }, { code:'no_active_pcb' }, { request:{ ...v.request, extra:true } }
+  ]) assert.equal(boardTransfer(submitted, { ...v, ...patch }), null);
+});
+
+test('PCB removals use exact unlocked board targets and only verified source pad dimensions', () => {
+  const before = { id:'p', type:'Pad', scope:'direct_pcb', locked:false, layer:12, net:'', plated:false,
+    shape:['ELLIPSE',1.016,40], shape_units:'raw_native_unverified', hole:['ROUND',20],
+    default_pad_mil:{type:'ELLIPSE',width:40,height:40}, may_remove_unused_unassigned_net:true };
+  const v = boardPlan({ kind:'remove', primitive:'npth_pad', id:'p' }, before);
+  assert.equal(boardTransfer(v.request,v).id,'pcb.apply');
+  for (const patch of [{id:'other'}, {type:'Via'}, {scope:null}, {locked:true}, {locked:null},
+    {layer:1}, {net:'GND'}, {plated:true}, {may_remove_unused_unassigned_net:false}]) {
+    assert.equal(boardTransfer(v.request,{ ...v, before:{ ...before,...patch } }),null);
+  }
+  const note = effect('pcb.preview', v.request, before);
+  assert.match(note, /单位未经核实.*40 × 40 mil/);
+  assert.doesNotMatch(note, /1\.016/);
+  assert.doesNotMatch(effect('pcb.preview',v.request,{...before,default_pad_mil:null}), /1\.016|宽高/);
+  const line = boardPlan({kind:'remove',primitive:'copper_line',id:'p'},
+    {id:'p', type:'Line', scope:'direct_pcb', locked:false, layer:15, net:'GND', may_remove_unused_unassigned_net:false});
+  assert.equal(boardTransfer(line.request,line).id,'pcb.apply');
+  assert.doesNotMatch(effect('pcb.preview',line.request,line.before), /一并移除/);
+  const move = boardPlan({kind:'move_component',id:'c',at:{x:1,y:2},rotation:0},
+    {id:'c', type:'Component', locked:false, layer:2, at:{x:0,y:0}, rotation:0});
+  assert.equal(boardTransfer(move.request,move).id,'pcb.apply');
+  for (const patch of [{id:'other'}, {locked:true}, {layer:3}]) {
+    assert.equal(boardTransfer(move.request,{...move,before:{...move.before,...patch}}),null);
+  }
 });
 
 test('JSON rejects duplicate decoded keys and numbers that would change in transit', () => {

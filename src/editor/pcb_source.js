@@ -1,3 +1,14 @@
+// A round board pad can report only the first ELLIPSE dimension in mm,
+// rounded to three decimals. This check corroborates an independent mil
+// dimension. Never derive mil geometry from the lossy tuple alone.
+const pcbMixedEllipseWidth = (width,mil) => {
+    if (![width,mil].every(n=>Number.isFinite(n)&&n>0)) return null;
+    const mm=mil*0.0254;
+    if (Math.abs(width-mm)<=64*Number.EPSILON*Math.max(width,mm)) return "matching_mixed_ellipse";
+    if (width===Math.round(mm*1000)/1000) return "matching_rounded_mixed_ellipse";
+    return null;
+};
+
 // Separate the record envelope without assuming that a string inside the header cannot contain "||".
 const pcbRecord = line => {
     if (!line.endsWith("|")) return null;

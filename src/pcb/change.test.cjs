@@ -11,6 +11,29 @@ const at = {x:250, y:525};
 const rect = {min:{x:-10,y:15}, max:{x:150,y:200}};
 const polygon = data => ({getSource:() => data});
 
+// Serialized examples are independent of the API getters. Each corresponds to
+// one request below, so a correct getter can coexist with a stale source body.
+const ring=[-10,15,"L",150,15,150,200,-10,200,-10,15];
+const bodies={
+    POLY:{layerId:11,polyType:"NORMAL",netName:null,width:8,path:ring},
+    LINE:{layerId:1,netName:"N",width:6,startX:250,startY:525,endX:-10,endY:15},
+    VIA:{netName:"N",viaType:"NORMAL",centerX:250,centerY:525,holeDiameter:10,viaDiameter:20,unusedInnerLayers:[]},
+    STRING:{layerId:4,x:250,y:525,text:"REV A",fontFamily:"default",fontSize:40,strokeWidth:4,
+        angle:-270,origin:"LEFT_BOTTOM",mirror:true,reverse:false,expansion:0},
+    PAD:{num:"MH1",layerId:12,centerX:250,centerY:525,plated:false,padAngle:0,netName:"",
+        defaultPad:{padType:"ELLIPSE",width:80,height:80},hole:{holeType:"ROUND",width:70,height:70},
+        padType:"NORMAL",specialPad:[],padOffsetX:0,padOffsetY:0,relativeAngle:0},
+    POUR:{layerId:2,netName:"N",path:[ring],pourType:{pourType:"SOLID"},keepIsland:false}
+};
+const sourceBody=type=>({locked:false,groupId:0,...bodies[type]});
+const sourceHead='{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"board"}|';
+const sourceRow=(type,id,body)=>JSON.stringify({type,id})+"||"+JSON.stringify(body)+"|";
+const rec=(type,key,data)=>({type,key,data});
+const emit=rows=>[sourceHead,...rows.map(({type,key,data},i)=>
+    JSON.stringify({type,id:key,ticket:i+1})+"||"+JSON.stringify(data)+"|")].join("\n");
+const emptyNet=rec("NET",'["NET",""]',{netType:null,specialColor:null,retLine:true,differentialName:null,isPositiveNet:false,equalLengthGroupName:null});
+const emptySelector=rec("RULE_SELECTOR",'["RULE_SELECTOR",["NET",""]]',{ruleOrder:4,ruleKeyValue:{},copperValue:{},innerPlaneValue:{},parent:null});
+
 // An in-memory host keeps separate creation and readback paths and counts every mutation.
 function host(sameTab = async () => true) {
     const eda = {
@@ -22,14 +45,15 @@ function host(sameTab = async () => true) {
     const writes = [];
     const sourceTypes={Via:"VIA",Pad:"PAD",Line:"LINE",Pour:"POUR",String:"STRING",Polyline:"POLY",Component:"COMPONENT"};
     eda.sys_FileManager = {getDocumentSource:async () => [
-        '{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"board"}|',
-        ...[...records].map(([id,raw]) => JSON.stringify({type:sourceTypes[raw.PrimitiveType],id})+"||{}|")
+        sourceHead,
+        ...[...records].map(([id,raw]) => sourceRow(sourceTypes[raw.PrimitiveType],id,raw.Source ?? {}))
     ].join("\n")+"\n"};
     const family = (api, type, decode) => {
         eda[api] = {
             create:async (...args) => {
                 writes.push("create");
-                const raw = {PrimitiveId:"id-1", PrimitiveType:type, PrimitiveLock:false, ...decode(...args)};
+                const raw = {PrimitiveId:"id-1", PrimitiveType:type, PrimitiveLock:false,
+                    Source:sourceBody(sourceTypes[type]), ...decode(...args)};
                 records.set("id-1",raw);
                 return state(raw);
             },
@@ -60,14 +84,14 @@ function host(sameTab = async () => true) {
 }
 
 const cases = [
-    [{kind:"add_outline_rect",rect,line_width:8}, "outline_polyline"],
-    [{kind:"add_track",net:"N",layer:1,start:at,end:rect.min,line_width:6}, "copper_line"],
-    [{kind:"add_via",net:"N",at,hole_diameter:10,diameter:20}, "through_via"],
-    [{kind:"add_text",layer:4,at,text:"REV A",font_size:40,line_width:4,rotation:90,mirror:true}, "silkscreen_text"],
-    [{kind:"add_npth_pad",at,number:"MH1",hole_diameter:70,pad_diameter:80}, "npth_pad"],
-    [{kind:"add_pour_rect",net:"N",layer:2,rect}, "copper_pour"]
+    [{kind:"add_outline_rect",rect,line_width:8}, "outline_polyline","POLY",{path:ring.slice(0,-2)}],
+    [{kind:"add_track",net:"N",layer:1,start:at,end:rect.min,line_width:6}, "copper_line","LINE",{endX:0}],
+    [{kind:"add_via",net:"N",at,hole_diameter:10,diameter:20}, "through_via","VIA",{unusedInnerLayers:[15]}],
+    [{kind:"add_text",layer:4,at,text:"REV A",font_size:40,line_width:4,rotation:90,mirror:true}, "silkscreen_text","STRING",{text:"REV B"}],
+    [{kind:"add_npth_pad",at,number:"MH1",hole_diameter:70,pad_diameter:80}, "npth_pad","PAD",{padOffsetX:1}],
+    [{kind:"add_pour_rect",net:"N",layer:2,rect}, "copper_pour","POUR",{pourType:{pourType:"GRID"}}]
 ];
-for (const [change, primitive] of cases) {
+for (const [change, primitive, type, mismatch] of cases) {
     test(change.kind + " uses one native edit and can remove the exact ID", async () => {
         const api = host();
         assert.deepEqual(await api.inspectChange(change), {before:null});
@@ -80,6 +104,54 @@ for (const [change, primitive] of cases) {
         assert.deepEqual(await api.applyChange(removal,before), {id});
         assert.equal(await api.verifyChange(removal,id,before), true);
         assert.deepEqual(api.writes, ["create","delete"]);
+    });
+    test(change.kind + " requires a complete independent source body and unchanged peers", () => {
+        const api=host(),body=sourceBody(type);
+        const delta=(data,extra="")=>api.pcbDelta(change,"item",sourceHead,
+            [sourceHead,sourceRow(type,"item",data),extra].join("\n"));
+        assert.equal(delta(body),true);
+        assert.equal(delta({...body,groupId:"0",partitionId:""}),true);
+        for (const key of Object.keys(body)) {
+            assert.equal(delta({...body,[key]:undefined}),false,"missing "+key);
+        }
+        for (const patch of [mismatch,{locked:true},{groupId:1},{partitionId:"area"},
+            {parentId:"owner"},{parentComponentId:"component"}]) {
+            assert.equal(delta({...body,...patch}),false,JSON.stringify(patch));
+        }
+        assert.equal(delta(body,sourceRow("LINE","branch",bodies.LINE)),false);
+        assert.equal(delta(body,sourceRow(type,"item",body)),false);
+    });
+    test("removing " + primitive + " requires standalone unlocked source evidence before dispatch and in the delta",async()=>{
+        const h=host(),{id}=await h.applyChange(change,null),remove={kind:"remove",primitive,id};
+        const original=sourceBody(type);
+        for (const patch of [{locked:true},{locked:undefined},{locked:0},{groupId:1},{groupId:null},
+            {groupId:undefined},{partitionId:"partition"},{parentId:"owner"},{parentComponentId:"part"}]) {
+            const src=sourceHead+"\n"+sourceRow(type,id,{...original,...patch});
+            assert.equal((await h.inspectChange(remove,src)).issue,"pcb_ownership_unverified",JSON.stringify(patch));
+            assert.equal(h.pcbDelta(remove,id,src,sourceHead),false,JSON.stringify(patch));
+        }
+        const independent=sourceHead+"\n"+sourceRow(type,id,{...original,groupId:"0",partitionId:"",parentId:""});
+        assert.equal((await h.inspectChange(remove,independent)).before.id,id);
+        assert.equal(h.pcbDelta(remove,id,independent,sourceHead),true);
+        assert.deepEqual(h.writes,["create"]);
+        const result=await exerciseSave({removing:[change,primitive],mismatch:{locked:true}});
+        assert.equal(result.reply.state,"rejected");
+        assert.equal(result.reply.phase,"precondition");
+        assert.equal(result.saves,0);
+        assert.deepEqual(result.writes,["create"]);
+    });
+    test(change.kind + " checks the complete delta before saving even when getters agree", async () => {
+        const good=await exerciseSave({change});
+        assert.equal(good.reply.state,"verified");
+        assert.equal(good.saves,1);
+        for (const fault of [{mismatch},{collateral:true}]) {
+            const {reply,saves}=await exerciseSave({change,...fault});
+            assert.equal(saves,0);
+            assert.equal(reply.phase,"document_delta");
+            assert.equal(reply.state,"unknown");
+            assert.equal(reply.accepted,true);
+            assert.equal(reply.verified,false);
+        }
     });
 }
 
@@ -106,15 +178,9 @@ test("an unassigned pad requires dimensions from the source, stable peers and on
     assert.equal(await h.verifyChange(c,id,null),true);
     raw.Pad[1]=1.59;
     assert.equal(await h.verifyChange(c,id,null),false);
-    const head='{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"board"}|';
-    const rec=(type,key,data)=>({type,key,data});
-    const emit=rows=>[head,...rows.map(({type,key,data},i)=>JSON.stringify({type,id:key,ticket:i+1})+"||"+JSON.stringify(data)+"|")].join("\n");
-    const net=rec("NET",'["NET",""]',{netType:null,specialColor:null,retLine:true,differentialName:null,isPositiveNet:false,equalLengthGroupName:null});
-    const rule=rec("RULE_SELECTOR",'["RULE_SELECTOR",["NET",""]]',{ruleOrder:4,ruleKeyValue:{},copperValue:{},innerPlaneValue:{},parent:null});
-    const part=rec("PAD",id,{num:c.number,layerId:12,centerX:c.at.x,centerY:c.at.y,plated:false,padAngle:0,netName:"",
-        defaultPad:{padType:"ELLIPSE",width:c.pad_diameter,height:c.pad_diameter},
-        hole:{holeType:"ROUND",width:c.hole_diameter,height:c.hole_diameter},padType:"NORMAL",specialPad:[]});
-    const peer=rec("LINE","other",{width:8}),policy=rec("RULE","r",{scope:"all"});
+    const net=emptyNet,rule=emptySelector;
+    const part=rec("PAD",id,sourceBody("PAD"));
+    const peer=rec("LINE","other",{layerId:1,netName:"SIG",width:8}),policy=rec("RULE","r",{scope:"all"});
     const before=emit([policy,peer]),source=emit([net,policy,rule,part,peer]),evidence={};
     assert.equal(h.pcbDelta(c,id,before,source,evidence),true);
     assert.deepEqual(evidence,{initialized_unassigned_net:true,removed_unused_unassigned_net:false,sequential_tickets:true});
@@ -128,12 +194,79 @@ test("an unassigned pad requires dimensions from the source, stable peers and on
     assert.equal(h.pcbDelta(removal,id,source.replace('"copperValue":{}','"copperValue":{"a":1}'),before),false);
     assert.equal(h.pcbDelta(removal,id,source,emit([net,policy,peer])),false);
     assert.equal(h.pcbDelta(c,id,emit([net,policy,rule,peer]),source),true);
+    const checkRemainder=(rows,prunable)=>{
+        const initial=emit([net,rule,part,...rows]);
+        assert.equal(h.pcbDelta(removal,id,initial,emit(rows)),prunable,JSON.stringify(rows));
+        const kept={};
+        assert.equal(h.pcbDelta(removal,id,initial,emit([net,rule,...rows]),kept),true,JSON.stringify(rows));
+        assert.equal(kept.removed_unused_unassigned_net,false);
+    };
+    const settings=["CANVAS","LAYER","LAYER_PHYS","ACTIVE_LAYER","RULE_TEMPLATE","RULE",
+        "SILK_OPTS","D3_ATTRIBUTE","PREFERENCE","PANELIZE"].map(kind=>rec(kind,kind,{}));
+    checkRemainder([...settings,rec("PRIMITIVE",'["PRIMITIVE","ALL"]',{display:true,pick:false}),
+        rec("POLY","outline",{polyType:"NORMAL",layerId:11,netName:""}),rec("STRING","silk",{layerId:3}),
+        peer,rec("VIA","named-via",{netName:"SIG"}),rec("PAD_NET","pin",{padNet:"SIG"}),
+        rec("NET",'["NET","SIG"]',{}),rec("RULE_SELECTOR",'["RULE_SELECTOR",["NET","SIG"]]',{})],true);
+    for (const [kind,body] of [
+        ["LINE",{layerId:1,netName:""}],["ARC",{layerId:2,netName:null}],["POLY",{layerId:15,polyType:"NORMAL",netName:""}],
+        ["POLY",{layerId:11,polyType:"?",netName:""}],["FILL",{layerId:1}],["STRING",{layerId:1,netName:""}],
+        ["VIA",{netName:"  "}],["PAD",{netName:""}],["POUR",{netName:null}],["POURED",{}],
+        ["PAD_NET",{padNet:""}],["FOOTPRINT_NET",{net:""}],["FUTURE",{}],["RULE_SELECTOR",{}],
+        ["PRIMITIVE",{display:true,pick:true}],["LINE",{}]
+    ]) checkRemainder([rec(kind,"remaining",body)],false);
+    checkRemainder([rec("PRIMITIVE",'["PRIMITIVE","ALL"]',{display:true,pick:false,netName:""})],false);
+    checkRemainder([rec("PRIMITIVE",'["PRIMITIVE","ALL"]',{display:true,pick:"false"})],false);
+    const pref=(key,value)=>rec("PRIMITIVE",JSON.stringify(["PRIMITIVE",...key]),value);
+    checkRemainder([pref(["PAD"],{display:true,pick:true,transparency:0}),
+        pref(["PICTURE"],{display:true,pick:false,transparency:0.5}),
+        pref(["0-ALL",0],{display:true}),pref(["0-DRC",0],{color:"#00ffcc"}),
+        pref(["0-BOARDSHAPE",0],{display:true,color:"#fedcba"}),
+        pref(["BACKGROUND"],{color:"#1234AB"})],true);
+    for(const row of [pref(["PAD"],{display:true,pick:false,transparency:-1}),
+        pref(["TRACK"],{display:true,pick:true,transparency:"1"}),
+        pref(["TRACK"],{display:true,pick:true,transparency:0,netName:""}),
+        pref(["0-ALL",1],{display:true}),pref(["0-DRC",0],{color:"#xyz"}),
+        pref(["0-DRC",0],{color:"#123456",netName:""}),pref(["UNRECOGNIZED"],{color:"#123456"})])
+        checkRemainder([row],false);
+    checkRemainder([rec("RULE","custom",{selector:["NET",""]})],false);
+    checkRemainder([rec("RULE_TEMPLATE","custom",{condition:{padNet:""}})],false);
+    for (const [index,primitive] of [[1,"copper_line"],[2,"through_via"]]) {
+        const kind=cases[index][2],target=rec(kind,id,{...sourceBody(kind),netName:null});
+        const other=rec("VIA","other",{netName:""});
+        const remove={kind:"remove",primitive,id};
+        assert.equal(h.pcbDelta(remove,id,emit([net,rule,target,other]),emit([other])),false);
+        assert.equal(h.pcbDelta(remove,id,emit([net,rule,target,other]),emit([net,rule,other])),true);
+        assert.equal(h.pcbDelta(remove,id,emit([net,rule,target]),emit([])),true);
+    }
     for(const body of [
         source.replace('"width":80','"width":2.032'),source.replace('"width":8}','"width":9}'),
         source.replace('"ticket":4','"ticket":5'),source.replace('"plated":false','"plated":true'),
         source.replace('"ruleKeyValue":{}','"ruleKeyValue":{"extra":1}'),
         emit([net,policy,part,peer]),emit([net,peer,rule,part,policy]),emit([net,policy,rule,part,peer,rule])
     ]) assert.equal(h.pcbDelta(c,id,before,body),false);
+});
+
+test("only an exact or native three-place mm ellipse width corroborates the requested mil pad",async()=>{
+    for(const [diameter,rounded] of [[122,3.099],[123,3.124]]) {
+        const h=host(),c={...cases[4][0],pad_diameter:diameter};
+        const {id}=await h.applyChange(c,null);
+        const raw=h.records.get(id);
+        for(const width of [rounded,diameter,diameter*0.0254]){
+            raw.Pad=["ELLIPSE",width,diameter];
+            assert.equal(await h.verifyChange(c,id,null),true);
+        }
+        for(const width of [rounded+0.001,rounded-0.001,rounded+0.00001,0,NaN,"3.099"]){
+            raw.Pad=["ELLIPSE",width,diameter];
+            assert.equal(await h.verifyChange(c,id,null),false);
+        }
+        raw.Pad=["ELLIPSE",rounded,diameter];
+        const pad={...sourceBody("PAD"),defaultPad:{padType:"ELLIPSE",width:diameter,height:diameter}};
+        assert.equal(h.pcbDelta(c,id,emit([]),emit([rec("PAD",id,pad)])),true);
+        pad.defaultPad.width+=0.001;
+        assert.equal(h.pcbDelta(c,id,emit([]),emit([rec("PAD",id,pad)])),false);
+        raw.Pad[2]+=0.001;
+        assert.equal(await h.verifyChange(c,id,null),false);
+    }
 });
 
 test("an explicit null net is unassigned, missing fields and mismatched named nets fail", async () => {
@@ -183,6 +316,22 @@ test("moving a component retains the designator, side and footprint identity", a
     assert.equal(await api.verifyChange(change,"part",before),false);
 });
 
+test("a move at the same position and equivalent angle is rejected in preview and source verification",async()=>{
+    const h=host(),change={kind:"move_component",id:"part",at,rotation:90};
+    const part={PrimitiveType:"Component",PrimitiveId:change.id,PrimitiveLock:false,
+        Designator:"U1",Footprint:{uuid:"pkg"},Layer:1,X:at.x,Y:at.y};
+    const source=angle=>sourceHead+"\n"+sourceRow("COMPONENT",change.id,{...at,angle});
+    for (const angle of [90,-270,450]) {
+        h.records.set(change.id,{...part,Rotation:angle});
+        assert.equal((await h.inspectChange(change)).issue,"no_change");
+        assert.equal(h.pcbDelta(change,change.id,source(angle),source(90)),false);
+    }
+    assert.ok((await h.inspectChange({...change,rotation:180})).before);
+    assert.ok((await h.inspectChange({...change,at:{...at,x:at.x+1}})).before);
+    assert.equal(h.pcbDelta(change,change.id,source(0),source(90)),true);
+    assert.deepEqual(h.writes,[]);
+});
+
 test("unknown net, disabled layer, wrong pad class and a tab change stop before any write", async () => {
     const api=host();
     assert.equal((await api.inspectChange({...cases[1][0],net:"absent"})).issue,"pcb_net_missing");
@@ -203,7 +352,8 @@ test("an API-visible primitive must also have one direct record in this PCB to b
     const [head,record]=source.split("\n");
     for (const rejected of [head,head+"\n"+record+"\n"+record,source+"\n"+head,
         source.replace('"PCB"','"FOOTPRINT"'),source.replace('"LINE"','"PAD"'),
-        source.replace("||{}|","|||"),source.replace("||{}|",'||{"parentId":"footprint"}|')]) {
+        head+"\n"+record.split("||")[0]+"|||",
+        head+"\n"+sourceRow("LINE",id,{...sourceBody("LINE"),parentId:"footprint"})]) {
         assert.equal((await api.inspectChange(remove,rejected)).issue,"pcb_ownership_unverified");
     }
     assert.deepEqual(api.writes,["create"]);
@@ -241,6 +391,32 @@ test("through vias respect active stack locks and deliberately unassigned vias n
     h.eda.pcb_Layer.getAllLayers=async()=>[{id:1,type:"SIGNAL",layerStatus:2,locked:true}];
     assert.equal((await h.inspectChange(change)).issue,"pcb_layer_unavailable");
 });
+test("through vias need both unique outer layers and an unlocked active stack on create and remove",async()=>{
+    const h=host(),[change,primitive]=cases[2];
+    const top={id:1,type:"SIGNAL",layerStatus:1,locked:false},bottom={...top,id:2,layerStatus:2};
+    const inner={...top,id:15,type:"PLANE"},multi={...top,id:12,type:"OTHER"};
+    const stack=[top,bottom,inner,multi];
+    for (const layers of [[top,bottom],stack,[top,bottom,{...inner,layerStatus:0,locked:true}],
+        [top,bottom,{...inner,id:80,layerStatus:0,locked:true}],[top,bottom,{...top,id:80,type:"OTHER",locked:true}]]) {
+        h.eda.pcb_Layer.getAllLayers=async()=>layers;
+        assert.deepEqual(await h.inspectChange(change),{before:null});
+    }
+    const {id}=await h.applyChange(change,null);
+    for (const layers of [[],[top],[bottom],[top,bottom,top],[...stack,inner],[...stack,multi],
+        [top,{...bottom,layerStatus:0}],[top,{...bottom,locked:true}],[top,{...bottom,type:"PLANE"}],
+        [top,bottom,{...inner,locked:true}],[top,bottom,{...inner,locked:undefined}],
+        [top,bottom,{...inner,type:"OTHER"}],[top,bottom,{...inner,layerStatus:3}],
+        [top,bottom,{...inner,id:80}],[top,bottom,{...top,id:80,locked:true}],
+        [top,bottom,{...top,id:80,layerStatus:undefined}],
+        [top,bottom,{...multi,locked:true}],[top,bottom,{...multi,layerStatus:0}],
+        [top,bottom,{...multi,type:"SIGNAL"}]]) {
+        h.eda.pcb_Layer.getAllLayers=async()=>layers;
+        for (const op of [change,{kind:"remove",primitive,id}]) {
+            assert.equal((await h.inspectChange(op)).issue,"pcb_layer_unavailable",JSON.stringify(layers));
+        }
+    }
+    assert.deepEqual(h.writes,["create"]);
+});
 test("native one-ring array and rectangle shorthand corroborate geometry without accepting multiple rings",async()=>{
     const h=host(),change=cases[5][0],{id}=await h.applyChange(change,null);
     const row=h.records.get(id);
@@ -274,7 +450,7 @@ test("complete source delta catches other modified geometry before save, includi
     const h=host(),q=cases[1][0];
     const head='{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"board"}|';
     const rec=(type,id,body)=>JSON.stringify({type,id})+"||"+JSON.stringify(body)+"|";
-    const old=rec("LINE","old",{endX:10}),newTrack=rec("LINE","new",{netName:"N"});
+    const old=rec("LINE","old",{endX:10}),newTrack=rec("LINE","new",sourceBody("LINE"));
     const before=[head,old].join("\n"),after=[head,newTrack,old].join("\n");
     assert.equal(h.pcbDelta(q,"new",before,after),true);
     assert.equal(h.pcbDelta(q,"new",before,after+"\n"+rec("LINE","split",{})),false);
@@ -305,30 +481,75 @@ test("complete source delta catches other modified geometry before save, includi
     assert.equal(h.pcbDelta(move,"p",a,b.replace('"Value":"foo"','"Value":"bar"')),false);
     assert.equal(h.pcbDelta(move,"p",a,b.replace('"x":6','"x":600')),false);
 });
-async function exerciseSave({collateral=false,switchTab=false,ack=true}={}) {
-    const h=host(),change=cases[0][0];
+async function exerciseSave({change=cases[0][0],removing,mismatch,collateral=false,late=false,
+    badGetter=false,switchTab=false,ack=true,mapSource=value=>value}={}) {
+    const h=host();
+    let before=null;
+    if (removing) {
+        const [add,primitive]=removing,{id}=await h.applyChange(add,null);
+        change={kind:"remove",primitive,id};
+        before=(await h.inspectChange(change)).before;
+    }
     const load=name=>readFileSync(join(__dirname,"..","editor",name),"utf8");
     const asyncFn=Object.getPrototypeOf(async()=>{}).constructor;
     const run=new asyncFn("eda","req","uuid","friendlyName","version",
         ["pcb_guard.js","source_guard.js","pcb_source.js","pcb_change.js","pcb_apply.js"].map(load).join("\n"));
     const makeGuard=new Function("source",load("source_guard.js")+"\nreturn guardSource(source,'board','PCB');");
-    const original=h.eda.pcb_PrimitivePolyline.create;
-    h.eda.pcb_PrimitivePolyline.create=async(...args)=>{
-        const reply=await original(...args);if(collateral) h.records.set("extra",{PrimitiveType:"Line",PrimitiveId:"extra"});return reply;
+    const source=h.eda.sys_FileManager.getDocumentSource;
+    let changedReads=0;
+    h.eda.sys_FileManager.getDocumentSource=async()=>{
+        const row=h.records.get("id-1");
+        if (row) {
+            changedReads++;
+            if (mismatch) Object.assign(row.Source,mismatch);
+            if (collateral || (late && changedReads===2)) {
+                h.records.set("extra",{PrimitiveType:"Line",PrimitiveId:"extra",Source:sourceBody("LINE")});
+            }
+        }
+        return mapSource(await source(),!!row);
     };
+    if (badGetter) h.eda.pcb_PrimitivePolyline.get=async()=>undefined;
     h.eda.dmt_Project={getCurrentProjectInfo:async()=>({uuid:"pr",friendlyName:"Demo"})};
     h.eda.dmt_Pcb={getCurrentPcbInfo:async()=>({uuid:"board",parentProjectUuid:"pr"})};
     let tabId="tab";
     h.eda.dmt_SelectControl={getCurrentDocumentInfo:async()=>({documentType:3,uuid:"board",tabId,parentProjectUuid:"pr"})};
     let saves=0;h.eda.pcb_Document={save:async()=>{saves++;if(switchTab) tabId="other";return ack;}};
     const guard=makeGuard(await h.eda.sys_FileManager.getDocumentSource());
-    const reply=await run(h.eda,{input:{change,pcb_id:"board",tab:"tab",version:"v",before:null,guard,
+    const reply=await run(h.eda,{input:{change,pcb_id:"board",tab:"tab",version:"v",before,guard,
         save:true,expires:Date.now()/1000+60}},"pr","Demo","v");
-    return {reply,saves};
+    return {reply,saves,writes:h.writes};
 }
-test("a collateral native mutation returns unknown and never invokes the requested save",async()=>{
-    const {reply,saves}=await exerciseSave({collateral:true});
-    assert.equal(reply.state,"unknown");assert.equal(reply.phase,"document_delta");assert.equal(saves,0);
+test("removing an empty NET still referenced by a peer cannot authorize saving the native deletion",async()=>{
+    for (const [remaining,expected] of [
+        [rec("LINE","active",{layerId:1,netName:""}),"unknown"],
+        [rec("FUTURE","unclassified",{}),"unknown"],
+        [rec("POLY","frame",{layerId:11,polyType:"NORMAL",netName:""}),"verified"]
+    ]) {
+        const mapSource=(source,hasTarget)=>emit(hasTarget ? [
+            emptyNet,emptySelector,rec("PAD","id-1",sourceBody("PAD")),remaining
+        ] : [remaining]);
+        const {reply,saves,writes}=await exerciseSave({removing:cases[4],mapSource});
+        assert.equal(reply.state,expected);
+        assert.equal(reply.accepted,true);
+        assert.deepEqual(writes,["create","delete"]);
+        if (expected==="verified") {
+            assert.equal(saves,1);
+            assert.equal(reply.delta.removed_unused_unassigned_net,true);
+        } else {
+            assert.equal(saves,0);
+            assert.equal(reply.phase,"document_delta");
+            assert.equal(reply.verified,false);
+        }
+    }
+});
+test("a failed getter or a peer inserted between delta and save never invokes save",async()=>{
+    for (const [fault,phase] of [[{badGetter:true},"readback"],[{late:true},"before_save"]]) {
+        const {reply,saves}=await exerciseSave(fault);
+        assert.equal(saves,0);
+        assert.equal(reply.state,"unknown");
+        assert.equal(reply.phase,phase);
+        assert.equal(reply.saved,false);
+    }
 });
 test("a tab change after a PCB save preserves progress without certifying the final document",async()=>{
     const {reply,saves}=await exerciseSave({switchTab:true});

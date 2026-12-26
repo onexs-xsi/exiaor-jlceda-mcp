@@ -16,6 +16,7 @@ function show(id,data,submitted,expected) {
   if (!expected) assert.equal(root.children.length,0);
   else for (const fragment of expected) assert.ok(root.textContent.includes(fragment),root.textContent);
   assert.equal(findAll(root,n=>["a","button","script","img"].includes(n.localName)).length,0);
+  return root;
 }
 test("schematic readback distinguishes saved, unsaved and save-only, with exact plan and original page",()=>{
   const req={...editor,page_id:"p",change:{kind:"replace_text",id:"t"}};
@@ -31,12 +32,25 @@ test("schematic readback distinguishes saved, unsaved and save-only, with exact 
   show("schematic.apply",{...save,after_revision:"b".repeat(64)},apply({...req,save:true,change:{kind:"save_document"}}),null);
 });
 test("PCB change needs delta evidence; page tree success needs the returned page and name",()=>{
-  const req={...editor,pcb_id:"b",change:{kind:"remove",id:"via"}};
+  const req={project:editor.project,project_id:editor.project_id,pcb_id:"b",save:false,
+    change:{kind:"remove",primitive:"through_via",id:"via"}};
   const receipt={plan_id,pcb_id:"b",before_revision:digest,primitive_id:"via",operation:"remove",accepted:true,
     applied:true,phase:"complete",verified:true,state:"verified",saved:false,
     source_delta:{initialized_unassigned_net:false,removed_unused_unassigned_net:true,sequential_tickets:true}};
   show("pcb.apply",receipt,apply(req),["移除未使用","尚未保存"]);
   show("pcb.apply",{...receipt,source_delta:{...receipt.source_delta,sequential_tickets:false}},apply(req),null);
+  show("pcb.apply",receipt,apply({...req,change:{...req.change,primitive:"silkscreen_text"}}),null);
+  show("pcb.apply",receipt,apply({...req,save:true}),null);
+  show("pcb.apply",{...receipt,pcb_id:"other"},apply(req),null);
+  const line={kind:"add_track",layer:1,net:"",start:{x:0,y:0},end:{x:5,y:10},line_width:2};
+  const created={...receipt,operation:"add_track",primitive_id:"t",saved:true,
+    source_delta:{initialized_unassigned_net:true,removed_unused_unassigned_net:false,sequential_tickets:true}};
+  const planned=change=>apply({...req,change,save:true});
+  show("pcb.apply",created,planned(line),["新增默认网络","已核实并保存"]);
+  show("pcb.apply",created,planned({...line,net:"GND"}),null);
+  show("pcb.apply",{...created,source_delta:{...created.source_delta,initialized_unassigned_net:false,sequential_tickets:false}},
+    planned({...line,net:"GND"}),["已核实并保存"]);
+  show("pcb.apply",{...created,source_delta:receipt.source_delta},planned(line),null);
   const request={...editor,page_id:"p",schematic_id:"sch",kind:"add_page",name:"<img>"};
   const page={plan_id,page_id:"p",schematic_id:"sch",operation:"add_page",state:"verified",verified:true,
     opened_new_tab:true,name:"<img>",before_revision:digest,target_page_id:"p2"};
@@ -85,11 +99,22 @@ test("local exports expose omitted pages, native CSVs distinguish requested and 
 test("manufacturing summary requires file unit counts and format evidence, including archives with no recognized drill",()=>{
   const s={...editor,pcb_id:"b",format:"gerber_zip",output:drive+"\\out\\m.zip"};
   const check={all_member_crcs_verified:true,recognized_artwork_settings_match_request:true,
-    requested:{unit:"mm",artwork_coordinate_format:"X45Y45"},recognized_gerber_files:4,recognized_drill_files:0,
-    artwork_coordinate_format_counts:{X45Y45:4},recognized_member_unit_counts:{mm:4}};
+    requested:{unit:"mm",artwork_coordinate_format:"X45Y45",metallic_drilling_information:true,
+      non_metallic_drilling_information:true},recognized_gerber_files:4,recognized_drill_files:0,
+    artwork_coordinate_format_counts:{X45Y45:4},recognized_member_unit_counts:{mm:4},drill_unit_counts:{},
+    zip_entries:5,auxiliary_files_or_directories:1,drill_coordinate_format_checked:false,
+    requested_drill_coverage_checked:false,artwork_geometry_or_drill_positions_compared:false,layer_stack_completeness_checked:false};
   const v={editor,pcb:{id:"b"},format:s.format,output:s.output,bytes:1024,sha256:digest,
     readback_verified:true,source_stability:{canonical_header_equal:true,body_equal:true,body_utf16_units:20},format_check:check};
-  show("pcb.export",v,s,["已识别钻孔文件0","钻孔覆盖","X/Y"]);
+  const noDrill=show("pcb.export",v,s,["已识别钻孔文件0","未识别到钻孔文件","钻孔覆盖","X/Y","图形文件4"]);
+  assert.match(noDrill.children[0].className,/is-warn/);
+  assert.doesNotMatch(noDrill.textContent,/钻孔单位声明/);
+  const both={...check,zip_entries:7,recognized_drill_files:2,recognized_member_unit_counts:{mm:6},drill_unit_counts:{mm:2}};
+  const withDrill=show("pcb.export",{...v,format_check:both},s,["钻孔单位声明毫米","钻孔坐标格式与孔位","层叠完整性均未核查"]);
+  assert.doesNotMatch(withDrill.textContent,/未识别到钻孔文件/);
+  for (const patch of [{drill_unit_counts:{}},{drill_unit_counts:{mm:1,inch:1}},{auxiliary_files_or_directories:0},
+    {requested:{...both.requested,metallic_drilling_information:false}},{requested_drill_coverage_checked:true}])
+    show("pcb.export",{...v,format_check:{...both,...patch}},s,null);
   for(const patch of [{recognized_member_unit_counts:{inch:4}},{recognized_member_unit_counts:{mm:4,inch:1}},
     {all_member_crcs_verified:false},{artwork_coordinate_format_counts:{X24Y24:4}}])
     show("pcb.export",{...v,format_check:{...check,...patch}},s,null);

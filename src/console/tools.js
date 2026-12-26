@@ -85,28 +85,51 @@
   function badge(tool) {
     return tool === 'eda_write' ? el('span', 'tag is-write', '写入') : el('span', 'tag is-read', '读取');
   }
-  function effect(id, args) {
+  const createsEmptyNet = c => c.kind === 'add_npth_pad' ||
+    (['add_track', 'add_via'].includes(c.kind) && c.net === '');
+  const mayClearEmptyNet = c => c.kind === 'remove' &&
+    ['npth_pad', 'copper_line', 'through_via'].includes(c.primitive);
+
+  function pcbNotice(c, before) {
+    const note = [];
+    if (c.kind === 'add_npth_pad') note.push('新增带编号的无网络多层焊盘，含居中的非金属化圆孔。孔径和焊盘直径均以 mil 填写。');
+    if (c.kind === 'add_pour_rect') note.push('只在已有具名网络上添加矩形覆铜定义，不重新铺铜。');
+    if (c.kind === 'add_via' || (c.kind === 'remove' && c.primitive === 'through_via')) {
+      note.push('仅支持普通贯通过孔。顶底信号层必须启用，活动铜层均须未锁定。');
+    }
+    if (c.kind === 'remove' && c.primitive === 'npth_pad') {
+      note.push('移除整个板级非金属化孔焊盘。预览中原生 shape 的单位未经核实。');
+      const pad = before?.default_pad_mil;
+      if (pad && [pad.width, pad.height].every(n => Number.isFinite(n) && n > 0)) {
+        note.push('源记录的默认焊盘宽高为 ' + pad.width + ' × ' + pad.height + ' mil。');
+      }
+    }
+    if (createsEmptyNet(c)) note.push('编辑器可能同时创建默认未分配网络及其默认规则选择器。');
+    if (mayClearEmptyNet(c) && (!before || before.may_remove_unused_unassigned_net)) {
+      note.push('若移除的是无网络对象且空网络不再使用，编辑器可能一并移除未分配网络及其默认规则选择器。');
+    }
+    return note.join(' ');
+  }
+
+  function effect(id, args, before) {
     if (id === 'pcb.drc') {
       return args?.mode === 'last' ? '只读取上次结果，可能早于当前设计。' :
         '默认运行检查并刷新编辑器结果。选择 last 可查看上一次检查。';
     }
     if (id === 'schematic.drc') return '运行原生检查，不保存原理图。';
+    if (id === 'pcb.export' && args?.format === 'gerber_zip') {
+      return '请求毫米制 Gerber 图形及金属化、非金属化钻孔资料。导出成功也可能没有识别到钻孔文件。';
+    }
+    if (id === 'pcb.preview') return pcbNotice(args?.change || {}, before);
     if (!['pcb.apply', 'schematic.apply'].includes(id)) return '';
     const request = args?.request;
     if (!request?.change) return '';
     const change = request.change;
     const note = [kindLabel(change.kind)];
-    if (id === 'pcb.apply' && (change.kind === 'add_npth_pad' ||
-        (['add_track', 'add_via'].includes(change.kind) && change.net === ''))) {
-      note.push('编辑器可能同时创建默认未分配网络及其默认规则选择器。');
-    }
-    if (id === 'pcb.apply' && change.kind === 'remove' &&
-        ['npth_pad', 'copper_line', 'through_via'].includes(change.primitive)) {
-      note.push('若移除后空网络不再使用，编辑器可能一并移除未分配网络及其默认规则选择器。');
-    }
+    if (id === 'pcb.apply') note.push(pcbNotice(change));
     if (change.kind === 'replace_part') note.push('换件可能重置属性或影响连接。');
     note.push(request.save ? '将保存整份当前文档，包含其他待保存修改。' : '本次修改保留在编辑器中，不自动保存。');
-    return note.join(' ');
+    return note.filter(Boolean).join(' ');
   }
   function errorText(error) {
     return (error.code ? error.code + ' · ' : '') + error.message;
@@ -298,6 +321,39 @@
     return Object.is(a, b);
   }
 
+  // PCB 计划只会补入一个默认字段 save。独立回显的工程、板、单位和原语状态须一致。
+  function matchesPcbPreview(v, submitted) {
+    const r = v.request, c = r.change, b = v.before;
+    const hash = s => typeof s === 'string' && /^[0-9a-f]{64}$/.test(s);
+    const text = s => typeof s === 'string' && s.trim().length > 0;
+    const prefix = v.expires_unix + '-';
+    if (!object(submitted) || !object(c) || !sameValues({save: false, ...submitted}, r)
+        || v.issue || v.error || v.code || v.ok === false || Object.hasOwn(v, 'state')
+        || !hash(v.revision) || !v.plan_id.startsWith(prefix) || !hash(v.plan_id.slice(prefix.length))
+        || ![r.project, r.project_id, r.pcb_id].every(text) || r.project !== v.editor?.project
+        || r.project_id !== v.editor.project_id || r.pcb_id !== v.pcb?.id
+        || v.units?.length !== 'mil' || v.units.rotation !== 'degree'
+        || typeof r.save !== 'boolean' || v.save_scope !== (r.save ? 'entire_active_pcb_including_pending_edits' : 'none')
+        || v.may_initialize_unassigned_net !== createsEmptyNet(c)) return false;
+    if (c.kind !== 'remove' && c.kind !== 'move_component') {
+      return ['add_outline_rect', 'add_text', 'add_npth_pad', 'add_track', 'add_via', 'add_pour_rect'].includes(c.kind)
+        && b === null;
+    }
+    if (!text(c.id) || b?.id !== c.id || b.locked !== false) return false;
+    if (c.kind === 'move_component') return b.type === 'Component' && [1, 2].includes(b.layer);
+    const types = {outline_polyline:'Polyline', silkscreen_text:'String', npth_pad:'Pad',
+      copper_line:'Line', through_via:'Via', copper_pour:'Pour'};
+    if (b.scope !== 'direct_pcb' || !text(c.primitive) || !Object.hasOwn(types, c.primitive) || b.type !== types[c.primitive]
+        || (mayClearEmptyNet(c) && typeof b.net !== 'string')
+        || b.may_remove_unused_unassigned_net !== (mayClearEmptyNet(c) && b.net === '')) return false;
+    if (c.primitive === 'npth_pad') return b.layer === 12 && b.net === '' && b.plated === false &&
+      b.hole?.[0] === 'ROUND' && b.shape_units === 'raw_native_unverified';
+    if (c.primitive === 'through_via') return b.via_type === 0;
+    if (c.primitive === 'outline_polyline') return b.layer === 11;
+    if (c.primitive === 'silkscreen_text') return [3, 4].includes(b.layer);
+    return [1, 2].includes(b.layer) || (Number.isInteger(b.layer) && b.layer >= 15 && b.layer <= 44);
+  }
+
   function previewTarget(id, writing, result, submitted, current, now) {
     if (writing || !Object.hasOwn(destinations, id) || result?.applied !== false
         || !object(result.request) || !Object.keys(result.request).length
@@ -305,7 +361,7 @@
         || !Number.isSafeInteger(result.expires_unix) || result.expires_unix <= now
         || !sameValues(submitted, current)) return null;
     // 预览可补入服务默认值，或省略空的可选项，但不能改动已指定的目标或操作。
-    if (!sameValues(submitted, result.request, true)) return null;
+    if (id === 'pcb.preview' ? !matchesPcbPreview(result, submitted) : !sameValues(submitted, result.request, true)) return null;
     return { id: destinations[id], args: { request: result.request, plan_id: result.plan_id } };
   }
 
@@ -633,10 +689,10 @@
         const run = action(writing ? '核对并写入' : drc ? '执行检查' : '执行读取', 'play', execute, writing ? 'tool-write' : 'primary');
         const runHint = el('span', 'muted', writing ? '写入前将展示完整参数并请求确认。' : '仅在点击执行时调用工具。');
         function updateHint() {
-          if (!drc) return;
+          if (!drc && id !== 'pcb.preview') return;
           let args;
-          try { args = readArgs(); } catch { runHint.textContent = '请检查参数后执行。'; return; }
-          runHint.textContent = effect(id, args);
+          try { args = readArgs(false); } catch { runHint.textContent = '请检查参数后执行。'; return; }
+          runHint.textContent = effect(id, args) || '仅在点击执行时调用工具。';
           if (id === 'pcb.drc') run.lastChild.textContent = args.mode === 'last' ? '读取上次结果' : '运行并刷新';
         }
         panel.append(form, raw, message, el('div', 'tool-row',
@@ -650,13 +706,13 @@
         });
 
         const edits = new Map();
-        function readArgs() {
+        function readArgs(focusInvalid = true) {
           const data = parse(raw.value);
           if (!object(data)) throw new Error('请提供 JSON 对象，仅填写 args 内的参数。');
           for (const [field, control] of edits) {
             try { setPath(data, field.keys, control.value()); }
             catch (e) {
-              control.input.focus();
+              if (focusInvalid) control.input.focus();
               throw new Error(field.keys.join('.') + ' · ' + errorText(e));
             }
           }
@@ -792,6 +848,10 @@
             if (writing) offerLookup(response);
             const transfer = current => previewTarget(id, writing, response, data, current, Date.now() / 1000);
             if (transfer(data)) {
+              if (id === 'pcb.preview') {
+                const note = effect(id, response.request, response.before);
+                if (note) output.prepend(el('p', 'muted', note));
+              }
               actions.append(button('带入写入参数', () => {
                 try {
                   const next = transfer(readArgs());
@@ -799,6 +859,8 @@
                   detail(next.id, kind, next.args);
                 } catch (e) { message.textContent = errorText(e); }
               }));
+            } else if (id === 'pcb.preview') {
+              output.prepend(el('p', 'muted', '无法核对当前 PCB 预览或计划已过期，未带入写入参数。请核对原始结果后重新预览。'));
             }
             if (!writing && Number.isSafeInteger(response?.next_offset) && response.next_offset >= 0
                 && active.some(f => f.keys.length === 1 && f.key === 'offset')) {

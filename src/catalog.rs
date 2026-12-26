@@ -751,7 +751,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::pcb::write::Request>(
             "pcb.preview",
             Channel::Cli,
-            "Preview a single native PCB primitive edit in mil on the selected active tab. Check target identity, supported layers and object preconditions. No save or DRC. Returns the exact request and single-use plan for pcb.apply.",
+            "Preview a single native PCB primitive edit in mil on the selected active tab. Check target identity, layer locks and direct object ownership for removal. Unchanged placement is rejected. No save or DRC. Returns the exact request and single-use plan for pcb.apply.",
             "PCB 预览 设计 移动 封装 板框 丝印 孔 打孔 走线 过孔 覆铜 铺铜 线路 布线 直线 铜线 预检 placement edit layout outline track via pour silkscreen",
             &[
                 "editor",

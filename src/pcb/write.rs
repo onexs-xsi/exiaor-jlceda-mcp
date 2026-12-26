@@ -76,9 +76,13 @@ fn host_issue(issue: &str) -> Problem {
             code: "pcb_track_split_risk",
             message: "The proposed segment intersects or overlaps an existing same-layer line where native editing can split tracks. A single-line change cannot be verified in advance.",
         },
+        "no_change" => Problem {
+            code: "no_change",
+            message: "This component already has the requested position and rotation. No edit or save is planned.",
+        },
         "pcb_layer_unavailable" => Problem {
             code: "pcb_layer_unavailable",
-            message: "The target layer is absent, disabled or locked.",
+            message: "Required layer information is missing, duplicated, disabled, locked or inconsistent. Through vias require both outer copper layers and unlocked active copper.",
         },
         "pcb_primitive_missing" => Problem {
             code: "pcb_primitive_missing",
@@ -94,7 +98,7 @@ fn host_issue(issue: &str) -> Problem {
         },
         "pcb_ownership_unverified" => Problem {
             code: "pcb_ownership_unverified",
-            message: "Deletion requires a unique matching primitive in the active PCB source and, for a pad, verified absence from all footprint instances.",
+            message: "Deletion requires a unique unlocked, ungrouped and unpartitioned board source primitive. A pad also requires verified absence from all footprint instances.",
         },
         "unsupported_change" => Problem {
             code: "unsupported_change",
@@ -220,6 +224,17 @@ pub struct Apply {
     plan_id: String,
 }
 
+fn confirmed_delta(data: &Value) -> Option<&Value> {
+    let delta = data.get("delta")?;
+    let initialized = delta["initialized_unassigned_net"].as_bool()?;
+    let removed = delta["removed_unused_unassigned_net"].as_bool()?;
+    let sequential = delta["sequential_tickets"].as_bool()?;
+    (delta.as_object()?.len() == 3
+        && !(initialized && removed)
+        && (sequential || !(initialized || removed)))
+        .then_some(delta)
+}
+
 fn result_state(data: &Value, save: bool) -> &'static str {
     match data["state"].as_str() {
         Some("verified")
@@ -227,6 +242,7 @@ fn result_state(data: &Value, save: bool) -> &'static str {
                 && data["accepted"] == true
                 && data["verified"] == true
                 && data["applied"] == true
+                && confirmed_delta(data).is_some()
                 && data["phase"] == "complete"
                 && data["saved"] == save =>
         {
@@ -245,6 +261,7 @@ fn result_state(data: &Value, save: bool) -> &'static str {
             if save
                 && data["accepted"] == true
                 && data["applied"] == true
+                && confirmed_delta(data).is_some()
                 && data["saved"] == false
                 && data["verified"] == false
                 && data["phase"] == "save" =>
@@ -285,7 +302,7 @@ impl Action for Apply {
         let receipt = json!({
             "plan_id":self.plan_id,"pcb_id":req.pcb_id,"state":state,"operation":operation,
             "primitive_id":data["id"],"accepted":data["accepted"],"applied":data["applied"],"saved":data["saved"],"verified":state=="verified",
-            "phase":data["phase"],"source_delta":data["delta"],"before_revision":snapshot.revision
+            "phase":data["phase"],"source_delta":confirmed_delta(&data),"before_revision":snapshot.revision
         });
         lease.finish(&receipt)?;
         match state {
@@ -305,7 +322,8 @@ mod tests {
     use super::*;
     #[test]
     fn a_missing_acknowledgement_cannot_become_a_verified_pcb_edit() {
-        let mut data = json!({"state":"verified","phase":"complete","accepted":true,"verified":true,"saved":false,"applied":true,"id":"p"});
+        let delta = json!({"initialized_unassigned_net":false,"removed_unused_unassigned_net":false,"sequential_tickets":false});
+        let mut data = json!({"state":"verified","phase":"complete","accepted":true,"verified":true,"saved":false,"applied":true,"id":"p","delta":delta});
         assert_eq!(result_state(&data, false), "verified");
         assert_eq!(result_state(&data, true), "unknown");
         let contradictory = json!({"state":"save_failed","phase":"save","accepted":true,"applied":true,"saved":false,"verified":true});
@@ -324,11 +342,57 @@ mod tests {
         );
         assert_eq!(
             result_state(
-                &json!({"state":"save_failed","phase":"save","accepted":true,"applied":true,"saved":false,"verified":false}),
+                &json!({"state":"save_failed","phase":"save","accepted":true,"applied":true,"saved":false,"verified":false,"delta":delta}),
                 true
             ),
             "save_failed"
         );
+    }
+    #[test]
+    fn applied_pcb_outcomes_require_complete_consistent_delta_evidence() {
+        let valid = json!({"initialized_unassigned_net":false,"removed_unused_unassigned_net":false,"sequential_tickets":true});
+        for (state, phase, save, verified) in [
+            ("verified", "complete", false, true),
+            ("save_failed", "save", true, false),
+        ] {
+            let mut reply = json!({"state":state,"id":"p","phase":phase,"saved":false,"verified":verified,"accepted":true,"applied":true});
+            assert_eq!(result_state(&reply, save), "unknown");
+            for removed in [
+                "initialized_unassigned_net",
+                "removed_unused_unassigned_net",
+                "sequential_tickets",
+            ] {
+                reply["delta"] = valid.clone();
+                reply["delta"].as_object_mut().unwrap().remove(removed);
+                assert_eq!(result_state(&reply, save), "unknown");
+            }
+            for (key, value) in [
+                ("extra", json!(false)),
+                ("sequential_tickets", Value::Null),
+                ("initialized_unassigned_net", json!(0)),
+                ("removed_unused_unassigned_net", json!("true")),
+            ] {
+                reply["delta"] = valid.clone();
+                reply["delta"][key] = value;
+                assert_eq!(result_state(&reply, save), "unknown");
+            }
+            for (added, removed, sequential, accepted) in [
+                (false, false, false, true),
+                (false, false, true, true),
+                (true, false, true, true),
+                (false, true, true, true),
+                (true, true, true, false),
+                (true, false, false, false),
+                (false, true, false, false),
+                (true, true, false, false),
+            ] {
+                reply["delta"] = json!({"initialized_unassigned_net":added,"removed_unused_unassigned_net":removed,"sequential_tickets":sequential});
+                assert_eq!(
+                    result_state(&reply, save),
+                    if accepted { state } else { "unknown" }
+                );
+            }
+        }
     }
     #[test]
     fn moving_an_instance_and_saving_require_the_matching_preview() {
