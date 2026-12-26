@@ -64,9 +64,30 @@ async fn main() -> ExitCode {
             );
             return ExitCode::from(2);
         }
-        ["inspect", "--project", project] => return inspect(project, None).await,
+        ["inspect", "--project", project] => return inspect(project, None, None).await,
+        ["inspect", "--project", project, "--window-id", window] => {
+            return inspect(project, None, Some(window)).await;
+        }
+        [
+            "inspect",
+            "--project",
+            project,
+            "--project-id",
+            id,
+            "--window-id",
+            window,
+        ]
+        | [
+            "inspect",
+            "--project",
+            project,
+            "--window-id",
+            window,
+            "--project-id",
+            id,
+        ] => return inspect(project, Some(id), Some(window)).await,
         ["inspect", "--project", project, "--project-id", id] => {
-            return inspect(project, Some(id)).await;
+            return inspect(project, Some(id), None).await;
         }
         ["find" | "schema" | "read" | "write" | "batch", ..] => return terminal::run(&args).await,
         ["serve"] => {
@@ -80,10 +101,11 @@ async fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-async fn inspect(project: &str, id: Option<&str>) -> ExitCode {
+async fn inspect(project: &str, id: Option<&str>, window: Option<&str>) -> ExitCode {
     let target = editor::Target {
         project: project.to_owned(),
         project_id: id.map(String::from),
+        window_id: window.map(String::from),
     };
     match editor::inspect(&target).await {
         Ok(info) => {
@@ -110,13 +132,14 @@ Usage:
   {NAME} [--help | --version]
   {NAME} check
   {NAME} serve
-  {NAME} inspect --project <name> [--project-id <id>]
+  {NAME} inspect --project <name> [--project-id <id>] [--window-id <id>]
 
 check     Start a local serve child and verify stdio, four tools, version and shutdown.
           No EDA or external client required. Returns JSON on stdout or errors on stderr.
 serve     Run the MCP server over stdio.
 inspect   Read the editor version and project identity from a user-opened window.
-          Match the exact project name. Optionally require a known project ID.
+          Match the exact project name. Use read editor.windows to disambiguate names.
+          Optionally require the window_id and a known project ID.
           Set EXIAOR_JLCEDA_CLI to an absolute, trusted executable path if needed."
     );
     #[cfg(all(windows, feature = "desktop"))]

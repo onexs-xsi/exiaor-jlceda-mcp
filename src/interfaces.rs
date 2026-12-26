@@ -49,6 +49,9 @@ pub struct Inspect {
     project: String,
     /// Exact project UUID.
     project_id: String,
+    /// Optional window_id from editor.windows for this exact project name.
+    #[schemars(length(min = 64, max = 64), regex(pattern = "^[a-f0-9]{64}$"))]
+    window_id: Option<String>,
     /// Exact currently active schematic page UUID. Other pages are never opened.
     page_id: String,
     #[serde(default)]
@@ -133,6 +136,7 @@ impl Action for Inspect {
         let target = Target {
             project: self.project,
             project_id: Some(self.project_id),
+            window_id: self.window_id.clone(),
         };
         let (info,mut data)=editor::query(&target,QUERY,json!({"page_id":self.page_id,"view":self.view,"id":self.id,
             "designator":self.designator,"unique_id":self.unique_id,"net":self.net,"target_page":self.target_page,

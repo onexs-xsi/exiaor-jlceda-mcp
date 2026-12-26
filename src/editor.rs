@@ -9,13 +9,16 @@ use std::{
 use crate::catalog::Problem;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rmcp::schemars;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+mod windows;
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::Command,
     time::timeout,
 };
+pub use windows::Windows;
+use windows::{Window, select_window};
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -26,11 +29,13 @@ pub struct Target {
     /// Optional known, nonblank project UUID. Reject the result if it differs.
     #[schemars(length(min = 1))]
     pub project_id: Option<String>,
+    /// Optional window_id from editor.windows for this exact project name.
+    #[schemars(length(min = 64, max = 64), regex(pattern = "^[a-f0-9]{64}$"))]
+    pub window_id: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct Info {
-    #[serde(skip)]
     pub session: String,
     pub editor_version: String,
     pub project: String,
@@ -60,7 +65,7 @@ const NO_WINDOW: Problem = Problem {
 };
 const AMBIGUOUS: Problem = Problem {
     code: "ambiguous_window",
-    message: "Multiple user windows match this name. Keep one matching window open.",
+    message: "Multiple user windows match this name. Use editor.windows with the exact project name, then provide a window_id.",
 };
 pub const CHANGED: Problem = Problem {
     code: "target_mismatch",
@@ -96,36 +101,6 @@ if (again?.uuid !== uuid || again.friendlyName !== friendlyName)
     return null;
 return {editor_version: version, project: friendlyName, project_id: uuid, data};
 "#;
-
-#[derive(Debug, PartialEq)]
-struct Window {
-    id: String,
-    mode: String,
-    title: String,
-}
-
-fn select_window(sessions: &Value, project: &str) -> Result<Window, Problem> {
-    let sessions = sessions.as_array().ok_or(INVALID_REPLY)?;
-    let mut candidates = sessions.iter().filter(|s| {
-        s["origin"] == "user"
-            && s["status"] == "alive"
-            && s["headless"] == false
-            && s["title"].as_str().is_some_and(|title| {
-                title
-                    .rsplit_once(" | ")
-                    .is_some_and(|(name, _)| name == project)
-            })
-    });
-    let s = candidates.next().ok_or(NO_WINDOW)?;
-    if candidates.next().is_some() {
-        return Err(AMBIGUOUS);
-    }
-    Ok(Window {
-        id: required(s, "sessionId")?,
-        mode: required(s, "mode")?,
-        title: required(s, "title")?,
-    })
-}
 
 fn required(value: &Value, field: &str) -> Result<String, Problem> {
     value[field]
@@ -249,17 +224,10 @@ pub async fn invoke_bound(
     input: Value,
     binding: Option<&Info>,
 ) -> Result<(Info, Value), Problem> {
-    if target.project.trim().is_empty()
-        || target
-            .project_id
-            .as_ref()
-            .is_some_and(|v| v.trim().is_empty())
-    {
-        return Err(INVALID_TARGET);
-    }
+    windows::valid(target)?;
     let exe = executable()?;
     timeout(Duration::from_secs(30), async {
-        let before = select_window(&run(&exe, &["session", "list"],None).await?, &target.project)?;
+        let before = select_window(&run(&exe, &["session", "list"],None).await?, &target.project, target.window_id.as_deref())?;
         if binding.is_some_and(|b| b.session != before.id || b.mode != before.mode) {
             return Err(CHANGED);
         }
@@ -279,7 +247,10 @@ pub async fn invoke_bound(
             ],Some(&code),
         )
         .await?;
-        let after = select_window(&run(&exe, &["session", "list"],None).await?, &target.project)?;
+        // Invocation has already returned here. A lost or ambiguous window
+        // can no longer be described as a pre-dispatch selection failure.
+        let observed = run(&exe, &["session", "list"], None).await.map_err(|_| CHANGED)?;
+        let after = select_window(&observed, &target.project, target.window_id.as_deref()).map_err(|_| CHANGED)?;
         let info = verify(&value, target, before, after)?;
         Ok((info, value.get_mut("data").ok_or(INVALID_REPLY)?.take()))
     })
@@ -337,19 +308,27 @@ mod tests {
             ("title", json!("示例 | Power II | JLCEDA Pro")),
         ] {
             let mut other = session();
+            other["sessionId"] = json!("other-session");
             other[key] = value;
-            assert_eq!(select_window(&json!([other]), PROJECT), Err(NO_WINDOW));
             assert_eq!(
-                select_window(&json!([other, eligible]), PROJECT)
+                select_window(&json!([other]), PROJECT, None),
+                Err(NO_WINDOW)
+            );
+            assert_eq!(
+                select_window(&json!([other, eligible]), PROJECT, None)
                     .unwrap()
                     .id,
                 "session-a"
             );
         }
+        assert_eq!(
+            select_window(&json!([eligible, eligible]), PROJECT, None),
+            Err(INVALID_REPLY)
+        );
         let mut duplicate = session();
         duplicate["sessionId"] = json!("session-b");
         assert_eq!(
-            select_window(&json!([eligible, duplicate]), PROJECT),
+            select_window(&json!([eligible, duplicate]), PROJECT, None),
             Err(AMBIGUOUS)
         );
     }
@@ -359,13 +338,14 @@ mod tests {
         let target = Target {
             project: PROJECT.into(),
             project_id: Some("project-a".into()),
+            window_id: None,
         };
         let snapshot = json!({"project":PROJECT,"project_id":"project-a","editor_version":"1.2.3"});
         for mode in ["ONLINE", "OFFLINE"] {
             let window = || {
                 let mut s = session();
                 s["mode"] = json!(mode);
-                select_window(&json!([s]), PROJECT).unwrap()
+                select_window(&json!([s]), PROJECT, None).unwrap()
             };
             let info = verify(&snapshot, &target, window(), window()).unwrap();
             assert_eq!(info.mode, mode);

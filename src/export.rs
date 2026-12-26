@@ -64,6 +64,9 @@ pub struct Export {
     project: String,
     /// Exact project ID from editor.info or project.documents.
     project_id: String,
+    /// Optional window_id from editor.windows for this exact project name.
+    #[schemars(length(min = 64, max = 64), regex(pattern = "^[a-f0-9]{64}$"))]
+    window_id: Option<String>,
     /// Exact active schematic page ID from project.documents.
     page_id: String,
     /// PNG/SVG drawing or native BOM/netlist. CSV/JSON may include other pages of the schematic.
@@ -82,6 +85,7 @@ impl Action for Export {
         let target = Target {
             project: self.project,
             project_id: Some(self.project_id),
+            window_id: self.window_id.clone(),
         };
         let (info, data) = editor::query(
             &target,

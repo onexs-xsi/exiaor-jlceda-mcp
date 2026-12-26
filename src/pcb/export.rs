@@ -76,6 +76,9 @@ pub struct Export {
     project: String,
     /// Exact project UUID from project.documents.
     project_id: String,
+    /// Optional window_id from editor.windows for this project name.
+    #[schemars(length(min = 64, max = 64), regex(pattern = "^[a-f0-9]{64}$"))]
+    window_id: Option<String>,
     /// Exact active PCB UUID from project.documents. A different tab is never activated.
     pcb_id: String,
     format: Format,
@@ -100,6 +103,7 @@ impl Action for Export {
         let target = Target {
             project: self.project,
             project_id: Some(self.project_id),
+            window_id: self.window_id,
         };
         let (info, data) = editor::query(
             &target,

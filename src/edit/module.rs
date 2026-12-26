@@ -32,6 +32,9 @@ pub(crate) struct Plan {
     project: String,
     /// Exact project UUID from project.documents.
     project_id: String,
+    /// Optional window_id from editor.windows for this project name.
+    #[schemars(length(min = 64, max = 64), regex(pattern = "^[a-f0-9]{64}$"))]
+    window_id: Option<String>,
     /// Active schematic page UUID from project.documents.
     page_id: String,
     /// Absolute [x,y] in 10 mil units. All at and via points are offsets from here.
@@ -177,6 +180,7 @@ impl Plan {
         let request = Request {
             project: self.project.clone(),
             project_id: self.project_id.clone(),
+            window_id: self.window_id.clone(),
             page_id: self.page_id.clone(),
             change,
             save: self.save,
@@ -412,6 +416,7 @@ impl Action for Plan {
         let target = editor::Target {
             project: self.project.clone(),
             project_id: Some(self.project_id.clone()),
+            window_id: self.window_id.clone(),
         };
         let (info, mut data) = editor::query(&target, ASSEMBLE, input).await?;
         observation_error(&data)?;

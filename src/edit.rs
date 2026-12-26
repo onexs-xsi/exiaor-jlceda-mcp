@@ -39,6 +39,10 @@ pub struct Request {
     project: String,
     /// Project ID from project.documents.
     project_id: String,
+    /// Optional window_id from editor.windows for this project name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 64, max = 64), regex(pattern = "^[a-f0-9]{64}$"))]
+    window_id: Option<String>,
     /// Active schematic page ID from project.documents.
     page_id: String,
     /// Proposed change. Only one operation per preview.
@@ -173,6 +177,7 @@ impl Request {
         Target {
             project: self.project.clone(),
             project_id: Some(self.project_id.clone()),
+            window_id: self.window_id.clone(),
         }
     }
     fn validate(&self) -> Result<(), Problem> {
@@ -697,6 +702,11 @@ mod tests {
             guard: "stamp".into(),
         };
         let original = req.plan_id(&snap, 100);
+        assert!(json!(req).get("window_id").is_none());
+        req.window_id = Some("1".repeat(64));
+        assert_eq!(req.target().window_id, req.window_id);
+        assert_ne!(original, req.plan_id(&snap, 100));
+        req.window_id = None;
         req.save = true;
         assert_ne!(original, req.plan_id(&snap, 100));
         req.save = false;

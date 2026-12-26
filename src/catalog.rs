@@ -124,12 +124,25 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
             "server service mcp local version name 服务 本机 版本 服务版本",
             &["name", "version"],
         ),
+        entry::<editor::Windows>(
+            "editor.windows",
+            Channel::Cli,
+            "List only visible live user windows for one exact project name. Returns mode and opaque window_id selectors, not project identity. Confirm with editor.info before use. No invocation or window changes.",
+            "windows session list choose select exact name window_id 同名窗口 枚举窗口 选择窗口 窗口列表 选窗 桌面会话 会话列表 选择会话 连接窗口 窗口标识",
+            &["project", "total", "items", "project_verified"],
+        ),
         entry::<editor::Target>(
             "editor.info",
             Channel::Cli,
-            "Read JLCEDA Pro version, project name, ID and window mode via CLI. Requires an exact project name and one matching visible user window. No opening, editing or saving.",
+            "Read JLCEDA Pro version, project name, ID and window mode via CLI. Use the exact project name. If ambiguous, specify window_id from editor.windows. No opening, editing or saving.",
             "project name id uuid projectid projectuuid mode version current desktop window jlceda cli info 读取当前工程信息 读取当前项目信息 读取工程信息 读取当前EDA版本 编辑器版本 桌面 客户端 窗口 模式 工程名称 工程ID 项目ID 工程UUID 嘉立创 立创EDA",
-            &["editor_version", "project", "project_id", "mode"],
+            &[
+                "editor_version",
+                "project",
+                "project_id",
+                "mode",
+                "window_id",
+            ],
         ),
         entry::<project::Documents>(
             "project.documents",

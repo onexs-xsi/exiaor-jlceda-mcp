@@ -46,6 +46,9 @@ pub struct Inspect {
     project: String,
     /// Exact project UUID from project.documents.
     project_id: String,
+    /// Optional window_id from editor.windows for this exact project name.
+    #[schemars(length(min = 64, max = 64), regex(pattern = "^[a-f0-9]{64}$"))]
+    window_id: Option<String>,
     /// Exact active schematic page UUID.
     page_id: String,
     /// Existing ordinary component primitive ID on that page.
@@ -300,6 +303,7 @@ impl Action for Inspect {
         let target = Target {
             project: self.project.clone(),
             project_id: Some(self.project_id.clone()),
+            window_id: self.window_id.clone(),
         };
         let (info, data) = editor::query(
             &target,

@@ -39,6 +39,10 @@ pub struct Request {
     project: String,
     /// Exact project UUID from project.documents.
     project_id: String,
+    /// Optional window_id from editor.windows for this project name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 64, max = 64), regex(pattern = "^[a-f0-9]{64}$"))]
+    window_id: Option<String>,
     /// UUID of the currently active PCB editing document from project.documents.
     pcb_id: String,
     /// One PCB primitive change. Native distances are in mil.
@@ -129,6 +133,7 @@ impl Request {
         Target {
             project: self.project.clone(),
             project_id: Some(self.project_id.clone()),
+            window_id: self.window_id.clone(),
         }
     }
 

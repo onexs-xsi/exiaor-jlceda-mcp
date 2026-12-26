@@ -46,6 +46,10 @@ pub struct Preview {
     project: String,
     /// Exact project UUID from project.documents.
     project_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Optional window_id from editor.windows for this exact project name.
+    #[schemars(length(min = 64, max = 64), regex(pattern = "^[a-f0-9]{64}$"))]
+    window_id: Option<String>,
     /// Exact parent schematic ID of the active page.
     schematic_id: String,
     /// Exact currently active page ID, including for add_page.
@@ -83,6 +87,7 @@ impl Preview {
         Target {
             project: self.project.clone(),
             project_id: Some(self.project_id.clone()),
+            window_id: self.window_id.clone(),
         }
     }
 
@@ -288,6 +293,7 @@ mod tests {
         Preview {
             project: "Demo".into(),
             project_id: "project".into(),
+            window_id: None,
             page_id: "page".into(),
             schematic_id: "sch".into(),
             name: "New page".into(),
