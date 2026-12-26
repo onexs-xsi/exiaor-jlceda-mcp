@@ -24,6 +24,8 @@ $exe = (Get-Item -LiteralPath '.\exiaor-jlceda-mcp.exe').FullName
 
 用中控台时，进入「文件工程」→「构建示例」，填写一个尚不存在的新目录，执行预览。核对后点「带入写入参数」→「核对并写入」。确认后点「查看新工程」，目录指纹与写出时一致才会成为当前选择。
 
+也可以选择「多页器件示例」。预览表应显示两页、三个实例和每件两个引脚。J1 和 J2 位于接口页，J3 位于扩展页。两种示例都需要自行指定新目录，打开示例不会执行写入。
+
 用终端时，示例会在本机临时目录下选一个新目录名。第一段只预览，返回的 `applied` 应为 `false`。
 
 ```powershell
@@ -85,10 +87,10 @@ $check.items
 
 ```powershell
 $projectName = Read-Host '输入已打开的完整工程名'
-& $exe inspect --project $projectName
+@{project=$projectName} | ConvertTo-Json -Compress | & $exe read editor.info --stdin
 ```
 
-核对 `project`、`project_id`、`mode` 和 `editor_version`。遇到多个同名窗口时先核实目标，确保只有一个窗口匹配。也可在「桌面工程」输入完整名称读取目录。切换图纸后点击「刷新目录」。
+工程名称通过标准输入传递，查询结果仍包含工程名称和 ID。核对 `project`、`project_id`、`mode` 和 `editor_version`，对外分享前移除私有信息。遇到多个同名窗口时先核实目标，确保只有一个窗口匹配。也可在「桌面工程」输入完整名称读取目录。切换图纸后点击「刷新目录」。
 
 ## 5. 取消、查回执和卸载
 

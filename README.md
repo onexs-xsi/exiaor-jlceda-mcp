@@ -57,10 +57,11 @@ python -B packaging/test_notices.py
 
 ## 读取已打开的工程
 
-已在 Windows 桌面版 V4.1.140 的在线窗口验证。离线窗口只做过模拟测试。请先在桌面 EDA 中打开目标工程，将命令中的示例名称替换为实际工程名。
+已在 Windows 桌面版 V4.1.140 的在线窗口验证。离线窗口只做过模拟测试。请先在桌面 EDA 中打开目标工程。以下 PowerShell 7 示例在运行时询问工程名称，通过标准输入传给工具。
 
 ```powershell
-cargo run --locked -- inspect --project "示例电源板"
+$projectName = Read-Host '输入已打开的完整工程名'
+@{project=$projectName} | ConvertTo-Json -Compress | cargo run --locked -- read editor.info --stdin
 ```
 
 程序默认使用 Windows 的 `%ProgramFiles%\lceda-pro\lceda-pro.exe`。如安装在其他位置，可将环境变量 `EXIAOR_JLCEDA_CLI` 设为可信的官方客户端可执行文件的绝对路径。
@@ -74,7 +75,7 @@ cargo run --locked -- inspect --project "示例电源板"
 | `project_id` | 当前工程的唯一标识 |
 | `mode` | 所选窗口的运行模式 |
 
-仅使用用户打开的、运行中且非隐藏的窗口，按窗口标题中的工程名精确匹配。可在工程名后追加 `--project-id <id>` 核对已知身份。没有匹配窗口、多个窗口重名或两次读取不一致时停止，错误写入标准错误，退出码为 1。不会自动打开工程、切换模式、导出文件或保存改动。工程名和 ID 属于本地工程信息，公开分享输出前请移除。
+仅使用用户打开的、运行中且非隐藏的窗口，按窗口标题中的工程名精确匹配。已知工程 ID 时可在输入对象中增加 `project_id`。还可用 `inspect --project <name> [--project-id <id>]` 查询，命令行参数可能出现在进程列表和历史记录中。没有匹配窗口、多个窗口重名或两次读取不一致时停止，错误写入标准错误，退出码为 1。不会自动打开工程、切换模式、导出文件或保存改动。工程名和 ID 属于本地工程信息，公开分享输出前请移除。
 
 ## 直接在终端查找和调用
 
@@ -85,7 +86,8 @@ cargo run --locked -- find "原理图" --channel cli --access read --limit 3
 cargo run --locked -- schema schematic.page
 cargo run --locked -- schema schematic.preview --kind add_wire
 '{}' | cargo run --locked -- read server.info --stdin
-'{"project":"示例电源板","view":"summary"}' | cargo run --locked -- read schematic.page --stdin
+$projectName = Read-Host '输入已打开的完整工程名'
+@{project=$projectName; view='summary'} | ConvertTo-Json -Compress | cargo run --locked -- read schematic.page --stdin
 ```
 
 - `find` 返回候选摘要，`schema` 只查看一项。两者不连接编辑器。命令行进程退出后没有最近使用列表。
