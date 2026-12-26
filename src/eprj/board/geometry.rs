@@ -1,6 +1,6 @@
 use super::{
     BTreeMap, NetIndex, Record, Report, Value, View, json, key, kind, label, number, observe,
-    source,
+    pad_number, source,
 };
 
 type Layers<'a> = BTreeMap<i64, Option<&'a str>>;
@@ -140,7 +140,14 @@ pub(super) fn inspect(r: &Record, layers: &Layers, out: &mut Report, nets: &mut 
             Vias
         }
         "PAD" => {
-            row["number"] = json!(label(&d["num"]));
+            row["number"] = json!(pad_number(&d["num"]));
+            row["number_status"] = json!(if !row["number"].is_null() {
+                "present"
+            } else if d["num"].is_null() || d["num"].as_str().is_some_and(|s| s.trim().is_empty()) {
+                "missing"
+            } else {
+                "invalid"
+            });
             row["center"] = xy(d, "centerX", "centerY");
             row["angle"] = json!(number(&d["padAngle"]));
             row["shape"] = json!(label(&d["defaultPad"]["padType"]));

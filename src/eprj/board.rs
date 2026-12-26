@@ -78,6 +78,14 @@ fn label(v: &Value) -> Option<&str> {
     v.as_str()
         .filter(|s| !s.trim().is_empty() && s.len() <= 512)
 }
+// Pad numbers alone may be JSON integers. A float can also be a parser's
+// approximation of an out-of-range integer, so it cannot establish identity.
+fn pad_number(v: &Value) -> Option<String> {
+    match v {
+        Value::Number(n) if n.is_i64() || n.is_u64() => Some(n.to_string()),
+        _ => label(v).map(str::to_owned),
+    }
+}
 fn number(v: &Value) -> Option<&Value> {
     v.is_number().then_some(v)
 }

@@ -1,6 +1,6 @@
 use super::{
     BTreeMap, BTreeSet, NetIndex, Project, Record, Report, View, json, key, kind, label, number,
-    observe, source,
+    observe, pad_number, source,
 };
 
 pub(super) struct Library<'a> {
@@ -142,7 +142,11 @@ impl<'a> Index<'a> {
         let parts = key(r, size);
         let part = |n: usize| parts.as_ref().and_then(|v| label(&v[n]));
         let component = part(1);
-        let number = if pad { part(2) } else { None };
+        let number = if pad {
+            parts.as_ref().and_then(|v| pad_number(&v[2]))
+        } else {
+            None
+        };
         let local = part(size - 1);
         let fp = component.and_then(|id| self.attr(id, "Footprint"));
         row["component_id"] = json!(component);
@@ -163,7 +167,7 @@ impl<'a> Index<'a> {
         } else if local.is_none() {
             "missing_local_id"
         } else if let Some(t) = target {
-            if pad && (kind(t) != "PAD" || label(&t.data["num"]) != number) {
+            if pad && (kind(t) != "PAD" || pad_number(&t.data["num"]) != number) {
                 "pad_identity_mismatch"
             } else {
                 row["local_source"] = source(t);

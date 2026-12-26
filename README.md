@@ -190,6 +190,7 @@ cargo run --locked -- schema schematic.preview --kind add_wire
 
 - `layers` 分列图层声明和物理层叠，`outlines` 区分板框声明、显式板框及板框层候选。坐标与长度用 mil，角度为逆时针度数，`thickness_raw` 的单位是 0.1 mm。
 - `components` 核对放置与引用。用 `nets`、`tracks`、`pads`、`vias` 和 `mappings` 追踪网名和明确的映射。`pads` 只统计板级焊盘，封装内部焊盘通过 `file.library` 查局部坐标。
+  板级焊盘的 `number_status` 区分 `present`、`missing` 和 `invalid`。映射按同一器件、封装及局部原语 ID 核对，整数 `1` 可匹配文本 `"1"`。映射保留原始字符串，`"01"` 和 `" 1 "` 不等于 `"1"`。浮点值不能作为精确的板级焊盘编号。
 - `issues` 和 `unknown` 分别列出问题和未解释的记录。路径只给出有限长度的预览。不能用这些记录证明板框闭合、网络连通、间距合格或可制造。
 
 ### 在新副本中修订 PCB 记录

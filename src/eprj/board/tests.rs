@@ -157,6 +157,145 @@ fn conflicting_pages_and_mismatched_local_numbers_cannot_look_resolved() {
     ));
 }
 
+fn mapped_pad(key: Value, local_number: Value, extra: &str) -> Value {
+    let mapping = json!({"type":"PAD_NET","ticket":10,"id":key.to_string()});
+    let rows = INSTANCE
+        .lines()
+        .map(|line| {
+            if line.starts_with(r#"{"type":"PAD_NET""#) {
+                format!(r#"{mapping}||{{"padNet":"PWR"}}|"#)
+            } else if line.starts_with(r#"{"type":"PAD""#) {
+                line.replace(r#""num":"01""#, &format!(r#""num":{local_number}"#))
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let dir = fixture(&format!("{rows}\n{extra}"));
+    let result = query(&dir, json!({"view":"mappings"})).unwrap();
+    result["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["type"] == "PAD_NET")
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn mapping_normalizes_only_integer_pad_numbers_and_still_requires_the_exact_local_id() {
+    for (mapping, local, status, shown) in [
+        (json!(1), json!("1"), "local_id_match", json!("1")),
+        (json!("1"), json!(1), "local_id_match", json!("1")),
+        (json!(1), json!(1), "local_id_match", json!("1")),
+        (json!(0), json!("0"), "local_id_match", json!("0")),
+        (json!("01"), json!(1), "pad_identity_mismatch", json!("01")),
+        (json!(1), json!("01"), "pad_identity_mismatch", json!("1")),
+        (
+            json!(" 1 "),
+            json!(1),
+            "pad_identity_mismatch",
+            json!(" 1 "),
+        ),
+        (
+            json!("甲-01"),
+            json!("甲-01"),
+            "local_id_match",
+            json!("甲-01"),
+        ),
+        (json!(""), json!(""), "invalid_mapping_key", Value::Null),
+        (
+            json!(false),
+            json!(false),
+            "invalid_mapping_key",
+            Value::Null,
+        ),
+        (json!({"n":1}), json!(1), "invalid_mapping_key", Value::Null),
+        (json!(1), json!([1]), "pad_identity_mismatch", json!("1")),
+        (json!(1.0), json!("1"), "invalid_mapping_key", Value::Null),
+        (
+            json!("x".repeat(513)),
+            json!("x".repeat(513)),
+            "invalid_mapping_key",
+            Value::Null,
+        ),
+    ] {
+        let row = mapped_pad(json!(["PAD_NET", "u", mapping, "p"]), local, "");
+        assert_eq!(row["status"], status);
+        assert_eq!(row["pad_number"], shown);
+        assert_eq!(row["local_source"].is_object(), status == "local_id_match");
+    }
+    for (key, status) in [
+        (json!(["PAD_NET", 1, 1, "p"]), "invalid_mapping_key"),
+        (json!(["PAD_NET", "u", 1, 1]), "missing_local_id"),
+        (
+            json!(["PAD_NET", "u", 1, "absent"]),
+            "missing_or_ambiguous_local_primitive",
+        ),
+        (json!(["PAD_NET", "u", 1, "f"]), "pad_identity_mismatch"),
+    ] {
+        assert_eq!(mapped_pad(key, json!(1), "")["status"], status);
+    }
+    let key = json!(["PAD_NET", "u", 1, "p"]);
+    let duplicate = r#"{"type":"PAD","id":"p2","ticket":14}||{"num":"1"}|"#;
+    assert_eq!(
+        mapped_pad(key.clone(), json!(1), duplicate)["local_source"]["id"],
+        "p"
+    );
+    let ambiguous = r#"{"type":"FILL","id":"p","ticket":14}||{}|"#;
+    let row = mapped_pad(key, json!(1), ambiguous);
+    assert_eq!(row["status"], "missing_or_ambiguous_local_primitive");
+    assert!(row.get("local_source").is_none());
+}
+
+#[test]
+fn direct_pad_numbers_report_exact_text_and_distinguish_missing_from_unsupported_values() {
+    let too_large = serde_json::from_str::<Value>("18446744073709551616").unwrap();
+    let samples = [
+        (json!(1), json!("1"), "present"),
+        (json!("01"), json!("01"), "present"),
+        (json!(" A-1 "), json!(" A-1 "), "present"),
+        (json!(""), Value::Null, "missing"),
+        (Value::Null, Value::Null, "missing"),
+        (json!("  "), Value::Null, "missing"),
+        (json!(u64::MAX), json!(u64::MAX.to_string()), "present"),
+        (json!(i64::MIN), json!(i64::MIN.to_string()), "present"),
+        (json!(1.5), Value::Null, "invalid"),
+        (too_large, Value::Null, "invalid"),
+        (json!(["1"]), Value::Null, "invalid"),
+        (json!(true), Value::Null, "invalid"),
+        (json!("x".repeat(513)), Value::Null, "invalid"),
+    ];
+    let rows = samples
+        .iter()
+        .enumerate()
+        .map(|(i, (input, _, _))| {
+            let head = json!({"type":"PAD","id":format!("p{i}"),"ticket":i+6});
+            let data = json!({"num":input,"centerX":1,"centerY":2,"layerId":1,"netName":"SIG",
+            "defaultPad":{"padType":"RECT","width":3,"height":4}});
+            format!("{head}||{data}|")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let dir = fixture(&rows);
+    let result = query(&dir, json!({"view":"pads","limit":32})).unwrap();
+    assert_eq!(result["total"], samples.len());
+    for (i, (_, shown, status)) in samples.iter().enumerate() {
+        let id = format!("p{i}");
+        let row = result["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id.as_str())
+            .unwrap();
+        assert_eq!(&row["number"], shown);
+        assert_eq!(row["number_status"], *status);
+        assert_eq!(row["center"], json!([1, 2]));
+        assert_eq!(row["net"], "SIG");
+    }
+}
+
 #[test]
 fn profile_only_entries_are_not_live_boards() {
     let dir = fixture("");
