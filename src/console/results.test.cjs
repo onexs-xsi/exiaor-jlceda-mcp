@@ -107,6 +107,15 @@ test('file endpoint group zero, conflicting names and crossing evidence remain d
   assert.match(contacts.warnings.join(), /issues/);
 });
 
+test('file pad evidence distinguishes absence of records from unsupported numbers', () => {
+  const reasons = ['no_pad_records', 'no_numbered_pads', 'invalid_pad_number', 'unsupported_pin_position'];
+  const issues = reasons.map(reason => ({ document_id: 'p', id: 'J1', reason }));
+  const data = model('file.connections', rows('issues', issues, links));
+  assert.deepEqual(data.rows.map(row => row[0][0]), [
+    '未读到焊盘记录', '未读到带编号的焊盘', '存在无法解析的焊盘编号', '无法定位引脚'
+  ]);
+});
+
 test('table navigation covers only returned rows and leaves service offsets alone', () => {
   const items = Array.from({ length: 18 }, (_, n) => ({ id: 'id' + n }));
   const v = rows('selection', items, { ...sheet, total: 60, offset: 20, next_offset: 38 });

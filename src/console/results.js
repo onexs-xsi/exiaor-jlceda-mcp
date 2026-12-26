@@ -32,6 +32,8 @@
     missing: '缺失', conflict: '冲突', present: '存在', profile_only: '仅索引', deleted: '已删除',
     unspecified: '未指定', wrong_type: '类型不符', unnamed: '未命名', named: '已命名',
     missing_pad: '缺少焊盘', number_match: '编号对应', multiple_pads: '多个同号焊盘',
+    no_pad_records: '未读到焊盘记录', no_numbered_pads: '未读到带编号的焊盘',
+    invalid_pad_number: '存在无法解析的焊盘编号', unsupported_pin_position: '无法定位引脚',
     duplicate_pin_number: '引脚重号', wire_endpoint: '导线端点', no_wire_endpoint: '无端点',
     interior_only: '仅在线段内部', shared_endpoint: '共享端点', crossing: '交叉',
     endpoint_on_interior: '端点在线段内部', pin_on_interior: '引脚在线段内部',

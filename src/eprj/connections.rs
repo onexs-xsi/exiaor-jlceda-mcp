@@ -57,12 +57,40 @@ fn text(v: &Value) -> Option<&str> {
         .filter(|s| !s.trim().is_empty() && s.len() <= 512)
 }
 
+#[derive(Default)]
+struct PadNumbers {
+    counts: BTreeMap<String, usize>,
+    invalid: bool,
+}
+
+impl PadNumbers {
+    fn observe(&mut self, data: &Value) {
+        let number = &data["num"];
+        if let Some(n) = library::label(number) {
+            *self.counts.entry(n).or_default() += 1;
+        } else if !(data.is_object() && (number.is_string() || number.is_null())) {
+            // A blank or absent number can belong to an unnumbered mechanical pad.
+            // An unreadable number cannot be excluded as an additional match.
+            self.invalid = true;
+        }
+    }
+
+    fn mapping(&self, number: &str) -> &'static str {
+        match self.counts.get(number).copied().unwrap_or_default() {
+            2.. => "multiple_pads",
+            _ if self.invalid || self.counts.is_empty() => "unavailable",
+            1 => "number_match",
+            _ => "missing_pad",
+        }
+    }
+}
+
 pub(super) struct Index<'a> {
     project: &'a Project,
     records: BTreeMap<&'a str, Vec<&'a Record>>,
     fields: review::Index<'a>,
     pins: BTreeMap<(&'a str, &'a str), Value>,
-    pads: BTreeMap<&'a str, BTreeMap<String, usize>>,
+    pads: BTreeMap<&'a str, PadNumbers>,
 }
 
 impl<'a> Index<'a> {
@@ -88,9 +116,7 @@ impl<'a> Index<'a> {
                     }
                 }
                 ("FOOTPRINT", "PAD") => {
-                    if let Some(num) = library::label(&r.data["num"]) {
-                        *index.pads.entry(doc).or_default().entry(num).or_default() += 1;
-                    }
+                    index.pads.entry(doc).or_default().observe(&r.data);
                 }
                 _ => {}
             }
@@ -135,14 +161,6 @@ impl<'a> Index<'a> {
             Some(v) if key == "NET" && v == "" => Ok(None),
             Some(v) => text(v).map(Some).ok_or(()),
         }
-    }
-
-    fn pad_count(&self, fp: &str, n: &str) -> usize {
-        self.pads
-            .get(fp)
-            .and_then(|pads| pads.get(n))
-            .copied()
-            .unwrap_or_default()
     }
 }
 
@@ -276,6 +294,7 @@ impl Inspect {
             "Sheet-local exact endpoints only. Group IDs are local to one document and snapshot.",
             "Local file coordinates assume Y up when unmarked. Explicit down or unknown axes are not joined. Rotate counterclockwise in quarter turns, mirror across Y, then translate. Coordinates up to three decimals.",
             "Interior contacts, crossings, overlapping spans, shared names and disconnected lines of one WIRE do not create joins.",
+            "Pin rows require a position. Duplicate numbers include unpositioned pins in the selected symbol unit. Blank pad numbers are ignored. Without readable numbered pads or with invalid numbers, a unique match or missing pad cannot be established. Multiple pads with one number do not imply a footprint defect.",
             "No bus, global, hierarchical, implicit pin, variant or junction expansion."
         ]);
         Ok(project.report(result))

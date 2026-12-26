@@ -84,7 +84,7 @@ pub(super) fn resolve(index: &Index, doc: &str, report: &mut Report) -> Result<V
             continue;
         };
         let start = pins.len();
-        let mut numbers = BTreeMap::<String, usize>::new();
+        let mut numbers = BTreeMap::<&str, usize>::new();
         for pin in rows
             .iter()
             .filter(|r| r.header["type"] == "PIN" && r.data["partId"] == part)
@@ -94,11 +94,6 @@ pub(super) fn resolve(index: &Index, doc: &str, report: &mut Report) -> Result<V
                 continue;
             };
             let terminal = &index.pins[&(symbol, pid)];
-            let Some(local) = geometry::pair(&terminal["x"], &terminal["y"]) else {
-                report.issue(doc, id, "unsupported_pin_position")?;
-                continue;
-            };
-            let point = transform.apply(local);
             let override_id = format!("{id}{pid}");
             let overridden = ["Pin Number", "NUMBER"]
                 .iter()
@@ -106,23 +101,23 @@ pub(super) fn resolve(index: &Index, doc: &str, report: &mut Report) -> Result<V
             let number = if overridden {
                 None
             } else {
-                text(&terminal["number"]).map(str::to_owned)
+                text(&terminal["number"])
             };
-            let name = text(&terminal["name"]);
-            let mut mapping = "unavailable";
-            if let Some(n) = &number {
-                *numbers.entry(n.clone()).or_default() += 1;
-                if let Some(fp) = footprint {
-                    mapping = match index.pad_count(fp, n) {
-                        0 => "missing_pad",
-                        1 => "number_match",
-                        _ => "multiple_pads",
-                    };
-                    if mapping != "number_match" {
-                        report.issue(doc, id, mapping)?;
-                    }
+            // Count the selected unit's numbers independently of pin geometry.
+            if let Some(n) = number {
+                let count = numbers.entry(n).or_default();
+                *count += 1;
+                if *count == 2 {
+                    report.issue(doc, id, "duplicate_pin_number")?;
                 }
-            } else {
+            }
+            let Some(local) = geometry::pair(&terminal["x"], &terminal["y"]) else {
+                report.issue(doc, id, "unsupported_pin_position")?;
+                continue;
+            };
+            let point = transform.apply(local);
+            let name = text(&terminal["name"]);
+            if number.is_none() {
                 report.issue(
                     doc,
                     id,
@@ -136,7 +131,7 @@ pub(super) fn resolve(index: &Index, doc: &str, report: &mut Report) -> Result<V
             let row = json!({"document_id":doc,"component_id":id,"designator":designator,"device_id":device,
                 "symbol_id":symbol,"part_id":part,"footprint_id":footprint,"pin_id":pid,"number":number,"name":name,
                 "local":geometry::coordinates(local),"point":geometry::coordinates(point),"rotation":transform.degrees,
-                "mirrored":transform.mirror,"pad_mapping":mapping,"file":component.file,"line":component.line,
+                "mirrored":transform.mirror,"pad_mapping":"unavailable","file":component.file,"line":component.line,
                 "pin_file":pin.file,"pin_line":pin.line});
             report.reserve()?;
             pins.push(Pin { point, row });
@@ -144,11 +139,30 @@ pub(super) fn resolve(index: &Index, doc: &str, report: &mut Report) -> Result<V
         if pins.len() == start {
             report.issue(doc, id, "no_resolved_pins")?;
         }
-        for p in &mut pins[start..] {
-            if p.row["number"].as_str().is_some_and(|n| numbers[n] > 1) {
-                p.row["pad_mapping"] = json!("duplicate_pin_number");
-                report.issue(doc, id, "duplicate_pin_number")?;
+        let pads = footprint.and_then(|fp| index.pads.get(fp));
+        if footprint.is_some() && !numbers.is_empty() {
+            match pads {
+                None => report.issue(doc, id, "no_pad_records")?,
+                Some(p) if p.invalid => report.issue(doc, id, "invalid_pad_number")?,
+                Some(p) if p.counts.is_empty() => report.issue(doc, id, "no_numbered_pads")?,
+                _ => {}
             }
+        }
+        for p in &mut pins[start..] {
+            let Some(n) = p.row["number"].as_str() else {
+                continue;
+            };
+            let mapping = if numbers[n] > 1 {
+                "duplicate_pin_number"
+            } else if let Some(pads) = pads {
+                pads.mapping(n)
+            } else {
+                continue;
+            };
+            if matches!(mapping, "missing_pad" | "multiple_pads") {
+                report.issue(doc, id, mapping)?;
+            }
+            p.row["pad_mapping"] = json!(mapping);
         }
     }
     Ok(pins)

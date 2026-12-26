@@ -205,6 +205,72 @@ fn device_defaults_and_terminal_fields_share_library_semantics() {
 }
 
 #[test]
+fn an_unpositioned_pin_still_shares_its_number_only_within_the_selected_unit() {
+    let second = r#"{"type":"PART","ticket":9,"id":"B"}||{}|
+{"type":"PIN","ticket":10,"id":"q"}||{"x":7,"partId":"A"}|
+{"type":"ATTR","ticket":11,"id":"n2"}||{"parentId":"q","key":"NUMBER","value":"01"}|"#;
+    let root = project(&format!("{PLACEMENT}\n{second}"));
+    let page = query(root.path(), json!({"view":"pins"})).unwrap();
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["items"][0]["point"], json!([15, 20]));
+    assert_eq!(page["items"][0]["pad_mapping"], "duplicate_pin_number");
+    let issues = query(root.path(), json!({"view":"issues"})).unwrap();
+    for reason in ["unsupported_pin_position", "duplicate_pin_number"] {
+        assert!(
+            issues["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["reason"] == reason)
+        );
+    }
+    let another = second.replace(r#""partId":"A""#, r#""partId":"B""#);
+    let root = project(&format!("{PLACEMENT}\n{another}"));
+    let page = query(root.path(), json!({"view":"pins"})).unwrap();
+    assert_eq!(page["items"][0]["pad_mapping"], "number_match");
+    assert_eq!(page["summary"]["issues"], 0);
+}
+
+const PAD: &str = r#"{"type":"PAD","ticket":5,"id":"pad"}||{"num":"01"}|"#;
+
+#[test]
+fn unreadable_or_absent_pad_numbers_cannot_establish_a_unique_or_missing_match() {
+    let invalid = r#"{"type":"PAD","ticket":9,"id":"other"}||{"num":{"opaque":"01"}}|"#;
+    for (records, reason) in [
+        (String::new(), "no_pad_records"),
+        (PAD.replace(r#""01""#, "null"), "no_numbered_pads"),
+        (invalid.to_owned(), "invalid_pad_number"),
+        (format!("{PAD}\n{invalid}"), "invalid_pad_number"),
+    ] {
+        let root = project(&PLACEMENT.replace(PAD, &records));
+        let page = query(root.path(), json!({"view":"pins"})).unwrap();
+        assert_eq!(page["items"][0]["number"], "01");
+        assert_eq!(page["items"][0]["pad_mapping"], "unavailable");
+        let issues = query(root.path(), json!({"view":"issues"})).unwrap();
+        assert_eq!(issues["total"], 1);
+        assert_eq!(issues["items"][0]["reason"], reason);
+    }
+    let root = project(&PLACEMENT.replace(PAD, &PAD.replace(r#""01""#, "1")));
+    let page = query(root.path(), json!({"view":"pins"})).unwrap();
+    assert_eq!(page["items"][0]["pad_mapping"], "missing_pad");
+}
+
+#[test]
+fn unnumbered_holes_and_explicitly_repeated_pad_numbers_remain_distinct() {
+    let extra = r#"{"type":"PAD","ticket":9,"id":"hole"}||{"num":"","hole":{"diameter":4}}|
+{"type":"PAD","ticket":10,"id":"mount"}||{"hole":{"diameter":5}}|"#;
+    let records = format!("{PAD}\n{extra}");
+    let root = project(&PLACEMENT.replace(PAD, &records));
+    let page = query(root.path(), json!({"view":"pins"})).unwrap();
+    assert_eq!(page["items"][0]["pad_mapping"], "number_match");
+    assert_eq!(page["summary"]["issues"], 0);
+    let repeated = records.replace(r#""num":"""#, r#""num":" 01 ""#);
+    let root = project(&PLACEMENT.replace(PAD, &repeated));
+    let page = query(root.path(), json!({"view":"pins"})).unwrap();
+    assert_eq!(page["items"][0]["pad_mapping"], "multiple_pads");
+}
+
+#[test]
 fn contradictory_or_unknown_coordinate_frames_never_create_contacts() {
     let lines = r#"{"type":"WIRE","ticket":1,"id":"w1"}||{}|
 {"type":"WIRE","ticket":2,"id":"w2"}||{}|
