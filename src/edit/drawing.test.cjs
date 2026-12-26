@@ -121,6 +121,20 @@ test("ports require a matching exposed endpoint and cannot delete ordinary parts
     await h.execute({kind:"remove_wire",id:wire});
 });
 
+test("a disjoint diagonal with overlapping bounds is permitted; true intersections still block",async()=>{
+    const h=host(),d={...path,points:[[10,20],[40,20],[40,30]]};
+    for(const line of [[0,19,60,79],[60,79,0,19]]){
+        h.wires[0]={primitiveId:"diagonal",net:"OTHER",line};
+        assert.ok((await h.inspect(d)).before);
+    }
+    for(const line of [[0,0,60,60],[20,20,60,60],[40,30,60,60],[25,10,25,25]]){
+        h.wires[0].line=line;
+        assert.equal((await h.inspect(d)).issue,"wire_conflict");
+    }
+    h.wires[0].line=[0,19.25,60,79.25];
+    assert.equal((await h.inspect(d)).issue,"wire_conflict"); // Conservative when signs are not known exact.
+});
+
 test("native graphic dimensions are checked and sheet links prevent rectangle deletion",async()=>{
     const h=host();
     for(const d of [

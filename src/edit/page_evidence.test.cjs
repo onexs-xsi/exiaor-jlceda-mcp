@@ -90,8 +90,9 @@ function fixture(change,fault,initialRows=[]) {
         }
     };
     const invoke=(fn,input)=>fn(eda,{input},"project","Demo","v");
+    const inspect=()=>invoke(preview,{change,page_id:"sheet"});
     async function prepare() {
-        const v=await invoke(preview,{change,page_id:"sheet"});
+        const v=await inspect();
         assert.equal(v.issue,undefined);
         const input={page_id:"sheet",change,save:true,guard:v.guard,tab:v.tab,version:"v",expires:Math.floor(Date.now()/1000)+60};
         if(change===place) input.part_binding=Object.fromEntries(["device_id","part","unit","library_id","symbol_id",
@@ -99,7 +100,7 @@ function fixture(change,fault,initialRows=[]) {
         else input.drawing_before=v.before;
         return input;
     }
-    return {prepare,dispatch:q=>invoke(apply,q),calls,components,source:()=>serialize(source)};
+    return {inspect,prepare,dispatch:q=>invoke(apply,q),calls,components,wires,source:()=>serialize(source)};
 }
 
 for(const [label,change,id] of [["add_part",place,"placed1"],["add_wire",wire,"wire1"]]) {
@@ -174,6 +175,48 @@ test("an unterminated interior record invalidates post-mutation evidence",async(
     await expectUnknown(fixture(place,()=>rows=>doc(rows).replace("|\n","\n")));
 });
 const netRow=(id,value)=>row("ATTR",id,{parentId:"wire1",key:"NET",value});
+function branch(id,x,y,u,v) {
+    return [row("WIRE",id,{}),row("LINE",id+"-line",{lineGroup:id,startX:x,startY:-y,endX:u,endY:-v})];
+}
+test("source-only wires block duplicate paths, branch taps and endpoint contacts before creating or saving",async()=>{
+    for(const [x,y,u,v] of [[2,3,11,3],[5,3,5,8],[11,9,12,9]]) {
+        const h=fixture(wire,null,branch("prior",x,y,u,v));
+        assert.equal((await h.inspect()).issue,"wire_conflict");
+        assert.deepEqual(h.calls,{create:0,save:0});
+    }
+});
+test("desktop dispatch independently checks source isolation even with a matching page guard",async()=>{
+    const q=await fixture(wire).prepare();
+    const occupied=fixture(wire,null,branch("existing",5,3,5,8));
+    // Exercise the desktop gate with the exact current guard and unchanged
+    // getter evidence, independently of the server's fresh preview check.
+    const stamp=new Function("page","source",load("source_guard")+"\nreturn guardSource(source);");
+    q.guard=stamp({uuid:"sheet"},occupied.source());
+    const r=await occupied.dispatch(q);
+    assert.equal(r.state,"rejected");
+    assert.equal(r.applied,false);
+    assert.deepEqual(occupied.calls,{create:0,save:0});
+});
+test("unresolved source wires cannot authorize a wire, but do not ban unrelated part placements",async()=>{
+    for(const records of [[row("WIRE","old",{})],[row("WIRE","old",{dots:[[1,1,2,2]]})],
+        [row("LINE","loose",{lineGroup:"unknown",startX:3,startY:-3,endX:3,endY:0})]]) {
+        assert.equal((await fixture(wire,null,records).inspect()).issue,"drawing_unavailable");
+        assert.equal((await fixture(place,null,records).inspect()).issue,undefined);
+    }
+    const graphic=[row("POLYGON","graphic",{}),row("LINE","edge",{lineGroup:"graphic",startX:2,startY:-3,endX:5,endY:-3})];
+    const h=fixture(wire,null,[...branch("elsewhere",25,50,40,50),...graphic]);
+    assert.equal((await h.dispatch(await h.prepare())).state,"verified");
+    assert.deepEqual(h.calls,{create:1,save:1});
+});
+test("a new touching wire visible in either readback channel prevents saving the added path",async()=>{
+    for(const channel of ["source","getter"]) {
+        const h=fixture(wire,records=>{
+            if(channel==="source") records.push(...branch("branch",5,3,5,8));
+            else h.wires.push({primitiveId:"branch",net:"POWER",line:[5,3,5,8]});
+        });
+        await expectUnknown(h);
+    }
+});
 test("empty dots, matching repeated NET and empty attributes allow the exact set of LINEs",async()=>{
     const h=fixture(wire,records=>{
         records[0].data.dots=[];

@@ -37,9 +37,22 @@ const drawingFields = (kind,row) => {
 };
 const drawingCovers = ([a,b,c,d],x,y) =>
     Math.min(a,c)<=x && x<=Math.max(a,c) && Math.min(b,d)<=y && y<=Math.max(b,d);
-const drawingTouches = ([a,b,c,d],[x,y,u,v]) =>
-    Math.max(a,c)>=Math.min(x,u) && Math.max(x,u)>=Math.min(a,c) &&
-    Math.max(b,d)>=Math.min(y,v) && Math.max(y,v)>=Math.min(b,d);
+const drawingTouches = ([a,b,c,d],[x,y,u,v]) => {
+    if(Math.max(a,c)<Math.min(x,u) || Math.max(x,u)<Math.min(a,c) ||
+        Math.max(b,d)<Math.min(y,v) || Math.max(y,v)<Math.min(b,d)) return false;
+    if((a===c || b===d) && (x===u || y===v)) return true;
+    // Use a separating line only when both orientation signs are exact.
+    // An unclassified diagonal must not authorize a write through a possible contact.
+    if(![a,b,c,d,x,y,u,v].every(Number.isSafeInteger)) return true;
+    const side=(ax,ay,bx,by,px,py)=>{
+        const dx=bx-ax,dy=by-ay,s=px-ax,t=py-ay;
+        const left=dx*t,right=dy*s;
+        return [dx,dy,s,t,left,right,left-right].every(Number.isSafeInteger) ? Math.sign(left-right) : 0;
+    };
+    const separate=(m,n)=>m!==0 && m===n;
+    return !separate(side(a,b,c,d,x,y),side(a,b,c,d,u,v)) &&
+        !separate(side(x,y,u,v,a,b),side(x,y,u,v,c,d));
+};
 
 const inspectDrawing = async d => {
     const api=drawingApi(d.kind);
@@ -149,6 +162,11 @@ const verifyDrawing = async (d,id,before) => {
     const row=found[0];
     if(d.kind.endsWith("_wire")){
         const wanted=d.points?drawingPath(d.points):before.segments;
+        if(d.kind==="add_wire" && rows.some(w=>{
+            if(w===row) return false;
+            const other=wireGroups(w?.line);
+            return !w?.primitiveId || !other || other.some(s=>wanted.some(t=>drawingTouches(s,t)));
+        })) return false;
         return row.net===d.net && drawingEqual(wireKey(wireGroups(row.line)),wireKey(wanted));
     }
     const fields=drawingFields(d.kind,row);

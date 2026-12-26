@@ -20,7 +20,7 @@ const pageEvidence = source => {
         }
         return JSON.stringify(rows.sort());
     };
-    let identity=false;
+    let identity=false, unsupportedWire=false;
     try {
         const rows=source.trimEnd().split("\n");
         for(const [i,raw] of rows.entries()){
@@ -49,8 +49,10 @@ const pageEvidence = source => {
                 components.set(id,d);
                 at.add(key(d.x,-d.y));
             }
-            if(h.type==="WIRE" && (d.dots==null || Array.isArray(d.dots) && d.dots.length===0))
-                wires.add(id);
+            if(h.type==="WIRE"){
+                if(d.dots==null || Array.isArray(d.dots) && d.dots.length===0) wires.add(id);
+                else unsupportedWire=true;
+            }
             if(h.type==="LINE" && typeof d.lineGroup==="string"){
                 const {startX:x,startY:y,endX:u,endY:v}=d;
                 add(spans,d.lineGroup,[x,y,u,v].every(Number.isFinite)?[x,-y,u,-v]:null);
@@ -63,6 +65,24 @@ const pageEvidence = source => {
     return {
         hasId:id=>seen.has(id),
         emptyAt:(x,y)=>Number.isFinite(x) && Number.isFinite(y) && !at.has(key(x,y)),
+        // Check all source WIREs, including ones not yet visible through getAll().
+        // Exempt only an independently verified bound wire. Never exempt its neighbors.
+        wirePathStatus:(target,except=null)=>{
+            if(unsupportedWire) return "unavailable";
+            for(const id of wires){
+                if(id===except) continue;
+                const lines=spans.get(id);
+                if(!lines?.length || lines.some(s=>!s)) return "unavailable";
+                if(lines.some(s=>target.some(t=>drawingTouches(t,s)))) return "occupied";
+            }
+            // A grouped line whose parent is absent cannot be classified. An
+            // independent graphic line, or a line of an identified non-wire, is not a WIRE.
+            for(const [parent,lines] of spans){
+                if(parent && !seen.has(parent) && lines.some(s=>!s || target.some(t=>drawingTouches(t,s))))
+                    return "unavailable";
+            }
+            return "clear";
+        },
         hasComponent:(id,c)=>{
             const part=components.get(id);
             return !!part && part.x===c.x && -part.y===c.y && part.rotation===c.rotation &&

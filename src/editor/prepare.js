@@ -25,5 +25,9 @@ return readPage(async () => {
     if (!source) return {issue:"no_source"};
     if(change.kind==="add_part" && !await pagePositionAvailable(pageEvidence(source),change))
         return {issue:"position_unavailable"};
+    if(change.kind==="drawing" && change.edit.kind==="add_wire"){
+        const status=pageEvidence(source)?.wirePathStatus(drawingPath(change.edit.points));
+        if(status!=="clear") return {issue:status==="occupied"?"wire_conflict":"drawing_unavailable"};
+    }
     return {source,guard:guardSource(source), tab:current.tabId, before};
 });

@@ -23,6 +23,8 @@ return readPage(async () => {
     const addingWire=c.kind==="drawing" && c.edit.kind==="add_wire";
     const prior=addingPart || addingWire ? pageEvidence(source) : null;
     if((addingPart || addingWire) && !prior) return reject();
+    const route=addingWire ? drawingPath(c.edit.points) : null;
+    if(addingWire && prior.wirePathStatus(route)!=="clear") return reject();
     let id = c.id ?? null;
     let accepted = false;
     const confirmDispatch=async (before=true)=>{
@@ -75,7 +77,8 @@ return readPage(async () => {
             const evidence=pageEvidence(snapshot);
             if(!evidence || prior.hasId(id)) return false;
             if(addingPart && !evidence.hasComponent(id,c)) return false;
-            if(addingWire && !evidence.hasWire(id,drawingPath(c.edit.points),c.edit.net)) return false;
+            if(addingWire && (!evidence.hasWire(id,route,c.edit.net) || evidence.wirePathStatus(route,id)!=="clear"))
+                return false;
         }
         if(c.kind==="save_document") return true;
         if(c.kind==="drawing") return verifyDrawing(c.edit,id,query.drawing_before);
