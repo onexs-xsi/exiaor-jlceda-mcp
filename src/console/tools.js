@@ -117,7 +117,7 @@
       return args?.mode === 'last' ? '只读取宿主缓存。原检查的板和修订无法确认，不能据此判定当前设计通过。' :
         '运行并刷新原生结果。只在首页执行，续页请使用 last 和上次返回的批次标识。';
     }
-    if (id === 'schematic.drc') return '运行原生检查，不保存原理图。';
+    if (id === 'schematic.drc') return '运行当前原理图原生检查，前后核对明细和活动页内容，不保存原理图。续页将重新检查并比对批次。';
     if (id === 'pcb.export' && args?.format === 'gerber_zip') {
       return '请求毫米制 Gerber 图形及金属化、非金属化钻孔资料。导出成功也可能没有识别到钻孔文件。';
     }
@@ -956,18 +956,21 @@
             }
             if (!writing && Number.isSafeInteger(response?.next_offset) && response.next_offset >= 0
                 && (id !== 'pcb.drc' || drcPage(data, response))
+                && (id !== 'schematic.drc' || window.nextSchematicDrc?.(data, response))
                 && active.some(f => f.keys.length === 1 && f.key === 'offset')) {
               actions.append(button('带入下一页', () => {
                 try {
                   const args = readArgs();
                   if (!sameValues(args, data)) throw new Error('参数已变更，请先重新读取。');
-                  const following = id === 'pcb.drc' ? drcPage(data, response) : { ...data, offset: response.next_offset };
+                  const following = id === 'pcb.drc' ? drcPage(data, response) :
+                    id === 'schematic.drc' ? window.nextSchematicDrc?.(data, response) : { ...data, offset: response.next_offset };
                   if (!following) throw new Error('无法核实规则检查批次，请重新读取首页。');
                   replace(following, structured);
                   invalidate();
                   updateHint();
                   dirty = true;
-                  ui.notify(id === 'pcb.drc' ? '已带入同一批次，请手动读取上次结果。' : '已更新偏移量，请手动读取下一页。');
+                  ui.notify(id === 'pcb.drc' ? '已带入同一批次，请手动读取上次结果。' :
+                    id === 'schematic.drc' ? '已带入检查批次，执行检查后复核下一页。' : '已更新偏移量，请手动读取下一页。');
                 } catch (e) { message.textContent = errorText(e); }
               }));
             }
@@ -975,7 +978,7 @@
             if (valid()) {
               if (e?.notSent) sent = false;
               output.replaceChildren(el('div', 'tool-error', errorText(e)));
-              if (writing) {
+              if (writing || id === 'schematic.drc') {
                 const details = el('div');
                 if (summarize(details, e)) output.prepend(details);
               }

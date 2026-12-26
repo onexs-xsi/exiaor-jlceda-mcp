@@ -1,6 +1,9 @@
 //! Review native netlists without inferring connectivity from drawing geometry.
 use std::collections::BTreeMap;
 
+mod drc;
+pub use drc::Drc;
+
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -16,11 +19,6 @@ const NATIVE: &str = concat!(
     include_str!("editor/page.js"),
     "\n",
     include_str!("editor/netlist.js")
-);
-const DRC: &str = concat!(
-    include_str!("editor/page.js"),
-    "\n",
-    include_str!("editor/drc.js")
 );
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -239,33 +237,6 @@ impl Action for Review {
         result["page"] = page;
         result["editor"] = json!(info);
         Ok(result)
-    }
-}
-
-#[derive(Deserialize, Serialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Drc {
-    #[serde(flatten, skip_serializing)]
-    target: Target,
-    /// Optional exact active page ID. The native DRC scope is the current schematic.
-    page_id: Option<String>,
-    #[serde(flatten)]
-    paging: Paging,
-}
-
-impl Action for Drc {
-    async fn run(self) -> Outcome {
-        self.paging.check()?;
-        if self.page_id.as_ref().is_some_and(|p| p.trim().is_empty()) {
-            return Err(invalid("page_id must be nonblank."));
-        }
-        let (info, mut data) = editor::query(&self.target, DRC, json!(self)).await?;
-        check_context(&data)?;
-        if !data["passed"].is_boolean() || !data["items"].is_array() || !data["total"].is_u64() {
-            return Err(INVALID_REPLY);
-        }
-        data["editor"] = json!(info);
-        Ok(data)
     }
 }
 
