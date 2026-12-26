@@ -234,6 +234,8 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "verified",
                 "saved",
                 "before_revision",
+                "after_revision",
+                "phase",
                 "operation",
             ],
         ),

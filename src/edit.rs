@@ -311,6 +311,10 @@ impl Request {
                     code: "part_missing",
                     message: "No ordinary part with this ID on the active page.",
                 },
+                "property_conflict" => Problem {
+                    code: "property_conflict",
+                    message: "Cannot preserve every existing custom field in a string attribute update.",
+                },
                 "designator_used" => Problem {
                     code: "designator_used",
                     message: "Another part on the active page has this designator.",
@@ -407,6 +411,8 @@ impl Action for Request {
 }
 
 const APPLY: &str = concat!(
+    include_str!("editor/page_commit.js"),
+    "\n",
     include_str!("editor/page.js"),
     "\n",
     include_str!("editor/source_guard.js"),
@@ -490,8 +496,14 @@ impl Action for Apply {
             _ => json!({"state":"unknown"}),
         };
         let mut state = status["state"].as_str().unwrap_or("unknown");
+        let after = status["source"]
+            .as_str()
+            .and_then(|s| revision(s, &req.page_id).ok());
         if state == "verified"
-            && (status["verified"] != true
+            && (after.is_none()
+                || (matches!(&req.change, Change::SaveDocument)
+                    && after.as_ref() != Some(&snapshot.revision))
+                || status["verified"] != true
                 || status["applied"] != true
                 || status["saved"] != req.save)
         {
@@ -500,7 +512,7 @@ impl Action for Apply {
         let mut result = json!({
             "plan_id":self.plan_id,"page_id":req.page_id,"state":state,
             "primitive_id":status["id"],"verified":status["verified"],"saved":status["saved"],
-            "before_revision":snapshot.revision,"operation":operation
+            "before_revision":snapshot.revision,"after_revision":after,"phase":status["phase"],"operation":operation
         });
         if let Change::ReplacePart { id, .. } = &req.change {
             result["previous_primitive_id"] = json!(id);

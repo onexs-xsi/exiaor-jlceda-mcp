@@ -36,7 +36,12 @@ const inspectPart = async c => {
         return {issue:"designator_used"};
     const pins=await parts.getAllPinsByPrimitiveId(c.id);
     if(!Array.isArray(pins)) return {issue:"no_pin_data"};
-    return {before:{id:item.primitiveId,name:item.name,designator:item.designator,
+    // Keep unrelated properties in the host. Preview only returns requested keys.
+    const retained=c.kind==="update_part"?{...(item.otherProperty??{})}:{};
+    if(Object.keys(c.properties??{}).length &&
+        Object.entries(retained).some(([k,v])=>["__proto__","prototype","constructor"].includes(k) ||
+            typeof v!=="string"))return {issue:"property_conflict"};
+    return {retained,before:{id:item.primitiveId,name:item.name,designator:item.designator,
         device_id:item.component?.uuid,part:item.supplierId,unit:item.subPartName,
         x:item.x,y:item.y,rotation:item.rotation,mirror:item.mirror,bom:item.addIntoBom,pcb:item.addIntoPcb,
         properties:Object.fromEntries(Object.keys(c.properties??{}).map(k=>[k,item.otherProperty?.[k]??null])),
@@ -55,7 +60,7 @@ const applyPart = async (c,before) => {
     }
     if(c.bom!=null) patch.addIntoBom=c.bom;
     if(c.pcb!=null) patch.addIntoPcb=c.pcb;
-    if(Object.keys(c.properties).length) patch.otherProperty=c.properties;
+    if(Object.keys(c.properties).length) patch.otherProperty={...before.retained,...c.properties};
     const changed=await parts.modify(c.id,patch);
     return changed?.primitiveId===c.id?c.id:null;
 };
@@ -80,5 +85,6 @@ const verifyPart = async (c,id,before) => {
     }
     return (c.bom==null || c.bom===p.addIntoBom) && (c.pcb==null || c.pcb===p.addIntoPcb)
         && before.device_id===p.component?.uuid && before.part===p.supplierId &&
-        Object.entries(c.properties).every(([k,v])=>p.otherProperty?.[k]===v);
+        Object.entries({...before.retained,...c.properties}).every(([k,v])=>
+            Object.prototype.hasOwnProperty.call(p.otherProperty??{},k) && p.otherProperty[k]===v);
 };

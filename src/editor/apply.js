@@ -3,7 +3,7 @@ return readPage(async () => {
         const who = await eda.dmt_Project.getCurrentProjectInfo();
         const doc = await active();
         return who?.uuid===uuid && who.friendlyName===friendlyName &&
-            doc?.uuid===page.uuid && doc?.parentProjectUuid===uuid && doc?.tabId===query.tab;
+            doc?.documentType===1 && doc.uuid===page.uuid && doc.parentProjectUuid===uuid && doc?.tabId===query.tab;
     };
     const reject = () => ({state:"rejected",applied:false,saved:false,verified:false});
     if (current.tabId!==query.tab || version!==query.version || !await matches()) return reject();
@@ -13,7 +13,7 @@ return readPage(async () => {
         const result=await inspectPart(c);
         if(result.issue || !result.before || Object.entries(query.part_binding).some(([key,val])=>
             JSON.stringify(result.before[key]??null)!==JSON.stringify(val))) return reject();
-        partBefore=result.before;
+        partBefore={...result.before,retained:result.retained};
     }
     const source = await eda.sys_FileManager.getDocumentSource();
     if (!source || guardSource(source)!==query.guard || !await matches() ||
@@ -73,13 +73,7 @@ return readPage(async () => {
         return !!row && row.content===c.text &&
             (c.kind!=="add_text" || (row.x===c.x && row.y===c.y));
     };
-    if (!accepted || !await verify()) return {state:"unknown",id};
-    let saved=false;
-    if (query.save) {
-        if (!await matches()) return {state:"unknown",id};
-        saved=await eda.sch_Document.save() === true;
-        if (!saved) return {state:"save_failed",id,verified:false,saved:false};
-        if (!await verify()) return {state:"unknown",id};
-    }
-    return {state:"verified",id,applied:true,saved,verified:true};
+    if(!accepted)return {state:"unknown",id,phase:"dispatch"};
+    return finishPageChange({id,verify,matches,save:query.save,
+        expected:c.kind==="save_document"?query.guard:null});
 });

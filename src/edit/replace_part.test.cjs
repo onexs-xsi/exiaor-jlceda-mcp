@@ -2,7 +2,7 @@ const test=require("node:test");
 const assert=require("node:assert/strict");
 const fs=require("node:fs");
 const {join}=require("node:path");
-const code=["components","drawing","replace_part"].map(s=>fs.readFileSync(join(__dirname,"../editor",s+".js"),"utf8")).join("\n");
+const code=["source_guard","page_commit","components","drawing","replace_part"].map(s=>fs.readFileSync(join(__dirname,"../editor",s+".js"),"utf8")).join("\n");
 const bind=new Function("eda","page","uuid","setTimeout",code+"\nreturn {inspectReplacement,replacePart}");
 const change={kind:"replace_part",id:"r",current_part:"C100",device_id:"target",expected_part:"C200"};
 function fixture() {
@@ -20,6 +20,8 @@ function fixture() {
     const config={};
     const eda={
         dmt_Schematic:{getAllSchematicPagesInfo:async()=>[page],getAllSchematicsInfo:async()=>[{uuid:"sch",name:"Top",parentProjectUuid:"project"}]},
+        sys_FileManager:{getDocumentSource:async()=>
+            '{"type":"DOCHEAD"}||{"docType":"SCH_PAGE","uuid":"A"}|\n'+JSON.stringify([current,wires,config.other])},
         sch_PrimitiveWire:{getAll:async()=>wires},
         sch_PrimitiveComponent:{get:async()=>current,getAll:async()=>[current],getAllPinsByPrimitiveId:async()=>pins},
         sch_SourcePrimitiveComponent:{
@@ -42,7 +44,7 @@ function fixture() {
         lib_Device:{get:async()=>device,search:async()=>[device]},
         lib_Symbol:{get:async()=>({name:"R"}),getGeometry:async()=>({pins:[{pinNumber:"1",x:-10,y:0},{pinNumber:"2",x:10,y:0}]})},
         lib_Footprint:{get:async()=>({name:"0603"})},
-        sch_Document:{save:async()=>{counters.save++;return !config.unsaved;}}
+        sch_Document:{save:async()=>{counters.save++;if(config.changed)config.other=true;return !config.unsaved;}}
     };
     return {...bind(eda,page,"project",f=>f()),counters,config,pins,current,wires,device};
 }
@@ -80,4 +82,15 @@ test("host decline, stale views and lost wires cannot be saved or cause a retry"
         assert.equal(result.state,state,flag);
         assert.deepEqual(ctx.counters,{replace:1,save:flag==="unsaved"?1:0});
     }
+});
+
+test("a post-save change does not become a verified replacement",async()=>{
+    const ctx=fixture();
+    ctx.config.changed=true;
+    const {before}=await ctx.inspectReplacement(change);
+    const result=await ctx.replacePart(change,before,yes);
+    assert.equal(result.state,"unknown");
+    assert.equal(result.phase,"after_save");
+    assert.ok(result.saved && result.source_accepted && !result.verified);
+    assert.deepEqual(ctx.counters,{replace:1,save:1});
 });

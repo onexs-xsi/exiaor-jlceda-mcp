@@ -71,3 +71,21 @@ test("catalog mismatches, missing geometry and ambiguous units fail before editi
     assert.equal((await inspectPart(change)).issue,"device_missing");
     assert.equal(writes(),0);
 });
+
+test("a partial custom attribute edit also works with a replacing host",async()=>{
+    const item={primitiveId:"r",componentType:"part",name:"R",component:{uuid:"dev"},
+        supplierId:"C100",otherProperty:{Owner:"unchanged",Value:"1k"}};
+    const change={kind:"update_part",id:"r",properties:{Value:"2k"}};
+    const api=load({sch_PrimitiveComponent:{
+        get:async()=>item,getAll:async()=>[item],getAllPinsByPrimitiveId:async()=>[],
+        modify:async(id,patch)=>Object.assign(item,patch)
+    }});
+    const observed=await api.inspectPart(change);
+    assert.deepEqual(observed.before.properties,{Value:"1k"});
+    const before={...observed.before,retained:observed.retained};
+    const id=await api.applyPart(change,before);
+    assert.deepEqual(item.otherProperty,{Owner:"unchanged",Value:"2k"});
+    assert.ok(await api.verifyPart(change,id,before));
+    delete item.otherProperty.Owner;
+    assert.ok(!await api.verifyPart(change,id,before));
+});

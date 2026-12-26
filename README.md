@@ -463,7 +463,7 @@ cargo run --locked -- schema schematic.preview --kind add_wire
 ```
 
 - 放置后按回执的 `primitive_id` 重新读取 `schematic.page` 的 `components` 与 `pins`。图纸上的 `placed_device_id` 为文档内标识，不能直接当作系统库编号。回读核对新原语、器件名、料号、符号、封装、可用的厂商和型号、单元及引脚编号。
-- `update_part` 和 `remove_part` 使用当前页上普通器件的原语 `id`。更新至少一个字段，坐标成对传入。位号只查当前页重名。自定义属性仅接受字符串，禁止通过属性覆盖器件、符号、封装等受管字段。删除只传 `kind` 和 `id`。
+- `update_part` 和 `remove_part` 使用当前页上普通器件的原语 `id`。更新至少一个字段，坐标成对传入。改动部分自定义属性时保留其余字段，若现有值无法按字符串安全保留会拒绝更新。位号只查当前页重名。自定义属性仅接受字符串，禁止通过属性覆盖器件、符号、封装等受管字段。删除只传 `kind` 和 `id`。
 - 移动或删除器件可能改变电气连接。请在保存前复查引脚、导线、物料和原生网表。仅修改名称或自定义值不会替换系统库器件。
 
 要实际换件，先用 `schematic.substitution` 检查差异，再用 `schematic.preview` 预览下列操作。将 `save` 设为 `true` 会同时保存这张图页上的其他待保存改动。请先确认当前页状态。
@@ -507,6 +507,8 @@ cargo run --locked -- schema schematic.preview --kind add_wire
 
 - 同一状态目录中的服务按工程加锁。写入前重新核对内容、会话、文档和标签，备份原始图页，并在桌面侧再次比较文档内容。窗口、参数、标签或图纸改变时请重新预览。
 - `verified` 表示编辑器当前内容经回读吻合，`saved` 表示宿主报告保存成功。长期持久化需在保存并重新打开文档后另行验证。未要求保存的修改会留在当前编辑器中。
+- `before_revision` 和 `after_revision` 用于比较执行前后的图页内容。单独 `save_document` 要求内容与预览一致。编辑后要求保存时，程序在读回、请求保存前和保存后检查页面正文，忽略文档头的客户端、更新时间和版本字段。并发操作仍可能发生，请在执行期间暂停手工编辑。
+- 若回执 `phase` 为 `before_save`，核查保存前最后一次读取。`save` 表示进行到保存调用，`saved` 为 `null` 时无法确认宿主是否保存。`after_save` 表示已收到成功响应并进入复核。即使 `saved` 为真，仍须核对 `state` 和 `verified`。
 - 每次提交写入前留存回执。可通过 `eda_read` 调用 `operation.status`，传入 `{"plan_id":"<完整计划编号>"}` 查看执行记录及备份完整性。计划编号只能用一次。超时、`pending_or_unknown`、`unknown` 或保存失败时，先检查当前图纸和回执，避免重复修改。
 - Windows 默认记录目录为 `%LOCALAPPDATA%\exiaor-jlceda-mcp\operations`，可用 `EXIAOR_JLCEDA_STATE` 指定独立的绝对路径作为 `operations` 的父目录。多个客户端应共用同一目录。锁不阻止用户手工编辑或其他系统写入。
 - 备份 `before.txt` 是当前页的原生源码，可能包含私有设计，不是完整工程备份。记录保留在本机，未实现自动还原。请勿公开分享原始回执和备份文件。

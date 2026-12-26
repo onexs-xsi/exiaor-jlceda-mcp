@@ -112,10 +112,8 @@ const replacePart = async (c,before,matches) => {
     for(let i=0;i<10;i++){
         if(!await matches(false)) return unclear;
         if(await verify()){
-            if(!await matches(false)) return unclear;
-            const saved=await eda.sch_Document.save()===true;
-            if(!saved) return {...unclear,state:"save_failed",saved:false,verified:false};
-            return await verify()?{state:"verified",id,applied:true,verified:true,saved:true,source_accepted:true}:unclear;
+            const outcome=await finishPageChange({id,verify,matches,save:true});
+            return {...outcome,source_accepted:true};
         }
         if(i<9) await new Promise(resolve=>setTimeout(resolve,300));
     }
