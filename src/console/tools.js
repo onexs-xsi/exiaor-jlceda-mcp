@@ -717,6 +717,15 @@
             return;
           }
           const payload = { id, args: data };
+          function summarize(node, value) {
+            // A display failure must not hide the actual response or change its dispatch state.
+            try {
+              return writing ? window.renderOutcome(node, id, value, data) :
+                window.renderResult(node, id, value, ui);
+            } catch {
+              return false;
+            }
+          }
           function offerLookup(value, failed = false) {
             const target = resultTarget(id, data, value, failed);
             if (!target) return;
@@ -759,7 +768,7 @@
             const summary = el('div');
             if (exact !== undefined) {
               output.replaceChildren(el('p', 'muted', '结果包含超出界面精确表示范围的整数。保留原始 JSON，停用概览和自动填参。'), rawResult);
-            } else if (!writing && window.renderResult(summary, id, response, ui)) {
+            } else if (summarize(summary, response)) {
               const original = el('details', 'tool-original', el('summary', '', '查看原始 JSON'), rawResult);
               output.replaceChildren(summary, original);
             } else {
@@ -798,6 +807,10 @@
             if (valid()) {
               if (e?.notSent) sent = false;
               output.replaceChildren(el('div', 'tool-error', errorText(e)));
+              if (writing) {
+                const details = el('div');
+                if (summarize(details, e)) output.prepend(details);
+              }
               if (e?.notSent) output.append(el('p', 'muted', '请求未派发。请检查后重试。'));
               if (writing && sent) {
                 output.append(el('p', 'muted', '请先核对目标的实际状态。结果不明时不要重复写入。'));
