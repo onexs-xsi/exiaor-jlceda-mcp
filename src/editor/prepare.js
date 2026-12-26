@@ -8,5 +8,5 @@ return readPage(async () => {
     }
     const source = await eda.sys_FileManager.getDocumentSource();
     if (!source) return {issue:"no_source"};
-    return {source, tab:current.tabId, before};
+    return {source,guard:guardSource(source), tab:current.tabId, before};
 });

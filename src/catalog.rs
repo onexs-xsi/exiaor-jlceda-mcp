@@ -215,6 +215,36 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "applied",
             ],
         ),
+        entry::<crate::edit::Apply>(
+            "schematic.apply",
+            Channel::Cli,
+            "Apply a single ten-minute schematic.preview result via desktop CLI. Backs up the active page locally, then changes text or saves. save=true includes any pending document edits. Verifies the live page, not remote persistence. Never replay an unknown result.",
+            "schematic apply edit text save 原理图执行 应用变更 文字修改 文本新增 删除文字 保存文档",
+            &[
+                "plan_id",
+                "page_id",
+                "state",
+                "primitive_id",
+                "verified",
+                "saved",
+                "before_revision",
+                "operation",
+            ],
+        ),
+        entry::<crate::state::Status>(
+            "operation.status",
+            Channel::Local,
+            "Read one local operation record and verify its backup checksum using the plan ID. No editor access. Pending or unknown does not imply failure. Does not retry or restore.",
+            "receipt backup operation status recovery 回执 记录 备份核验 操作状态 任务状态 恢复",
+            &[
+                "plan_id",
+                "record",
+                "backup_verified",
+                "intent",
+                "state",
+                "result",
+            ],
+        ),
     ]
 });
 

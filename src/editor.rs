@@ -1,4 +1,4 @@
-//! Read-only access to a user-opened JLCEDA Pro window through the official CLI.
+//! Access to a user-opened JLCEDA Pro window through the official CLI.
 
 use std::{
     path::{Path, PathBuf},
@@ -43,7 +43,7 @@ const UNAVAILABLE: Problem = Problem {
 };
 const CLI_FAILED: Problem = Problem {
     code: "cli_failed",
-    message: "The official CLI could not complete this read. Check the running desktop client.",
+    message: "The official CLI could not complete the operation. Check the running desktop client.",
 };
 pub const INVALID_REPLY: Problem = Problem {
     code: "invalid_reply",
@@ -59,7 +59,7 @@ const AMBIGUOUS: Problem = Problem {
 };
 pub const CHANGED: Problem = Problem {
     code: "target_mismatch",
-    message: "The window, project identity or mode did not match throughout the read.",
+    message: "The window, project identity or mode did not match throughout the operation.",
 };
 
 // Only fixed module code is passed to the CLI. All request fields travel in --args.
@@ -205,6 +205,15 @@ pub async fn query(
     script: &'static str,
     input: Value,
 ) -> Result<(Info, Value), Problem> {
+    invoke_bound(target, script, input, None).await
+}
+
+pub async fn invoke_bound(
+    target: &Target,
+    script: &'static str,
+    input: Value,
+    binding: Option<&Info>,
+) -> Result<(Info, Value), Problem> {
     if target.project.trim().is_empty()
         || target
             .project_id
@@ -216,6 +225,9 @@ pub async fn query(
     let exe = executable()?;
     timeout(Duration::from_secs(20), async {
         let before = select_window(&run(&exe, &["session", "list"]).await?, &target.project)?;
+        if binding.is_some_and(|b| b.session != before.id || b.mode != before.mode) {
+            return Err(CHANGED);
+        }
         let args = json!({
             "project":target.project,"project_id":target.project_id,"input":input
         })

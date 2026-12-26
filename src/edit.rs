@@ -1,4 +1,4 @@
-//! Build a read-only edit proposal against one live schematic tab.
+//! Bind preview and execution to a single live schematic tab and revision.
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rmcp::schemars;
@@ -14,6 +14,8 @@ use crate::{
 
 const PREPARE: &str = concat!(
     include_str!("editor/page.js"),
+    "\n",
+    include_str!("editor/source_guard.js"),
     "\n",
     include_str!("editor/prepare.js")
 );
@@ -54,6 +56,8 @@ struct Snapshot {
     tab: String,
     before: Value,
     revision: String,
+    source: String,
+    guard: String,
 }
 
 fn epoch() -> Result<u64, Problem> {
@@ -153,7 +157,15 @@ impl Request {
             .filter(|s| !s.is_empty())
             .ok_or(INVALID_REPLY)?
             .to_owned();
+        let Value::String(source) = data["source"].take() else {
+            return Err(INVALID_REPLY);
+        };
+        let Value::String(guard) = data["guard"].take() else {
+            return Err(INVALID_REPLY);
+        };
         Ok(Snapshot {
+            source,
+            guard,
             info,
             page: data["page"].take(),
             tab,
@@ -189,6 +201,97 @@ impl Action for Request {
             "before":snapshot.before,"plan_id":id,"expires_unix":expires,"request":self,
             "units":{"xy":"10 mil","rotation":"deg"},"applied":false}),
         )
+    }
+}
+
+const APPLY: &str = concat!(
+    include_str!("editor/page.js"),
+    "\n",
+    include_str!("editor/source_guard.js"),
+    "\n",
+    include_str!("editor/apply.js")
+);
+const STALE: Problem = Problem {
+    code: "stale_plan",
+    message: "The proposed change, window, document or revision no longer matches. Preview again.",
+};
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Apply {
+    /// Exact request returned by schematic.preview, including the save choice.
+    request: Request,
+    /// Single-use plan ID from this preview. Expires after ten minutes.
+    plan_id: String,
+}
+
+impl Apply {
+    fn check_expiry(&self) -> Result<u64, Problem> {
+        let expires = crate::state::parse_plan(&self.plan_id)?;
+        let now = epoch()?;
+        if expires <= now || expires > now + VALID_SECONDS {
+            return Err(Problem {
+                code: "expired_plan",
+                message: "The preview has expired or its time is invalid. Preview again.",
+            });
+        }
+        Ok(expires)
+    }
+}
+
+impl Action for Apply {
+    const ACCESS: crate::catalog::Access = crate::catalog::Access::Write;
+    async fn run(self) -> Outcome {
+        use crate::state::{Lease, UNKNOWN};
+        let expires = self.check_expiry()?;
+        let req = &self.request;
+        req.validate()?;
+        let lease = Lease::acquire(&req.project_id, &self.plan_id)?;
+        let snapshot = req.inspect().await?;
+        if req.plan_id(&snapshot, expires) != self.plan_id {
+            return Err(STALE);
+        }
+        self.check_expiry()?;
+        let operation = json!(req.change)["kind"].clone();
+        let payload = json!({
+            "change":req.change,"page_id":req.page_id,"tab":snapshot.tab,"guard":snapshot.guard,
+            "save":req.save,"version":snapshot.info.editor_version,"expires":expires
+        });
+        lease.begin(
+            &snapshot.source,
+            json!({
+                "time_unix":epoch()?,"operation":operation,"save":req.save,
+                "revision":snapshot.revision,"page_id":req.page_id,"project_id":req.project_id
+            }),
+        )?;
+        let reply = editor::invoke_bound(&req.target(), APPLY, payload, Some(&snapshot.info)).await;
+        let status = match reply {
+            Ok((_, v)) if v["page"]["id"] == req.page_id => v,
+            _ => json!({"state":"unknown"}),
+        };
+        let mut state = status["state"].as_str().unwrap_or("unknown");
+        if state == "verified"
+            && (status["verified"] != true
+                || status["applied"] != true
+                || status["saved"] != req.save)
+        {
+            state = "unknown";
+        }
+        let result = json!({
+            "plan_id":self.plan_id,"page_id":req.page_id,"state":state,
+            "primitive_id":status["id"],"verified":status["verified"],"saved":status["saved"],
+            "before_revision":snapshot.revision,"operation":operation
+        });
+        lease.finish(&result)?;
+        match state {
+            "verified" => Ok(result),
+            "rejected" => Err(STALE),
+            "save_failed" => Err(Problem {
+                code: "save_failed",
+                message: "The native save failed. Inspect the live page and operation.status. Do not repeat the edit.",
+            }),
+            _ => Err(UNKNOWN),
+        }
     }
 }
 
@@ -231,6 +334,8 @@ mod tests {
             tab: "tab".into(),
             before: Value::Null,
             revision: "src".into(),
+            source: "raw".into(),
+            guard: "stamp".into(),
         };
         let original = req.plan_id(&snap, 100);
         req.save = true;

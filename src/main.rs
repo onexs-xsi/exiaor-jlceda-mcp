@@ -8,6 +8,7 @@ mod paging;
 mod project;
 mod review;
 mod schematic;
+mod state;
 
 use std::process::ExitCode;
 

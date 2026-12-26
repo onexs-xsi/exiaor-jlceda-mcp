@@ -1,0 +1,54 @@
+return readPage(async () => {
+    const matches = async () => {
+        const who = await eda.dmt_Project.getCurrentProjectInfo();
+        const doc = await active();
+        return who?.uuid===uuid && who.friendlyName===friendlyName &&
+            doc?.uuid===page.uuid && doc?.parentProjectUuid===uuid && doc?.tabId===query.tab;
+    };
+    const reject = () => ({state:"rejected",applied:false,saved:false,verified:false});
+    if (current.tabId!==query.tab || version!==query.version || !await matches()) return reject();
+    const source = await eda.sys_FileManager.getDocumentSource();
+    if (!source || guardSource(source)!==query.guard || !await matches() ||
+        Date.now() >= query.expires*1000) return reject();
+    const c = query.change;
+    const texts = eda.sch_PrimitiveText;
+    let id = c.id ?? null;
+    let accepted = false;
+    switch(c.kind){
+        case "add_text": {
+            const created = await texts.create(c.x,c.y,c.text,0);
+            id = created?.primitiveId;
+            accepted = !!id;
+            break;
+        }
+        case "replace_text": {
+            const item = await texts.modify(c.id,{content:c.text});
+            accepted = item?.primitiveId === c.id;
+            break;
+        }
+        case "remove_text":
+            accepted = await texts.delete(c.id) === true;
+            break;
+        case "save_document":
+            accepted = query.save === true;
+            break;
+        default: return reject();
+    }
+    const verify = async () => {
+        if(!await matches()) return false;
+        if(c.kind==="save_document") return true;
+        const row = (await texts.getAll()).find(t=>t.primitiveId===id);
+        if(c.kind==="remove_text") return !row;
+        return !!row && row.content===c.text &&
+            (c.kind!=="add_text" || (row.x===c.x && row.y===c.y));
+    };
+    if (!accepted || !await verify()) return {state:"unknown",id};
+    let saved=false;
+    if (query.save) {
+        if (!await matches()) return {state:"unknown",id};
+        saved=await eda.sch_Document.save() === true;
+        if (!saved) return {state:"save_failed",id,verified:false,saved:false};
+        if (!await verify()) return {state:"unknown",id};
+    }
+    return {state:"verified",id,applied:true,saved,verified:true};
+});
