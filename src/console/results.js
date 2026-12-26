@@ -248,17 +248,28 @@
     m.notes.push('所选页筛选前统计。组号仅在同页内有效，坐标单位为 10 mil。只有重合的导线端点归组，未验证电气连通。');
     if (v.summary.issues) m.warnings.push('存在未解析或有歧义的记录，请查看待核对项（issues）。');
     if (v.items.some(r => !text(r.document_id))) return null;
+    const references = (label, items) => Array.isArray(items) && items.length ? label + ' ' + list(items) : '';
+    if (v.view === 'pins' || v.view === 'segments' || v.view === 'contacts') {
+      m.notes.push('引脚和线段索引从 0 开始，仅在各自图页内有效。比较不同快照时用图页、实例和引脚标识核对同一引脚。');
+    }
+    if (v.view === 'contacts' && v.items.some(r =>
+        (r.kind === 'coincident_pins' && (!Array.isArray(r.pins) || r.pins.length < 2 || !r.pins.every(count))) ||
+        (r.kind === 'pin_on_interior' && !count(r.pin_index)))) return null;
     return table(m, v, {
       nets: ['端点组', ['网络 / 状态', '组号 / 图页', '线段 / 引脚'], ['group_id', 'name_status', 'segments', 'pins'],
         r => [cell(r.net, status(r.name_status), r.name_status === 'ambiguous' ? list(r.names) : ''),
           cell(r.group_id, pageId(r)), cell(r.segments, label('引脚', r.pins))]],
-      pins: ['引脚接触证据', ['位号 / 引脚', '网络 / 接触', '坐标 / 焊盘'], ['pin_id', 'contact', 'pad_mapping'],
-        r => [cell(r.designator ?? r.component_id, label('引脚', r.number), pageId(r)),
+      pins: ['引脚接触证据', ['位号 / 引脚', '网络 / 接触', '页内坐标 / 焊盘'],
+        ['pin_index', 'component_id', 'pin_id', 'contact', 'pad_mapping'],
+        r => [cell(r.designator ?? r.component_id, label('引脚', r.number), label('引脚索引', r.pin_index),
+            pageId(r), label('实例', r.component_id), label('引脚标识', r.pin_id)),
           cell(r.net, status(r.contact), group(r)), cell(position(r.point) || null, status(r.pad_mapping))]],
-      segments: ['导线线段', ['网络 / 组号', '起点 / 终点', '导线 / 图页'], ['group_id', 'start', 'end', 'wire_id'],
-        r => [cell(r.net, group(r)), cell(position(r.start) || null, position(r.end)), cell(r.wire_id, pageId(r))]],
-      contacts: ['几何接触', ['类型 / 图页', '位置 / 线段', '是否归组'], ['kind', 'joins'],
-        r => [cell(status(r.kind), pageId(r)), cell(position(r.point) || null, list(r.segments)), cell(r.joins, group(r))]],
+      segments: ['导线线段', ['网络 / 组号', '起点 / 终点', '导线 / 图页'], ['segment_index', 'group_id', 'start', 'end', 'wire_id'],
+        r => [cell(r.net, group(r)), cell(position(r.start) || null, position(r.end)),
+          cell(r.wire_id, label('线段索引', r.segment_index), pageId(r))]],
+      contacts: ['几何接触', ['类型 / 图页', '位置 / 索引', '是否归组'], ['kind', 'joins'],
+        r => [cell(status(r.kind), pageId(r)), cell(position(r.point) || null, references('线段索引', r.segments),
+          references('引脚索引', r.pins), label('引脚索引', r.pin_index)), cell(r.joins, group(r))]],
       issues: ['待核对项', ['原因', '对象标识', '图页标识'], ['id', 'reason'],
         r => [cell(status(r.reason)), cell(r.id), cell(r.document_id)]]
     });

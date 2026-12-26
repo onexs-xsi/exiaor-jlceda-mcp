@@ -51,6 +51,10 @@ fn add_rename_remove_are_verified_new_copies_including_tombstones() {
     let wire = &plan["change"]["wire_id"];
     let added = apply(&plan).unwrap();
     assert_eq!(added["verified"], true);
+    assert_eq!(added["change"]["document_id"], "p");
+    assert_eq!(added["change"]["kind"], "add_wire");
+    assert_eq!(added["connections"]["changed_pin_count"], 0);
+    assert_eq!(added["connections"]["truncated"], false);
     assert_eq!(added["connections"]["after"]["groups"], 1);
     assert_eq!(apply(&plan).unwrap_err(), crate::outputs::EXISTS);
     assert_eq!(
@@ -63,6 +67,8 @@ fn add_rename_remove_are_verified_new_copies_including_tombstones() {
     req["output_dir"] = json!(root.join("renamed"));
     req["change"] = json!({"kind":"rename_wire","wire_id":wire,"old_net":"GND","new_net":name});
     let renamed = apply(&preview(&req).unwrap()).unwrap();
+    assert_eq!(renamed["change"]["document_id"], "p");
+    assert_eq!(renamed["change"]["kind"], "rename_wire");
     assert_eq!(renamed["change"]["appended_records"], 1);
     assert_eq!(renamed["connections"]["after"]["target_group"]["net"], name);
     assert_eq!(renamed["source_sha256"], added["output_sha256"]);
@@ -72,6 +78,8 @@ fn add_rename_remove_are_verified_new_copies_including_tombstones() {
     req["output_dir"] = json!(removed);
     req["change"] = json!({"kind":"remove_wire","wire_id":wire,"old_net":name});
     let result = apply(&preview(&req).unwrap()).unwrap();
+    assert_eq!(result["change"]["document_id"], "p");
+    assert_eq!(result["change"]["kind"], "remove_wire");
     assert_eq!(result["connections"]["after"]["segments"], 0);
     let project = Project::read(&removed).unwrap();
     assert_eq!(
@@ -225,14 +233,12 @@ fn changed_request_expiry_and_source_or_path_drift_block_publication() {
     assert!(!dir.path().join("copy").exists());
 }
 
-#[tokio::test]
-async fn connection_preview_reports_the_exact_embedded_pin_and_rechecks_after_writing() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("device");
+async fn create_pair(path: &std::path::Path, pages: Value, instances: Value) -> Value {
     let request = json!({
-        "project":{"output_dir":path,"schematic":"S","pages":[{"title":"A"}]},
+        "project":{"output_dir":path,"schematic":"S","pages":pages},
         "page":"A","name":"pair","designator":"U1","value":"test","x":100,"y":100,
         "body_width":80,"body_height":40,"pin_length":20,
+        "additional_instances":instances,
         "terminals":[
             {"number":"1","name":"A","side":"left","pin_y":0,"pad_x":-50,"pad_y":0,"pad_width":30,"pad_height":40},
             {"number":"2","name":"B","side":"right","pin_y":0,"pad_x":50,"pad_y":0,"pad_width":30,"pad_height":40}
@@ -243,13 +249,20 @@ async fn connection_preview_reports_the_exact_embedded_pin_and_rechecks_after_wr
         .run()
         .await
         .unwrap();
-    let result = serde_json::from_value::<design::Apply>(
+    serde_json::from_value::<design::Apply>(
         json!({"request":plan["request"],"plan_id":plan["plan_id"]}),
     )
     .unwrap()
     .run()
     .await
-    .unwrap();
+    .unwrap()
+}
+
+#[tokio::test]
+async fn connection_preview_reports_the_exact_embedded_pin_and_rechecks_after_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("device");
+    let result = create_pair(&path, json!([{"title":"A"}]), json!([])).await;
     let mut req = json!({"path":path,"output_dir":dir.path().join("wired"),"document_id":result["document_id"],
         "change":{"kind":"add_wire","start":[0,100],"end":[60,100],"net":"SIG"}});
     assert_eq!(preview(&req).unwrap_err(), GEOMETRY);
@@ -265,4 +278,110 @@ async fn connection_preview_reports_the_exact_embedded_pin_and_rechecks_after_wr
     let output = apply(&plan).unwrap();
     assert_eq!(&output["connections"], impact);
     assert_eq!(output["verified"], true);
+}
+
+#[tokio::test]
+async fn same_template_pin_at_the_same_point_is_identified_by_sheet_and_placement() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source");
+    let design = create_pair(
+        &path,
+        json!([{"title":"A","wires":[{"start":[160,100],"end":[240,100],"net":"SIG"}]},
+               {"title":"B"}]),
+        json!([{"page":"A","designator":"U2","value":"test","x":300,"y":100},
+               {"page":"B","designator":"U3","value":"test","x":100,"y":100}]),
+    )
+    .await;
+    // On B the segment touches only U3. On A the same branch changes the
+    // wire membership of the group already containing U1 and U2.
+    let mut source = path.clone();
+    let mut fingerprint = design["output_sha256"].clone();
+    for (index, affected, other) in [(2, 1, "A"), (0, 2, "B")] {
+        let target = &design["instances"][index];
+        let output = dir.path().join(format!("copy-{index}"));
+        let plan = preview(
+            &json!({"path":source,"output_dir":output,"document_id":target["document_id"],
+            "change":{"kind":"add_wire","start":[160,100],"end":[160,140],"net":"SIG"}}),
+        )
+        .unwrap();
+        assert_eq!(plan["source_sha256"], fingerprint);
+        assert_eq!(plan["change"]["document_id"], target["document_id"]);
+        assert_eq!(plan["change"]["kind"], "add_wire");
+        let impact = &plan["connections"];
+        assert_eq!(impact["changed_pin_count"], affected);
+        assert_eq!(impact["truncated"], false);
+        assert_eq!(impact["after"]["target_group"]["pins"], affected);
+        let pins = impact["pin_sample"].as_array().unwrap();
+        assert_eq!(pins.len(), affected);
+        assert!(
+            pins.iter()
+                .all(|pin| pin["document_id"] == target["document_id"])
+        );
+        let pin = pins
+            .iter()
+            .find(|p| p["pin_id"] == design["terminals"][1]["pin_id"])
+            .unwrap();
+        assert_eq!(pin["component_id"], target["component_id"]);
+        assert_eq!(pin["after"]["designator"], target["designator"]);
+        assert_eq!(pin["after"]["point"], json!([160, 100]));
+        assert_eq!(pin["after"]["net"], "SIG");
+        let receipt = apply(&plan).unwrap();
+        assert_eq!(receipt["verified"], true);
+        assert_eq!(receipt["change"], plan["change"]);
+        assert_eq!(receipt["connections"], *impact);
+        let other_file = format!("sch/S/{other}.esch2");
+        assert_eq!(
+            fs::read(output.join(&other_file)).unwrap(),
+            fs::read(source.join(&other_file)).unwrap()
+        );
+        assert_eq!(Snapshot::read(&source).unwrap().sha256, fingerprint);
+        fingerprint = receipt["output_sha256"].clone();
+        source = output;
+    }
+    assert_eq!(
+        Snapshot::read(&path).unwrap().sha256,
+        design["output_sha256"]
+    );
+}
+
+#[tokio::test]
+async fn pin_and_wire_samples_distinguish_a_full_page_of_results_from_truncation() {
+    for count in [20, 21] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("device");
+        let instances: Vec<_> = (2..=count)
+            .map(|i| {
+                json!({
+                    "page":"A","designator":format!("U{i}"),"value":"test","x":100,"y":i*100
+                })
+            })
+            .collect();
+        let wires: Vec<_> = (1..count)
+            .map(|i| {
+                json!({
+                    "start":[40,i*100],"end":[40,(i+1)*100],"net":"SIG"
+                })
+            })
+            .collect();
+        let design = create_pair(
+            &path,
+            json!([{"title":"A","wires":wires}]),
+            json!(instances),
+        )
+        .await;
+        let plan = preview(&json!({"path":path,"output_dir":dir.path().join("wired"),
+            "document_id":design["document_id"],"change":{"kind":"add_wire",
+            "start":[40,0],"end":[40,100],"net":"SIG"}}))
+        .unwrap();
+        let impact = &plan["connections"];
+        assert_eq!(impact["changed_pin_count"], count);
+        assert_eq!(impact["pin_sample_limit"], 20);
+        assert_eq!(impact["pin_sample"].as_array().unwrap().len(), 20);
+        assert_eq!(impact["truncated"], count > 20);
+        let group = &impact["after"]["target_group"];
+        assert_eq!(group["wire_count"], count);
+        assert_eq!(group["wire_sample"].as_array().unwrap().len(), 20);
+        assert_eq!(group["wire_sample_truncated"], count > 20);
+        assert_eq!(apply(&plan).unwrap()["connections"], *impact);
+    }
 }

@@ -17,9 +17,14 @@
     project_read_failed: "读取过程意外结束，请核对文件后重新读取。",
     message_too_large: "路径或请求过长，请检查输入。",
     changed: "翻页期间工程内容已变化。请重新读取，从第一页开始核对。",
-    output_changed: "工程指纹与写出时不一致，未设为当前工程。请核对输出目录，确认后可手动读取当前版本。",
+    output_changed: "工程指纹与写出时不一致，未设为当前工程。可再次核对写出指纹，或单独选择按普通工程读取。",
   };
   const validHash = value => typeof value === "string" && /^[a-f0-9]{64}$/i.test(value);
+  // Use the exact UUID in both tools. Do not trim, normalize or shorten it.
+  function pageId(id) {
+    return typeof id === "string" && id.length > 0 && id.length <= 512 && id.trim() === id &&
+      !/[\p{Cc}\p{Cs}]/u.test(id) && encodeURIComponent(id).replace(/%../g, "_").length <= 512;
+  }
   // 仅接受本机绝对路径。目录存在性、重解析点等由文件读取器核对。
   function outputPath(value) {
     if (typeof value !== "string" || /\p{Cc}/u.test(value)) return false;
@@ -180,7 +185,6 @@
     function reset() {
       state.result = null;
       state.filter = "";
-      state.expectedHash = "";
       if (state.path) {
         state.path = "";
         ui.setFile("", null);
@@ -188,6 +192,7 @@
     }
     function change(value) {
       ++generation;
+      if (value !== state.draft) state.expectedHash = "";
       state.draft = value;
       if (path.value !== value) path.value = value;
       if (value !== state.path) reset();
@@ -244,6 +249,13 @@
         reset();
         status(Object.hasOwn(errors, err?.code) ? errors[err.code] :
           "工程读取未完成，请核对路径与文件状态后重试。", true);
+        if (expected && err?.code === "output_changed") {
+          message.append(button("放弃写出指纹，按普通工程读取", () => {
+            if (!live() || ticket !== generation || path.value !== target || state.expectedHash !== expected) return;
+            state.expectedHash = "";
+            inspect();
+          }));
+        } else if (expected) message.append(document.createTextNode(" 重试时将继续核对写出指纹。"));
       } finally {
         if (live() && ticket === generation) {
           controls(false);
@@ -270,10 +282,13 @@
         button("核对索引声明", () => open("file.inspect", { view: "profile" }), null, "fs-link"));
       return row("panel fs-summary", header, counts, footer);
     }
-    function documentRow(doc) {
+    function documentRow(doc, index, data, unique) {
       const tr = el("tr");
       const name = el("td");
-      const id = el("span", "mono fs-cut", doc.id);
+      name.id = "fs-document-" + index;
+      const key = doc.id, source = state.path;
+      const id = el("span", "mono fs-cut", key);
+      id.title = key;
       name.append(el("strong", "fs-cut", doc.title || "未命名文档"),
         row("fs-id", id, copy(id, "文档标识")));
       const kind = Object.hasOwn(types, doc.doc_type) ? types[doc.doc_type] : doc.doc_type;
@@ -281,11 +296,32 @@
       const status = el("td");
       status.append(el("span", doc.deleted === false ? "fs-live" : "muted", stateText));
       if (doc.conflicts) status.append(el("span", "fs-alert", "冲突 " + count(doc.conflicts)));
-      const link = el("td");
+      const links = row("fs-document-links");
+      function action(label, target, args, title) {
+        const buttonNode = button(label, () => {
+          // Never pair a retained row callback with another page or project.
+          if (busy || !live() || !details.contains(tr) || state.result !== data || doc.id !== key ||
+              !source || state.path !== source || path.value !== source || ui.context().path !== source) return;
+          tool(target, {path:source, document_id:key, ...args});
+        }, null, "fs-link");
+        buttonNode.setAttribute("aria-describedby", name.id);
+        if (title) buttonNode.title = title;
+        links.append(buttonNode);
+      }
       const history = doc.deleted !== false || doc.conflicts > 0;
-      link.append(button(history ? "查看历史" : "查看记录", () =>
-        open("file.records", { document_id: doc.id, history }), null, "fs-link"));
-      tr.append(name, el("td", "", kind), el("td", "fs-number", count(doc.effective_records)), status, link);
+      action(history ? "查看历史" : "查看记录", "file.records", {history});
+      if (unique && doc.doc_type === "SCH_PAGE" && doc.deleted === false && doc.conflicts === 0 && pageId(key)) {
+        action("查看引脚", "file.connections", {view:"pins"}, "带入本页，手动查询引脚位置和接触证据。");
+        // A readable sheet may still be outside the copy writer's supported scope.
+        if (data.project.conflicts === 0 && data.project.ignored_entries === 0 &&
+            Array.isArray(doc.files) && doc.files.length === 1 && typeof doc.files[0] === "string" &&
+            /\.esch2$/i.test(doc.files[0])) {
+          action("预览接线", "file.wiring_preview", {}, "仅带入本页。请选定导线操作，填写新目录和参数后手动预览。");
+        }
+      }
+      const cell = el("td");
+      cell.append(links);
+      tr.append(name, el("td", "", kind), el("td", "fs-number", count(doc.effective_records)), status, cell);
       return tr;
     }
     function documents(data) {
@@ -314,7 +350,9 @@
       }
       const body = el("tbody");
       table.append(header, body);
-      for (const item of data.items) body.append(documentRow(item));
+      const counts = new Map();
+      for (const {id} of data.items) counts.set(id, (counts.get(id) || 0) + 1);
+      for (const [i,item] of data.items.entries()) body.append(documentRow(item, i, data, counts.get(item.id) === 1));
       const previous = button("上一页", () => inspect(Math.max(data.offset - state.limit, 0), state.filter));
       const next = button("下一页", () => inspect(data.next_offset, state.filter));
       previous.disabled = data.offset === 0;
@@ -376,6 +414,7 @@
     } else {
       controls(false);
       render();
+      if (state.expectedHash && !state.result) status("待核对写出指纹，点击读取工程后继续。");
     }
   };
 })();

@@ -4,7 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {readFileSync} = require("node:fs");
 const {join} = require("node:path");
-const {createDom, cls, named, one, deferred, settle} = require("./test_dom.cjs");
+const {createDom, cls, named, one, findAll, deferred, settle} = require("./test_dom.cjs");
 
 const source = readFileSync(join(__dirname, "files.js"), "utf8");
 const drive = "X:";
@@ -18,7 +18,7 @@ function report(sha256 = expectedHash, name = "新工程") {
     project: {name, sha256, entry: "示例.eprj3", files: 2, documents: 1, conflicts: 0,
       effective_records: 2, log_rows: 3, ignored_entries: 0},
     items: [{id: "p1", title: "图页", doc_type: "SCH_PAGE", deleted: false,
-      conflicts: 0, effective_records: 2}],
+      files:["sch/S/P.esch2"], conflicts: 0, effective_records: 2}],
   };
 }
 
@@ -187,6 +187,39 @@ test("读取失败、响应不完整或视图不符时不会设置目标", async
   }
 });
 
+test("交接读取失败后同路径重试与重进页面保留指纹，内容变更后仍能核回原版", async () => {
+  const first = deferred(), f = fixture(first.promise, report(other), report());
+  f.render(handoff);
+  first.reject({code:"project_io"});
+  await settle();
+  assert.match(f.message(), /重试时将继续核对写出指纹/);
+  f.render();
+  assert.equal(f.calls.length, 1);
+  assert.match(f.message(), /待核对写出指纹/);
+  await named(f.root,"读取工程").fire();
+  assert.equal(f.selected(), "");
+  assert.match(f.message(), /指纹与写出时不一致/);
+  const abandon = named(f.root,"放弃写出指纹，按普通工程读取");
+  await named(f.root,"读取工程").fire();
+  assert.equal(f.selected(),path);
+  assert.match(f.message(), /指纹与写出时一致/);
+  assert.equal(abandon.isConnected, false);
+  assert.equal(f.calls.length, 3);
+});
+
+test("指纹不符后显式选择普通读取才可接受同路径的另一版本", async () => {
+  const f = fixture(report(other), report(other));
+  f.render(handoff);
+  await settle();
+  assert.equal(f.selected(), "");
+  await named(f.root,"放弃写出指纹，按普通工程读取").fire();
+  await settle();
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.selections.at(-1).result.project.sha256, other);
+  assert.equal(f.selected(), path);
+  assert.doesNotMatch(f.message(), /与写出时一致/);
+});
+
 test("离开页面、编辑路径或切换输出目录后，迟到的响应不能覆盖当前选择", async () => {
   for (const event of ["leave", "edit", "switch"]) {
     const pending = deferred();
@@ -223,4 +256,103 @@ test("交接后的筛选即使仍是第一页也会复核指纹", async () => {
   assert.equal(f.selected(), "");
   assert.match(f.message(), /指纹.*不一致/);
   assert.doesNotMatch(f.root.textContent, /查看记录/);
+});
+
+test("同名图页按完整标识进入引脚与接线工具，只带入定位参数", async () => {
+  const data = report();
+  const long = "页".repeat(170) + "02";
+  data.items.push({...data.items[0], id:long, files:["sch/S/second.ESCH2"]});
+  data.project.documents = data.total = 2;
+  const f = fixture(data);
+  f.render({...handoff, output_dir:"ignored", plan_id:"old", confirmed:true, change:{kind:"add_wire"}});
+  await settle();
+  const target = one(f.root,n=>n.localName==="tr" && n.textContent.includes(long));
+  const pins = named(target,"查看引脚"), wiring = named(target,"预览接线");
+  for (const btn of [pins,wiring]) {
+    assert.equal(btn.type,"button");
+    assert.equal(btn.attributes.get("aria-describedby"),target.children[0].id);
+    assert.match(btn.title,/手动/);
+  }
+  assert.equal(one(target,n=>n.localName==="span" && n.textContent===long).title,long);
+  await pins.fire();
+  await wiring.fire();
+  assert.deepEqual(f.navigation,[
+    {id:"tools",initial:{id:"file.connections",channel:"file",args:{path,document_id:long,view:"pins"}}},
+    {id:"tools",initial:{id:"file.wiring_preview",channel:"file",args:{path,document_id:long}}},
+  ]);
+  assert.equal(f.calls.length,1);
+  assert.equal(f.calls[0].id,"file.inspect");
+});
+
+test("非图页、删除、冲突、不明状态和含混标识不显示页级快捷操作", async () => {
+  for (const patch of [
+    {doc_type:"PCB"}, {doc_type:"SYMBOL"}, {deleted:true}, {deleted:null}, {conflicts:1}, {conflicts:null},
+    {id:""}, {id:" P"}, {id:"P\n0"}, {id:"a\0b"}, {id:"页".repeat(171)}, {id:"\ud800"}
+  ]) {
+    const data = report();
+    Object.assign(data.items[0],patch);
+    const f = fixture(data);
+    f.render(handoff);
+    await settle();
+    assert.match(f.root.textContent,/查看记录|查看历史/);
+    assert.doesNotMatch(f.root.textContent,/查看引脚|预览接线/);
+  }
+  const data = report();
+  data.items.push({...data.items[0],title:"相同标识"});
+  data.project.documents = data.total = 2;
+  const f = fixture(data);
+  f.render(handoff);
+  await settle();
+  assert.doesNotMatch(f.root.textContent,/查看引脚|预览接线/);
+});
+
+test("已知无法写出副本时仍可检查单页引脚", async () => {
+  for (const patch of [
+    {files:["sch/S/P.esch2","sch/S/other.esch2"]}, {files:["sch/S/S.ecfg"]},
+    {ignored_entries:1}, {conflicts:1}
+  ]) {
+    const data = report();
+    Object.assign(patch.files ? data.items[0] : data.project,patch);
+    const f = fixture(data);
+    f.render(handoff);
+    await settle();
+    assert.doesNotMatch(f.root.textContent,/预览接线/);
+    await named(f.root,"查看引脚").fire();
+    assert.equal(f.navigation[0].initial.args.document_id,"p1");
+  }
+});
+
+test("翻页、重新读取同一位置和切换工程后旧行不能带出文档标识", async () => {
+  const first = report(), second = report(), pending = deferred();
+  first.total = first.project.documents = second.total = second.project.documents = 320;
+  first.items = Array.from({length:10},(_,i)=>({...first.items[0],id:"p"+i}));
+  first.next_offset = second.offset = 10;
+  second.items = Array.from({length:10},(_,i)=>({...second.items[0],id:"p"+(10+i)}));
+  second.next_offset = 20;
+  const f = fixture(first,pending.promise,report(),report(other));
+  f.render(handoff);
+  await settle();
+  const callbacks = () => findAll(f.root,n=>n.localName==="button" &&
+    /^(查看记录|查看引脚|预览接线)$/.test(n.textContent)).map(b=>b.listeners.get("click")[0]);
+  const stale = callbacks();
+  assert.equal(stale.length,30);
+  const transition = named(f.root,"下一页").fire();
+  for (const cb of stale) cb();
+  pending.resolve(second);
+  await transition;
+  for (const cb of stale) cb();
+  stale.push(...callbacks());
+  await named(f.root,"读取工程").fire();
+  for (const cb of stale) cb();
+  stale.push(...callbacks());
+  const input = cls(f.root,"fs-path");
+  input.value = "/another/project";
+  await input.fire("input");
+  for (const cb of stale) cb();
+  await named(f.root,"读取工程").fire();
+  for (const cb of stale) cb();
+  assert.deepEqual(f.navigation,[]);
+  await named(f.root,"预览接线").fire();
+  assert.deepEqual(f.navigation[0].initial.args,{path:"/another/project",document_id:"p1"});
+  assert.deepEqual(f.calls.map(c=>c.args.offset),[0,10,0,0]);
 });

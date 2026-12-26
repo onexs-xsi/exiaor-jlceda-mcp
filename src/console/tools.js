@@ -258,6 +258,14 @@
     return next;
   }
 
+  function wiringTarget(id, data) {
+    if (id !== 'file.wiring_preview' || !object(data)
+        || typeof data.path !== 'string' || !data.path.trim()) return undefined;
+    const next = { path: data.path };
+    if (typeof data.document_id === 'string' && data.document_id.trim()) next.document_id = data.document_id;
+    return next;
+  }
+
   async function loadDefinition(ui, id, kind, base) {
     if (!kind) {
       const full = base || await ui.call('schema', { id });
@@ -434,7 +442,7 @@
   }
 
   if (typeof window === 'undefined' && typeof module !== 'undefined') {
-    module.exports = { parse, prepare, loadDefinition, fillTarget, fileChoice, effect, validateArgs, sameValues, previewTarget, resultTarget, drcPage, formValue, setPath };
+    module.exports = { parse, prepare, loadDefinition, fillTarget, fileChoice, wiringTarget, effect, validateArgs, sameValues, previewTarget, resultTarget, drcPage, formValue, setPath };
     return;
   }
 
@@ -698,8 +706,16 @@
             const next = picker.value;
             picker.value = kind;
             if (busy || next === kind) return;
-            if (dirty && !await ui.confirm('切换操作', '切换将清空本页参数和结果。继续切换吗？')) return;
-            if (valid() && !busy) detail(id, next, undefined, full);
+            let keep;
+            if (id === 'file.wiring_preview') {
+              try { keep = wiringTarget(id, readArgs(false)); }
+              catch { /* Incomplete JSON must not supply a page or path. */ }
+            }
+            const warning = keep
+              ? '仅保留来源路径和已有图页标识。目标目录、操作参数和结果将清空。继续切换吗？'
+              : '切换将清空本页参数和结果。继续切换吗？';
+            if (dirty && !await ui.confirm('切换操作', warning)) return;
+            if (valid() && !busy) detail(id, next, keep, full);
           });
         }
         if (!step && contextKeys.length) {

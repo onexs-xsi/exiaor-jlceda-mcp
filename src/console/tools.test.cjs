@@ -3,10 +3,21 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
-  prepare, loadDefinition, fillTarget, fileChoice, effect, previewTarget, resultTarget, validateArgs, parse, formValue, setPath, sameValues
+  prepare, loadDefinition, fillTarget, fileChoice, wiringTarget, effect, previewTarget, resultTarget, validateArgs, parse, formValue, setPath, sameValues
 } = require('./tools.js');
 
 // Synthetic inputs and local scripts only. No host or transport.
+test('a wiring action switch carries only its source and exact sheet together', () => {
+  const args = {path:'local', document_id:'p', output_dir:'copy', plan_id:'old',
+    change:{kind:'rename_net', wire_id:'w', old_net:'a', new_net:'b'}};
+  const picked = wiringTarget('file.wiring_preview', args);
+  assert.deepEqual(picked, {path:'local', document_id:'p'});
+  assert.notEqual(picked, args);
+  assert.equal(wiringTarget('file.wiring_preview', {document_id:'p'}), undefined);
+  assert.deepEqual(wiringTarget('file.wiring_preview', {path:'local', document_id:3}), {path:'local'});
+  assert.equal(wiringTarget('file.wiring', args), undefined);
+  assert.equal(wiringTarget('schematic.preview', args), undefined);
+});
 const target = { project: '示意图', project_id: 'p', page_id: 'sheet', pcb_id: 'board', path: 'source' };
 test('PCB DRC continuation pins the host observation and never refreshes', () => {
   const { drcPage } = require('./tools.js');

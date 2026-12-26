@@ -108,6 +108,9 @@
 .filespace th:nth-child(3) { width: 13%; }
 .filespace th:nth-child(4) { width: 15%; }
 .filespace th:last-child { width: 76px; }
+.filespace table:has(.fs-document-links > :nth-child(2)) th:last-child { width: 196px; }
+.filespace .fs-document-links { display: flex; flex-wrap: wrap; align-items: center; gap: 1px 10px; }
+.filespace .fs-document-links .btn.fs-link { font-size: .8rem; min-height: 28px; }
 .filespace th:nth-child(3), .filespace .fs-number { text-align: right; font-variant-numeric: tabular-nums; }
 .filespace th:nth-child(4), .filespace td:nth-child(4) { padding-left: 18px; }
 .filespace td:nth-child(4) span { display: block; }
@@ -136,4 +139,8 @@
   .filespace table th:nth-child(3), .filespace table td:nth-child(3) { display: none; }
   .filespace table th:nth-child(2), .filespace table th:nth-child(4) { width: 18%; }
   .filespace table th:nth-child(4), .filespace table td:nth-child(4) { padding-left: 5px; }
+  .filespace table:has(.fs-document-links > :nth-child(2)) th:last-child { width: 132px; }
+}
+@container (max-width: 460px) {
+  .filespace table:has(.fs-document-links > :nth-child(2)) th:last-child { width: 74px; }
 }

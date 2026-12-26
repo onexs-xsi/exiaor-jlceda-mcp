@@ -6,6 +6,8 @@ use super::{
 };
 use std::collections::BTreeMap;
 
+const SAMPLE_LIMIT: usize = 20;
+
 pub fn analyze(project: &Project, doc: &str, wire: &str) -> Result<Report, Problem> {
     let report = Report::analyze(&Index::build(project), &Some(doc.to_owned()))?;
     if !report.issues.is_empty() {
@@ -40,14 +42,15 @@ pub fn evidence(report: &Report, wire: &str) -> Value {
     let target_group = group.map(|g| {
         let ids = g["wire_ids"].as_array().expect("wire IDs");
         json!({"net":g["net"],"pins":g["pins"],"segments":g["segments"],
-            "wire_count":ids.len(),"wire_sample":&ids[..ids.len().min(20)]})
+            "wire_count":ids.len(),"wire_sample":&ids[..ids.len().min(SAMPLE_LIMIT)],
+            "wire_sample_truncated":ids.len()>SAMPLE_LIMIT})
     });
     json!({"groups":report.nets.len(),"pins":report.pins.len(),"segments":report.segments.len(),
         "contacts":report.contacts.len(),"target_group":target_group,
         "pins_without_endpoint":report.pins.iter().filter(|p|p["group_id"].is_null()).count()})
 }
 
-fn pin_states(report: &Report) -> BTreeMap<(&str, &str), Value> {
+fn pin_states(report: &Report) -> BTreeMap<(&str, &str, &str), Value> {
     let mut groups = BTreeMap::new();
     for group in &report.nets {
         let key = group["group_id"].as_u64().expect("endpoint group");
@@ -61,6 +64,7 @@ fn pin_states(report: &Report) -> BTreeMap<(&str, &str), Value> {
     for p in &report.pins {
         let group = p["group_id"].as_u64().and_then(|id| groups.get(&id));
         let key = (
+            p["document_id"].as_str().expect("document ID"),
             p["component_id"].as_str().expect("component ID"),
             p["pin_id"].as_str().expect("pin ID"),
         );
@@ -85,12 +89,17 @@ pub fn difference(before: &Report, after: &Report, wire: &str) -> Result<Value, 
             continue;
         }
         changed += 1;
-        if sample.len() < 20 {
-            sample.push(json!({"component_id":key.0,"pin_id":key.1,"before":old,"after":new}));
+        if sample.len() < SAMPLE_LIMIT {
+            let (document_id, component_id, pin_id) = key;
+            sample.push(
+                json!({"document_id":document_id,"component_id":component_id,
+                "pin_id":pin_id,"before":old,"after":new}),
+            );
         }
     }
     Ok(
         json!({"before":evidence(before,wire),"after":evidence(after,wire),
-        "changed_pin_count":changed,"pin_sample":sample,"truncated":changed>sample.len()}),
+        "changed_pin_count":changed,"pin_sample_limit":SAMPLE_LIMIT,
+        "pin_sample":sample,"truncated":changed>sample.len()}),
     )
 }

@@ -147,6 +147,24 @@ test('file endpoint group zero, conflicting names and crossing evidence remain d
   assert.match(contacts.warnings.join(), /issues/);
 });
 
+test('contacts can be traced to sheet-local pins and segments, including index zero', () => {
+  const row = {document_id:'sheet', joins:false, point:[1,2]};
+  const view = (id, entries) => model('file.connections', rows(id, entries, links));
+  const contacts = view('contacts', [
+    {...row, kind:'coincident_pins', pins:[0,2]},
+    {...row, kind:'pin_on_interior', pin_index:0, segments:[1]}
+  ]);
+  assert.match(contacts.rows[0].flat().join(), /引脚索引 0、2/);
+  assert.match(contacts.rows[1].flat().join(), /线段索引 1.*引脚索引 0/);
+  assert.equal(view('contacts', [{...row, kind:'coincident_pins', pins:[0]}]), null);
+  assert.equal(view('contacts', [{...row, kind:'pin_on_interior'}]), null);
+  const pins = view('pins', [{...row, designator:'J3', pin_id:'pid', component_id:'cmp', pin_index:0,
+    number:'01', contact:'no_wire_endpoint', pad_mapping:'number_match'}]);
+  assert.match(pins.rows[0].flat().join(), /J3.*引脚 01.*引脚索引 0.*页 sheet.*实例 cmp.*引脚标识 pid/);
+  const lines = view('segments', [{...row, segment_index:0, wire_id:'w', group_id:0, start:[1,2], end:[3,4]}]);
+  assert.match(lines.rows[0].flat().join(), /w.*线段索引 0.*页 sheet/);
+});
+
 test('file pad evidence distinguishes absence of records from unsupported numbers', () => {
   const reasons = ['no_pad_records', 'no_numbered_pads', 'invalid_pad_number', 'unsupported_pin_position',
     'invalid_pin_number'];

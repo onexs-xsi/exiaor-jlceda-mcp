@@ -301,6 +301,8 @@ $projectName = Read-Host '输入已打开的完整工程名'
 
 ### 给现有目录工程接线
 
+在中控台的文件图页选「查看引脚」或「预览接线」。切换接线操作时可保留同一来源和图页，须重新填写目标目录和操作参数。查看新副本遇到读取失败，重试仍会核对写出指纹。指纹不符请先核实目录是否被修改。
+
 先读取 `file.connections` 的 `pins` 和 `segments`，按图页确认端点、`wire_id` 和网络名。再用 `eda_read` 调用 `file.wiring_preview`，选择一个不存在的新目录。以下操作会在起点放置可见网名。坐标为 10 mil 的整数倍，Y 轴向上。
 
 ```json
@@ -317,7 +319,7 @@ $projectName = Read-Host '输入已打开的完整工程名'
 {"kind":"remove_wire","wire_id":"<wire-id>","old_net":"DATA_IN"}
 ```
 
-- 核对 `change` 的范围和 `connections` 的前后分组、受影响的引脚数和样本（最多 20 个）。确认后十分钟内用 `eda_write` 调用 `file.wiring`，原样传入 `request` 和 `plan_id`。
+- 核对 `change.document_id`、`change.kind` 和 `connections` 的前后分组。按图页、实例、引脚三个标识共同追踪变化。`changed_pin_count` 为总数，`pin_sample_limit` 为样本上限（20 个），`truncated` 表示引脚样本是否截断。组内 `wire_sample_truncated` 标明导线样本是否截断。确认后十分钟内用 `eda_write` 调用 `file.wiring`，原样传入 `request` 和 `plan_id`。
 - 只处理一个文件末尾的有效原理图页，每次一条直线段和一个直属网名。原有对象需未锁定且不在组内。目标线段交叉、端点落在线段内部、几何歧义、目标不符或工程有无法保留的文件时停止。
 - 副本保留历史，写入后从磁盘重读受影响页的连接。源工程不会被修改。写入失败可能留下不完整的新目录。端点核对无法证明跨页网络或原生电气结果。
 

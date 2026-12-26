@@ -29,7 +29,7 @@ const TARGET: Problem = Problem {
 };
 const GEOMETRY: Problem = Problem {
     code: "uncertain_wiring",
-    message: "The selected page has unresolved connection issues or this wire touches a segment interior, overlaps, crosses or introduces conflicting names. Inspect file.connections.",
+    message: "The selected page has unresolved connection issues or this wire encounters coincident pins, interior contacts, overlaps, crossings or conflicting names. Inspect file.connections issues, contacts and pins on this page.",
 };
 
 #[derive(Deserialize, Serialize, schemars::JsonSchema)]
@@ -98,9 +98,13 @@ struct Plan {
 }
 
 impl Plan {
-    fn result(&self) -> Value {
-        json!({"source_sha256":self.fingerprint,"change":self.patch,"connections":self.impact,
-            "units":"10 mil","scope":"One sheet, exact endpoints only. No global name propagation, native netlist, DRC or electrical verification."})
+    fn result(&self, request: &Request) -> Value {
+        // The write receipt must identify the sheet even without the preview request.
+        let mut change = json!(self.patch);
+        change["document_id"] = json!(request.document_id);
+        change["kind"] = json!(request.change)["kind"].clone();
+        json!({"source_sha256":self.fingerprint,"change":change,"connections":self.impact,
+            "units":"10 mil","scope":"One sheet, exact endpoints only. Pin changes include net, endpoint contact or group wire membership changes. Identify pins by document_id, component_id and pin_id together. No global name propagation, native netlist, DRC or electrical verification."})
     }
 }
 
@@ -189,7 +193,7 @@ impl Request {
     fn preview(self) -> Outcome {
         let plan = self.prepare()?;
         let expires = edit::epoch()? + edit::VALIDITY;
-        let mut result = plan.result();
+        let mut result = plan.result(&self);
         result["plan_id"] = json!(self.plan_id(&plan, expires));
         result["request"] = json!(self);
         result["expires_unix"] = json!(expires);
@@ -232,7 +236,7 @@ impl Apply {
         {
             return Err(edit::UNVERIFIED);
         }
-        let mut result = plan.result();
+        let mut result = plan.result(request);
         result["plan_id"] = json!(self.plan_id);
         result["output_dir"] = json!(request.output_dir);
         result["entry"] = json!(project.source.files[0].file);
