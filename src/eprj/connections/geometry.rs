@@ -6,7 +6,7 @@ const SCALE: i64 = 1000;
 
 fn scalar(v: &Value) -> Option<i64> {
     let number = v.as_f64()?;
-    if number.abs() > i32::MAX as f64 {
+    if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&number) {
         return None;
     }
     let scaled = (number * SCALE as f64).round() as i64;

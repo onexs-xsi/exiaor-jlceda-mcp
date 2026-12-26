@@ -58,6 +58,25 @@ async fn generated_component_and_wire_match_only_at_an_endpoint() {
 }
 
 #[test]
+fn sheet_endpoints_cover_the_signed_coordinate_range_without_snapping() {
+    let root = project(
+        r#"{"type":"WIRE","ticket":1,"id":"a"}||{"dots":[[-2147483648,0,2147483647,0]]}|
+{"type":"WIRE","ticket":2,"id":"b"}||{"dots":[[0,-2147483648,0,2147483647]]}|"#,
+    );
+    let segments = query(root.path(), json!({"view":"segments"})).unwrap();
+    assert_eq!(segments["total"], 2);
+    let first = &segments["items"][0];
+    assert_eq!(first["start"], json!([i32::MIN, 0]));
+    assert_eq!(first["end"], json!([i32::MAX, 0]));
+    let hits = query(root.path(), json!({"view":"contacts"})).unwrap();
+    assert_eq!(hits["items"][0]["kind"], "crossing");
+    assert_eq!(hits["items"][0]["joins"], false);
+    for value in [-2147483648.001, 2147483647.001, 0.0005] {
+        assert!(geometry::pair(&json!(value), &json!(0)).is_none());
+    }
+}
+
+#[test]
 fn crossed_touching_and_overlapping_interiors_do_not_join() {
     let rows = r#"{"type":"WIRE","ticket":1,"id":"a"}||{"dots":[[0,0,100,0]]}|
 {"type":"WIRE","ticket":2,"id":"b"}||{"dots":[[10,-5,10,5]]}|
