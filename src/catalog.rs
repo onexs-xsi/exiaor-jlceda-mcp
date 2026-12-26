@@ -748,7 +748,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
             "pcb.preview",
             Channel::Cli,
             "Preview a single native PCB primitive edit in mil on the selected active tab. Check target identity, supported layers and object preconditions. No save or DRC. Returns the exact request and single-use plan for pcb.apply.",
-            "PCB 预览 设计 移动 封装 板框 丝印 孔 走线 过孔 覆铜 铺铜 线路 布线 直线 铜线 预检 placement edit layout outline track via pour silkscreen",
+            "PCB 预览 设计 移动 封装 板框 丝印 孔 打孔 走线 过孔 覆铜 铺铜 线路 布线 直线 铜线 预检 placement edit layout outline track via pour silkscreen",
             &[
                 "editor",
                 "pcb",
@@ -767,7 +767,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
             "pcb.apply",
             Channel::Cli,
             "Apply one pcb.preview plan after backing up its PCB source. Verify the requested primitive and full document delta. The editor may initialize or remove an unused empty net and its default rule selector. An optional save includes all pending edits in the active PCB. Check operation.status after an uncertain result.",
-            "PCB 应用 写入 设计 移动 封装 板框 丝印 孔 走线 过孔 覆铜 铺铜 线路 布线 直线 铜线 placement edit layout outline track via pour silkscreen",
+            "PCB 应用 写入 设计 移动 封装 板框 丝印 孔 打孔 走线 过孔 覆铜 铺铜 线路 布线 直线 铜线 placement edit layout outline track via pour silkscreen",
             &[
                 "plan_id",
                 "pcb_id",

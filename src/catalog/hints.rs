@@ -18,7 +18,7 @@ const SCHEMATIC: &[Hint] = &[
     ),
     (
         "update_part",
-        "移动器件 旋转器件 镜像器件 修改位号 修改元件属性 编辑器件",
+        "调整器件 移动器件 旋转器件 镜像器件 修改位号 修改元件属性 编辑器件",
     ),
     (
         "replace_part",
@@ -59,15 +59,15 @@ const FILE_WIRES: &[Hint] = &[
 const PCB: &[Hint] = &[
     (
         "add_outline_rect",
-        "矩形板框 添加板框 新建板框 画板框 画矩形板框 绘制板框",
+        "添加矩形板框 矩形板框 添加板框 新建板框 画板框 画矩形板框 绘制板框",
     ),
     (
         "add_text",
-        "添加丝印 添加丝印文字 新增丝印 放置丝印 新增文字",
+        "添加文字 添加丝印 添加丝印文字 新增丝印 放置丝印 新增文字",
     ),
     (
         "add_npth_pad",
-        "安装孔 非金属化孔 添加安装孔 添加非金属化孔 npth",
+        "非金属化安装孔 添加非金属化安装孔 安装孔 非金属化孔 添加安装孔 添加非金属化孔 npth",
     ),
     (
         "move_component",
@@ -77,17 +77,14 @@ const PCB: &[Hint] = &[
         "add_track",
         "添加走线 布线 新增走线 画走线 放置走线 添加铜线 add_trace draw_track",
     ),
-    (
-        "add_via",
-        "添加过孔 放置过孔 新增过孔 打孔 打过孔 place_via",
-    ),
+    ("add_via", "添加过孔 放置过孔 新增过孔 打过孔 place_via"),
     (
         "add_pour_rect",
-        "覆铜 铺铜 添加铺铜 添加覆铜 矩形覆铜 矩形铺铜",
+        "添加矩形覆铜 覆铜 铺铜 添加铺铜 添加覆铜 矩形覆铜 矩形铺铜",
     ),
     (
         "remove",
-        "删除走线 删除板框 删除丝印 删除安装孔 删除过孔 取消铺铜 删除覆铜 删除铺铜 remove_track remove_via remove_copper_pour",
+        "移除原语 删除走线 删除板框 删除丝印 删除安装孔 删除过孔 取消铺铜 删除覆铜 删除铺铜 remove_track remove_via remove_copper_pour",
     ),
 ];
 const FILE_BOARD: &[Hint] = &[
@@ -97,7 +94,7 @@ const FILE_BOARD: &[Hint] = &[
     ),
     (
         "via_size",
-        "修改过孔 修改孔径 修改过孔孔径 设置过孔尺寸 调整过孔大小 change_via_size",
+        "修改过孔尺寸 修改过孔 修改孔径 修改过孔孔径 设置过孔尺寸 调整过孔大小 change_via_size",
     ),
     (
         "silk_text",
@@ -135,7 +132,9 @@ impl Capability {
             "原理图" => {
                 self.id.starts_with("schematic.") || self.id.starts_with("project.page_")
             }
-            "电路板" => self.id.starts_with("pcb."),
+            "电路板" | "pcb" => {
+                self.id.starts_with("pcb.") || self.id.starts_with("file.board_")
+            }
             _ => false,
         }
     }
@@ -167,7 +166,15 @@ impl Capability {
             "pcb" => "pcb",
             _ => "",
         };
-        let unqualified = action.strip_prefix(prefix).filter(|s| !s.is_ascii());
+        let mut unqualified = action.strip_prefix(prefix).filter(|s| !s.is_ascii());
+        // PCB names the document domain in both the desktop and folder channels.
+        if self.id.starts_with("file.board_") {
+            unqualified = unqualified
+                .unwrap_or(&action)
+                .strip_prefix("pcb")
+                .filter(|s| !s.is_ascii())
+                .or(unqualified);
+        }
         let mut hits = choices.iter().filter(|(kind, aliases)| {
             *kind == action
                 || aliases
@@ -235,6 +242,54 @@ mod tests {
             ("原理图 替换 元件 预览", "schematic.preview", "replace_part"),
         ] {
             assert_eq!(focused(query), vec![(id, kind)], "{query}");
+        }
+    }
+
+    #[test]
+    fn board_edits_and_hole_types_keep_their_channel_and_intent() {
+        for query in ["打孔", "PCB 打孔", "pcb.preview 打孔", "PCB 孔"] {
+            assert!(focused(query).is_empty(), "{query}");
+        }
+        for (query, id, kind) in [
+            ("文件 PCB 修改线宽 预览", "file.board_preview", "line_width"),
+            ("电路板 修改过孔尺寸 写入", "file.board_apply", "via_size"),
+            (
+                "PCB change via size preview",
+                "file.board_preview",
+                "via_size",
+            ),
+            ("文件PCB修改过孔尺寸 预览", "file.board_preview", "via_size"),
+            ("PCB修改线宽 预览", "file.board_preview", "line_width"),
+            ("PCB 添加非金属化孔 预览", "pcb.preview", "add_npth_pad"),
+            ("非金属化安装孔 预览", "pcb.preview", "add_npth_pad"),
+            ("PCB 打过孔 预览", "pcb.preview", "add_via"),
+            ("PCB 添加文字 预览", "pcb.preview", "add_text"),
+            ("PCB 添加矩形板框 预览", "pcb.preview", "add_outline_rect"),
+            ("PCB 添加矩形覆铜 预览", "pcb.preview", "add_pour_rect"),
+            ("原理图 调整器件 预览", "schematic.preview", "update_part"),
+        ] {
+            assert_eq!(focused(query), vec![(id, kind)], "{query}");
+        }
+        for (query, kind) in [
+            ("PCB 修改线宽", "line_width"),
+            ("文件工程 PCB 修改过孔尺寸", "via_size"),
+            ("PCB 修改丝印", "silk_text"),
+        ] {
+            assert_eq!(
+                focused(query),
+                vec![("file.board_apply", kind), ("file.board_preview", kind)],
+                "{query}"
+            );
+        }
+        for query in [
+            "cli PCB 修改线宽",
+            "文件 PCB 添加过孔",
+            "文件 PCB 非金属化孔",
+            "PCB 修改过孔尺寸 打过孔",
+            "PCB 非金属化孔 过孔",
+            "PCB 金属化孔",
+        ] {
+            assert!(focused(query).is_empty(), "{query}");
         }
     }
 
