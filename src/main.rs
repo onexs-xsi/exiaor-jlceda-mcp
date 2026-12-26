@@ -15,6 +15,7 @@ mod schematic;
 mod sheets;
 mod state;
 mod terminal;
+mod terminals;
 
 use std::process::ExitCode;
 

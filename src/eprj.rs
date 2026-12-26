@@ -1,7 +1,8 @@
-//! Read-only inspection of a selected folder-format project.
+//! Local folder-format projects. No desktop editor is needed.
 pub mod create;
 pub mod diff;
 pub mod edit;
+pub mod library;
 mod log;
 pub mod review;
 mod source;

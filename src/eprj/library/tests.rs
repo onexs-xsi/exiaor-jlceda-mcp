@@ -1,0 +1,149 @@
+use super::*;
+use std::fs;
+use tempfile::TempDir;
+
+const DEVICE: &str = r#"{"type":"DOCHEAD"}||{"docType":"DEVICE","uuid":"dev"}|
+{"type":"META","ticket":9}||{"title":"样例","attributes":{"Symbol":"s","Footprint":"fp","Supplier Part":"C100","3D Model":"mesh","3D Model Title":"Shape","3D Model Transform":"1,2,3,4,5,6,7,8,9"}}|"#;
+const SYMBOL: &str = r#"{"type":"DOCHEAD"}||{"docType":"SYMBOL","uuid":"s"}|
+{"type":"META","ticket":1}||{"title":"接口"}|
+{"type":"PIN","id":"p1","ticket":2}||{"partId":"A","dotX":-15,"dotY":3,"length":5,"rotation":90}|
+{"type":"ATTR","id":"a","ticket":3}||{"parentId":"p1","key":"Pin Name","value":"信号"}|
+{"type":"ATTR","id":"b","ticket":4}||{"parentId":"p1","key":"Pin Number","value":"01"}|
+{"type":"PIN","id":"p2","ticket":5}||{"partId":"B","positionX":35,"positionY":2}|
+{"type":"ATTR","id":"c","ticket":6}||{"parentId":"p2","key":"NUMBER","value":"01"}|
+{"type":"PIN","id":"p3","ticket":7}||{"partId":"B"}|"#;
+const FOOTPRINT: &str = r#"{"type":"DOCHEAD"}||{"docType":"FOOTPRINT","uuid":"fp"}|
+{"type":"META","ticket":1}||{"title":"焊盘"}|
+{"type":"CANVAS","ticket":2}||{"unit":"mm"}|
+{"type":"PAD","ticket":3,"id":"pad1"}||{"num":1,"centerX":-12.5,"centerY":9,"padAngle":180,"layerId":1,"defaultPad":{"padType":"RECT","width":6,"height":7}}|
+{"type":"PAD","ticket":4,"id":"pad2"}||{"num":"1"}|
+{"type":"PAD","ticket":5,"id":"pad3"}||{"num":""}|"#;
+
+fn fixture(device: &str, symbol: &str, footprint: &str) -> TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("test.eprj3"), r#"{"format":"folder"}"#).unwrap();
+    fs::create_dir_all(dir.path().join("sch/circuit")).unwrap();
+    fs::write(
+        dir.path().join("sch/circuit/a.esch2"),
+        format!("{device}\n{symbol}\n{footprint}"),
+    )
+    .unwrap();
+    dir
+}
+
+fn read(dir: &TempDir, mut args: Value) -> Outcome {
+    args["path"] = json!(dir.path());
+    serde_json::from_value::<Inspect>(args).unwrap().read()
+}
+
+#[test]
+fn comparisons_count_repeated_and_missing_numbers_across_symbol_units() {
+    let dir = fixture(DEVICE, SYMBOL, FOOTPRINT);
+    let list = read(&dir, json!({})).unwrap();
+    let row = &list["items"][0];
+    assert_eq!(row["symbol"]["terminals"], 3);
+    assert_eq!(row["footprint"]["status"], "present");
+    assert_eq!(
+        row["number_comparison"],
+        json!({
+            "pins_without_pad":["01"],"pads_without_pin":["1"],
+            "duplicate_pins":["01"],"duplicate_pads":["1"],
+            "unnumbered_pins":1,"unnumbered_pads":1
+        })
+    );
+    let symbols = read(&dir, json!({"view":"symbols"})).unwrap();
+    assert_eq!(symbols["items"][0]["duplicate_numbers"], json!(["01"]));
+    assert_eq!(symbols["items"][0]["unnumbered"], 1);
+    let attrs = read(
+        &dir,
+        json!({"view":"attributes","document_id":"dev","limit":1}),
+    )
+    .unwrap();
+    assert_eq!(attrs["total"], 6);
+    assert_eq!(attrs["items"][0]["source"]["line"], 2);
+}
+
+#[test]
+fn source_coordinates_and_display_units_stay_distinct() {
+    let dir = fixture(DEVICE, SYMBOL, FOOTPRINT);
+    let pins = read(
+        &dir,
+        json!({"view":"pins","number":"01","document_id":"s","limit":1}),
+    )
+    .unwrap();
+    assert_eq!(pins["total"], 2);
+    assert_eq!(pins["next_offset"], 1);
+    assert_eq!(pins["units"]["pins"], "10 mil");
+    assert_eq!(pins["items"][0]["x"], -15);
+    assert_eq!(pins["items"][0]["name"], "信号");
+    assert_eq!(pins["items"][0]["number_sources"][0]["id"], "b");
+    let next = read(&dir, json!({"view":"pins","offset":1})).unwrap();
+    assert_eq!(next["items"][0]["x"], 35);
+    assert_eq!(next["items"][1]["coordinate_status"], "missing");
+    let footprint = read(&dir, json!({"view":"footprints"})).unwrap();
+    assert_eq!(footprint["items"][0]["display_unit"], "mm");
+    let pads = read(&dir, json!({"view":"pads","number":"1"})).unwrap();
+    assert_eq!(pads["units"]["pads"], "mil");
+    assert_eq!(pads["items"][0]["x"], -12.5);
+    assert_eq!(pads["items"][0]["width"], 6);
+    assert!(read(&dir, json!({"view":"devices","number":"1"})).is_err());
+}
+
+#[test]
+fn conflicting_numbers_or_links_do_not_invent_a_mapping() {
+    let extra = r#"{"type":"ATTR","ticket":10,"id":"f"}||{"parentId":"p1","key":"Pin Number","value":"2"}|"#;
+    let dir = fixture(DEVICE, &format!("{SYMBOL}\n{extra}"), FOOTPRINT);
+    assert_eq!(
+        read(&dir, json!({"view":"pins"})).unwrap()["items"][0]["number_status"],
+        "ambiguous"
+    );
+    assert!(read(&dir, json!({})).unwrap()["items"][0]["number_comparison"].is_null());
+    let dir = fixture(DEVICE, SYMBOL, "");
+    let missing = read(&dir, json!({})).unwrap();
+    assert_eq!(missing["items"][0]["footprint"]["status"], "missing");
+    assert!(missing["items"][0]["number_comparison"].is_null());
+    let deleted = r#"{"type":"DELETE_DOC","ticket":25}||{"isDelete":true}"#;
+    let dir = fixture(DEVICE, SYMBOL, &format!("{FOOTPRINT}\n{deleted}"));
+    assert_eq!(
+        read(&dir, json!({})).unwrap()["items"][0]["footprint"]["status"],
+        "deleted"
+    );
+}
+
+#[test]
+fn mixed_coordinate_pairs_and_wrong_target_types_are_explicit() {
+    let symbol = SYMBOL.replace(r#""dotY":3"#, r#""dotY":3,"positionX":12,"positionY":3"#);
+    let dir = fixture(
+        &DEVICE.replace(r#""Footprint":"fp""#, r#""Footprint":"s""#),
+        &symbol,
+        FOOTPRINT,
+    );
+    let row = &read(&dir, json!({"view":"pins"})).unwrap()["items"][0];
+    assert_eq!(row["coordinate_status"], "ambiguous");
+    assert!(row.get("x").is_none());
+    let dev = &read(&dir, json!({})).unwrap()["items"][0];
+    assert_eq!(dev["footprint"]["status"], "wrong_type");
+    assert_eq!(dev["comparison_status"], "unresolved_reference");
+}
+
+#[test]
+fn model_transform_syntax_is_not_geometry_validation() {
+    for (value, status) in [
+        ("1,2,3,4,5,6,7,8,9", "nine_numbers"),
+        ("1,2,3", "invalid"),
+        ("1,2,3,NaN,5,6,7,8,9", "invalid"),
+    ] {
+        let dir = fixture(
+            &DEVICE.replace("1,2,3,4,5,6,7,8,9", value),
+            SYMBOL,
+            FOOTPRINT,
+        );
+        let page = read(&dir, json!({"view":"models"})).unwrap();
+        let model = &page["items"][0];
+        assert_eq!(model["transform_format"], status);
+        assert_eq!(model["transform"], value);
+        assert_eq!(model["model_id"], "mesh");
+        assert_eq!(model["model_status"], "declared");
+        assert_eq!(model["geometry_checked"], false);
+    }
+}

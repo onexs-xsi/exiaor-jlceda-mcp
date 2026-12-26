@@ -517,6 +517,22 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "before_revision",
             ],
         ),
+        entry::<crate::eprj::library::Inspect>(
+            "file.library",
+            Channel::File,
+            "Inspect embedded device references, symbol pins (10 mil), footprint pads (mil), attributes or 3D model declarations in a local .eprj3 directory. Number comparisons cover all units together. No EDA, model downloads, fit checks or edits.",
+            "file eprj3 library symbol device footprint pin pad terminal compare model number embedded 文件库 器件库 内嵌库 符号引脚 封装焊盘 模型属性 编号对照",
+            &[
+                "project",
+                "view",
+                "summary",
+                "units",
+                "items",
+                "total",
+                "offset",
+                "next_offset",
+            ],
+        ),
     ]
 });
 

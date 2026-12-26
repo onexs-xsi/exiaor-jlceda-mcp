@@ -128,6 +128,18 @@ cargo run --locked -- schema schematic.page
 
 以第一份为修改前，第二份为修改后。默认比较有效记录 JSON，同值的历史更新不计为内容差异。`documents` 看文档归属和位置，`profile` 看索引声明，`files` 看实际文件字节摘要，`conflicts` 查看任一侧仍有争议的键。不会换算单位或检查忽略的外部文件。
 
+### 查看内嵌器件库
+
+`file.library` 仅查看本机目录中的器件、符号和封装文档，接受与 `file.inspect` 相同的绝对路径。示例查指定封装上编号为 `01` 的焊盘。
+
+```json
+{"id":"file.library","args":{"path":"<absolute-project-path>","view":"pads","document_id":"<footprint-id>","number":"01"}}
+```
+
+- 默认 `devices` 核对器件的符号和封装引用，将符号各单元合在一起比较引脚与焊盘编号。比较保留前导零，列出单边编号、重号和空号。缺文档、无端子或存在歧义时请看 `comparison_status`，空的比较结果不代表完全匹配。
+- `symbols`、`footprints` 列出文档与端子摘要。`pins` 和 `pads` 可按所属 `document_id`、编号 `number` 筛选。局部引脚坐标单位为 10 mil，焊盘坐标及名义尺寸单位为 mil，角度单位为度。
+- `attributes` 查看器件元数据和来源位置，`models` 查看显式的模型引用及变换字段。`nine_numbers` 仅表示读到九个有限数值。没有下载或加载模型，也没有核对装配位置。
+
 ### 把文件变更写入新副本
 
 用 `eda_read` 调用 `file.preview`。这个入口只替换原理图页上现有、未锁定的 `TEXT` 或 `ATTR` 的字符串 `value`。先用 `file.records` 确认原语 ID、原值和属性键。
