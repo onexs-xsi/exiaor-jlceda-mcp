@@ -19,6 +19,10 @@ return readPage(async () => {
     if (!source || guardSource(source)!==query.guard || !await matches() ||
         Date.now() >= query.expires*1000) return reject();
     const texts = eda.sch_PrimitiveText;
+    const addingPart=c.kind==="add_part";
+    const addingWire=c.kind==="drawing" && c.edit.kind==="add_wire";
+    const prior=addingPart || addingWire ? pageEvidence(source) : null;
+    if((addingPart || addingWire) && !prior) return reject();
     let id = c.id ?? null;
     let accepted = false;
     const confirmDispatch=async (before=true)=>{
@@ -41,6 +45,8 @@ return readPage(async () => {
         case "add_part":
         case "update_part":
         case "remove_part":
+            if(addingPart && (!await pagePositionAvailable(prior,c) || !await confirmDispatch()))
+                return reject();
             id=await applyPart(c,partBefore);
             accepted=!!id;
             break;
@@ -63,8 +69,14 @@ return readPage(async () => {
             break;
         default: return reject();
     }
-    const verify = async () => {
+    const verify = async snapshot => {
         if(!await matches()) return false;
+        if(addingPart || addingWire) {
+            const evidence=pageEvidence(snapshot);
+            if(!evidence || prior.hasId(id)) return false;
+            if(addingPart && !evidence.hasComponent(id,c)) return false;
+            if(addingWire && !evidence.hasWire(id,drawingPath(c.edit.points),c.edit.net)) return false;
+        }
         if(c.kind==="save_document") return true;
         if(c.kind==="drawing") return verifyDrawing(c.edit,id,query.drawing_before);
         if(isPartChange(c)) return verifyPart(c,id,partBefore);

@@ -19,6 +19,8 @@ const PREPARE: &str = concat!(
     "\n",
     include_str!("editor/source_guard.js"),
     "\n",
+    include_str!("editor/page_evidence.js"),
+    "\n",
     include_str!("editor/drawing.js"),
     "\n",
     include_str!("editor/components.js"),
@@ -54,7 +56,7 @@ enum Change {
     ReplaceText { id: String, text: String },
     /// Delete one text primitive by exact ID.
     RemoveText { id: String },
-    /// Place one exact system device. Supply both IDs from parts.search. Coordinates in 10 mil.
+    /// Place one exact system device at an unoccupied origin. Supply both IDs from parts.search. Coordinates in 10 mil.
     AddPart {
         device_id: String,
         expected_part: String,
@@ -319,6 +321,10 @@ impl Request {
                     code: "designator_used",
                     message: "Another part on the active page has this designator.",
                 },
+                "position_unavailable" => Problem {
+                    code: "position_unavailable",
+                    message: "Cannot confirm the placement origin is empty in both the live component list and page source. Check the active page before another placement.",
+                },
                 "replacement_conflict" => Problem {
                     code: "replacement_conflict",
                     message: "Cannot reconcile the active part and native source or resolve a unique system device. Check the designator, IDs and original code. No-connect pins and uncertain wire geometry are unsupported.",
@@ -417,6 +423,8 @@ const APPLY: &str = concat!(
     "\n",
     include_str!("editor/source_guard.js"),
     "\n",
+    include_str!("editor/page_evidence.js"),
+    "\n",
     include_str!("editor/drawing.js"),
     "\n",
     include_str!("editor/components.js"),
@@ -454,14 +462,23 @@ pub(crate) fn check_expiry(plan_id: &str) -> Result<u64, Problem> {
 fn result_state(
     status: &Value,
     save: bool,
-    save_only: bool,
+    change: &Change,
     before: &str,
     after: Option<&str>,
 ) -> &'static str {
+    let save_only = matches!(change, Change::SaveDocument);
+    let revision_matches = match change {
+        Change::SaveDocument => after == Some(before),
+        Change::UpdatePart { .. }
+        | Change::ReplaceText { .. }
+        | Change::Drawing {
+            edit: drawing::Drawing::RenameWire { .. },
+        } => after.is_some(),
+        _ => after.is_some_and(|value| value != before),
+    };
     match status["state"].as_str() {
         Some("verified")
-            if after.is_some()
-                && (!save_only || after == Some(before))
+            if revision_matches
                 && (save_only || status["id"].as_str().is_some_and(|v| !v.is_empty()))
                 && status["verified"] == true
                 && status["applied"] == true
@@ -539,7 +556,7 @@ impl Action for Apply {
         let state = result_state(
             &status,
             req.save,
-            matches!(&req.change, Change::SaveDocument),
+            &req.change,
             &snapshot.revision,
             after.as_deref(),
         );
@@ -584,8 +601,18 @@ mod tests {
     fn document_and_host_evidence_must_agree_before_marking_an_edit_verified() {
         let mut status = json!({"state":"verified","saved":true,"applied":true,"verified":true,"id":"new","phase":"after_save"});
         let state = |s: &Value, save_only: bool, after: Option<&str>| {
-            result_state(s, true, save_only, "original", after)
+            let change = if save_only {
+                Change::SaveDocument
+            } else {
+                Change::AddText {
+                    x: 10.0,
+                    y: 20.0,
+                    text: "label".to_string(),
+                }
+            };
+            result_state(s, true, &change, "original", after)
         };
+        assert_eq!(state(&status, false, Some("original")), "unknown");
         assert_eq!(state(&status, false, Some("fresh")), "verified");
         assert_eq!(state(&status, false, None), "unknown");
         assert_eq!(state(&status, true, Some("fresh")), "unknown");

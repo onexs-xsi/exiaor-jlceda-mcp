@@ -15,7 +15,7 @@ const finishPageChange=async({id,verify,matches,save,expected=null})=>{
         if(expected!==null && first.header!==expected)
             return {state:"rejected",applied:false,saved:false,verified:false,phase:"before_save"};
         const unchanged=sample=>sample && sample.header===first.header && sample.body===first.body;
-        if(!await verify())return uncertain(phase);
+        if(!await verify(first.source))return uncertain(phase);
         phase=save?"before_save":"readback";
         let last=await observe();
         if(!unchanged(last))return uncertain(phase);
@@ -26,7 +26,7 @@ const finishPageChange=async({id,verify,matches,save,expected=null})=>{
             saved=ack;
             if(!saved)return {id,state:"save_failed",saved:false,verified:false,phase};
             phase="after_save";
-            if(!await verify())return uncertain(phase,true);
+            if(!await verify(first.source))return uncertain(phase,true);
             last=await observe();
             if(!unchanged(last))return uncertain(phase,true);
         }

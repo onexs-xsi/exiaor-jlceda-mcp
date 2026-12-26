@@ -1,0 +1,88 @@
+// The desktop page source encodes Y opposite to the schematic primitives API.
+// Read only the current SCH_PAGE snapshot. This is not a history-log parser.
+const pageEvidence = source => {
+    if (typeof source!=="string" || !source) return null;
+    const components=new Map(), wires=new Set(), spans=new Map(), names=new Map();
+    const at=new Set(), ids=new Set(), seen=new Set();
+    const key=(x,y)=>JSON.stringify([x,y]);
+    const add=(map,id,value)=>{
+        if(!map.has(id)) map.set(id,[]);
+        map.get(id).push(value);
+    };
+    const shape=segments=>{
+        if(!Array.isArray(segments) || !segments.length) return null;
+        const rows=[];
+        for(const s of segments){
+            if(!Array.isArray(s) || s.length!==4 || !s.every(Number.isFinite)) return null;
+            const [x,y,u,v]=s;
+            if(x===u && y===v) return null;
+            rows.push(JSON.stringify([key(x,y),key(u,v)].sort()));
+        }
+        return JSON.stringify(rows.sort());
+    };
+    let identity=false;
+    try {
+        const rows=source.trimEnd().split("\n");
+        for(const [i,raw] of rows.entries()){
+            const line=raw.trimEnd();
+            if(!line) continue;
+            if(!line.endsWith("|") && i!==rows.length-1) return null;
+            const split=line.indexOf("||");
+            if(split<1) return null;
+            const h=JSON.parse(line.slice(0,split));
+            const d=JSON.parse(line.slice(split+2).replace(/\|$/,""));
+            if(!h || typeof h.type!=="string" || !d || typeof d!=="object" || Array.isArray(d))
+                return null;
+            if(!identity){
+                if(h.type!=="DOCHEAD" || d.docType!=="SCH_PAGE" || d.uuid!==page.uuid) return null;
+                identity=true;
+                continue;
+            }
+            if(h.type==="DOCHEAD") return null;
+            const id=h.id;
+            if(typeof id==="string" && id) seen.add(id);
+            if(!["COMPONENT","WIRE","LINE","ATTR"].includes(h.type)) continue;
+            if(typeof id!=="string" || !id || ids.has(id)) return null;
+            ids.add(id);
+            if(h.type==="COMPONENT"){
+                if(!Number.isFinite(d.x) || !Number.isFinite(d.y)) return null;
+                components.set(id,d);
+                at.add(key(d.x,-d.y));
+            }
+            if(h.type==="WIRE" && (d.dots==null || Array.isArray(d.dots) && d.dots.length===0))
+                wires.add(id);
+            if(h.type==="LINE" && typeof d.lineGroup==="string"){
+                const {startX:x,startY:y,endX:u,endY:v}=d;
+                add(spans,d.lineGroup,[x,y,u,v].every(Number.isFinite)?[x,-y,u,-v]:null);
+            }
+            if(h.type==="ATTR" && d.key==="NET" && d.value!=="" && d.value!==null)
+                add(names,d.parentId,d.value);
+        }
+    } catch { return null; }
+    if(!identity) return null;
+    return {
+        hasId:id=>seen.has(id),
+        emptyAt:(x,y)=>Number.isFinite(x) && Number.isFinite(y) && !at.has(key(x,y)),
+        hasComponent:(id,c)=>{
+            const part=components.get(id);
+            return !!part && part.x===c.x && -part.y===c.y && part.rotation===c.rotation &&
+                typeof part.isMirror==="boolean" && part.isMirror===c.mirror;
+        },
+        hasWire:(id,segments,net)=>{
+            if(!wires.has(id) || typeof net!=="string" || !net || !names.has(id) ||
+                names.get(id).some(value=>value!==net)) return false;
+            const expected=shape(segments);
+            return !!expected && expected===shape(spans.get(id));
+        }
+    };
+};
+
+// Check both observations. A just-created part can be visible in the live list
+// before the editor includes it in the page source.
+const pagePositionAvailable = async (evidence,change) => {
+    if(!evidence?.emptyAt(change.x,change.y)) return false;
+    const rows=await eda.sch_PrimitiveComponent.getAll(undefined,false);
+    return Array.isArray(rows) && rows.every(row=>row?.componentType==="sheet" ||
+        Number.isFinite(row?.x) && Number.isFinite(row.y) &&
+        (row.x!==change.x || row.y!==change.y));
+};

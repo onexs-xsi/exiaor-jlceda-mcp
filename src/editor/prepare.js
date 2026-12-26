@@ -23,5 +23,7 @@ return readPage(async () => {
     }
     const source = await eda.sys_FileManager.getDocumentSource();
     if (!source) return {issue:"no_source"};
+    if(change.kind==="add_part" && !await pagePositionAvailable(pageEvidence(source),change))
+        return {issue:"position_unavailable"};
     return {source,guard:guardSource(source), tab:current.tabId, before};
 });
