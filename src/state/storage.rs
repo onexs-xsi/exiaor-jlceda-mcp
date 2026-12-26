@@ -3,7 +3,7 @@
 use std::{
     fs::{self, File, Metadata, OpenOptions},
     io::{ErrorKind, Read},
-    path::{Component, Path},
+    path::Path,
 };
 
 use super::{IO_ERROR, Problem};
@@ -21,7 +21,8 @@ fn redirected(metadata: &Metadata) -> bool {
 
 /// Missing is distinct from an inaccessible or redirected location.
 pub(super) fn check(path: &Path, directory: bool) -> Result<bool, Problem> {
-    if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
+    // Validate the spelling before even querying metadata on a network path.
+    if !crate::outputs::local::valid_path(path) {
         return Err(IO_ERROR);
     }
     for item in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
@@ -114,4 +115,24 @@ pub(super) fn read(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, Problem> 
         return Err(IO_ERROR);
     }
     Ok(Some(data))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn state_rejects_redirected_prefixes_before_opening_an_ancestor() {
+        assert_eq!(
+            check(Path::new("//example.invalid/share/operations"), true),
+            Err(IO_ERROR)
+        );
+        #[cfg(windows)]
+        for name in [
+            r"\\?\UNC\example.invalid\share\operations",
+            r"\\.\pipe\operations",
+            r"\\?\GLOBALROOT\Device\operations",
+        ] {
+            assert_eq!(check(Path::new(name), true), Err(IO_ERROR));
+        }
+    }
 }

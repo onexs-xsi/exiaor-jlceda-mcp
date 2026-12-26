@@ -136,13 +136,14 @@ fn result_state(id: &str, intent: &Value, result: &Value) -> &'static str {
         }
         Some("save_failed")
             if !sheet
+                && result["verified"] != true
                 && intent["save"] == true
                 && result["saved"] == false
                 && (!pcb || result["applied"] == true) =>
         {
             "save_failed"
         }
-        Some("unknown") => "unknown",
+        Some("unknown") if result["verified"] != true => "unknown",
         _ => "corrupt",
     }
 }

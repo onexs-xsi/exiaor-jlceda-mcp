@@ -339,6 +339,26 @@ mod tests {
     }
 
     #[test]
+    fn contradictory_confirmation_flags_are_not_exposed_as_success() {
+        for state in ["unknown", "save_failed"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = tmp.path();
+            let id = key();
+            let lease = Lease::at(base, "p", &id).unwrap();
+            let (intent, mut result) = example(&id, "p", 1);
+            lease.begin("private", intent).unwrap();
+            result["state"] = json!(state);
+            result["saved"] = json!(false);
+            lease.finish(&result).unwrap();
+            let receipt = status(base, &id).unwrap();
+            assert_eq!(receipt["state"], "corrupt");
+            assert!(receipt["result"].is_null());
+            let q: History = serde_json::from_value(json!({"project_id":"p"})).unwrap();
+            assert_eq!(q.read(base).unwrap()["items"][0]["verified"], false);
+        }
+    }
+
+    #[test]
     fn inconsistent_results_and_abandoned_claims_never_become_successes() {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path();

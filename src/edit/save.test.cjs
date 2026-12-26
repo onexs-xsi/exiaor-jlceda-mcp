@@ -18,7 +18,7 @@ function host() {
     })+"|\n"+JSON.stringify([value,other]);
     const eda={
         dmt_Project:{getCurrentProjectInfo:async()=>({uuid:"p",friendlyName:"Project"})},
-        dmt_SelectControl:{getCurrentDocumentInfo:async()=>current},
+        dmt_SelectControl:{getCurrentDocumentInfo:async()=>({...current})},
         dmt_Schematic:{getCurrentSchematicPageInfo:async()=>page},
         sch_PrimitiveText:{
             create:async(x,y,text)=>{++counts.write;value=text;return {primitiveId:"a"};},
@@ -35,6 +35,8 @@ function host() {
             ++counts.save;
             if(cfg.disconnected)throw Error("acknowledgement lost");
             if(cfg.duringSave)++other;
+            if(cfg.switchOnSave) current.tabId="another";
+            if("ack" in cfg) return cfg.ack;
             return cfg.refused!==true;
         }}
     };
@@ -91,5 +93,31 @@ test("losing a save acknowledgement does not claim success or a known failure",a
     assert.equal(r.state,"unknown");
     assert.equal(r.phase,"save");
     assert.equal(r.saved,null);
+    assert.deepEqual(ctx.counts,{save:1,write:1});
+});
+
+test("lost or malformed acknowledgements keep the save result unknown",async()=>{
+    for (const ack of [null,undefined,"true",1,{}]){
+        const ctx=host();
+        ctx.cfg.ack=ack;
+        const r=await ctx.go();
+        assert.equal(r.state,"unknown");
+        assert.equal(r.saved,null);
+        assert.equal(r.verified,false);
+        assert.equal(r.phase,"save");
+        assert.deepEqual(ctx.counts,{save:1,write:1});
+    }
+});
+test("a tab switch during save retains the acknowledgement but never returns a document body",async()=>{
+    const ctx=host();
+    ctx.cfg.switchOnSave=true;
+    const r=await ctx.go();
+    assert.equal(r.state,"unknown");
+    assert.equal(r.phase,"after_save");
+    assert.equal(r.page.id,"here");
+    assert.equal(r.id,"a");
+    assert.equal(r.saved,true);
+    assert.equal(r.verified,false);
+    assert.ok(!("source" in r));
     assert.deepEqual(ctx.counts,{save:1,write:1});
 });

@@ -551,7 +551,8 @@ CSV 按原字节保存，可能采用 UTF‑16LE 和制表符。导入表格软�
 - `before_revision` 和 `after_revision` 用于比较执行前后的图页内容。单独 `save_document` 要求内容与预览一致。编辑后要求保存时，程序在读回、请求保存前和保存后检查页面正文，忽略文档头的客户端、更新时间和版本字段。并发操作仍可能发生，请在执行期间暂停手工编辑。
 - 若回执 `phase` 为 `before_save`，核查保存前最后一次读取。`save` 表示进行到保存调用，`saved` 为 `null` 时无法确认宿主是否保存。`after_save` 表示已收到成功响应并进入复核。即使 `saved` 为真，仍须核对 `state` 和 `verified`。
 - 每次提交写入前留存回执。可通过 `eda_read` 调用 `operation.status`，传入 `{"plan_id":"<完整计划编号>"}` 查看执行记录及备份完整性。计划编号只能用一次。超时、`pending_or_unknown`、`unknown` 或保存失败时，先检查当前图纸和回执，避免重复修改。
-- Windows 默认记录目录为 `%LOCALAPPDATA%\exiaor-jlceda-mcp\operations`，可用 `EXIAOR_JLCEDA_STATE` 指定独立的绝对路径作为 `operations` 的父目录。多个客户端应共用同一目录。锁不阻止用户手工编辑或其他系统写入。
+- `saved` 记录宿主的保存应答。已收到确认后切换了标签，可能看到 `saved: true` 和 `state: "unknown"`。此时最终内容尚未核实。`saved: null` 表示未能确认保存结果。仅明确拒绝保存才会标记 `save_failed`。
+- Windows 默认记录目录为 `%LOCALAPPDATA%\exiaor-jlceda-mcp\operations`，可用 `EXIAOR_JLCEDA_STATE` 指定独立的本地磁盘绝对路径作为 `operations` 的父目录。不接受 UNC 共享、设备路径或重解析点。多个客户端应共用同一目录。锁不阻止用户手工编辑或其他系统写入。
 - 备份 `before.txt` 是当前页的原生源码，可能包含私有设计，不是完整工程备份。记录保留在本机，未实现自动还原。请勿公开分享原始回执和备份文件。
 
 ### 查找本机记录和中止尚未开始的计划

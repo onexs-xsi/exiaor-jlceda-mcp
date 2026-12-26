@@ -21,7 +21,9 @@ const finishPageChange=async({id,verify,matches,save,expected=null})=>{
         if(!unchanged(last))return uncertain(phase);
         if(save){
             phase="save";
-            saved=await eda.sch_Document.save()===true;
+            const ack=await eda.sch_Document.save();
+            if(typeof ack!=="boolean")return uncertain(phase,null);
+            saved=ack;
             if(!saved)return {id,state:"save_failed",saved:false,verified:false,phase};
             phase="after_save";
             if(!await verify())return uncertain(phase,true);

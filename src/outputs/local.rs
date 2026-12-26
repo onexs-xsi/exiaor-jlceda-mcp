@@ -58,7 +58,7 @@ fn windows_path(raw: &str) -> bool {
         .all(valid_name)
 }
 
-fn local(path: &Path) -> bool {
+pub(crate) fn valid_path(path: &Path) -> bool {
     if !path.is_absolute()
         || path.file_name().is_none()
         || path.components().any(|c| matches!(c, Component::ParentDir))
@@ -98,7 +98,7 @@ fn redirected(metadata: &Metadata) -> bool {
 /// Require every existing ancestor, including the disk root, to be a plain
 /// directory. No filesystem call is made before the entire path passes syntax checks.
 fn checked_leaf(path: &Path) -> Result<PathBuf, Problem> {
-    if !local(path) {
+    if !valid_path(path) {
         return Err(INVALID_PATH);
     }
     let parent = path.parent().ok_or(INVALID_PATH)?;
@@ -113,7 +113,7 @@ fn checked_leaf(path: &Path) -> Result<PathBuf, Problem> {
     let resolved = fs::canonicalize(parent)
         .map_err(|_| INVALID_PATH)?
         .join(name);
-    if !local(&resolved) {
+    if !valid_path(&resolved) {
         return Err(INVALID_PATH);
     }
     Ok(resolved)

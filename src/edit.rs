@@ -451,6 +451,44 @@ pub(crate) fn check_expiry(plan_id: &str) -> Result<u64, Problem> {
     Ok(expires)
 }
 
+fn result_state(
+    status: &Value,
+    save: bool,
+    save_only: bool,
+    before: &str,
+    after: Option<&str>,
+) -> &'static str {
+    match status["state"].as_str() {
+        Some("verified")
+            if after.is_some()
+                && (!save_only || after == Some(before))
+                && (save_only || status["id"].as_str().is_some_and(|v| !v.is_empty()))
+                && status["verified"] == true
+                && status["applied"] == true
+                && status["saved"] == save
+                && status["phase"] == if save { "after_save" } else { "readback" } =>
+        {
+            "verified"
+        }
+        Some("rejected")
+            if status["verified"] == false
+                && status["applied"] == false
+                && status["saved"] == false =>
+        {
+            "rejected"
+        }
+        Some("save_failed")
+            if save
+                && status["phase"] == "save"
+                && status["saved"] == false
+                && status["verified"] == false =>
+        {
+            "save_failed"
+        }
+        _ => "unknown",
+    }
+}
+
 impl Action for Apply {
     const ACCESS: crate::catalog::Access = crate::catalog::Access::Write;
     async fn run(self) -> Outcome {
@@ -495,23 +533,19 @@ impl Action for Apply {
             Ok((_, v)) if v["page"]["id"] == req.page_id => v,
             _ => json!({"state":"unknown"}),
         };
-        let mut state = status["state"].as_str().unwrap_or("unknown");
         let after = status["source"]
             .as_str()
             .and_then(|s| revision(s, &req.page_id).ok());
-        if state == "verified"
-            && (after.is_none()
-                || (matches!(&req.change, Change::SaveDocument)
-                    && after.as_ref() != Some(&snapshot.revision))
-                || status["verified"] != true
-                || status["applied"] != true
-                || status["saved"] != req.save)
-        {
-            state = "unknown";
-        }
+        let state = result_state(
+            &status,
+            req.save,
+            matches!(&req.change, Change::SaveDocument),
+            &snapshot.revision,
+            after.as_deref(),
+        );
         let mut result = json!({
             "plan_id":self.plan_id,"page_id":req.page_id,"state":state,
-            "primitive_id":status["id"],"verified":status["verified"],"saved":status["saved"],
+            "primitive_id":status["id"],"verified":state=="verified","saved":status["saved"],
             "before_revision":snapshot.revision,"after_revision":after,"phase":status["phase"],"operation":operation
         });
         if let Change::ReplacePart { id, .. } = &req.change {
@@ -545,6 +579,25 @@ mod tests {
             json!({"docType":"SCH_PAGE","uuid":id,"client":time.to_string(),"version":time.to_string(),"updateTime":time,"editVersion":2}),
             content
         )
+    }
+    #[test]
+    fn document_and_host_evidence_must_agree_before_marking_an_edit_verified() {
+        let mut status = json!({"state":"verified","saved":true,"applied":true,"verified":true,"id":"new","phase":"after_save"});
+        let state = |s: &Value, save_only: bool, after: Option<&str>| {
+            result_state(s, true, save_only, "original", after)
+        };
+        assert_eq!(state(&status, false, Some("fresh")), "verified");
+        assert_eq!(state(&status, false, None), "unknown");
+        assert_eq!(state(&status, true, Some("fresh")), "unknown");
+        status["id"] = Value::Null;
+        assert_eq!(state(&status, true, Some("original")), "verified");
+        assert_eq!(state(&status, false, Some("fresh")), "unknown");
+        status["saved"] = Value::Null;
+        assert_eq!(state(&status, true, Some("original")), "unknown");
+        status["state"] = json!("save_failed");
+        assert_eq!(state(&status, true, None), "unknown");
+        status = json!({"state":"save_failed","phase":"save","saved":false,"verified":false});
+        assert_eq!(state(&status, true, None), "save_failed");
     }
     #[test]
     fn source_comparison_preserves_unknown_records_and_ignores_only_volatile_header_fields() {

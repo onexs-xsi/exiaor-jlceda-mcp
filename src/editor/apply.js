@@ -76,4 +76,4 @@ return readPage(async () => {
     if(!accepted)return {state:"unknown",id,phase:"dispatch"};
     return finishPageChange({id,verify,matches,save:query.save,
         expected:c.kind==="save_document"?query.guard:null});
-});
+},true);
