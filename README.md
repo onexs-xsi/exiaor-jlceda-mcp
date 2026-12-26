@@ -129,6 +129,24 @@ cargo run --locked -- inspect --project "示例电源板"
 
 `schematic.drc` 调用宿主严格检查，不打开 DRC 面板。布尔结果 `passed` 与详细结果分两次查询，`total` 是详细结果的顶层分组数。以编辑器的规则为准，警告也可能影响布尔结果。原生 DRC 与网表观察项相互独立。两种查询均不修改或保存工程。
 
+## 系统库选型与引脚核对
+
+通过已打开工程的桌面 CLI 访问系统器件库，在线查询可能联系器件库服务。两个入口均使用 `eda_read`，不会访问个人库或放置元件。
+
+```json
+{"id":"parts.search","args":{"project":"示例电源板","codes":["C25804","C14663"],"attributes":["Value","Tolerance"]}}
+```
+
+- `codes` 接受 1 到 20 个不同的立创料号。只返回精确匹配项，未匹配的料号列入 `missing`。也可单独传 `query` 按关键词查找，`page` 从 1 开始，`page_size` 默认 10，最大 50。满页仅表示可能还有结果。
+- `attributes` 最多 12 个字段名，区分大小写，缺少的值为 `null`。返回来源和查询时间，规格取自系统库当次结果。
+- 从选中的结果读取 `device_id`，可同时指定 `expected_part` 校验料号。下例默认检查符号与封装的引脚、焊盘数量、缺号、重号和未编号项。
+
+```json
+{"id":"parts.inspect","args":{"project":"示例电源板","device_id":"<device-id>","expected_part":"C25804"}}
+```
+
+`view` 可选 `summary`、`pins`、`pads` 或 `attributes`，支持 `offset` 和 `limit`。符号局部坐标单位为 10 mil，封装局部坐标为 mil。多单元符号先从 `device.sub_parts` 中选取 `sub_part`，比较仅针对选中单元。几何不可用时比较结果为空。编号差异需复核，编号一致也不能保证电气或机械兼容。
+
 ## 导出原生图面或资料
 
 使用 `eda_write` 指定当前工程名、工程 ID、活动原理图页 ID 和一个新文件的绝对路径。可先用 `project.documents` 核对 `editor.project_id` 和 `active.id`。示例中的两个 ID 和路径需要替换。

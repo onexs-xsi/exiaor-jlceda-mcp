@@ -5,6 +5,7 @@ mod export;
 mod mcp;
 mod outputs;
 mod paging;
+mod parts;
 mod project;
 mod review;
 mod schematic;

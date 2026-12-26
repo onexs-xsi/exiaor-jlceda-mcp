@@ -245,6 +245,37 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "result",
             ],
         ),
+        entry::<crate::parts::Search>(
+            "parts.search",
+            Channel::Cli,
+            "Search the desktop system device library by keyword page or compare exact LCSC codes via CLI. Requires the open project name. May contact the library provider. Does not read personal libraries, edit or place parts.",
+            "library search query compare parts component device lcsc part number supplier model specifications materials 器件搜索 器件检索 元件选型 料号查询 物料比较 系统库 查找器件 封装搜索 立创商城 规格参数",
+            &[
+                "editor",
+                "source",
+                "observed_at",
+                "items",
+                "missing",
+                "page",
+                "may_have_more",
+            ],
+        ),
+        entry::<crate::parts::Inspect>(
+            "parts.inspect",
+            Channel::Cli,
+            "Inspect a system device by ID via CLI. Compare selected symbol unit pin numbers to footprint pad numbers. Symbol units 10 mil, footprint mil. Missing geometry and unmatched numbers need review. No edits.",
+            "library device compare inspect pins pads model datasheet symbol footprint attributes 器件详情 器件资料 数据手册 符号引脚 封装焊盘 引脚映射 匹配核对 型号 规格参数",
+            &[
+                "editor",
+                "device",
+                "view",
+                "units",
+                "items",
+                "offset",
+                "total",
+                "next_offset",
+            ],
+        ),
     ]
 });
 
