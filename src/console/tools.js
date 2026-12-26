@@ -608,7 +608,32 @@
       if (focus) search.focus();
     }
 
-    async function detail(id, kind = '', seed, base) {
+    function stepLabel(step) {
+      return '模块第 ' + (step.preview.confirmed.length + 1) + ' 步 · ' + kindLabel(step.kind);
+    }
+
+    function moduleContext() {
+      const {project, project_id, page_id, pcb_id} = ui.context();
+      return {project, project_id, page_id, pcb_id};
+    }
+
+    // 仅由当前读取结果进入。其他入口即使提供相同计划号也不能续接模板。
+    function checkStep(step, context, data) {
+      if (!sameValues(context, moduleContext()) || context.pcb_id ||
+          ['project', 'project_id', 'page_id'].some(k => context[k] && context[k] !== step.template[k])) {
+        throw new Error('当前目标已改变或与模块不符，请核对活动图页后重新读取。');
+      }
+      if (!sameValues(step.args, data) || !window.moduleFlow.moduleTarget(step.template, step.preview, step.template)) {
+        throw new Error('本步计划已过期或参数与模块不符，请返回模板重新读取。');
+      }
+    }
+
+    function openTemplate(template) {
+      detail('schematic.module', '', { ...template, save:false });
+      ui.notify('已重置本步保存选择。请重新核对图页、模板和绑定，再手动执行读取。');
+    }
+
+    async function detail(id, kind = '', seed, base, binding) {
       clearTimeout(timer);
       const rev = ++generation;
       const back = action('工具列表', 'back', () => list(true), 'tool-link');
@@ -619,6 +644,10 @@
         const { full, info } = await loadDefinition(ui, id, kind, base);
         if (!valid()) return;
         const { writing, kinds, active, args, contextKeys, planned } = prepare(id, kind, full, info, seed, ui.context());
+        const step = binding?.step;
+        if (step && (!planned || id !== step.id || kind !== step.kind || info.channel !== 'cli' || !sameValues(args, step.args))) {
+          throw new Error('无法核对本步写入结构，请返回模块模板。');
+        }
         const heading = el('div', 'tool-heading', el('h2', '', title(id)), badge(info.tool),
           el('span', 'muted', channels[info.channel]), el('span', 'mono', id));
         const source = el('details', 'tool-schema', el('summary', '', '参数结构与返回字段'),
@@ -651,8 +680,17 @@
         let structured = !planned, dirty = Boolean(seed), busy = false;
         const showForm = button('表单', () => switchMode(true));
         const showJson = button('JSON', () => switchMode(false));
-        panel.append(el('div', 'tool-row', el('h3', '', '调用参数'), el('div', 'tool-tabs', showForm, showJson)));
-        if (kinds.length) {
+        if (!step) panel.append(el('div', 'tool-row', el('h3', '', '调用参数'), el('div', 'tool-tabs', showForm, showJson)));
+        if (step) {
+          raw.readOnly = true;
+          const label = stepLabel(step);
+          panel.append(el('h3', '', label), el('pre', 'mono', pretty(step.preview.step)));
+          panel.append(el('p', 'muted', '本步参数只读。返回模板可重新核对，原计划不会自动取消。'),
+            button('返回原模板', () => {
+              if (valid() && !busy) openTemplate(step.template);
+            }, 'tool-link'));
+        }
+        if (!step && kinds.length) {
           const picker = select('操作类型', [['', '全部操作 · 完整结构'], ...kinds.map(k => [k, kindLabel(k)])], kind);
           panel.append(el('label', 'tool-field', el('span', 'label', '聚焦操作'), picker));
           picker.addEventListener('change', async () => {
@@ -663,7 +701,7 @@
             if (valid() && !busy) detail(id, next, undefined, full);
           });
         }
-        if (contextKeys.length) {
+        if (!step && contextKeys.length) {
           panel.append(button('从当前目标填入空项', () => {
             const target = ui.context();
             try {
@@ -777,7 +815,7 @@
           message.textContent = '';
         }
         function switchMode(useForm) {
-          if (structured === useForm) return;
+          if (step || structured === useForm) return;
           try { replace(readArgs(), useForm); }
           catch (e) { message.textContent = errorText(e); }
         }
@@ -795,11 +833,13 @@
           try {
             data = readArgs();
             validateArgs(active, data);
+            if (step) checkStep(step, binding.context, data);
           } catch (e) {
             message.textContent = errorText(e);
             return;
           }
-          const payload = { id, args: data };
+          const payload = { id, args: step?.args ?? data };
+          const context = id === 'schematic.module' ? moduleContext() : null;
           function summarize(node, value) {
             // A display failure must not hide the actual response or change its dispatch state.
             try {
@@ -833,11 +873,15 @@
           let sent = false;
           try {
             if (writing) {
-              const description = [channels[info.channel] + ' · ' + id, effect(id, data), explanation].filter(Boolean).join('\n') +
+              const scope = step && '只提交' + stepLabel(step) +
+                '\n' + pretty(step.preview.step);
+              const description = [channels[info.channel] + ' · ' + id, scope, effect(id, data), explanation].filter(Boolean).join('\n') +
                 '\n\n请核对本次操作、目标与完整参数。确认后立即提交一次写入请求。\n\n' + pretty(payload);
               const confirmed = await ui.confirm('确认写入 · ' + title(id), description);
               if (confirmed !== true || !valid()) return;
-              if (!sameValues(readArgs(), data)) {
+              const reviewed = readArgs();
+              if (step) checkStep(step, binding.context, reviewed);
+              else if (!sameValues(reviewed, data)) {
                 message.textContent = '确认期间参数已改变，未提交写入。';
                 return;
               }
@@ -863,7 +907,37 @@
             copyResult.title = '复制完整结果，可能包含本机路径、工程内容和计划标识。';
             actions.append(copyResult);
             if (exact !== undefined) return;
+            if (step) {
+              const next = sameValues(readArgs(false), data) && window.moduleFlow.moduleContinue(step, payload.args, response);
+              if (!next) {
+                output.prepend(el('p', 'muted', '无法核实本步写入回执，请查阅该计划的实际状态并核对图页。'));
+                return;
+              }
+              const resume = button('带回模块模板', () => {
+                if (valid() && !busy && resume.parentNode === actions) openTemplate(next);
+              }, 'primary');
+              actions.append(resume);
+              return;
+            }
             if (writing) offerLookup(response);
+            if (context && !writing) {
+              if (response?.complete === true) return;
+              const next = window.moduleFlow?.moduleTarget(data, response, data);
+              if (!next) {
+                output.prepend(el('p', 'muted', '无法核对模块本步计划或计划已过期，请核对结果后重新读取。'));
+                return;
+              }
+              const take = button('带入本步写入', () => {
+                if (!valid() || busy || take.parentNode !== actions) return;
+                try {
+                  if (!sameValues(readArgs(), next.template)) throw new Error('模板已变更，请重新读取。');
+                  checkStep(next, context, next.args);
+                  detail(next.id, next.kind, next.args, undefined, { step:next, context });
+                } catch (e) { message.textContent = errorText(e); }
+              }, 'primary');
+              actions.append(take);
+              return;
+            }
             const transfer = current => previewTarget(id, writing, response, data, current, Date.now() / 1000);
             if (transfer(data)) {
               if (id === 'pcb.preview') {
@@ -908,7 +982,7 @@
               if (e?.notSent) output.append(el('p', 'muted', '请求未派发。请检查后重试。'));
               if (writing && sent) {
                 output.append(el('p', 'muted', '请先核对目标的实际状态。结果不明时不要重复写入。'));
-                offerLookup(e, true);
+                if (!step) offerLookup(e, true);
               }
             }
           } finally {
@@ -924,14 +998,22 @@
               }
               run.disabled = true;
               for (const node of panel.querySelectorAll('input,select,textarea,button')) node.disabled = true;
-              message.textContent = '本页已提交写入。请核对结果，如需新操作请从工具列表重新进入。';
+              message.textContent = step ? '本步已提交。请核对结果，回到模板后仍需手动读取。' :
+                '本页已提交写入。请核对结果，如需新操作请从工具列表重新进入。';
+              if (step && valid()) {
+                const lookup = button('查看本步回执', () => {
+                  if (valid() && !busy && lookup.parentNode === actions) ui.go('records', {plan_id:step.args.plan_id});
+                });
+                actions.append(lookup);
+              }
             }
           }
         }
       } catch (e) {
         if (!valid()) return;
         area.replaceChildren(el('div', 'panel empty', errorText(e),
-          button(kind ? '查看完整参数' : '重新获取参数', () => detail(id, '', seed))));
+          binding ? button('返回原模板', () => openTemplate(binding.step.template)) :
+            button(kind ? '查看完整参数' : '重新获取参数', () => detail(id, '', seed))));
       }
     }
 

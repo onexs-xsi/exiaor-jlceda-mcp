@@ -6,7 +6,7 @@ const {
   prepare, loadDefinition, fillTarget, fileChoice, effect, previewTarget, resultTarget, validateArgs, parse, formValue, setPath, sameValues
 } = require('./tools.js');
 
-// Only schema fragments and synthetic values. No host, DOM, files or transport.
+// Synthetic inputs and local scripts only. No host or transport.
 const target = { project: '示意图', project_id: 'p', page_id: 'sheet', pcb_id: 'board', path: 'source' };
 test('PCB DRC continuation pins the host observation and never refreshes', () => {
   const { drcPage } = require('./tools.js');
@@ -327,4 +327,167 @@ test('form round trips preserve typed values and refuse hidden or coerced parame
   assert.equal(sameValues({}, { text: '' }), false);
   assert.equal(sameValues({ text: 'ab' }, { text: 'a\nb' }), false);
   assert.throws(() => setPath({ change: [] }, ['change', 'kind'], 'add_wire'), /对象结构/);
+});
+
+// 在合成页面上跑真实按钮与异步确认。仅补齐工具页使用的文本节点和选择器。
+const { readFileSync } = require('node:fs');
+const { createDom, settle, named, findAll, cls } = require('./test_dom.cjs');
+const browserTools = `
+  const structuredClone = v => window.clone(v);
+  const clearTimeout = () => {};
+  Date.now = () => window.now;
+  class DOMParser { parseFromString() { return {querySelector:() => null}; } }
+  const create = document.createElement;
+  class Option {
+    constructor(text, value) {
+      const option = create('option');
+      option.textContent = text;
+      option.value = value;
+      return option;
+    }
+  }
+  const node = value => typeof value !== 'object' ? document.createTextNode(value) : value;
+  document.createElement = tag => {
+    const n = create(tag), append = n.append.bind(n);
+    n.append = (...items) => append(...items.map(node));
+    n.prepend = (...items) => n.replaceChildren(...items, ...n.children);
+    n.add = item => n.append(item);
+    if (tag === 'select') n.options = n.children;
+    n.querySelectorAll = selector => window.findAll(n, child => selector.split(',').includes(child.localName));
+    return n;
+  };
+` + ['module_results.js','module_flow.js','tools.js'].map(file => readFileSync(require.resolve('./' + file),'utf8')).join('\n');
+
+async function moduleForm() {
+  const {root, window} = createDom(browserTools, 'tools.js');
+  Object.assign(window, { findAll, now:Date.now(), clone:structuredClone, describeTool:()=>'', describeField:()=>null });
+  const target = { project:'合成工程', project_id:'P', page_id:'D' };
+  const part = {alias:'输入',device_id:'sys',expected_part:'C1',at:[-10,0]};
+  const input = { ...target, save:true, origin:[50,-40], parts:[part] };
+  const step = {kind:'add_part',alias:part.alias,primitive_id:null};
+  const expires = Math.floor(Date.now()/1000) + 300, digest = 'a'.repeat(64);
+  const change = {kind:'add_part', device_id:'sys', expected_part:'C1', sub_part:null,
+    x:40, y:-40, rotation:0, mirror:false};
+  const preview = {
+    confirmed:[], remaining:[step], step,
+    complete:false, applied:false, persistence_verified:false, prior_execution_verified:false,
+    confirmation_scope:'Current active page objects only. Prior execution and saved state were not checked.',
+    editor:{project:target.project,project_id:target.project_id}, page:{id:target.page_id},
+    units:{xy:'10 mil',rotation:'deg'}, revision:digest, expires_unix:expires, plan_id:expires+'-'+digest,
+    before:{device_id:'sys',part:'C1',library_id:'system',symbol:'R',footprint:null,unit:'A'},
+    request:{...target,save:true,change}
+  };
+  const receipt = { state:'verified', verified:true, operation:step.kind, plan_id:preview.plan_id,
+    before_revision:preview.revision, after_revision:'b'.repeat(64), page_id:target.page_id,
+    primitive_id:'fresh', saved:true, phase:'after_save' };
+  const calls = [], confirmations = [], visits = [];
+  const ui = {
+    context:() => target, icon:()=>'', notify:()=>{}, preflight:()=>null,
+    go:(view,initial) => visits.push([view,structuredClone(initial)]),
+    confirm:async (_, text) => { confirmations.push(text); return true; },
+    call:async (op,payload,confirmed) => {
+      calls.push([op,structuredClone(payload),confirmed]);
+      if (op === 'schema') {
+        const values = payload.kind ? {request:{},plan_id:'x'} : input;
+        const properties = Object.fromEntries(Object.entries(values).map(([k,v]) =>
+          [k, {type:Array.isArray(v) ? 'array' : typeof v}]));
+        return {...payload,channel:'cli',tool:payload.kind ? 'eda_write':'eda_read',inputSchema:obj(properties)};
+      }
+      return {value:op === 'write' ? receipt : preview};
+    }
+  };
+  window.renderTools(root,ui,{id:'schematic.module',args:input});
+  await settle();
+  const raw = () => cls(root,'tool-json');
+  const click = label => named(root,label).fire();
+  const enter = async () => { await click('执行读取'); await click('带入本步写入'); };
+  return {root,ui,window,target,input,preview,receipt,calls,confirmations,visits,click,raw,enter};
+}
+
+test('模块只带入冻结的本步请求，核验成功后手动返回模板且清除保存选择', async () => {
+  const {input,preview,calls,confirmations,click,raw,enter,visits} = await moduleForm();
+  await enter();
+  const args = {plan_id:preview.plan_id,request:preview.request};
+  assert.equal(raw().readOnly,true);
+  assert.deepEqual(JSON.parse(raw().value),args);
+  assert.deepEqual(calls.map(c=>c[0]),['schema','read','schema']);
+  assert.deepEqual(calls.at(-1)[1],{id:'schematic.apply',kind:'add_part'});
+  await click('核对并写入');
+  assert.equal(confirmations.length,1);
+  assert.match(confirmations[0],/模块第 1 步/);
+  assert.deepEqual(calls.at(-1),['write',{id:'schematic.apply',args},true]);
+  await click('查看本步回执');
+  assert.deepEqual(visits,[['records',{plan_id:preview.plan_id}]]);
+  await click('带回模块模板');
+  assert.deepEqual(calls.map(c=>c[0]),['schema','read','schema','write','schema']);
+  assert.deepEqual(JSON.parse(raw().value),{...input,save:false,placements:[{alias:input.parts[0].alias,primitive_id:'fresh'}]});
+});
+
+test('取消确认不自动写入，允许回到原模板重新核对', async () => {
+  const {input,ui,click,raw,enter,calls} = await moduleForm();
+  await enter();
+  ui.confirm = async () => false;
+  await click('核对并写入');
+  await click('返回原模板');
+  assert.deepEqual(JSON.parse(raw().value),{...input,save:false});
+  assert.deepEqual(calls.map(c=>c[0]),['schema','read','schema','schema']);
+});
+
+test('模板改动、失配步骤和过期计划不得带入本步', async () => {
+  for (const issue of ['template','step','expired']) {
+    const {root,preview,input,raw,click,calls} = await moduleForm();
+    if (issue === 'step') preview.step.alias = 'another';
+    if (issue === 'expired') preview.expires_unix = 1;
+    await click('执行读取');
+    if (issue === 'template') {
+      raw().value = JSON.stringify({...input,save:false});
+      await click('带入本步写入');
+    }
+    assert.equal(calls.length,2);
+    assert.doesNotMatch(root.textContent,/核对并写入/);
+  }
+});
+
+test('确认前后复查目标、参数和有效期，未派发时不允许推进', async () => {
+  for (const issue of ['before','during','page','expired']) {
+    const {ui,raw,click,calls,enter,root,target,window} = await moduleForm();
+    await enter();
+    if (issue === 'before') raw().value = '{}';
+    ui.confirm = async () => {
+      if (issue === 'before') assert.fail('改动后不应请求确认');
+      if (issue === 'during') raw().value = '{}';
+      if (issue === 'expired') window.now += 600000;
+      if (issue === 'page') target.page_id = 'changed';
+      return true;
+    };
+    await click('核对并写入');
+    assert.equal(calls.length,3);
+    assert.doesNotMatch(root.textContent,/带回模块模板/);
+  }
+});
+
+test('核验失败或计划不符仅可定位原回执，不带回绑定', async () => {
+  for (const patch of [{verified:false},{plan_id:'other'},{phase:'readback'}]) {
+    const {root,receipt,enter,click} = await moduleForm();
+    Object.assign(receipt,patch);
+    await enter();
+    await click('核对并写入');
+    assert.doesNotMatch(root.textContent,/带回模块模板/);
+    named(root,'查看本步回执');
+    assert.equal(named(root,'核对并写入').disabled,true);
+  }
+});
+
+test('传输中断保留计划定位，不自动重试本步', async () => {
+  const {root,ui,calls,click,enter,preview,visits} = await moduleForm();
+  await enter();
+  ui.call = async (op,payload) => {
+    calls.push([op,payload]);
+    throw new Error('中断');
+  };
+  await click('核对并写入');
+  assert.doesNotMatch(root.textContent,/带回模块模板/);
+  await click('查看本步回执');
+  assert.deepEqual(visits,[['records',{plan_id:preview.plan_id}]]);
+  assert.deepEqual(calls.map(c=>c[0]),['schema','read','schema','write']);
 });
