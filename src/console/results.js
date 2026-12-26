@@ -242,6 +242,7 @@
 
   function model(action, v) {
     const id = typeof action === 'string' ? action : action?.id;
+    if (id === 'file.board') return globalThis.boardResult?.(id, v) ?? null;
     if (!text(id) || !has(formatters, id) || !object(v) || v.issue || v.error || v.ok === false || has(v, 'state')
         || !Array.isArray(v.items) || v.items.length > 500 || !v.items.every(object)) return null;
     const m = { facts: [], notes: [], warnings: [], headers: [], rows: [], subject: '' };

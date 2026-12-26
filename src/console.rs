@@ -69,6 +69,7 @@ fn markup() -> String {
     let js = [
         include_str!("console/descriptions.js"),
         include_str!("console/fields.js"),
+        include_str!("console/board_results.js"),
         include_str!("console/results.js"),
         include_str!("console/outcomes.js"),
         include_str!("console/tools.js"),
