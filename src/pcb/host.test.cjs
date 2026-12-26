@@ -8,6 +8,10 @@ const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
 const withGuard = name => new AsyncFunction("req", "uuid", "eda",
     script("pcb_guard.js") + "\n" + script(name));
 const inspect = new AsyncFunction("req","uuid","eda",["pcb_guard.js","pcb_source.js","pcb_inspect.js"].map(script).join("\n"));
+const padLinks = new AsyncFunction("req","uuid","eda",
+    ["pcb_guard.js","source_guard.js","pcb_source.js","pcb_observation.js","pcb_pad_links.js"].map(script).join("\n"));
+const observed = new AsyncFunction("req","uuid","eda",
+    ["pcb_guard.js","source_guard.js","pcb_source.js","pcb_observation.js","pcb_netlist.js","pcb_observed_views.js"].map(script).join("\n"));
 const drc = withGuard("pcb_drc.js");
 const input = args => ({input:{offset:0, limit:20, ...args}});
 const doc = {documentType:3, parentProjectUuid:"project", uuid:"pcb", tabId:"tab"};
@@ -19,6 +23,230 @@ const host = (extra = {}) => ({
 const object = state => Object.fromEntries(Object.entries(state).map(
     ([name, value]) => ["getState_" + name, () => value]
 ));
+
+function padLinkHost() {
+    const rows=[],parts=[],vias=[],summaries=[];
+    function record(type,id,body) {rows.push(JSON.stringify({type,id})+"||"+JSON.stringify(body)+"|");}
+    function mapping(owner,num,local,net) {record("PAD_NET",JSON.stringify(["PAD_NET",owner,num,local]),{padNet:net});}
+    function component(owner,designator,definitions) {
+        record("COMPONENT",owner,{});
+        const pins=definitions.map(([pad,num,net,extra={}])=>object({PrimitiveId:pad,PadNumber:num,Net:net,
+            ParentComponentPrimitiveId:owner,Layer:1,Metallization:true,Hole:null,...extra}));
+        parts.push({...object({PrimitiveId:owner,Designator:designator}),getAllPins:async()=>pins});
+        return pins;
+    }
+    const source=()=>'{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"pcb"}|\n'+rows.join("\n");
+    const api=host({sys_FileManager:{getDocumentSource:async()=>source()},
+        pcb_PrimitiveVia:{getAll:async()=>vias},pcb_Primitive:{findPrimitives:async()=>({items:summaries,hasMore:false,total:summaries.length})},
+        pcb_PrimitiveComponent:{getAll:async()=>parts}});
+    return {rows,parts,vias,summaries,record,mapping,component,api,source,read:(args={})=>padLinks(input({view:"pad_links",...args}),"project",api)};
+}
+
+test("designator lookup retains hidden and unplaced labels and checks the returned parent",async()=>{
+    const label={PrimitiveId:"x",PrimitiveType:"Attribute",PrimitiveLock:false,Key:"Designator",Value:"U1",
+        Layer:3,ParentPrimitiveId:"owner",ValueVisible:false,X:null,Y:null,Rotation:0};
+    const api=host({pcb_PrimitiveAttribute:{getAll:async()=>[object(label),object({...label,PrimitiveId:"y",ParentPrimitiveId:"other"})]}});
+    const request=input({view:"designators",component_id:"owner",designator:"U1",layer:3});
+    const response=await inspect(request,"project",api);
+    assert.equal(response.total,1);assert.equal(response.evidence,"native_attribute_getters");
+    assert.deepEqual(response.items.map(r=>[r.id,r.component_id,r.x,r.value_visible]),[["x","owner",null,false]]);
+});
+
+test("drawing selects silk and board-outline graphic primitives and preserves signed native arcs",async()=>{
+    const raw={PrimitiveId:"l",PrimitiveType:"Line",PrimitiveLock:false,Layer:3,Net:"",StartX:1,StartY:2,EndX:3,EndY:4,LineWidth:2};
+    const api=host({pcb_PrimitiveLine:{getAll:async()=>[object(raw),object({...raw,PrimitiveId:"copper",Layer:1})]},
+        pcb_PrimitiveArc:{getAll:async()=>[object({...raw,PrimitiveId:"a",PrimitiveType:"Arc",Layer:11,ArcAngle:-90,InteractiveMode:1})]},
+        pcb_PrimitivePolyline:{getAll:async()=>[]}});
+    const all=await inspect(input({view:"drawing"}),"project",api);
+    assert.equal(all.total,2);assert.equal(all.closure_checked,false);
+    const single=await inspect(input({view:"drawing",layer:11,id:"a"}),"project",api);
+    assert.deepEqual(single.items.map(x=>[x.id,x.arc_angle,x.interactive_mode]),[["a",-90,1]]);
+});
+
+const observationHost=(rows=[],extra={})=>{
+    const line=(t,id,d)=>JSON.stringify({type:t,id})+"||"+JSON.stringify(d)+"|";
+    const source=()=>[line("DOCHEAD",null,{docType:"PCB",uuid:"pcb"}),...rows.map(r=>line(...r))].join("\n")+"\n";
+    const api=host({sys_FileManager:{getDocumentSource:async()=>source()},...extra});
+    return args=>observed(input(args),"project",api);
+};
+
+test("native PCB netlist reports logical terminals, empty signals and ambiguous names, binds continuation",async()=>{
+    let raw="*PADS-PCB*\r\n*PART*\r\nU1 QFN\r\n*NET*\r\n*SIGNAL* GND\r\nU1.01 U.1.2\r\n*SIGNAL* EMPTY\r\n*END*";
+    const read=observationHost([],{pcb_Net:{getNetlist:async type=>{assert.equal(type,"PADS");return raw;}}});
+    const first=await read({view:"netlist",limit:1});
+    assert.equal(first.total,3);assert.equal(first.items[0].pin_number,"01");assert.equal(first.electrical_verified,false);
+    const next=await read({view:"netlist",offset:1,expected_snapshot:first.snapshot_id});
+    assert.equal(next.items[0].kind,"opaque_terminal");assert.equal(next.items[0].designator,null);
+    assert.deepEqual(next.items[1],{kind:"empty_signal",net:"EMPTY"});
+    assert.equal((await read({view:"netlist",net:"GND",designator:"U1"})).total,1);
+    const previous=await read({view:"netlist",net:"GND",limit:1});
+    assert.equal((await read({view:"netlist",net:"EMPTY",offset:1,expected_snapshot:previous.snapshot_id})).issue,"pcb_observation_changed");
+    assert.equal((await read({view:"netlist",net:"GND",designator:"U1",expected_snapshot:previous.snapshot_id})).issue,"pcb_observation_changed");
+    assert.equal((await read({view:"netlist",net:"GND",offset:1,limit:7,expected_snapshot:previous.snapshot_id})).total,2);
+    raw=raw.replace("U1.01","U2.01");
+    assert.equal((await read({view:"netlist",expected_snapshot:first.snapshot_id})).issue,"pcb_observation_changed");
+    for (const broken of [raw.replace("*END*",""),raw.replace("*SIGNAL* EMPTY","*SIGNAL* GND"),
+        raw.replace("U2.01 U.1.2","an unexpected comment")]) {
+        const r=observationHost([],{pcb_Net:{getNetlist:async()=>broken}});
+        assert.equal((await r({view:"netlist"})).issue,"pcb_netlist_format");
+    }
+});
+
+test("PCB rule settings retain native units and distinguish direct selectors from conflicts",async()=>{
+    const rows=[["RULE_TEMPLATE","template",{name:"T"}],["RULE","r",{ruleType:"space",ruleName:"Nominal",ruleState:1,
+        ruleContext:{value:5,profile:{data:"data:omit"}}}],["RULE_SELECTOR",'["RULE_SELECTOR",["NET","G"]]',
+        {ruleOrder:4,ruleKeyValue:{space:["Nominal",null]}}],["RULE_SELECTOR",'["RULE_SELECTOR",["NET","wrong"]]',
+        {ruleSelect:["NET","G"],ruleKeyValue:{space:"Tight"}}]];
+    const read=observationHost(rows);
+    const filters={view:"rules",rule_type:"space",rule_name:"Nominal"};
+    const result=await read(filters);
+    assert.equal(result.total,2);assert.equal(result.items[0].context_status,"partial");
+    assert.deepEqual(result.items[0].context_values,[{path:["value"],value:5}]);
+    assert.equal(result.items[0].state,"default");
+    const direct=await read({view:"rules",net:"G"});
+    assert.equal(direct.total,1);assert.equal(direct.coverage.unresolved_selectors,1);
+    assert.equal(direct.items[0].assignment,"named_with_native_options");
+    for(const changed of [{rule_name:"Other"},{rule_type:"Other"},{id:"other"},{net:""}])
+        assert.equal((await read({...filters,...changed,expected_snapshot:result.snapshot_id})).issue,"pcb_observation_changed");
+    rows[1][2].ruleState=2;
+    assert.equal((await read({...filters,expected_snapshot:result.snapshot_id})).issue,"pcb_observation_changed");
+});
+
+test("net object review separates logical lookup from board source, reused pad IDs and length disagreement",async()=>{
+    const part=(t,id,net,layer,parent)=>object({PrimitiveType:t,PrimitiveId:id,Net:net,Layer:layer,ParentComponentPrimitiveId:parent});
+    const objects=[part("Line","a","G",1,null),part("Via","v","G",undefined,null),
+        part("ComponentPad","p","G",1,"U1"),part("ComponentPad","p","G",1,"U2"),part("Poured","result",undefined,2,null)];
+    const rows=[["LINE","a",{layerId:1,netName:"G"}],["VIA","v",{netName:"other"}],["PAD","p",{layerId:12,netName:"G"}],
+        ["LINE","b",{layerId:2,netName:"G"}]];
+    const read=observationHost(rows,{pcb_Net:{getAllNetsName:async()=>["G"],getAllPrimitivesByNet:async()=>objects,
+        getNet:async()=>({net:"G",length:4}),getNetLength:async()=>6}});
+    const all=await read({view:"net_objects",net:"G"});
+    assert.equal(all.total,7);assert.equal(all.length_measurement.status,"native_values_conflict");
+    assert.equal(all.length_measurement.unit,"native_unspecified");assert.equal(all.electrical_verified,false);
+    assert.equal(all.items.find(r=>r.id==="a").evidence,"id_type_net_agree");
+    assert.equal(all.items.find(r=>r.id==="v").evidence,"net_conflict");
+    assert.equal(all.items.find(r=>r.id==="b").evidence,"source_only");
+    assert.equal(all.items.filter(r=>r.id==="p" && r.evidence==="identity_ambiguous").length,2);
+    assert.equal((await read({view:"net_objects",net:"G",layer:12})).items[0].source_record,"PAD");
+    assert.equal((await read({view:"net_objects",net:"G",layer:12,expected_snapshot:all.snapshot_id})).issue,"pcb_observation_changed");
+    assert.equal((await read({view:"net_objects",net:"absent"})).issue,"pcb_net_not_observed");
+    objects.pop();
+    assert.equal((await read({view:"net_objects",net:"G",expected_snapshot:all.snapshot_id})).issue,"pcb_observation_changed");
+});
+
+test("component bounds queries only the displayed IDs and leaves missing or inverted boxes unknown",async()=>{
+    const calls=[],base={PrimitiveType:"Component",Layer:1,Footprint:{uuid:"foot"}};
+    const parts=["a","b","c"].map(id=>object({...base,PrimitiveId:id,Designator:id}));
+    const read=observationHost([["COMPONENT","a",{}],["COMPONENT","b",{}]],{pcb_PrimitiveComponent:{getAll:async()=>parts},
+        pcb_Primitive:{getPrimitivesBBox:async ([id])=>{calls.push(id);return id==="a"?{minX:-3,minY:1,maxX:4,maxY:2}:
+            id==="b"?{minX:6,minY:0,maxX:2,maxY:2}:undefined;}}});
+    const first=await read({view:"component_bounds",limit:1});
+    assert.deepEqual(calls,["a"]);assert.deepEqual(first.items[0].bbox_mil,{min_x:-3,min_y:1,max_x:4,max_y:2});
+    const next=await read({view:"component_bounds",offset:1,expected_snapshot:first.snapshot_id});
+    assert.equal((await read({view:"component_bounds",layer:1,expected_snapshot:first.snapshot_id})).issue,"pcb_observation_changed");
+    assert.deepEqual(next.items.map(r=>[r.bounds_status,r.bbox_mil]),[["invalid",null],["unavailable",null]]);
+    assert.equal(next.items[1].source_component,"missing");
+});
+
+test("pad links bind ownership and preserve duplicate numbers, missing names and nonplated unnumbered holes",async()=>{
+    const f=padLinkHost();
+    f.component("A","U1",[["Ap",1,"SIG"],["Aq","1",""],["Ah","","",{Hole:["ROUND",40,40],Layer:12,Metallization:false}],
+        ["Astale","01","OTHER"],["Au","4",undefined],["floating","5","N"]]);
+    f.component("B","U2",[["Bp","1","GND"]]);
+    for (const [owner,num,local,net] of [["A","1","p","SIG"],["A",1,"q",""],["A","","h",""],
+        ["A","1","stale","SIG"],["A","4","u","SIG"],["A","5","local5","N"],["B","1","p","GND"]]) f.mapping(owner,num,local,net);
+    f.record("PAD","MH",{num:"",netName:"",plated:false,layerId:12,hole:{holeType:"ROUND",width:22,height:22}});
+    const all=await f.read();
+    assert.match(all.snapshot_id,/^[a-f0-9]{64}$/);
+    assert.equal(all.electrical_verified,false);
+    const row=(cid,pad)=>all.items.find(r=>r.kind==="component_pad" && r.component_id===cid && r.id===pad);
+    assert.equal(row("A","Ap").status,"number_ambiguous");
+    assert.equal(row("A","Ap").native_same_number,2);
+    assert.equal(row("B","Bp").status,"owner_id_number_net_agree");
+    assert.equal(row("B","Bp").source_local_id,"p");
+    assert.equal(row("A","Ah").unplated_round_hole,true);
+    assert.equal(row("A","Ah").status,"unnumbered_native_pad");
+    assert.equal(row("A","Astale").status,"number_conflict");
+    assert.equal(row("A","Au").status,"net_unknown");
+    assert.equal(row("A","floating").status,"no_source_match");
+    assert.ok(all.items.some(r=>r.kind==="source_mapping" && r.source_local_id==="local5"));
+    assert.ok(all.items.some(r=>r.kind==="source_pad" && r.unplated_round_hole && r.source_number===""));
+    const filter={component_id:"A",id:"q",net:""};
+    assert.equal((await f.read({...filter,expected_snapshot:all.snapshot_id})).issue,"pad_links_changed");
+    const scoped=await f.read(filter);
+    assert.deepEqual(scoped.items,[row("A","Aq")]);
+    assert.equal((await f.read({...filter,net:null,expected_snapshot:scoped.snapshot_id})).issue,"pad_links_changed");
+});
+
+test("a known instance with no native pads remains distinguishable from an unknown instance",async()=>{
+    const f=padLinkHost();f.component("empty","J1",[]);f.record("COMPONENT","source-only",{});
+    const known=await f.read({component_id:"empty"}),unlisted=await f.read({component_id:"source-only"});
+    assert.equal(known.items[0].status,"native_pad_list_empty");assert.equal(known.items[0].native_component_observed,true);
+    assert.equal(unlisted.items[0].status,"source_component_not_in_getter_list");
+    assert.equal((await f.read({component_id:"absent"})).total,0);
+});
+
+test("pad links do not infer assignment from a missing or contradictory parent, mapped net, or nonunique ID",async()=>{
+    const f=padLinkHost();
+    f.component("A","Q1",[["Am","1","VCC",{ParentComponentPrimitiveId:"B"}],["Ad","2","SIG"],["Ad","2","SIG"],
+        ["An","3","STALE"],["hole","","",{Layer:12,Hole:["ROUND",4,40],Metallization:false}]]);
+    for (const [local,num,net] of [["m","1","VCC"],["d","2","SIG"],["n","3","GOOD"]]) f.mapping("A",num,local,net);
+    f.mapping("gone","","ghost",null);
+    const result=await f.read();
+    assert.equal(result.items.find(r=>r.id==="Am").status,"native_parent_conflict");
+    assert.equal(result.items.find(r=>r.id==="Ad").status,"native_id_missing_or_ambiguous");
+    assert.equal(result.items.find(r=>r.id==="hole").unplated_round_hole,null);
+    assert.ok(result.items.some(r=>r.kind==="source_mapping" && r.component_id==="gone"));
+    const conflicts=await f.read({net:"GOOD",designator:"Q1"});
+    assert.equal(conflicts.items.length,1);
+    assert.equal(conflicts.items[0].status,"net_conflict");
+    assert.equal(conflicts.items[0].native_net,"STALE");
+});
+
+test("pad links reject another source or changed native observation when continuing, with zero mutations",async()=>{
+    const f=padLinkHost();
+    const pins=f.component("A","Q1",[["Ap","01","N"],["Aq","1","N"]]);
+    f.mapping("A","01","p","N");f.mapping("A","1","q","N");
+    const a=await f.read({limit:1}),b=await f.read({offset:1,expected_snapshot:a.snapshot_id,limit:1});
+    assert.notEqual(a.items[0].id,b.items[0].id);
+    assert.equal(a.snapshot_id,b.snapshot_id);
+    pins[1].getState_Net=()=>"C";
+    assert.equal((await f.read({offset:1,expected_snapshot:a.snapshot_id})).issue,"pad_links_changed");
+    const source=f.source();
+    let calls=0;
+    f.api.sys_FileManager.getDocumentSource=async()=>++calls===1?source:source+'\n{"type":"NET","id":"N2"}||{}|';
+    assert.equal((await f.read()).issue,"pad_links_changed");
+    f.api.sys_FileManager.getDocumentSource=async()=>source.replace('"uuid":"pcb"','"uuid":"other"');
+    assert.equal((await f.read()).issue,"pad_links_unavailable");
+    assert.deepEqual((await padLinkHost().read()).items,[]);
+});
+
+test("component via requires unique full ID, repeated local terminal, native owner, layer and net",async()=>{
+    const f=padLinkHost();f.component("ab","U",[["ab1","01","S"]]);f.mapping("ab","01","1","S");
+    f.mapping("ab","v","v","G");f.mapping("ab","m","m","X");
+    f.vias.push(object({PrimitiveId:"abv",Net:"G"}),object({PrimitiveId:"direct",Net:"S"}));
+    f.record("VIA","direct",{});
+    const summary={primitiveId:"abv",type:"Via",componentId:"ab",net:"G",layerId:12};
+    f.summaries.push(summary,{primitiveId:"direct",type:"Via",net:"S",layerId:12});
+    let r=await f.read(),v=r.items.find(row=>row.kind==="component_via");
+    assert.equal(v.status,"component_via_id_net_agree");assert.equal(v.native_number,null);
+    assert.equal(v.source_local_id,"v");
+    assert.deepEqual([r.coverage.native_vias,r.coverage.matched_component_pads,r.coverage.matched_component_vias,
+        r.coverage.exact_id_pairs,r.coverage.unmatched_source_mappings],[2,1,1,2,1]);
+    assert.equal(r.items.find(row=>row.source_local_id==="m").status,"no_native_instance_id_match");
+    assert.ok(!r.items.some(row=>row.id==="direct"));
+    summary.componentId="other";
+    assert.equal((await f.read({expected_snapshot:r.snapshot_id})).issue,"pad_links_changed");
+    assert.equal((await f.read()).items.find(row=>row.kind==="component_via").status,"native_parent_conflict");
+    summary.componentId="ab";summary.layerId=1;
+    assert.equal((await f.read()).items.find(row=>row.kind==="component_via").status,"via_summary_unverified");
+    summary.layerId=12;summary.net="S";
+    assert.equal((await f.read()).items.find(row=>row.kind==="component_via").status,"net_conflict");
+    summary.net="G";f.component("a","J",[]);f.mapping("a","bv","bv","G");
+    r=await f.read();
+    assert.equal(r.items.find(row=>row.kind==="component_via").status,"source_instance_id_ambiguous");
+    assert.equal(r.coverage.matched_component_vias,0);
+});
 
 test("wrong tab, mismatched PCB and a switch during a read", async () => {
     const api = host();
@@ -141,6 +369,28 @@ function padInventory(){
     }));
     return {pad,native,encode,query};
 }
+test("a direct OVAL pad needs matching shape, both nominal source dimensions and a complete native tuple",async()=>{
+    const {pad,native,encode,query}=padInventory();
+    const inspect=async(tuple,tag="OVAL")=>{
+        const source=encode([{...native,defaultPad:{padType:tag,width:60,height:28}}]);
+        return (await query([{...pad,Pad:tuple}],source)).items[0];
+    };
+    const exact=await inspect(["OVAL",60,28]);
+    assert.deepEqual(exact.default_pad_mil,{type:"OVAL",width:60,height:28});
+    assert.deepEqual(exact.default_pad_evidence,{status:"matched",reason:"matching_source_dimensions"});
+    for(const [tuple,tag,reason] of [
+        [["OVAL",28,60],"OVAL","dimension_encoding_unverified"],
+        [["OVAL",1.524,28],"OVAL","dimension_encoding_unverified"],
+        [["OVAL",60,28,0],"OVAL","shape_unverified"],
+        [["OVAL",60,28],"OBLONG","shape_unverified"],
+        [["OVAL",60,28],"ROUND","shape_unverified"],
+        [["OVAL",60,28],"RECT","shape_mismatch"]
+    ]){
+        const r=await inspect(tuple,tag);
+        assert.equal(r.default_pad_mil,null);
+        assert.equal(r.default_pad_evidence.reason,reason);
+    }
+});
 test("pad dimensions separate contradicted identifiers and shapes from unknown native unit encodings",async()=>{
     const {pad,native,encode,query}=padInventory();
     for(const [getter,source,status,reason] of [

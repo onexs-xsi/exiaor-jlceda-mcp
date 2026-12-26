@@ -21,6 +21,30 @@ const INSPECT: &str = concat!(
     "\n",
     include_str!("editor/pcb_inspect.js")
 );
+const PAD_LINKS: &str = concat!(
+    include_str!("editor/pcb_guard.js"),
+    "\n",
+    include_str!("editor/source_guard.js"),
+    "\n",
+    include_str!("editor/pcb_source.js"),
+    "\n",
+    include_str!("editor/pcb_observation.js"),
+    "\n",
+    include_str!("editor/pcb_pad_links.js")
+);
+const OBSERVED: &str = concat!(
+    include_str!("editor/pcb_guard.js"),
+    "\n",
+    include_str!("editor/source_guard.js"),
+    "\n",
+    include_str!("editor/pcb_source.js"),
+    "\n",
+    include_str!("editor/pcb_observation.js"),
+    "\n",
+    include_str!("editor/pcb_netlist.js"),
+    "\n",
+    include_str!("editor/pcb_observed_views.js")
+);
 const DRC: &str = concat!(
     include_str!("editor/pcb_guard.js"),
     "\n",
@@ -37,10 +61,26 @@ enum View {
     Layers,
     /// Native lines, arcs and polyline paths on board outline layer 11. Returns the bounds of all these primitives separately. Closure and cutout topology are unchecked.
     Outline,
+    /// Straight lines, signed arcs and polylines on top/bottom silk (3/4) and board outline (11). Coordinates/width in mil, sweep in degrees. Does not establish loop closure.
+    Drawing,
     /// Placement coordinates (mil), rotation (degrees), layer and footprint. Side follows the layer. No mirror transform is inferred.
     Components,
+    /// Native Designator attributes on top or bottom silkscreen. IDs are attribute and parent IDs. Hidden values and missing positions are retained. Preview separately verifies the owner and PCB source before a move.
+    Designators,
     /// All native pads by default, including component pads. Restrict to one instance with component_id. shape is a native tuple with unverified units. Only matched direct pads have default_pad_mil. default_pad_evidence separates matching, missing and conflicting evidence.
     Pads,
+    /// Component pad ownership, exact numbers and PCB source net assignments in one snapshot.
+    /// Rows retain unnumbered pads, unknown networks, repeated numbers and unmatched source evidence.
+    /// No electrical or routed-connectivity check. Continuation requires the preceding snapshot_id.
+    PadLinks,
+    /// Terminal declarations in the native PCB PADS netlist, including empty signals and unparsed terminal names. Logical membership only. Supports net and designator.
+    Netlist,
+    /// Native primitive inventory for one named net, compared with supported serialized board primitives. Net is required. Optional id and native layer select rows. Aggregate length uses the editor's reported units.
+    NetObjects,
+    /// Current PCB source rule templates, definitions and selectors, including raw-unit context samples. Supports rule_type, rule_name and explicit NET selector names.
+    Rules,
+    /// Native axis-aligned component bounding boxes in mil. No mechanical, 3D or courtyard clearance check. Supports primitive ID, designator and layer.
+    ComponentBounds,
     /// Straight primitives on layer IDs 1, 2 and 15-44, with net, endpoints and width in mil. Does not check enabled signal status.
     Tracks,
     /// Arcs on layer IDs 1, 2 and 15-44, with net, endpoints, width in mil and native sweep in degrees. Does not check enabled signal status.
@@ -64,16 +104,23 @@ pub struct Inspect {
     pcb_id: Option<String>,
     #[serde(default)]
     view: View,
-    /// Exact primitive ID for outline, components, pads, tracks, arcs, vias, copper or texts.
+    /// Exact primitive ID. In pad_links this matches a native pad/via instance ID or a source-local ID. In rules it matches the source record ID.
     id: Option<String>,
-    /// Exact native layer ID for layers, components, pads, tracks, arcs, copper or texts.
+    /// Exact native layer ID for layers, components, component_bounds, designators, net_objects, pads, tracks, arcs, copper or texts.
     layer: Option<u32>,
-    /// Exact net for pads, tracks, arcs, nets, vias or copper. An empty string matches a native empty net.
+    /// Exact net for pads, pad_links, tracks, arcs, nets, vias, copper, netlist or a direct NET rule selector. Required for net_objects. In pad_links either
+    /// explicit source or native name can match, even if they disagree. Empty matches an explicit empty net.
     net: Option<String>,
-    /// Exact designator in the components view.
+    /// Exact designator in components, designators, component_bounds, netlist or pad_links.
     designator: Option<String>,
-    /// In the pads view, read pads from this footprint instance instead of all pads.
+    /// Exact placed component ID in pads, designators or pad_links.
     component_id: Option<String>,
+    /// In rules, match an explicit rule or selector-assignment type.
+    rule_type: Option<String>,
+    /// In rules, match an explicit rule or selector-assignment name.
+    rule_name: Option<String>,
+    /// In pad_links, netlist, net_objects, rules and component_bounds, bind to the preceding snapshot_id. Required after offset zero.
+    expected_snapshot: Option<String>,
     #[serde(flatten)]
     paging: Paging,
 }
@@ -92,11 +139,43 @@ impl Inspect {
             ));
         }
         if (self.id.is_some() && matches!(self.view, Summary | Layers | Nets))
-            || (self.layer.is_some() && matches!(self.view, Summary | Outline | Nets | Vias))
+            || (self.view == Drawing && self.layer.is_some_and(|l| !matches!(l, 3 | 4 | 11)))
+            || (self.layer.is_some()
+                && matches!(
+                    self.view,
+                    Summary | Outline | Nets | Vias | PadLinks | Netlist | Rules
+                ))
             || (self.net.is_some()
-                && !matches!(self.view, Pads | Tracks | Arcs | Nets | Vias | Copper))
-            || (self.component_id.is_some() && self.view != Pads)
-            || (self.designator.is_some() && self.view != Components)
+                && !matches!(
+                    self.view,
+                    Pads | PadLinks
+                        | Tracks
+                        | Arcs
+                        | Nets
+                        | Vias
+                        | Copper
+                        | Netlist
+                        | Rules
+                        | NetObjects
+                ))
+            || (self.view == NetObjects && self.net.as_deref().is_none_or(|s| s.trim().is_empty()))
+            || (self.component_id.is_some() && !matches!(self.view, Pads | PadLinks | Designators))
+            || (self.designator.is_some()
+                && !matches!(
+                    self.view,
+                    Components | PadLinks | Designators | Netlist | ComponentBounds
+                ))
+            || (self.id.is_some() && self.view == Netlist)
+            || ((self.rule_type.is_some() || self.rule_name.is_some()) && self.view != Rules)
+            || [self.rule_type.as_deref(), self.rule_name.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|s| s.trim().is_empty() || s.len() > 512)
+            || self
+                .expected_snapshot
+                .as_deref()
+                .is_some_and(|s| !self.view.bound() || !pcb_digest(s))
+            || (self.view.bound() && self.paging.offset > 0 && self.expected_snapshot.is_none())
         {
             return Err(invalid(
                 "Check eda_schema for the filters supported by this PCB view.",
@@ -106,9 +185,38 @@ impl Inspect {
     }
 }
 
+impl View {
+    fn bound(&self) -> bool {
+        matches!(
+            self,
+            Self::PadLinks | Self::Netlist | Self::Rules | Self::ComponentBounds | Self::NetObjects
+        )
+    }
+}
+
 fn check_page(data: &Value, pcb_id: Option<&str>, paging: &Paging) -> Result<(), Problem> {
     if let Some(issue) = data.get("issue") {
         return Err(match issue.as_str() {
+            Some("pcb_observation_unavailable") => Problem {
+                code: "pcb_observation_unavailable",
+                message: "The active board source, required native fields or observation fingerprint could not be read.",
+            },
+            Some("pcb_observation_changed") => Problem {
+                code: "pcb_observation_changed",
+                message: "The PCB source or observation changed. Restart this view from offset zero.",
+            },
+            Some("pcb_observation_size") => Problem {
+                code: "pcb_observation_size",
+                message: "The selected PCB observation exceeds its bounded data or response capacity.",
+            },
+            Some("pcb_netlist_format") => Problem {
+                code: "pcb_netlist_format",
+                message: "The native PADS netlist did not contain the recognized complete signal section. Membership was not reported.",
+            },
+            Some("pcb_net_not_observed") => Problem {
+                code: "pcb_net_not_observed",
+                message: "The exact requested net was absent from the current board's native net name inventory.",
+            },
             Some("no_active_pcb") => Problem {
                 code: "no_active_pcb",
                 message: "The requested project needs an active PCB editing tab.",
@@ -120,6 +228,18 @@ fn check_page(data: &Value, pcb_id: Option<&str>, paging: &Paging) -> Result<(),
             Some("component_missing") => Problem {
                 code: "component_missing",
                 message: "The active PCB has no matching component.",
+            },
+            Some("pad_links_changed") => Problem {
+                code: "pad_links_changed",
+                message: "The PCB source or pad observation changed. Read pad_links again from offset zero.",
+            },
+            Some("pad_links_size") => Problem {
+                code: "pad_links_size",
+                message: "The native PCB source or pad inventory exceeds the bounded ownership inspection.",
+            },
+            Some("pad_links_unavailable") => Problem {
+                code: "pad_links_unavailable",
+                message: "The desktop could not provide a stable PCB source and native pad inventory.",
             },
             Some("incomplete_drc") => Problem {
                 code: "incomplete_drc",
@@ -183,13 +303,107 @@ fn check_page(data: &Value, pcb_id: Option<&str>, paging: &Paging) -> Result<(),
     Ok(())
 }
 
+fn check_pad_links(data: &Value) -> Result<(), Problem> {
+    let count = |field: &str| {
+        data["coverage"][field]
+            .as_u64()
+            .filter(|n| *n <= 30_000)
+            .ok_or(editor::INVALID_REPLY)
+    };
+    let paired = count("exact_id_pairs")?;
+    let pads = count("matched_component_pads")?;
+    let vias = count("matched_component_vias")?;
+    if paired + count("unmatched_source_mappings")? != count("source_mappings")?
+        || pads + vias > paired
+        || pads > count("native_component_pads")?
+        || vias > count("native_vias")?
+        || vias > count("via_spatial_summaries")?
+    {
+        return Err(editor::INVALID_REPLY);
+    }
+    let items = data["items"].as_array().ok_or(editor::INVALID_REPLY)?;
+    let mut visible_pads = 0;
+    let mut visible_vias = 0;
+    for row in items {
+        let status = row["status"].as_str().ok_or(editor::INVALID_REPLY)?;
+        let via = match status {
+            "owner_id_number_net_agree" => false,
+            "component_via_id_net_agree" => true,
+            _ => continue,
+        };
+        let field = |k: &str| {
+            row[k]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or(editor::INVALID_REPLY)
+        };
+        let owner = field("component_id")?;
+        let local = field("source_local_id")?;
+        let number = field("source_number")?;
+        if field("id")?.strip_prefix(owner) != Some(local)
+            || field("native_parent_id")? != owner
+            || !row["native_net"].is_string()
+            || row["native_net"] != row["source_net"]
+        {
+            return Err(editor::INVALID_REPLY);
+        }
+        if via {
+            if row["kind"] != "component_via"
+                || number != local
+                || row.get("native_number") != Some(&Value::Null)
+                || row["summary_layer"] != 12
+                || row["summary_net"] != row["native_net"]
+            {
+                return Err(editor::INVALID_REPLY);
+            }
+            visible_vias += 1;
+        } else {
+            if row["kind"] != "component_pad"
+                || field("native_number")? != number
+                || row["native_same_number"] != 1
+                || row["source_same_number"] != 1
+            {
+                return Err(editor::INVALID_REPLY);
+            }
+            visible_pads += 1;
+        }
+    }
+    if visible_pads > pads || visible_vias > vias {
+        return Err(editor::INVALID_REPLY);
+    }
+    Ok(())
+}
+
 impl Action for Inspect {
     async fn run(self) -> Outcome {
         self.check()?;
-        let (info, mut data) = editor::query(&self.target, INSPECT, json!(self)).await?;
+        let script = match &self.view {
+            View::PadLinks => PAD_LINKS,
+            View::Netlist | View::Rules | View::ComponentBounds | View::NetObjects => OBSERVED,
+            _ => INSPECT,
+        };
+        let (info, mut data) = editor::query(&self.target, script, json!(self)).await?;
         check_page(&data, self.pcb_id.as_deref(), &self.paging)?;
         if data["view"] != json!(self.view) {
             return Err(editor::INVALID_REPLY);
+        }
+        if matches!(self.view, View::PadLinks) {
+            check_pad_links(&data)?;
+        }
+        if self.view.bound() {
+            let snapshot = data["snapshot_id"]
+                .as_str()
+                .filter(|&s| pcb_digest(s))
+                .ok_or(editor::INVALID_REPLY)?;
+            if self
+                .expected_snapshot
+                .as_deref()
+                .is_some_and(|s| snapshot != s)
+                || !data["coverage"].is_object()
+                || data["electrical_verified"] != false
+            {
+                return Err(editor::INVALID_REPLY);
+            }
         }
         data["editor"] = json!(info);
         Ok(data)
@@ -227,7 +441,7 @@ impl Drc {
         if self.pcb_id.as_ref().is_some_and(|id| id.trim().is_empty()) {
             return Err(invalid("Provide a nonblank pcb_id."));
         }
-        if self.batch_id.as_deref().is_some_and(|id| !drc_digest(id)) {
+        if self.batch_id.as_deref().is_some_and(|id| !pcb_digest(id)) {
             return Err(invalid(
                 "Provide the exact 64-character lowercase hexadecimal DRC batch_id.",
             ));
@@ -260,7 +474,7 @@ impl Drc {
         }
         let batch = data.get("batch_id").ok_or(editor::INVALID_REPLY)?;
         let has_timestamp = timestamp.as_u64().is_some_and(|t| t > 0);
-        if (has_timestamp && !batch.as_str().is_some_and(drc_digest))
+        if (has_timestamp && !batch.as_str().is_some_and(pcb_digest))
             || (!has_timestamp && !batch.is_null())
         {
             return Err(editor::INVALID_REPLY);
@@ -301,7 +515,7 @@ const DRC_BATCH_CHANGED: Problem = Problem {
     message: "This observation does not match the supplied DRC batch_id. Read again from offset zero.",
 };
 
-fn drc_digest(id: &str) -> bool {
+fn pcb_digest(id: &str) -> bool {
     id.len() == 64
         && id
             .bytes()
@@ -330,6 +544,82 @@ mod tests {
             project: "Demo".into(),
             project_id: "project-1".into(),
             mode: "ONLINE".into(),
+        }
+    }
+    #[test]
+    fn pad_links_continuation_requires_the_observed_snapshot() {
+        inspect(json!({"view":"pad_links","id":"p","net":"","component_id":"c","designator":"U1"}))
+            .check()
+            .unwrap();
+        inspect(json!({"view":"pad_links","offset":1,"expected_snapshot":"f".repeat(64)}))
+            .check()
+            .unwrap();
+        for q in [
+            json!({"view":"pad_links","offset":1}),
+            json!({"view":"pad_links","layer":1}),
+            json!({"view":"pad_links","expected_snapshot":"AB"}),
+            json!({"view":"pads","expected_snapshot":"f".repeat(64)}),
+        ] {
+            assert_eq!(inspect(q).check().unwrap_err().code, "invalid_args");
+        }
+    }
+
+    #[test]
+    fn matched_component_via_requires_the_observed_full_id_and_spatial_owner() {
+        let value = json!({
+            "coverage": {"source_mappings":1,"exact_id_pairs":1,"unmatched_source_mappings":0,
+                "matched_component_pads":0,"matched_component_vias":1,"native_component_pads":0,
+                "native_vias":2,"via_spatial_summaries":2},
+            "items":[{"kind":"component_via","status":"component_via_id_net_agree","component_id":"part",
+                "native_parent_id":"part","id":"partv","source_local_id":"v","source_number":"v",
+                "native_number":null,"native_net":"N","source_net":"N","summary_net":"N","summary_layer":12}]
+        });
+        check_pad_links(&value).unwrap();
+        for (key, replacement) in [
+            ("id", json!("v")),
+            ("source_number", json!("01")),
+            ("native_parent_id", json!("other")),
+            ("native_number", json!("v")),
+            ("summary_layer", json!(1)),
+            ("summary_net", json!("other")),
+        ] {
+            let mut changed = value.clone();
+            changed["items"][0][key] = replacement;
+            assert!(check_pad_links(&changed).is_err());
+        }
+    }
+    #[test]
+    fn observation_filters_and_continuation_are_view_specific() {
+        for view in ["pad_links", "component_bounds", "netlist", "rules"] {
+            assert!(inspect(json!({"view":view,"offset":2})).check().is_err());
+            assert!(
+                inspect(json!({"view":view,"offset":2,"expected_snapshot":"b".repeat(64)}))
+                    .check()
+                    .is_ok()
+            );
+        }
+        assert!(
+            inspect(json!({"view":"net_objects","net":"G","offset":1}))
+                .check()
+                .is_err()
+        );
+        for good in [
+            json!({"view":"rules","rule_type":"spacing","rule_name":"A","net":"ground"}),
+            json!({"view":"net_objects","net":"G","layer":1,"offset":1,"expected_snapshot":"f".repeat(64)}),
+            json!({"view":"netlist","net":"G","designator":"U1"}),
+            json!({"view":"component_bounds","id":"placed","layer":2,"designator":"U1"}),
+        ] {
+            assert!(inspect(good).check().is_ok());
+        }
+        for bad in [
+            json!({"view":"netlist","id":"pin"}),
+            json!({"view":"net_objects"}),
+            json!({"view":"net_objects","net":""}),
+            json!({"view":"components","rule_name":"A"}),
+            json!({"view":"rules","layer":1}),
+            json!({"view":"rules","rule_name":" "}),
+        ] {
+            assert!(inspect(bad).check().is_err());
         }
     }
     #[test]

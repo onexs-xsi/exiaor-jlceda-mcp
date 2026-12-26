@@ -193,6 +193,9 @@ impl Capability {
             | ("plan", Some("id" | "status"))
             | ("计划", Some("id" | "状态")) => self.id == "operation.status",
             ("project_id" | "project_uuid", None) => self.id == "editor.info",
+            ("capture_id" | "原理图采集标识", None) => {
+                matches!(self.id, "board.capture_schematic" | "board.compare_netlist")
+            }
             ("library_id" | "库标识", None) => self.id == "parts.libraries",
             (
                 "device_id" | "deviceid" | "device_uuid" | "deviceuuid" | "器件id" | "器件标识",

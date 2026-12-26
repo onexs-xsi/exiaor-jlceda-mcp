@@ -16,6 +16,8 @@ use crate::{
 };
 
 mod records;
+#[path = "board_compare/cache.rs"]
+pub(crate) mod board_observations;
 mod storage;
 pub use records::History;
 use records::status;

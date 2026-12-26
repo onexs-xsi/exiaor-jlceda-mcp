@@ -1,0 +1,188 @@
+use super::*;
+
+fn obs(pcb: bool, parts: Value) -> Observation {
+    serde_json::from_value(
+        json!({"scope":if pcb{"active_pcb_pads_and_placements"}else{"project_or_parent_netlist"},
+        "omitted":0,"parts":parts,"detached":[],"native_digest":"a".repeat(64),
+        "pads_part_table":pcb.then_some(true),"opaque_part_entries":0}),
+    )
+    .unwrap()
+}
+fn part(r: &str, u: Option<&str>, pins: Value) -> Value {
+    json!({"designator":r,"unique_id":u,"identity_conflict":false,"pins_known":true,"pins":pins})
+}
+fn pin(num: &str, net: &str, kind: &str) -> Value {
+    json!({"number":num,"net":net,"kind":kind})
+}
+fn results(s: &Observation, b: &Observation) -> Value {
+    compare::render(
+        s,
+        b,
+        View::All,
+        None,
+        None,
+        &Paging {
+            offset: 0,
+            limit: 100,
+        },
+    )
+}
+#[test]
+fn exact_number_and_three_explicit_nets_are_independent() {
+    let s = obs(
+        false,
+        json!([part(
+            "U1",
+            Some("stable"),
+            json!([
+                pin("01", "A", "schematic_pin"),
+                pin("1", "B", "schematic_pin"),
+                pin("2", "C", "schematic_pin")
+            ])
+        )]),
+    );
+    let b = obs(
+        true,
+        json!([part(
+            "U1",
+            Some("stable"),
+            json!([
+                pin("01", "A", "physical_pad"),
+                pin("01", "A", "pads_terminal"),
+                pin("1", "D", "physical_pad"),
+                pin("1", "B", "pads_terminal"),
+                pin("2", "E", "pads_terminal"),
+                pin("2", "E", "physical_pad"),
+                pin("", "", "unnumbered_component_hole")
+            ])
+        )]),
+    );
+    assert!(s.valid(false) && b.valid(true));
+    let report = results(&s, &b);
+    let counts = &report["unfiltered_status_counts"];
+    for status in [
+        "number_and_net_agree",
+        "pcb_net_evidence_conflict",
+        "declared_net_differs",
+        "unnumbered_component_hole",
+    ] {
+        assert_eq!(counts[status], 1);
+    }
+    let filtered = compare::render(
+        &s,
+        &b,
+        View::Findings,
+        Some("U1"),
+        Some("D"),
+        &Paging {
+            offset: 0,
+            limit: 1,
+        },
+    );
+    assert_eq!(filtered["total"], 1);
+    assert_eq!(filtered["items"][0]["number"], "1");
+    assert_eq!(filtered["unfiltered_status_counts"], *counts);
+}
+#[test]
+fn duplicate_or_crossed_references_cannot_reuse_a_pcb_owner() {
+    let s = obs(
+        false,
+        json!([
+            part("U1", Some("two"), json!([])),
+            part("U2", Some("one"), json!([]))
+        ]),
+    );
+    let b = obs(
+        true,
+        json!([
+            part("U1", Some("one"), json!([])),
+            part("U2", Some("two"), json!([]))
+        ]),
+    );
+    let counts = &results(&s, &b)["unfiltered_status_counts"];
+    assert_eq!(counts["identity_conflict"], 2);
+    assert_eq!(counts["pcb_component_unpaired"], 2);
+    let s = obs(
+        false,
+        json!([part("U1", None, json!([])), part("U1", None, json!([]))]),
+    );
+    assert_eq!(
+        results(&s, &b)["unfiltered_status_counts"]["identity_ambiguous"],
+        2
+    );
+}
+#[test]
+fn duplicate_pin_numbers_and_unknown_inventory_do_not_agree() {
+    let s = obs(
+        false,
+        json!([part(
+            "R1",
+            None,
+            json!([
+                pin("1", "N", "schematic_pin"),
+                pin("2", "N", "schematic_pin")
+            ])
+        )]),
+    );
+    let mut b = obs(
+        true,
+        json!([part(
+            "R1",
+            None,
+            json!([
+                pin("1", "N", "physical_pad"),
+                pin("1", "N", "physical_pad"),
+                pin("2", "N", "physical_pad")
+            ])
+        )]),
+    );
+    b.parts[0].pins_known = false;
+    let counts = &results(&s, &b)["unfiltered_status_counts"];
+    assert_eq!(counts["reference_match_uid_unverified"], 1);
+    assert_eq!(counts["terminal_number_ambiguous"], 1);
+    assert_eq!(counts["terminal_inventory_incomplete"], 1);
+}
+#[test]
+fn subset_absence_and_unpaired_net_filter_are_exposed() {
+    let mut s = obs(false, json!([]));
+    s.scope = Scope::LoadedParentUidSubset;
+    s.omitted = 3;
+    let b = obs(
+        true,
+        json!([part("Q8", None, json!([pin("2", "OUT", "physical_pad")]))]),
+    );
+    let rows = compare::render(
+        &s,
+        &b,
+        View::Findings,
+        Some("Q8"),
+        Some("OUT"),
+        &Paging {
+            offset: 0,
+            limit: 2,
+        },
+    );
+    assert_eq!(rows["items"][0]["status"], "terminal_owner_unpaired");
+    assert_eq!(
+        rows["unfiltered_status_counts"]["component_outside_captured_subset_or_absent"],
+        1
+    );
+}
+#[test]
+fn schema_accepts_the_two_exact_target_shapes() {
+    assert!(
+        serde_json::from_value::<Capture>(
+            json!({"project":"A","project_id":"p","board_id":"b","schematic_id":"s","page_id":"q"})
+        )
+        .is_ok()
+    );
+    assert!(serde_json::from_value::<Compare>(json!({"project":"A","project_id":"p","board_id":"b","pcb_id":"b1",
+        "capture_id":"pending","view":"terminals","offset":20,"limit":5,"expected_snapshot":"e".repeat(64)})).is_ok());
+    assert!(
+        serde_json::from_value::<Compare>(
+            json!({"project":"A","project_id":"p","board_id":"b","pcb_id":"b1",
+        "capture_id":"pending","path":"another-folder"})
+        )
+        .is_err()
+    );
+}

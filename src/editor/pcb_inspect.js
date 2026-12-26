@@ -93,6 +93,26 @@ return readPcb(async () => {
         return result({...selected(objects.filter(({p}) => matchId(p)), e => id(e.p), e => e.show(e.p)),
             outline_layer:outlineLayer, all_outline_primitives_bbox:bounds, closure_checked:false});
     }
+    case "drawing": {
+        const [lines,arcs,polys]=await Promise.all([eda.pcb_PrimitiveLine.getAll(undefined,layer),
+            eda.pcb_PrimitiveArc.getAll(undefined,layer),eda.pcb_PrimitivePolyline.getAll(undefined,layer)]);
+        if(![lines,arcs,polys].every(Array.isArray)) return invalid;
+        const all=[];
+        for(const [values,kind] of [[lines,"Line"],[arcs,"Arc"],[polys,"Polyline"]]) for(const p of values){
+            const l=p.getState_Layer();
+            if(!validLayer(l)) return invalid;
+            if(![3,4,11].includes(l) || layer!=null && layer!==l || !matchId(p)) continue;
+            if(!validId(id(p)) || p.getState_PrimitiveType()!==kind) return invalid;
+            all.push({p,kind});
+        }
+        if(new Set(all.map(v=>id(v.p))).size!==all.length) return invalid;
+        const data=selected(all,v=>id(v.p),({p,kind})=>kind==="Arc"?{...arc(p),interactive_mode:p.getState_InteractiveMode()}:
+            kind==="Line"?segment(p):polyline(p));
+        if(data.items.some(r=>!Number.isFinite(r.width)|| r.width<0 || (r.kind==="Polyline"?!Array.isArray(r.path):
+            ![r.start_x,r.start_y,r.end_x,r.end_y].every(Number.isFinite)) || r.kind==="Arc"&&!Number.isFinite(r.arc_angle))) return invalid;
+        if(JSON.stringify(data.items).length>512*1024) return {issue:"pcb_observation_size"};
+        return result({...data,closure_checked:false,scope:"Native graphic lines, arcs and polylines on layers 3, 4 and 11; a drawing primitive does not establish a closed board boundary."});
+    }
     case "components": {
         const parts = await eda.pcb_PrimitiveComponent.getAll(layer);
         const matches = parts.filter(p => q.designator == null || p.getState_Designator() === q.designator);
@@ -100,6 +120,22 @@ return readPcb(async () => {
             ...basic(p), ...positioned(p), layer:p.getState_Layer(), designator:p.getState_Designator() ?? null,
             name:p.getState_Name() ?? null, footprint:p.getState_Footprint() ?? null
         }));
+    }
+    case "designators": {
+        const attrs=await eda.pcb_PrimitiveAttribute.getAll(q.component_id??undefined,layer);
+        if (!idsValid(attrs)) return invalid;
+        const rows=[];
+        for (const p of attrs) {
+            if (p.getState_Key()!=="Designator" || ![3,4].includes(p.getState_Layer())) continue;
+            const row={...basic(p),...positioned(p),layer:p.getState_Layer(),component_id:p.getState_ParentPrimitiveId(),
+                designator:p.getState_Value(),value_visible:p.getState_ValueVisible()};
+            if (!validId(row.component_id) || row.kind!=="Attribute" || typeof row.designator!=="string" ||
+                typeof row.value_visible!=="boolean" || typeof row.locked!=="boolean" || !Number.isFinite(row.rotation) ||
+                !([row.x,row.y].every(Number.isFinite) || row.x===null && row.y===null)) return invalid;
+            if (matchId(p) && (q.component_id==null || row.component_id===q.component_id) &&
+                (layer==null || row.layer===layer) && (q.designator==null || row.designator===q.designator)) rows.push(row);
+        }
+        return result({...selected(rows,r=>r.id,r=>r),evidence:"native_attribute_getters"});
     }
     case "pads": {
         let pads;
