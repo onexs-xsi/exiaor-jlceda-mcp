@@ -85,7 +85,7 @@ test('逐页回读必须对应原窗口、页序、原活动页修订与单个�
     assert.equal(canSend(visit,visit.id,visit.args,next,now),false);
     assert.equal(canSend(save,save.id,save.args,next,now),false);
   }
-  for(const patch of [{dispatched:false},{dispatched:undefined},{transport_error:'cli_timeout'},
+  for(const patch of [{dispatched:false},{transport_stage:"reply_unbound"},{dispatched:undefined},{transport_error:'cli_timeout'},
     {active_restored:false},{saved:false},{verified_pages:2},{page_id:'c'},
     {before_revision:digest('5'),after_revision:digest('5')},{scope_id:digest('e')},{independent_persistence_verified:true}])
     assert.equal(receipt({...saved,...patch},save.args,save),false);

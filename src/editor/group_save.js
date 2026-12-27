@@ -4,8 +4,12 @@
 const request=req.input, origin=request.binding, main=origin.document_id;
 const started=Date.now();
 const expires=()=> Date.now()>=request.expires*1000;
-const nowLate=()=> Date.now()-started>16500;
 let phase="start",saved=false,dispatched=false;
+const deadline=()=>{
+    if(Date.now()-started<=16500)return false;
+    phase=dispatched?"readback_deadline":"precondition_deadline";
+    return true;
+};
 // A previous visit is not evidence of the active focus after a later native
 // call. Only a successful final binding check can confirm restoration.
 const response=(state,extra={})=>({state,phase,saved,dispatched,active_restored:null,...extra});
@@ -26,6 +30,7 @@ const sameTable=(a,b)=>{
 };
 let baseline=null;
 const visit=async(checks)=>{
+    if(deadline())return null;
     if (!await confirmSaveBinding(origin,true))return null;
     const first=await tabInventory();
     if(!first || first.unbound.length || tabKey(first)!==origin.tab_key ||
@@ -45,7 +50,7 @@ const visit=async(checks)=>{
             !await sameActive(last.focus))return false;
         // Finish a restoration or a post-save readback even if the deadline
         // elapsed. Do not start a new pre-save visit with an expired plan.
-        if(!dispatched && tab.tab_id!==origin.tab_id && expires())return false;
+        if(tab.tab_id!==origin.tab_id && (deadline() || !dispatched && expires()))return false;
         restored=false;
         if(await desk.activateDocument(tab.tab_id)!==true || !await sameProject() ||
             await desk.waitForDocumentReady(tab.tab_id,2000)!==true)return false;
@@ -57,7 +62,7 @@ const visit=async(checks)=>{
     };
     try {
         for(const tab of rows) {
-            if(nowLate()||!await activate(tab))return null;
+            if(deadline()||!await activate(tab))return null;
             const source=await eda.sys_FileManager.getDocumentSource();
             if(!source||!await sameActive(last.focus))return null;
             const guard=guardSource(source,tab.id,"SCH_PAGE");
@@ -100,8 +105,8 @@ try {
     }
     phase="precondition";
     if(request.mode!=="save" || !Array.isArray(request.checks) ||
-        expires() || !await visit(request.checks) || nowLate() || expires() ||
-        !await confirmSaveBinding(origin,true) || expires())return response("rejected");
+        expires() || !await visit(request.checks) || deadline() || expires() ||
+        !await confirmSaveBinding(origin,true) || deadline() || expires())return response("rejected");
     phase="save";dispatched=true;saved=null;
     const ok=await eda.sch_Document.save();
     if(ok===false){saved=false;return response("save_failed");}

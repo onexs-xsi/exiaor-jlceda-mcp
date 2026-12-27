@@ -4,7 +4,7 @@ const {readFileSync}=require('node:fs');
 const {join}=require('node:path');
 
 const AsyncFunction=(async()=>{}).constructor;
-const script=(...files)=>new AsyncFunction('eda','req','uuid','friendlyName','version',
+const script=(...files)=>new AsyncFunction('eda','req','uuid','friendlyName','version','Date=globalThis.Date',
     ['desktop',...files].map(f=>readFileSync(join(__dirname,f+'.js'),'utf8')).join('\n'));
 const inventory=op=>script('tab_inventory',op);
 const saving=op=>script('tab_inventory','source_guard','save_scope',op);
@@ -82,6 +82,32 @@ function fixture(){
     };
     return {state,eda,call,make,plan,source};
 }
+
+test('directory uses matching board child IDs and names, never a namesake alone',async()=>{
+    const {state,call,eda}=fixture();
+    const directory=script('project');
+    const board=id=>({uuid:id,name:'Same',parentProjectUuid:'proj'});
+    const one={...board('one'),pcb:{uuid:'C'},schematic:{uuid:'sheet'}};
+    const two={...board('two'),pcb:{uuid:'D'}};
+    const pcb=id=>({uuid:id,name:'Layout',parentProjectUuid:'proj',parentBoardName:'Same'});
+    const parent=(data,id)=>data.items.find(r=>r.id===id).parent_id;
+    eda.dmt_Board={getAllBoardsInfo:async()=>[one,two]};
+    eda.dmt_Pcb.getAllPcbsInfo=async()=>[pcb('C'),pcb('D'),pcb('no-link')];
+    eda.dmt_Schematic.getAllSchematicsInfo=async()=>[{...board('sheet'),parentBoardName:'Same'}];
+    state.active='C';
+    const tree=await call(directory);
+    assert.deepEqual([tree.active_kind,tree.active_id],['pcb','C']);
+    assert.deepEqual(['C','D','sheet','A','no-link'].map(id=>parent(tree,id)),['one','two','one','sheet',null]);
+    two.name='Renamed';
+    assert.equal(parent(await call(directory),'D'),null);
+    two.pcb.uuid='C';
+    assert.equal(parent(await call(directory),'C'),null);
+    one.schematic.parentProjectUuid='other';
+    assert.equal(parent(await call(directory),'sheet'),null);
+    eda.dmt_Schematic.getAllSchematicPagesInfo=async()=>[{uuid:'A',name:'A',parentSchematicUuid:'sheet',parentProjectUuid:'other'}];
+    assert.equal(await call(directory),null);
+    assert.deepEqual(state.actions,[]);
+});
 
 test('tab identifiers, navigation and selection remain scoped despite identical titles',async()=>{
     const {state,call,eda}=fixture();
@@ -189,7 +215,32 @@ test('geometry crops and exact highlights use an offscreen canvas and never chan
     assert.equal((await render({highlight_net:'absent'})).issue,'geometry_no_net');
     assert.equal((await render({bounds:[45,45,65,65]})).issue,'geometry_empty');
     assert.equal((await render({layer:1})).issue,'geometry_filter');
+    const bend={primitiveId:'w',net:'V1',line:[0,0,100,0,100,0,100,100]};
+    const crop={bounds:[10,70,20,80],highlight_net:'V1'};
+    eda.sch_PrimitiveWire.getAll=async()=>[bend];
+    assert.equal((await render(crop)).issue,'geometry_empty');
+    eda.sch_PrimitiveWire.getAll=async()=>[bend,{primitiveId:'other',line:[50,75,0,75],net:'V2'}];
+    assert.equal((await render(crop)).issue,'geometry_no_net');
+    const hit=await render({...crop,highlight_net:'V2'});
+    assert.equal(hit.geometry.objects,1);
+    assert.equal(hit.geometry.highlighted,1);
     assert.deepEqual(state.actions,[]);
+});
+
+test('crop follows projected endpoints, outlines, filled boxes, disjoint segments and paths',()=>{
+    const source=readFileSync(join(__dirname,'geometry.js'),'utf8');
+    const intersects=new Function(source+'\nreturn intersectsCrop;')();
+    const test=(shape,data,extra={})=>intersects({shape,data,bounds:[0,0,100,100],...extra},[45,45,55,55]);
+    assert.equal(test('endpoints',[0,0,100,100]),false);
+    assert.equal(test('segments',[0,0,10,10,90,90,100,100]),false);
+    assert.equal(test('path',[0,0,10,10,90,90,100,100]),true);
+    assert.equal(test('path',[0,0,100,0,100,100]),false);
+    assert.equal(test('box',[0,0,100,100]),false);
+    assert.equal(test('box',[0,0,100,100],{kind:'component'}),true);
+    const ring={shape:'circle',bounds:[0,0,100,100],data:[50,50],radius:50};
+    assert.equal(intersects(ring,[0,0,5,5]),false);
+    assert.equal(intersects(ring,[45,45,55,55]),false);
+    assert.equal(intersects(ring,[45,95,55,105]),true);
 });
 
 test('canvas observations expose incomplete families and reject changes during capture',async()=>{
@@ -203,6 +254,42 @@ test('canvas observations expose incomplete families and reject changes during c
     eda.dmt_EditorControl.getCurrentRenderedAreaImage=async id=>{state.value='Later';return capture(id);};
     assert.equal((await call(canvas('viewport'),q)).issue,'map_changed');
     assert.deepEqual(state.actions,[]);
+});
+
+test('time spent awaiting the last binding check cannot force an unverifiable save',async()=>{
+    for(const delay of ['lastCheck','nativeSave']){
+        let now=1700000000000;
+        const h=fixture(),native=saving('group_save');
+        const visit=(...args)=>native(...args,{now:()=>now});
+        h.state.tabs.push(h.make('B'));
+        const {binding}=await h.call(scope,{document_id:'A'});
+        const input={mode:'review',page_ids:['A','B'],binding,expires:now/1000+600};
+        const scene=await h.call(visit,input);
+        assert.equal(scene.state,'reviewed');
+        const checks=scene.pages.map(({id,tab_id,guard})=>({id,tab_id,guard}));
+        const read=h.eda.sys_FileManager.getDocumentSource;
+        const save=h.eda.sch_Document.save;
+        let mainReads=0;
+        h.eda.sys_FileManager.getDocumentSource=async()=>{
+            // Starting and restored binding, active source for sizing, then
+            // the independent final binding immediately before native save.
+            if(h.state.active==='A' && ++mainReads===4 && delay==='lastCheck')now+=17000;
+            return read();
+        };
+        h.eda.sch_Document.save=async()=>{
+            if(delay==='nativeSave')now+=17000;
+            return save();
+        };
+        const reply=await h.call(visit,{...input,mode:'save',checks});
+        const sent=delay==='nativeSave';
+        assert.equal(reply.phase,sent?'readback_deadline':'precondition_deadline');
+        assert.equal(reply.state,sent?'unknown':'rejected');
+        assert.equal(reply.saved,sent);
+        assert.equal(reply.dispatched,sent);
+        assert.equal(reply.active_restored,null);
+        assert.equal(h.state.active,'A');
+        assert.equal(h.state.actions.filter(([kind])=>kind==='save').length,Number(sent));
+    }
 });
 
 test('a group whose individually valid escaped pages overflow the UTF-8 reply budget never dispatches save',async()=>{

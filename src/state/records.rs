@@ -284,6 +284,7 @@ fn confirmed(intent: &Value, result: &Value) -> bool {
         let n = intent["related_pages"].as_array().map_or(0, Vec::len) + 1;
         return result["dispatched"] == true
             && result["transport_error"].is_null()
+            && result["transport_stage"].is_null()
             && result["saved"] == true
             && result["host_accepted"] == true
             && result["phase"] == "complete"
@@ -333,6 +334,24 @@ fn result_state(id: &str, intent: &Value, result: &Value) -> &'static str {
         || result["page_id"] != intent["page_id"]
         || result["pcb_id"] != intent["pcb_id"]
         || result["schematic_id"] != intent["schematic_id"]
+    {
+        return "corrupt";
+    }
+    // A failed transport never supplies trusted script flags. Older lost
+    // replies used host_accepted=false even though no host answer was known.
+    if intent["operation"] == "save_pages"
+        && !result["transport_stage"].is_null()
+        && (!matches!(
+            result["transport_stage"].as_str(),
+            Some("not_attempted" | "no_confirmed_reply" | "reply_unbound")
+        ) || !text(&result["transport_error"])
+            || result["state"] != "unknown"
+            || !result["dispatched"].is_null()
+            || !result["host_accepted"].is_null()
+            || !result["saved"].is_null()
+            || !result["verified_pages"].is_null()
+            || !result["active_restored"].is_null()
+            || !result["after_revision"].is_null())
     {
         return "corrupt";
     }
@@ -658,6 +677,7 @@ mod tests {
         assert_eq!(result_state("plan", &intent, &result), "verified");
         for (key, value) in [
             ("transport_error", json!("cli_timeout")),
+            ("transport_stage", json!("reply_unbound")),
             ("dispatched", json!(false)),
             ("verified_pages", json!(1)),
             ("active_restored", json!(false)),
@@ -689,6 +709,36 @@ mod tests {
         unknown["active_restored"] = Value::Null;
         unknown["verified_pages"] = Value::Null;
         assert_eq!(result_state("plan", &intent, &unknown), "unknown");
+    }
+
+    #[test]
+    fn transport_stage_is_never_host_evidence() {
+        let (intent, mut receipt) = group();
+        for k in [
+            "active_restored",
+            "after_revision",
+            "verified_pages",
+            "saved",
+            "dispatched",
+            "host_accepted",
+        ] {
+            receipt[k] = Value::Null;
+        }
+        receipt["state"] = json!("unknown");
+        receipt["phase"] = Value::Null;
+        receipt["verified"] = json!(false);
+        receipt["transport_error"] = json!("target_mismatch");
+        for stage in ["reply_unbound", "no_confirmed_reply", "not_attempted"] {
+            receipt["transport_stage"] = json!(stage);
+            assert_eq!(result_state("plan", &intent, &receipt), "unknown");
+            for key in ["saved", "host_accepted", "active_restored", "dispatched"] {
+                let mut forged = receipt.clone();
+                forged[key] = json!(true);
+                assert_eq!(result_state("plan", &intent, &forged), "corrupt");
+            }
+        }
+        receipt["transport_stage"] = json!("foreign");
+        assert_eq!(result_state("plan", &intent, &receipt), "corrupt");
     }
 
     #[test]

@@ -49,6 +49,17 @@ if ($null -ne $live.replacement_evidence) {
 
 每次只对照当前页的备份，检查整组图页仍属于该原理图。`sheet_evidence.current_page_order` 是当前顺序，备份列表按访问次序排列。旧回执没有父标识时 `parent_recorded=false`。关联页没有独立的保存后修订，不套用主图页的结果。新回执可在 `result.transport_error` 查看调用错误码，`dispatched=null` 表示未取得派发状态。重连后即使所有页都与备份相同，也无法据此确认上次保存或同步是否成功。不要重新发送原计划。
 
+如果出现传输错误，请把 `transport_error` 和 `transport_stage` 一起看。阶段只描述程序观察到的进度，不能替代宿主派发与保存的证据。
+
+| `transport_stage` | 观察到的情况 |
+|---|---|
+| `not_attempted` | 未能启动本次调用，可能在工程或窗口核对时已停止 |
+| `no_confirmed_reply` | 已启动调用进程，未取得可核对的答复，不能据此判断是否已经写入 |
+| `reply_unbound` | 收到含数据的答复，但未能确认它与目标窗口及工程的绑定，未采用答复内容 |
+| `null` 或缺失 | 无额外传输阶段信息。旧回执可能缺少该字段，仍需核对其他证据 |
+
+关联页保存还会在调用前估算主图页与关联图页一起返回的 UTF-8 JSON 大小。超过 15 MiB 时返回 `page_reply_too_large`，不请求保存。最后一次身份核对耗尽预留时间时，`precondition_deadline` 表示派发前停止。`readback_deadline`、`readback_limit` 表示保存请求之后的复核未完成。即使 `host_accepted=true`，也不能据此判定所有页面已经持久化。
+
 ## 逐项结果怎样看
 
 `source_relation` 比较整份图页源记录。`item_evidence` 只比较下表列出的字段。`items` 保留目标清单顺序，`counts` 按四种 `relation` 统计。

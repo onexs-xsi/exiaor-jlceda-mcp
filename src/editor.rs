@@ -169,13 +169,33 @@ fn decode(bytes: &[u8]) -> Result<Value, Problem> {
     }
 }
 
-async fn run(exe: &Path, args: &[&str], source: Option<&str>) -> Result<Value, Problem> {
+/// A transport observation only. Starting the CLI does not prove native
+/// dispatch. A parsed but unbound reply cannot establish a host outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum TransportStage {
+    NotAttempted,
+    NoConfirmedReply,
+    ReplyUnbound,
+}
+
+#[derive(Debug)]
+struct InvocationFailure {
+    problem: Problem,
+    stage: TransportStage,
+}
+
+async fn run(
+    exe: &Path,
+    args: &[&str],
+    invocation: Option<(&str, &mut TransportStage)>,
+) -> Result<Value, Problem> {
     let mut command = Command::new(exe);
     #[cfg(windows)]
     command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let mut child = command
         .args(args)
-        .stdin(if source.is_some() {
+        .stdin(if invocation.is_some() {
             Stdio::piped()
         } else {
             Stdio::null()
@@ -185,6 +205,10 @@ async fn run(exe: &Path, args: &[&str], source: Option<&str>) -> Result<Value, P
         .kill_on_drop(true)
         .spawn()
         .map_err(|_| UNAVAILABLE)?;
+    let source = invocation.map(|(code, stage)| {
+        *stage = TransportStage::NoConfirmedReply;
+        code
+    });
     // Neither CLI logs nor unrelated window metadata belong in tool errors.
     // Allows a 10 MiB native export plus base64 and the CLI envelope.
     const MAX_REPLY: u64 = 16 * 1024 * 1024;
@@ -275,14 +299,29 @@ pub async fn invoke_bound(
     input: Value,
     binding: Option<&Info>,
 ) -> Result<(Info, Value), Problem> {
-    windows::valid(target)?;
-    let exe = executable()?;
-    timeout(Duration::from_secs(30), async {
-        let before = select_window(&run(&exe, &["session", "list"],None).await?, &target.project, target.window_id.as_deref())?;
+    invoke_evidenced(target, script, input, binding)
+        .await
+        .map_err(|failure| failure.problem)
+}
+
+// The stage lives outside the timed future so a timeout during the final
+// session check retains evidence of a reply but never the untrusted data.
+async fn invoke_evidenced(
+    target: &Target,
+    script: &'static str,
+    input: Value,
+    binding: Option<&Info>,
+) -> Result<(Info, Value), InvocationFailure> {
+    let mut stage = TransportStage::NotAttempted;
+    let outcome = timeout(Duration::from_secs(30), async {
+        windows::valid(target)?;
+        let exe = executable()?;
+        let sessions = run(&exe, &["session","list"], None).await?;
+        let before = select_window(&sessions, &target.project, target.window_id.as_deref())?;
         if binding.is_some_and(|b| b.session != before.id || b.mode != before.mode) {
             return Err(CHANGED);
         }
-        let code=invocation(script,&json!({
+        let code = invocation(script, &json!({
             "project":target.project,"project_id":target.project_id,"input":input
         }));
         let mut value = run(
@@ -295,21 +334,27 @@ pub async fn invoke_bound(
                 "20000",
                 "--code-file",
                 "-",
-            ],Some(&code),
+            ],
+            Some((&code, &mut stage)),
         )
         .await?;
-        // Invocation has already returned here. A lost or ambiguous window
-        // can no longer be described as a pre-dispatch selection failure.
-        let observed = run(&exe, &["session", "list"], None).await.map_err(|_| CHANGED)?;
-        let after = select_window(&observed, &target.project, target.window_id.as_deref()).map_err(|_| CHANGED)?;
+        if value.get("data").is_some() {
+            stage = TransportStage::ReplyUnbound;
+        }
+        let observed = run(&exe, &["session", "list"], None)
+            .await
+            .map_err(|_| CHANGED)?;
+        let after = select_window(&observed, &target.project, target.window_id.as_deref())
+            .map_err(|_| CHANGED)?;
         let info = verify(&value, target, before, after)?;
         Ok((info, value.get_mut("data").ok_or(INVALID_REPLY)?.take()))
     })
     .await
-    .map_err(|_| Problem {
+    .unwrap_or(Err(Problem {
         code: "cli_timeout",
         message: "Timed out waiting for JLCEDA Pro. An invoked operation can still finish. Check the target and receipt before retrying.",
-    })?
+    }));
+    outcome.map_err(|problem| InvocationFailure { problem, stage })
 }
 
 #[cfg(test)]
@@ -451,6 +496,30 @@ mod tests {
                 CHANGED
             );
         }
+    }
+
+    #[tokio::test]
+    async fn invalid_window_never_enters_invocation() {
+        let target = Target {
+            project: PROJECT.into(),
+            project_id: Some("project-a".into()),
+            window_id: Some("short".into()),
+        };
+        let err = invoke_evidenced(&target, "return null;", Value::Null, None)
+            .await
+            .unwrap_err();
+        assert_eq!(err.stage, TransportStage::NotAttempted);
+        assert_eq!(err.problem.code, "invalid_window");
+    }
+
+    #[test]
+    fn transport_evidence_is_a_fixed_label_not_a_host_acknowledgement() {
+        assert_eq!(json!(TransportStage::NotAttempted), "not_attempted");
+        assert_eq!(
+            json!(TransportStage::NoConfirmedReply),
+            "no_confirmed_reply"
+        );
+        assert_eq!(json!(TransportStage::ReplyUnbound), "reply_unbound");
     }
 
     #[test]

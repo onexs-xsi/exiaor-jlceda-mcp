@@ -377,6 +377,34 @@ test("换件接收证据只属于同页换件回执，切换目标或取消后�
 
 const selectedSheet={project:'Demo',project_id:'A',window_id:'2'.repeat(64),document_id:'B',
   page_id:'B',schematic_id:'SCH',pcb_id:''};
+test('传输观察只说明调用链进度，未绑定的答复不能变成保存或持久化证据',async()=>{
+  for(const [stage,label] of [
+    ['not_attempted',/进程未能启动/],['no_confirmed_reply',/无法判断保存调用是否执行/],
+    ['reply_unbound',/收到调用答复.*保存结果未知/]
+  ]){
+    const data=groupReport();
+    Object.assign(data.result,{transport_stage:stage,host_accepted:null});
+    const app=await mount({initial:{plan_id:id},status:()=>data});
+    const text=cls(app.root,'rec-details').textContent;
+    assert.match(text,label);
+    assert.match(text,/宿主确认保存未核实/);
+    assert.doesNotMatch(text,/已进入原生保存调用是|宿主确认保存是|磁盘已持久化是/);
+    assert.deepEqual(writes(app),[]);
+  }
+});
+
+test('native acknowledgement followed by a readback deadline does not certify the group',async()=>{
+  const report=groupReport();
+  Object.assign(report.result,{phase:'readback_deadline',host_accepted:true,saved:true,dispatched:true,
+    transport_stage:null,transport_error:null,active_restored:null});
+  const app=await mount({initial:{plan_id:id},status:()=>report});
+  const details=cls(app.root,'rec-details').textContent;
+  assert.match(details,/宿主确认保存是/);
+  assert.match(details,/剩余时间不足.*逐页读回/);
+  assert.doesNotMatch(details,/执行时已核实|已保存是|已核对图页数/);
+  assert.deepEqual(writes(app),[]);
+});
+
 function groupReport(old=false) {
   const data=receipt(id,'unknown');
   data.intent={project_id:'A',page_id:'A',window_id:'1'.repeat(64),operation:'save_pages',save:true,

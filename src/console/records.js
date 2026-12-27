@@ -58,6 +58,7 @@
   };
   const phases = {
     reply_limit:"派发前回执容量检查",readback_limit:"保存后读回容量检查",review:"关联页核对",
+    precondition_deadline:'调用前时间检查',readback_deadline:'调用后读回超时',
     before_close:"关闭前核对",close:"关闭",closed_readback:"关闭后核对",reopen:"重开",wait_reopen:"等待就绪",reopen_readback:"重开读回",
     precondition: "执行前检查", mutation: "修改", readback: "读回", document_delta: "文档差异核对",
     before_save: "保存前检查", save: "保存", after_save: "保存后读回", saved_readback: "保存后读回", complete: "完成",
@@ -427,7 +428,7 @@
       const nativeSave=grouped||['save_active','save_close','save_reopen'].includes(intent.operation);
       if (nativeSave) {
         const accepted=result.saved===true && result.host_accepted===true &&
-          (!grouped || result.dispatched===true && result.transport_error==null) &&
+          (!grouped || result.dispatched===true && result.transport_error==null && result.transport_stage==null) &&
           result.operation===intent.operation && result.state===reply.state && result.before_revision===intent.revision &&
           result.scope_id && result.scope_id===intent.scope_id && (intent.page_id||intent.pcb_id)===(result.page_id||result.pcb_id);
         if(grouped) {
@@ -443,8 +444,19 @@
           details.append(note('关联页和活动页的预计回执过大，执行前已停止。请在桌面编辑器内核实保存。','warn'));
         if (result.phase==='readback_limit' && result.dispatched===true)
           details.append(note('保存调用后的完整读回超出容量，未能核实全部图页。请逐页检查，勿自动重试。','warn'));
-        if (result.transport_error)
-          details.append(note('桌面链路未完成核验，保存结果未知。请核对当前工程和各页内容，勿自动重试。','warn'));
+        if (result.phase==='precondition_deadline' && result.dispatched===false)
+          details.append(note('核对已用尽本次调用时限，尚未进入保存。请核对图页和活动标签。','warn'));
+        if (result.phase==='readback_deadline' && result.dispatched===true)
+          details.append(note('原生调用结束后，剩余时间不足以完成逐页读回。请分别核对目标，勿自动重试。','warn'));
+        if (result.transport_error) {
+          const evidence={
+            not_attempted:'本次调用的 CLI 进程未能启动。请核实客户端和目标，原计划号已占用。',
+            no_confirmed_reply:'CLI 调用进程已启动，未取得可核对的完整答复。无法判断保存调用是否执行。',
+            reply_unbound:'收到调用答复，但随后未能核实窗口或工程身份。答复内容已弃用，保存结果未知。'
+          };
+          details.append(note(valueOf(evidence,result.transport_stage,
+            '桌面链路未完成核验，保存结果未知。')+' 请逐页核对现场，勿自动重试。','warn'));
+        }
         if (recovery.missing_save_field)
           details.append(note('回执缺少核验字段 '+recovery.missing_save_field+'，无法确认保存和读回。请保留原记录。','warn'));
         details.append(note('宿主确认与当时的内容读回不能证明磁盘已持久化或云端已同步。'));

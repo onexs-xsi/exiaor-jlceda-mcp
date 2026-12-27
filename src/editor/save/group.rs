@@ -253,10 +253,11 @@ impl Action for SavePages {
             "page_ids":req.page_ids,"checks":pages.guards});
         check_expiry(&self.plan_id)?;
         lease.begin_with_pages(&scene.source, intent, &pages.sources)?;
-        let (mut raw, transport_error) =
-            match invoke_bound(&target, VISIT, payload, Some(&scene.info)).await {
-                Ok((_, v)) => (v, None),
-                Err(problem) => (Value::Null, Some(problem.code)),
+        let (mut raw, transport_error, transport_stage) =
+            match crate::editor::invoke_evidenced(&target, VISIT, payload, Some(&scene.info)).await
+            {
+                Ok((_, data)) => (data, None, None),
+                Err(failure) => (Value::Null, Some(failure.problem.code), Some(failure.stage)),
             };
         let after = raw["source"]
             .as_str()
@@ -285,10 +286,11 @@ impl Action for SavePages {
             "unknown"
         };
         let receipt = json!({"state":state,"verified":verified,"saved":raw["saved"],"operation":"save_pages",
-            "page_id":req.document_id,"plan_id":self.plan_id,"phase":raw["phase"],"host_accepted":raw["saved"]==true,
+            "page_id":req.document_id,"plan_id":self.plan_id,"phase":raw["phase"],
+            "host_accepted":if raw["dispatched"]==true { raw["saved"].as_bool() } else { None },
             "active_restored":raw["active_restored"],"before_revision":scene.revision,"after_revision":after,
             "scope_id":scene.scope_id,"verified_pages":verified.then_some(pages.summary.len()),
-            "transport_error":transport_error,"dispatched":raw["dispatched"],
+            "transport_error":transport_error,"transport_stage":transport_stage,"dispatched":raw["dispatched"],
             "independent_persistence_verified":false});
         lease.finish(&receipt)?;
         match state {

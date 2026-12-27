@@ -87,7 +87,7 @@
       v.plan_id===args.plan_id && v.page_id===r.document_id && v.scope_id===r.scope_id &&
       (v.project_id==null || v.project_id===r.project_id) && (v.window_id==null || v.window_id===r.window_id) &&
       v.operation==='save_pages' && v.verified===true && v.state==='verified' && v.phase==='complete' &&
-      v.dispatched===true && v.transport_error==null &&
+      v.dispatched===true && v.transport_error==null && v.transport_stage==null &&
       v.host_accepted===true && v.saved===true && v.active_restored===true &&
       v.independent_persistence_verified===false && v.verified_pages===r.page_ids.length &&
       hash(v.before_revision) && v.before_revision===v.after_revision &&

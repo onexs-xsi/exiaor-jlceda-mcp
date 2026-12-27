@@ -174,7 +174,7 @@
     if(!req || !plan(s.plan_id)||s.plan_id!==v.plan_id || v.operation!=='save_pages' ||
        !matching(req.document_id,v.page_id) || !hash(req.scope_id) || v.scope_id!==req.scope_id ||
        v.state!=='verified'||v.verified!==true||v.saved!==true ||v.host_accepted!==true ||
-       v.dispatched!==true||v.transport_error!=null||
+       v.dispatched!==true||v.transport_error!=null||v.transport_stage!=null||
        v.phase!=='complete'||v.active_restored!==true||v.independent_persistence_verified!==false ||
        !Array.isArray(req.page_ids) || req.page_ids[0]!==v.page_id || req.page_ids.length!==v.verified_pages ||
        req.page_ids.length<2 || req.page_ids.length>12 || !req.page_ids.every(text) ||
