@@ -1,6 +1,7 @@
 //! Export one native PCB artifact to a new local file and verify the bytes read back.
 pub(super) mod csv;
 mod pads;
+mod step;
 use std::{
     collections::{BTreeMap, HashSet},
     path::PathBuf,
@@ -44,6 +45,8 @@ enum Format {
     PickPlaceXlsx,
     /// Native Gerber ZIP. Request mm, X/Y 4:5 and plated/non-plated drills. Publish only when recognized artwork declares the requested units and precision and recognized drills declare mm. Drill coordinate format and layer-stack completeness are unverified.
     GerberZip,
+    /// Native STEP assembly with Component Model requested and height-based model generation disabled. The host may load linked models. STEP structure is checked; component coverage and mechanical placement are unverified.
+    AssemblyStep,
     /// Active PCB native PADS declarations as a new .asc file. Preserve the first returned string in UTF-8, including any native BOM, line endings and header encoding declaration. Compare a second native read between stable PCB source observations. Does not save the board.
     PadsNetlistAsc,
 }
@@ -78,6 +81,7 @@ impl Format {
             Self::BomCsv | Self::PickPlaceCsv => "csv",
             Self::PickPlaceXlsx => "xlsx",
             Self::GerberZip => "zip",
+            Self::AssemblyStep => "step",
             Self::PadsNetlistAsc => "asc",
         }
     }
@@ -108,6 +112,7 @@ impl Format {
                 Some(check)
             }
             Self::GerberZip => gerber_zip(bytes, content),
+            Self::AssemblyStep => step::validate(bytes),
             Self::PadsNetlistAsc => pads::validate(bytes, content),
         }
     }
@@ -265,6 +270,9 @@ impl Action for Export {
         if is_pads {
             receipt["saved"] = json!(false);
             receipt["captured_at_unix_ms"] = receipt["format_check"]["captured_at_unix_ms"].clone();
+        }
+        if matches!(self.format, Format::AssemblyStep) {
+            receipt["saved"] = json!(false);
         }
         Ok(receipt)
     }

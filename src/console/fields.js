@@ -215,8 +215,8 @@
     schematic_id:['原理图标识','如提供，须与当前页的上级原理图一致。']
   });
   add('pcb.export', {
-    format: ['导出内容', '可选当前视口 PNG、物料 CSV、贴片坐标 CSV 或 XLSX、Gerber ZIP 或原生 PADS 网表（pads_netlist_asc）。贴片坐标 XLSX（pick_place_xlsx）仅核对工作簿结构，毫米为请求单位。导出不代表制造检查通过。'],
-    output: ['新导出文件', '提供带匹配扩展名的本机绝对文件路径，父目录须已存在。贴片坐标工作簿使用新的 .xlsx 文件。PADS 网表使用新的 .asc 文件，按 UTF-8 写入。']
+    format: ['导出内容', '可选当前视口 PNG、物料 CSV、贴片坐标 CSV 或 XLSX、Gerber ZIP、装配 STEP 或原生 PADS 网表（pads_netlist_asc）。贴片坐标 XLSX（pick_place_xlsx）仅核对工作簿结构，毫米为请求单位。导出不代表制造检查通过。'],
+    output: ['新导出文件', '提供带匹配扩展名的本机绝对文件路径，父目录须已存在。装配使用 .step，可能加载关联模型，需另查模型覆盖和位置。贴片坐标工作簿使用新的 .xlsx 文件。PADS 网表使用新的 .asc 文件，按 UTF-8 写入。']
   });
   add('operation.history', {
     project_id: ['工程标识', '按桌面工程 UUID 查询本机操作回执，不访问编辑器。']

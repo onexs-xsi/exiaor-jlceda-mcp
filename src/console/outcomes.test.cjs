@@ -13,6 +13,7 @@ test("PCB 贴片坐标 XLSX 仅带入当前板的导出表单，使用独立扩�
   const {window,root}=createDom(readFileSync(join(__dirname,"export_choices.js"),"utf8"),"export_choices.js");
   const {extension,attach}=window.exportChoices;
   assert.equal(extension("pcb.export","pick_place_xlsx"),"xlsx");
+  assert.equal(extension("pcb.export","assembly_step"),"step");
   assert.equal(extension("pcb.export","pick_place_csv"),"csv");
   assert.equal(extension("schematic.export","pick_place_xlsx"),"");
   const active={id:"b",name:"演示板",tab_id:"tab",active:true,kind:"pcb",schematic_id:null};
@@ -351,6 +352,18 @@ test("PADS 失败回执保留请求目标，区分发布前拒绝、磁盘读回
   for(const code of ["cli_failed","gerber_unit_mismatch","outcome_unknown"]) show("pcb.export",error(code),s,null);
   for(const change of [{project_id:""},{pcb_id:""},{output:"net.asc"},{window_id:"bad"}])
     show("pcb.export",error("pads_export_changed"),{...s,...change},null);
+});
+test('装配 STEP 回执只证明有可解析的实体，不断言模型覆盖和位置',()=>{
+  const s={...editor,window_id:digest,pcb_id:'b',format:'assembly_step',output:'/output/case.step'};
+  const c={kind:'step_part21',mode_requested:'Outfit',elements_requested:['Component Model'],entity_records:712,
+    auto_generate_models_requested:false,header_sections_checked:true,entity_references_resolved:true,
+    component_coverage_verified:false,model_transforms_verified:false};
+  const v={editor:{...editor,window_id:digest},pcb:{id:'b'},format:s.format,output:s.output,bytes:1024,sha256:digest,
+    readback_verified:true,saved:false,source_stability:{canonical_header_equal:true,body_equal:true,body_utf16_units:20},format_check:c};
+  show('pcb.export',v,s,['装配 STEP','实体记录数712','模型覆盖','机械 CAD']);
+  for(const patch of [{entity_records:0},{component_coverage_verified:true},{entity_references_resolved:false},{mode_requested:'Other'}])
+    show('pcb.export',{...v,format_check:{...c,...patch}},s);
+  show('pcb.export',{...v,saved:true},s);
 });
 test("manufacturing summary requires file unit counts and format evidence, including archives with no recognized drill",()=>{
   const s={...editor,pcb_id:"b",format:"gerber_zip",output:drive+"\\out\\m.zip"};

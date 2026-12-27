@@ -58,7 +58,7 @@ function fixture(format, overrides = {}) {
         dmt_Pcb:{getCurrentPcbInfo:async () => ({uuid:"board",name:"Board",parentProjectUuid:"project"})},
         dmt_EditorControl:{getCurrentRenderedAreaImage:file("canvas")},
         pcb_Document:overrides.origin && {getCanvasOrigin:()=>overrides.origin(doc)},
-        pcb_ManufactureData:{getBomFile:file("bom"),getPickAndPlaceFile:file("placement"),getGerberFile:file("gerber")}
+        pcb_ManufactureData:{getBomFile:file("bom"),getPickAndPlaceFile:file("placement"),getGerberFile:file("gerber"),get3DFile:file("step")}
     };
     const input = {pcb_id:"board",format,max_bytes:1024,...overrides.input};
     return {calls,contents,invoke:() => run(eda,{input},"project")};
@@ -86,6 +86,22 @@ test("native revision comparison ignores volatile metadata and rejects actual co
     reads=0;
     const changed=await fixture("bom_csv",{source:async()=>reads++?rawSource.replace("CANVAS","LINE"):rawSource}).invoke();
     assert.equal(changed.issue,"export_revision_changed");assert.equal(changed.encoded,undefined);
+});
+test("STEP uses native assembly bytes without generated substitutes and refuses a changed source or tab",async()=>{
+    // These bytes exercise transfer only; the independent Part 21 parser checks structure before publishing.
+    const raw=Buffer.from("ISO-10303-21;\r\n","ascii");
+    const native=()=>new Blob([raw]);
+    const request=fixture("assembly_step",{makeBlob:native});
+    const result=await request.invoke();
+    assert.deepEqual(request.calls,[["step","assembly","step",["Component Model"],"Outfit",false]]);
+    assert.deepEqual(Buffer.from(result.encoded,"base64"),raw);
+    assert.equal(result.source_stability.body_equal,true);
+    let observations=0;
+    const changed=fixture("assembly_step",{makeBlob:native,source:()=>observations++?rawSource.replace("CANVAS","LINE"):rawSource});
+    assert.equal((await changed.invoke()).issue,"export_revision_changed");
+    const switched=fixture("assembly_step",{makeBlob:doc=>{doc.tabId="other";return native();}});
+    assert.equal((await switched.invoke()).issue,"pcb_changed");
+    assert.equal((await fixture("assembly_step",{makeBlob:()=>undefined}).invoke()).issue,"no_file");
 });
 test("placement and Gerber capture two independent finite canvas offsets in mil without inferring manufacturing origin",async()=>{
     for(const format of ["pick_place_csv","pick_place_xlsx","gerber_zip"]){

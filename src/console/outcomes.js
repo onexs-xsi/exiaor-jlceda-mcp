@@ -23,7 +23,7 @@
     png:'原理图 PNG', svg:'原理图 SVG', pdf:'原理图 PDF', xlsx:'原生物料 XLSX', csv:'原生物料 CSV', json:'原生网表 JSON',
     viewport_png:'PCB 可视区域 PNG', bom_csv:'PCB 原生物料 CSV', pick_place_csv:'贴装坐标 CSV',
     pick_place_xlsx:'PCB 原生贴片坐标 XLSX',
-    gerber_zip:'Gerber ZIP', pads_netlist_asc:'PCB 原生 PADS 网表 (.asc)', materials_csv:'器件明细 CSV', connections_json:'图页接线证据 JSON'
+    assembly_step:'PCB 装配 STEP', gerber_zip:'Gerber ZIP', pads_netlist_asc:'PCB 原生 PADS 网表 (.asc)', materials_csv:'器件明细 CSV', connections_json:'图页接线证据 JSON'
   };
 
   const itemTypes={board:'逻辑板',schematic:'原理图',pcb:'PCB',page:'图页'};
@@ -507,6 +507,15 @@
     if (format==='viewport_png' && c.chunk_crcs_verified===true && c.scanline_filters_verified===true &&
         count(c.width_px) && c.width_px>0 && count(c.height_px) && c.height_px>0)
       return [['当前视口',c.width_px+' × '+c.height_px+' 像素']];
+    if (format==='assembly_step') {
+      if (c.kind!=='step_part21' || c.mode_requested!=='Outfit' || !Array.isArray(c.elements_requested) ||
+          c.elements_requested.length!==1 || c.elements_requested[0]!=='Component Model' ||
+          c.auto_generate_models_requested!==false || c.header_sections_checked!==true ||
+          !count(c.entity_records) || !c.entity_records || c.entity_references_resolved!==true ||
+          c.component_coverage_verified!==false || c.model_transforms_verified!==false) return null;
+      return [['STEP 结构','Part 21 文件头、数据段和实体引用已核对'],['实体记录数',c.entity_records],
+        ['模型请求','已关联的器件模型，不按高度生成替代模型']];
+    }
     if (format==='pick_place_xlsx') {
       if (c.check!=='xlsx_package_and_sheet_links' || c.member_checksums_verified!==true ||
           c.workbook_sheet_links_checked!==true || !count(c.zip_entries) || c.zip_entries<5 || c.zip_entries>512 ||
@@ -713,7 +722,13 @@
           }
           rows.push(['制造原点','未核实。请对照实际导出资料。']);
         }
-        if (v.format==='pick_place_xlsx') {
+        if (v.format==='assembly_step') {
+          if (!/\.step$/i.test(v.output) || v.bytes>10*1024*1024 || !hash(v.editor.window_id) ||
+              v.saved!==false || v.error || v.issue || v.ok===false || v.state!=null) return null;
+          rows.push(['导出前后','活动 PCB 源正文及规范化文件头一致']);
+          note='实体记录数不能用于统计器件。请在机械 CAD 中另查模型覆盖、装配位置、轴向和碰撞。';
+          tone='warn';
+        } else if (v.format==='pick_place_xlsx') {
           if (!/\.xlsx$/i.test(v.output) || v.bytes>10*1024*1024 || !hash(v.editor.window_id) ||
               v.saved===true || v.error || v.issue || v.ok===false || v.state!=null) return null;
           rows.push(['导出前后','活动 PCB 源正文及规范化文件头一致']);
@@ -751,7 +766,7 @@
     if ((file||exporting) && !localPath(output)) return null;
     if (exporting && (id==='file.export' ? !localPath(s.path) || !['materials_csv','connections_json'].includes(s.format) :
         !text(s.project) || !text(s.project_id) || (id==='pcb.export' ?
-          !text(s.pcb_id) || !['viewport_png','bom_csv','pick_place_csv','pick_place_xlsx','gerber_zip','pads_netlist_asc'].includes(s.format) :
+          !text(s.pcb_id) || !['viewport_png','bom_csv','pick_place_csv','pick_place_xlsx','gerber_zip','assembly_step','pads_netlist_asc'].includes(s.format) :
           !text(s.page_id) || !(id==='schematic.report'?['html','json']:['png','svg','csv','xlsx','pdf','json']).includes(s.format)))) return null;
     const rows=[['返回代码',e.code]];
     if (native || file) rows.push(['请求计划',s.plan_id]);

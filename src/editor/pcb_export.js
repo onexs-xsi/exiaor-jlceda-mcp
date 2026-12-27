@@ -30,6 +30,9 @@ return readPcb(async () => {
     case "bom_csv":
         blob = await eda.pcb_ManufactureData.getBomFile("materials", "csv");
         break;
+    case "assembly_step":
+        blob = await eda.pcb_ManufactureData.get3DFile("assembly", "step", ["Component Model"], "Outfit", false);
+        break;
     case "pick_place_csv":
     case "pick_place_xlsx":
         blob = await eda.pcb_ManufactureData.getPickAndPlaceFile("placement", q.format==="pick_place_xlsx"?"xlsx":"csv", "mm");

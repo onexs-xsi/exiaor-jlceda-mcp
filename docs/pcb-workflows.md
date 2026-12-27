@@ -198,6 +198,18 @@ XLSX 保留桌面贴片坐标接口返回的原始字节。工具核对导出前
 
 `coordinate_pairs.mid/reference/pad` 分别对应中心、参考点和焊盘坐标。每组独立报告 X/Y 列及有限数值对、两轴均有毫米证据、含其他已知单位或单位冲突、单位尚不明确的行数。可选列缺少、只出现一轴、重名时，`columns` 分别为 `missing`、`partial`、`ambiguous`；这时 `unreadable_pairs` 表示按这些列无法核对的行数。即使中心坐标的单位已确认，也须单独查看参考点和焊盘坐标。制造原点及文件与板上器件清单的覆盖关系仍需自行核对。
 
+## 导出当前 PCB 的装配 STEP
+
+在 EDA 中激活目标 PCB。为 `pcb.export` 选择 `assembly_step`，指定已有本地目录中的新 `.step` 文件。桌面按装配体（`Outfit`）导出，请求元素为器件模型（`Component Model`），并关闭按器件高度自动生成占位模型。宿主可能加载已关联的库模型。只有原先以 STEP 导入的器件模型能体现在该导出中。
+
+```powershell
+$destination = Join-Path (Get-Location).ProviderPath 'assembly-001.step'
+($pcb + @{format='assembly_step'; output=$destination}) |
+    ConvertTo-Json -Compress | exiaor-jlceda-mcp write pcb.export --stdin
+```
+
+工具在导出前后核对同一活动标签和板源，将宿主原始字节写入新文件后回读 SHA-256。`saved=false` 表示没有调用 PCB 保存。支持 10 MiB 以内、单一 DATA 段、自包含的 STEP Part 21 交换文件。核对标准头、非空实体记录、文件内实体引用和结束标记；截断、重复实体号或悬空引用会阻止发布。`format_check.entity_records` 是文件实体记录数。器件覆盖、三维变换、高度和干涉仍需在机械 CAD 中对照实际装配要求复核。
+
 ## 导出当前 PCB 的原生 PADS 网表
 
 在 EDA 中激活目标 PCB，选一个已存在的本地目录，为本次捕获指定尚不存在的 `.asc` 文件。此操作创建本机文件，使用 CLI 的 `write` 入口。

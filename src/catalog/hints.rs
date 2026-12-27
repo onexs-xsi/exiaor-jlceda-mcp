@@ -293,6 +293,10 @@ fn formats(id: &str) -> &'static [Hint] {
                 "贴片坐标xlsx 导出贴片坐标xlsx 贴片坐标excel 导出贴片坐标excel 贴装坐标xlsx 贴片xlsx 贴片excel cpl_xlsx pick_and_place_xlsx placement_xlsx",
             ),
             (
+                "assembly_step",
+                "step step装配 导出step 导出装配step 装配step 机械装配 导出装配体 导出三维装配 三维装配 step_assembly",
+            ),
+            (
                 "gerber_zip",
                 "gerber 导出gerber gerber压缩包 导出光绘文件 光绘zip",
             ),
@@ -1294,6 +1298,7 @@ mod tests {
     fn format_search_preserves_ambiguous_and_conflicting_requests() {
         for (q, id, fmt) in [
             ("导出 PCB 贴片坐标 Excel", "pcb.export", "pick_place_xlsx"),
+            ("导出 PCB 装配 STEP", "pcb.export", "assembly_step"),
             ("pick and place csv", "pcb.export", "pick_place_csv"),
             ("原理图 PDF", "schematic.export", "pdf"),
             ("文件 导出接线证据 JSON", "file.export", "connections_json"),
