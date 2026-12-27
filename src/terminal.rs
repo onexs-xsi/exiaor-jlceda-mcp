@@ -37,7 +37,8 @@ Capability diagnostics:
   {NAME} read <id> (--stdin | --json <object>) [--output <file>]
   {NAME} plan <write-id> --expect-plan <complete-plan-id> --stdin
   {NAME} write <id> (--stdin | --json <object>)
-  {NAME} batch --stdin [--allow-write]
+  {NAME} batch --stdin [--allow-write] [--progress] [--journal <new-file.ndjson>]
+  {NAME} batch status --journal <file.ndjson> [--run <run-id>] [--task <line>]
 
 find      Search by keyword, ID or format. Use next_offset for the next page.
 schema    Use --kind to focus on one operation or format, e.g.
@@ -68,7 +69,12 @@ batch     Send one UTF-8 JSON object per line. Example:
           Use find, schema, read or write with the corresponding tool arguments.
           Each complete line is limited to 1 MiB (write: 2 MiB). Writes require
           both --allow-write and confirmed:true on that line. No rollback.
-          Each line gets a numbered stdout response. Stops on the first error."
+          Each line gets a numbered stdout response. Stops on the first error.
+          --progress emits separate JSON Lines on stderr. --journal uses a
+          new absolute .ndjson file outside project directories. Read it with
+          batch status, optionally selecting an input line by number.
+          No request bodies or receipts are logged. Missing completion does
+          not prove a write was skipped. Never automatically replay a batch."
     );
 }
 

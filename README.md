@@ -101,7 +101,7 @@ $projectName = Read-Host '输入已打开的完整工程名'
 
 ## 直接在终端查找和调用
 
-`find`、`schema`、`read` 和 `write` 每次处理一个请求，使用下方 MCP 章节中的同一套能力 ID、参数和读写规则。连续调用可用 [batch --stdin](docs/terminal-batch.md)，每行一条 JSON，复用最近记录，失败即停。以下示例适用于 PowerShell 7。
+`find`、`schema`、`read` 和 `write` 每次处理一个请求，使用下方 MCP 章节中的同一套能力 ID、参数和读写规则。连续调用可用 [batch --stdin](docs/terminal-batch.md)，每行一条 JSON，复用最近记录，失败即停。可加 `--progress` 在标准错误实时显示进度，用 `--journal` 选择一个全新的 `.ndjson` 文件。中断后用 `batch status --journal <绝对路径> --task <行号>` 查看该行的已记录状态。进度日志不保存参数和结果，缺少结束记录时不要重放写入。以下示例适用于 PowerShell 7。
 
 ```powershell
 cargo run --locked -- find "原理图" --channel cli --access read --limit 3

@@ -1,4 +1,7 @@
 //! One request at a time. Never start the next call before flushing this reply.
+mod progress;
+
+use progress::{Event, Op, Tracker};
 use std::{
     io::{self, BufRead, BufWriter, Read, Write},
     process::ExitCode,
@@ -32,6 +35,17 @@ enum Request {
         #[serde(default)]
         confirmed: bool,
     },
+}
+
+impl Request {
+    fn operation(&self) -> Op {
+        match self {
+            Self::Find { .. } => Op::Find,
+            Self::Schema { .. } => Op::Schema,
+            Self::Read { .. } => Op::Read,
+            Self::Write { .. } => Op::Write,
+        }
+    }
 }
 
 const TOO_LARGE: Problem = Problem {
@@ -146,12 +160,13 @@ fn emit(
     Ok(stop)
 }
 
-async fn stream(allow_write: bool) -> Result<ExitCode, Value> {
+async fn stream(allow_write: bool, mut tracker: Tracker) -> Result<ExitCode, Value> {
     let server = Server::default();
     let input = io::stdin();
     let mut output = BufWriter::new(io::stdout());
     let limit = if allow_write { WRITE_LIMIT } else { READ_LIMIT };
     let mut bytes = Vec::new();
+    tracker.record(0, Op::Batch, Event::RunStarted)?;
     for line in 1_u64.. {
         bytes.clear();
         let n = input
@@ -162,18 +177,35 @@ async fn stream(allow_write: bool) -> Result<ExitCode, Value> {
         if n == 0 {
             break;
         }
-        let result = match parse(line, &bytes, allow_write) {
-            Ok((request, preview)) => execute(&server, request, preview)
-                .await
-                .map_err(|problem| (ExitCode::FAILURE, problem)),
-            Err(problem) => Err((ExitCode::from(2), error(problem))),
+        let (op, event, result) = match parse(line, &bytes, allow_write) {
+            Ok((request, preview)) => {
+                let op = request.operation();
+                // Record the intent before giving the server a chance to dispatch.
+                tracker.record(line, op, Event::Started)?;
+                let result = execute(&server, request, preview)
+                    .await
+                    .map_err(|problem| (ExitCode::FAILURE, problem));
+                let event = match &result {
+                    Ok((_, false)) => Event::Completed,
+                    _ if op == Op::Write => Event::Unknown,
+                    _ => Event::Failed,
+                };
+                (op, event, result)
+            }
+            Err(problem) => (
+                Op::Input,
+                Event::Rejected,
+                Err((ExitCode::from(2), error(problem))),
+            ),
         };
-        if let Some(stop) =
-            emit(&mut output, line, result).map_err(|_| interrupted(line, "stdout"))?
-        {
+        let stop = emit(&mut output, line, result).map_err(|_| interrupted(line, "stdout"))?;
+        tracker.record(line, op, event)?;
+        if let Some(stop) = stop {
+            tracker.record(0, Op::Batch, Event::RunStopped)?;
             return Ok(stop);
         }
     }
+    tracker.record(0, Op::Batch, Event::RunCompleted)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -218,19 +250,32 @@ fn unverified_receipt_never_becomes_an_error_log_payload() {
 }
 
 pub(super) async fn run(options: &[&str]) -> ExitCode {
-    let allow_write = match options {
-        ["--stdin"] => false,
-        ["--stdin", "--allow-write"] | ["--allow-write", "--stdin"] => true,
-        _ => {
-            let _ = writeln!(
-                io::stderr(),
-                "{}",
-                json!({"code":"invalid_arguments","message":"Use batch --stdin [--allow-write]."})
-            );
+    let mode = match progress::parse(options) {
+        Ok(mode) => mode,
+        Err(problem) => {
+            let _ = writeln!(io::stderr(), "{}", error(problem));
             return ExitCode::from(2);
         }
     };
-    stream(allow_write).await.unwrap_or_else(|issue| {
+    let result = match mode {
+        progress::Mode::Status { journal, run, task } => {
+            return super::finish(
+                progress::status(journal, run, task).map_err(error),
+                false,
+                io::stdout().lock(),
+                io::stderr().lock(),
+            );
+        }
+        progress::Mode::Stream {
+            allow_write,
+            progress,
+            journal,
+        } => match Tracker::new(progress, journal) {
+            Ok(tracker) => stream(allow_write, tracker).await,
+            Err(problem) => Err(error(problem)),
+        },
+    };
+    result.unwrap_or_else(|issue| {
         let _ = writeln!(io::stderr(), "{issue}");
         ExitCode::FAILURE
     })

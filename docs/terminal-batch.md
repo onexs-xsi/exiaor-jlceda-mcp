@@ -50,6 +50,38 @@ if ($LASTEXITCODE -ne 0) { throw '批量调用已停止，请查看最后的响�
 
 例如新建目录工程时，先用 `file.create_preview` 指定新的绝对输出目录、原理图和图页。检查回执后，把 `result.request` 原对象与 `result.plan_id` 原字符串放入 `file.create` 的内层 `args`。批量入口不会替换占位符或串接上一步的参数。确认字段不替代能力要求的计划、工程身份或保存范围。成功结果可能包含工程内容，请谨慎保存输出。
 
+## 跟踪长批次和核对中断位置
+
+需要实时观察时加 `--progress`，进度事件逐行送到标准错误。需要稍后查询时加 `--journal`，指定工程目录外全新的本机绝对 `.ndjson` 文件。这两个开关可分别使用，原标准输出的 `line`、`ok`、`result` 和 `error` 结构不变。不加开关不会生成进度文件。
+
+在程序所在的可信目录运行下面的 PowerShell 7 示例。示例只查本机服务信息，使用随机新文件名。保存进度与执行工具写入各自独立，`--journal` 不授予工具写入权限。
+
+```powershell
+$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$journal = Join-Path $PWD.Path ("进度-" + [guid]::NewGuid().ToString("N") + ".ndjson")
+@(
+  '{"op":"schema","args":{"id":"server.info"}}'
+  '{"op":"read","args":{"id":"server.info"}}'
+) | .\exiaor-jlceda-mcp.exe batch --stdin --progress --journal $journal
+$batchExit = $LASTEXITCODE
+$raw = & .\exiaor-jlceda-mcp.exe batch status --journal $journal
+if ($LASTEXITCODE -ne 0) { throw '未能读取批次进度，请核对原始输出。' }
+$run = $raw | ConvertFrom-Json
+$run
+& .\exiaor-jlceda-mcp.exe batch status --journal $journal --run $run.run_id --task 1
+"原批次退出码 $batchExit"
+```
+
+批次仍在运行时，也可在另一个终端以同一绝对路径调用 `batch status`。它只读取当前可见的文件前缀，不联系编辑器，不恢复操作。可用 `--run` 核对之前独立保存的 `run_id`，防止看错批次。省略 `--task` 时显示最后一条任务；指定时使用从 1 开始的原输入行号，等于标准输出的 `line`。
+
+每条事件只含版本、随机 `run_id`、`task_id`、固定操作类别 `op`、事件名和自批次开始的 `elapsed_ms`。批次本身使用 `task_id:0`。不会记录用户输入的能力 ID、原始参数、计划编号、工程名、目录路径、回执正文或错误详情。日志路径本身可能出现在进程命令行和 Shell 历史中。请分别读取两个输出流，不要用 `2>&1` 混合完整回执和进度。
+
+- 批次事件有 `run_started`、`run_completed` 和 `run_stopped`。开始处理有效任务前记录 `started`，启用日志时先同步该记录。只有在相应标准输出行已成功刷新后，才记录任务的最终事件。请求格式或许可在批量入口被拒绝时，只有 `rejected`，没有 `started`。
+- `batch status` 成功退出只说明读到了进度。顶层 `status` 为 `completed`、`stopped` 或 `unreported`。后者说明还没看到批次终止事件，可能仍在运行、等待下一行，也可能已经中断。`completed_tasks` 是已记录成功的任务数量。`elapsed_ms` 截至最后一条已读取的事件。
+- `task.status` 可能是 `completed`、`failed`、`rejected`、`unknown`、`unreported` 或 `not_reported`。写入提交给服务后，任何非成功结果都保守记为 `unknown`，即使原回复能提供更具体的原因。写入只有开始记录而无最终事件时也显示 `unknown`。其他只有开始记录的任务显示 `unreported`。没有找到所选行时显示 `not_reported`。
+- `task.started` 表示是否记录了开始处理，不证明已送达宿主；`task.reported` 表示是否记录了任务最终事件。末尾不完整的行不参与判断，并以 `tail_incomplete:true` 标记。**缺少记录不能证明没有写入。** 进度不是完整回执，也不能证明来源真实。应保留原始标准输出，在原渠道核对后再作决定，不要自动重放。
+- 日志上限 32 MiB，每次用新路径，不追加、不覆盖。进度流写入失败或日志空间不足时停止处理，检查 `batch_progress_interrupted` 和最后的原始响应。程序不会清理已完成的文件或已产生的修改。
+
 ## 输入限制和中断处理
 
 - 每行一个 UTF-8 JSON 对象，键名在各自对象内唯一。允许首行 UTF-8 BOM、LF、CRLF 及无换行的最后一行。空行、注释、多行对象会中止执行。空输入直接结束。
@@ -128,6 +160,7 @@ $arguments
 | `file.create_preview` | `file.create` |
 | `file.design_preview` | `file.design` |
 | `file.wiring_preview` | `file.wiring` |
+| `file.batch_preview` | `file.batch_apply` |
 | `file.board_preview` | `file.board_apply` |
 | `schematic.preview` | `schematic.apply` |
 | `pcb.preview` | `pcb.apply` |
