@@ -282,7 +282,8 @@
   });
   add('board.compare_netlist',{
     view:['对照视图','findings 只看发现，components 与 terminals 分看器件和端子，all 查看全部，changes 整理为只读变更清单。'],
-    change_category:['变更类别','仅 changes 可用。candidate 查待复核候选，ambiguous 查歧义，unknown 查证据不足。省略则列出这三类。']
+    change_category:['变更类别','仅 changes 可用。candidate 查待复核候选，ambiguous 查歧义，unknown 查证据不足。省略则列出这三类。'],
+    change_status:['精确变更状态','仅 changes 可用。填完整的 status，例如 reference_change_candidate 为逐件位号候选，footprint_namespace_differs 为跨库封装待核。与其他条件取交集。']
   });
   add('board.capture_schematic board.compare_netlist board.eco_review board.import_preview board.eco_preview',{
     board_id:['逻辑板标识','原理图与 PCB 的共同上级板标识。请从当前工程目录核对。'],

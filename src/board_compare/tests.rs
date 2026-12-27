@@ -253,6 +253,69 @@ fn eco_part(schematic: bool, r: &str, u: &str, pins: Value) -> Value {
     p
 }
 #[test]
+fn exact_change_status_intersects_filters_without_changing_global_evidence() {
+    let s = obs(
+        false,
+        json!([
+            eco_part(true, "R2", "u", json!([])),
+            eco_part(true, "R4", "v", json!([])),
+            eco_part(true, "R5", "w", json!([]))
+        ]),
+    );
+    let b = obs(
+        true,
+        json!([
+            eco_part(false, "R1", "u", json!([])),
+            eco_part(false, "R3", "v", json!([]))
+        ]),
+    );
+    let mut q = change_query();
+    q.change_category = Some(ChangeCategory::Candidate);
+    let all = changes::render(&s, &b, &q);
+    let signature = q.snapshot("revision", &b).unwrap();
+    assert_eq!(all["total"], 3);
+    q.change_status = Some(serde_json::from_value(json!("reference_change_candidate")).unwrap());
+    q.paging.limit = 1;
+    let first = changes::render(&s, &b, &q);
+    let selected = q.snapshot("revision", &b).unwrap();
+    assert_ne!(signature, selected);
+    assert_eq!(first["total"], 2);
+    assert_eq!(first["next_offset"], 1);
+    assert_eq!(first["items"][0]["status"], "reference_change_candidate");
+    assert_eq!(
+        first["unfiltered_status_counts"],
+        all["unfiltered_status_counts"]
+    );
+    assert_eq!(first["change_scope"], all["change_scope"]);
+    q.paging.offset = 1;
+    let second = changes::render(&s, &b, &q);
+    assert_ne!(
+        second["items"][0]["pcb_unique_id"],
+        first["items"][0]["pcb_unique_id"]
+    );
+    assert_eq!(q.snapshot("revision", &b).unwrap(), selected);
+    q.paging.offset = 0;
+    q.change_status = Some(changes::ChangeStatus::ComponentAddCandidate);
+    assert_ne!(q.snapshot("revision", &b).unwrap(), selected);
+    assert_eq!(changes::render(&s, &b, &q)["total"], 1);
+    q.change_category = Some(ChangeCategory::Unknown);
+    assert_eq!(changes::render(&s, &b, &q)["total"], 0);
+    for invalid in [
+        "reference_change",
+        "REFERENCE_CHANGE_CANDIDATE",
+        "uid_and_reference_agree",
+    ] {
+        assert!(
+            serde_json::from_value::<Compare>(json!({
+                "project":"A","project_id":"p","board_id":"b","pcb_id":"pcb","capture_id":"token",
+                "view":"changes","change_status":invalid
+            }))
+            .is_err()
+        );
+    }
+}
+
+#[test]
 fn eco_source_conflicts_and_missing_evidence_are_local_to_the_affected_pad() {
     let mut bad = pin("01", "N", "physical_pad");
     bad["source_assignment"] = json!({"status":"net_conflict","number":"01","net":"SOURCE"});

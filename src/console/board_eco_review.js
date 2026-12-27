@@ -36,7 +36,8 @@
     return list()?.result('board.compare_netlist',data,{...a,view:'changes',offset,limit});
   }
   function result(id,v,a){
-    if(id!=='board.eco_review'||!object(a)||!object(v)||v.applied!==false||v.saved!==false||
+    if(id!=='board.eco_review'||!object(a)||a.change_status!=null||a.change_category!=null||
+        !object(v)||v.applied!==false||v.saved!==false||
         v.resolution_verified!==false||v.schematic_live_verified!==false||v.simultaneous!==false)return null;
     const s=v.summary,b=v.baseline_summary,t=v.transitions,n=a.limit??20;
     if(!object(t)||!totals(s)||!totals(b)||!count(t.remaining)||!count(t.added)||!count(t.disappeared)||
@@ -63,12 +64,16 @@
     const setup=v.baseline_created;
     const m={title:setup?'已建立 PCB 复核基线':'整板变更前后复核',subject:now.subject,range:v.total+' 项对照',
       facts:[['基线',b.total],['当前',s.total],['仍见',t.remaining],['新增观察',t.added],['本次未见',t.disappeared],
-        ['当前候选',s.categories.candidate??0],['有歧义',s.categories.ambiguous??0],['证据不足',s.categories.unknown??0]],
+        ['当前候选',s.categories.candidate??0],['有歧义',s.categories.ambiguous??0],['证据不足',s.categories.unknown??0],
+        ['同板父图',s.parent_count]],
       headers:['相对基线',...now.headers],rows:[],notes:[
         '两次对照共用较早的原理图采集。证据或身份改变时，旧行可能消失并出现新行。未见一行不能证明该项已解决。',
         '只读清单，未导入或保存。需另核实际布线、封装几何与电气正确性。',
         '基线编号 '+v.baseline_id,'原理图采集与基线有效至 '+new Date(v.expires_at*1000).toLocaleTimeString('zh-CN',{hour12:false})+'。'
       ],warnings:[]};
+    if(!list().appendCoverage(m,s.change_scope,s.statuses))return null;
+    if(s.change_scope.schematic_subset)
+      m.notes.push('同板父图只统计本逻辑板下的原理图。工程内还有其他原理图时，即使同板父图只有一份，也不能凭此子集导入整板。');
     if(setup)m.notes.unshift('首次读取以当前板为基线。处理后用同一基线复核，请保持原窗口和 PCB 标签。');
     if(v.observation_changed)m.notes.push(v.pcb_source_changed?'PCB 源修订已有变化。':'板源修订相同，其他观察证据有变化。');
     if(s.gaps.length)m.warnings.push('证据缺口 · '+s.gaps.map(k=>gaps[k]).join('、'));
@@ -92,14 +97,25 @@
     const now=Date.now()/1000,e=v?.editor;
     if(!resultModel||!object(ctx)||now<v.observed_at||now>=v.expires_at||ctx.page_id||ctx.pcb_id!==v.pcb_id||
         ctx.project!==e.project||ctx.project_id!==e.project_id||ctx.window_id!==e.window_id||
-        ctx.board_id && ctx.board_id!==v.board_id || ctx.document_id && ctx.document_id!==v.pcb_id)return [];
+        ctx.board_id && ctx.board_id!==v.board_id || ctx.document_id && ctx.document_id!==v.pcb_id||
+        ctx.tab_id && ctx.tab_id!==v.tab_id)return [];
     const recent=list().lookup?.(e,v.board_id,now);
     if(recent && recent!==v.capture_id)return [];
-    const base={project:e.project,project_id:e.project_id,window_id:e.window_id,board_id:v.board_id,
-      pcb_id:v.pcb_id,capture_id:v.capture_id,baseline_id:v.baseline_id};
+    const binding={project:e.project,project_id:e.project_id,window_id:e.window_id,board_id:v.board_id,
+      pcb_id:v.pcb_id,capture_id:v.capture_id};
+    const base={...binding,baseline_id:v.baseline_id};
     const next=[['按原基线重新复核',{id:'board.eco_review',args:{...base}}]];
     if(v.next_offset!==null)next.push(['复核下一页',{id:'board.eco_review',args:{...base,
       offset:v.next_offset,limit:a.limit??20,expected_snapshot:v.snapshot_id}}]);
+    // Compare reads a new PCB observation. It cannot consume the review cursor or baseline.
+    const lookup=(label,filters)=>next.push([label,{id:'board.compare_netlist',
+      args:{...binding,view:'changes',...filters}}]);
+    const s=v.summary;
+    if(s.statuses.reference_change_candidate)
+      lookup('重查位号候选',{change_category:'candidate',change_status:'reference_change_candidate'});
+    if(s.categories.ambiguous)lookup('重查歧义项',{change_category:'ambiguous'});
+    if(s.statuses.footprint_namespace_differs)
+      lookup('重查跨库封装',{change_category:'unknown',change_status:'footprint_namespace_differs'});
     if(canPreview(v))
       next.push(['带入整板导入预检',{id:'board.import_preview',args:{...base,expected_snapshot:v.snapshot_id}}]);
     return next;
@@ -128,7 +144,8 @@
       group.append(button);
     }
     const note=document.createElement('p');
-    note.className='rs-note';note.textContent='仅带入只读表单，需手动读取。重新复核从第一页开始。';
+    note.className='rs-note';note.textContent='仅带入只读表单，需手动读取。重新复核从第一页开始。'+
+      (options.some(([,item])=>item.id==='board.compare_netlist')?'重查沿用原理图采集，重新读取当前板，不改变基线。':'');
     root.append(note,group);
     return true;
   }

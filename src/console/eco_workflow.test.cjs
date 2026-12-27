@@ -57,7 +57,9 @@ function started(){
 }
 test('单件入口只查位号清单。整板基线取自同一首份采集，重采集不冒充位号确认',()=>{
   const {s,pcb,a,v}=started();
-  assert.deepEqual(next(s,pcb,'board.compare_netlist'),{...a,view:'changes',change_category:'candidate'});
+  assert.deepEqual(next(s,pcb,'board.compare_netlist'),{...a,view:'changes',change_category:'candidate',
+    change_status:'reference_change_candidate'});
+  assert.ok(!s.model(pcb,review).actions.some(([,item])=>item.id==='board.compare_netlist'));
   assert.ok(s.model(pcb).actions.every(([,x])=>!x.id.endsWith('_apply')));
   assert.deepEqual(s.model(pcb,'board.compare_netlist').actions,[]);
   const before=s.begin(review,a,pcb);

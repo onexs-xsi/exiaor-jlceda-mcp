@@ -107,6 +107,8 @@ pub struct Compare {
     net: Option<String>,
     /// Optional category filter for view=changes only.
     change_category: Option<ChangeCategory>,
+    /// Exact row status from unfiltered_status_counts, only for view=changes. Intersects other filters.
+    change_status: Option<changes::ChangeStatus>,
     /// Required for offset > 0. Binds the capture, PCB observation, view and filters.
     expected_snapshot: Option<String>,
     #[serde(flatten)]
@@ -469,10 +471,49 @@ impl Action for Capture {
     }
 }
 
+impl Compare {
+    fn snapshot(&self, revision: &str, pcb: &Observation) -> Result<String, Problem> {
+        let mut signature = sha256(
+            &serde_json::to_vec(&(
+                "board-compare-v1",
+                &self.capture_id,
+                &self.pcb_id,
+                revision,
+                pcb,
+                self.view,
+                &self.designator,
+                &self.net,
+            ))
+            .map_err(|_| INVALID_REPLY)?,
+        );
+        if self.view == View::Changes {
+            let filters = match self.change_status {
+                // Preserve existing page signatures for queries without a status.
+                None => serde_json::to_vec(&("changes-v1", signature, &self.change_category)),
+                Some(status) => serde_json::to_vec(&(
+                    "changes-status-v1",
+                    signature,
+                    &self.change_category,
+                    status,
+                )),
+            };
+            signature = sha256(&filters.map_err(|_| INVALID_REPLY)?);
+        }
+        Ok(signature)
+    }
+}
+
 impl Action for Compare {
     async fn run(self) -> Outcome {
         let mut target = self.board.target()?;
         self.paging.check()?;
+        if self.view != View::Changes
+            && (self.change_category.is_some() || self.change_status.is_some())
+        {
+            return Err(invalid(
+                "change_category and change_status require view=changes.",
+            ));
+        }
         if !exact(&self.pcb_id)
             || !cache::token(&self.capture_id)
             || !maybe(&self.net)
@@ -482,7 +523,6 @@ impl Action for Compare {
                 .as_deref()
                 .is_some_and(|s| !digest(s))
             || self.paging.offset > 0 && self.expected_snapshot.is_none()
-            || self.change_category.is_some() && self.view != View::Changes
         {
             return Err(invalid(
                 "Use an exact PCB and capture, bounded filters and the preceding snapshot_id for continuation.",
@@ -520,25 +560,7 @@ impl Action for Compare {
             &saved.page_id,
             Some(&self.pcb_id),
         )?;
-        let mut signature = sha256(
-            &serde_json::to_vec(&(
-                "board-compare-v1",
-                &self.capture_id,
-                &self.pcb_id,
-                &revision,
-                &pcb,
-                self.view,
-                &self.designator,
-                &self.net,
-            ))
-            .map_err(|_| INVALID_REPLY)?,
-        );
-        if self.view == View::Changes {
-            signature = sha256(
-                &serde_json::to_vec(&("changes-v1", signature, &self.change_category))
-                    .map_err(|_| INVALID_REPLY)?,
-            );
-        }
+        let signature = self.snapshot(&revision, &pcb)?;
         if self
             .expected_snapshot
             .as_ref()
@@ -580,6 +602,9 @@ impl Action for Compare {
             return Err(INVALID_REPLY);
         };
         response.as_object_mut().ok_or(INVALID_REPLY)?.extend(page);
+        if let Some(status) = self.change_status {
+            response["change_status"] = json!(status);
+        }
         Ok(response)
     }
 }

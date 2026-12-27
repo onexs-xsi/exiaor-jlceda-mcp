@@ -3,6 +3,7 @@ use super::{
     AssignmentStatus, ChangeCategory, Compare, Footprint, Kind, Observation, Part, Pin, Scope,
     exact,
 };
+use rmcp::schemars;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -160,11 +161,43 @@ fn one<'a>(parts: &[&'a Part]) -> Option<&'a Part> {
         _ => None,
     }
 }
+// One vocabulary for the request schema, row status and unfiltered counts.
+#[derive(
+    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ChangeStatus {
+    ComponentAddCandidate,
+    ComponentExtraCandidate,
+    ReferenceChangeCandidate,
+    FootprintReferenceChangeCandidate,
+    PinNetChangeCandidate,
+    PartScopeIncomplete,
+    ComponentIdentityAmbiguous,
+    ReferenceMatchesDifferentUids,
+    UidPairUnverified,
+    ComponentAbsenceUnverified,
+    ReferenceUnverified,
+    FootprintNamespaceDiffers,
+    FootprintOwnerUnverified,
+    FootprintUnobserved,
+    PcbPadAssignmentConflict,
+    PcbPadAssignmentUnverified,
+    PinInventoryIncomplete,
+    PinNumberAmbiguous,
+    PinChangeUnverified,
+    PinOrPlacedPadUnobserved,
+    PinNetUnknown,
+    PcbDeclarationUnverified,
+    PcbNetEvidenceConflict,
+    UnassociatedPcbEvidence,
+}
+
 struct Report<'a> {
     q: &'a Compare,
     items: Vec<Value>,
     total: usize,
-    counts: BTreeMap<&'static str, usize>,
+    counts: BTreeMap<ChangeStatus, usize>,
     categories: BTreeMap<&'static str, usize>,
 }
 struct Subject<'a> {
@@ -206,7 +239,7 @@ impl Report<'_> {
         id: &Subject,
         kind: RowKind<'_>,
         category: &'static str,
-        status: &'static str,
+        status: ChangeStatus,
         fields: impl FnOnce() -> (Value, Value, Value),
     ) {
         let (kind, num, net_match) = match kind {
@@ -223,7 +256,11 @@ impl Report<'_> {
             Some(ChangeCategory::Unknown) => category == "unknown",
             Some(ChangeCategory::Ambiguous) => category == "ambiguous",
         };
-        if !category_match || !id.ref_matches || self.q.net.is_some() && !net_match {
+        if !category_match
+            || self.q.change_status.is_some_and(|filter| filter != status)
+            || !id.ref_matches
+            || self.q.net.is_some() && !net_match
+        {
             return;
         }
         if self.total >= self.q.paging.offset as usize
@@ -309,7 +346,7 @@ fn terminals(
         ..TerminalEvidence::default()
     };
     if incomplete {
-        out.row(id,RowKind::Terminal(None,unknown_filter),"unknown","pin_inventory_incomplete",||
+        out.row(id,RowKind::Terminal(None,unknown_filter),"unknown",ChangeStatus::PinInventoryIncomplete,||
             (Value::Null,Value::Null,json!({"schematic_inventory":s.pins_known,"pcb_inventory":b.pins_known,
                 "unnumbered_or_unknown":{"schematic":unknown[0],"physical":unknown[1],"pads":unknown[2]},"unassigned_declaration_evidence":opaque_pads})));
     }
@@ -336,7 +373,7 @@ fn terminals(
             || decl.len() > 1
             || source == Some(AssignmentStatus::Ambiguous)
         {
-            ("ambiguous", "pin_number_ambiguous")
+            ("ambiguous", ChangeStatus::PinNumberAmbiguous)
         } else if matches!(
             source,
             Some(
@@ -345,26 +382,26 @@ fn terminals(
                     | AssignmentStatus::NetConflict
             )
         ) {
-            ("ambiguous", "pcb_pad_assignment_conflict")
+            ("ambiguous", ChangeStatus::PcbPadAssignmentConflict)
         } else if incomplete {
-            ("unknown", "pin_change_unverified")
+            ("unknown", ChangeStatus::PinChangeUnverified)
         } else if sch.is_empty() || pads.is_empty() {
-            ("unknown", "pin_or_placed_pad_unobserved")
+            ("unknown", ChangeStatus::PinOrPlacedPadUnobserved)
         } else if expected.is_none() || physical.is_none() {
-            ("unknown", "pin_net_unknown")
+            ("unknown", ChangeStatus::PinNetUnknown)
         } else if declared.is_some() && declared != physical {
-            ("ambiguous", "pcb_net_evidence_conflict")
+            ("ambiguous", ChangeStatus::PcbNetEvidenceConflict)
         } else if source != Some(AssignmentStatus::Agrees) {
-            ("unknown", "pcb_pad_assignment_unverified")
+            ("unknown", ChangeStatus::PcbPadAssignmentUnverified)
         } else if declared.is_none() && (!decl.is_empty() || !both_empty) {
-            ("unknown", "pcb_declaration_unverified")
+            ("unknown", ChangeStatus::PcbDeclarationUnverified)
         } else if expected == physical {
             summary.net_agree += 1;
             summary.both_empty += usize::from(both_empty);
             continue;
         } else {
             summary.net_differ += 1;
-            ("candidate", "pin_net_change_candidate")
+            ("candidate", ChangeStatus::PinNetChangeCandidate)
         };
         if cat != "candidate" {
             summary.unverified += 1;
@@ -417,7 +454,7 @@ pub(super) fn render(s: &Observation, b: &Observation, q: &Compare) -> Value {
     let subset_only =
         subset && s.omitted == 0 && b.opaque_part_entries == 0 && b.pads_part_table == Some(true);
     if subset || b.opaque_part_entries > 0 || b.pads_part_table != Some(true) {
-        out.row(&scope,RowKind::Coverage,"unknown","part_scope_incomplete",||(Value::Null,Value::Null,json!({
+        out.row(&scope,RowKind::Coverage,"unknown",ChangeStatus::PartScopeIncomplete,||(Value::Null,Value::Null,json!({
             "schematic_subset":subset,"schematic_omitted":s.omitted,"opaque_pads_part_entries":b.opaque_part_entries,
             "pads_part_table_present":b.pads_part_table,"subset_only":subset_only})));
     }
@@ -438,23 +475,23 @@ pub(super) fn render(s: &Observation, b: &Observation, q: &Compare) -> Value {
             && id.sch_uid == id.pcb_uid;
         if !pair {
             let (category, status) = if collision {
-                ("ambiguous", "component_identity_ambiguous")
+                ("ambiguous", ChangeStatus::ComponentIdentityAmbiguous)
             } else if a.is_some() && z.is_some() {
                 if direct_uid
                     && id.sch_uid.is_some()
                     && id.pcb_uid.is_some()
                     && id.sch_uid != id.pcb_uid
                 {
-                    ("ambiguous", "reference_matches_different_uids")
+                    ("ambiguous", ChangeStatus::ReferenceMatchesDifferentUids)
                 } else {
-                    ("unknown", "uid_pair_unverified")
+                    ("unknown", ChangeStatus::UidPairUnverified)
                 }
             } else if direct_uid && id.sch_ref.is_some() && id.sch_uid.is_some() && pcb_complete {
-                ("candidate", "component_add_candidate")
+                ("candidate", ChangeStatus::ComponentAddCandidate)
             } else if z.is_some() && id.pcb_ref.is_some() && id.pcb_uid.is_some() && sch_complete {
-                ("candidate", "component_extra_candidate")
+                ("candidate", ChangeStatus::ComponentExtraCandidate)
             } else {
-                ("unknown", "component_absence_unverified")
+                ("unknown", ChangeStatus::ComponentAbsenceUnverified)
             };
             out.row(&id,RowKind::Component,category,status,||(references(&g.sch),references(&g.pcb),json!({
                 "opposite_uid_coverage_complete":if a.is_some()&&g.pcb.is_empty(){Some(pcb_complete)}
@@ -470,9 +507,9 @@ pub(super) fn render(s: &Observation, b: &Observation, q: &Compare) -> Value {
                 && id.pcb_ref.is_some()
                 && z.source_reference_agrees == Some(true)
             {
-                ("candidate", "reference_change_candidate")
+                ("candidate", ChangeStatus::ReferenceChangeCandidate)
             } else {
-                ("unknown", "reference_unverified")
+                ("unknown", ChangeStatus::ReferenceUnverified)
             };
             out.row(&id,RowKind::Component,cat,status,||(json!(id.sch_ref),json!(id.pcb_ref),
                 json!({"matched_by":"unique_id","pcb_source_reference_agrees":z.source_reference_agrees})));
@@ -492,13 +529,13 @@ pub(super) fn render(s: &Observation, b: &Observation, q: &Compare) -> Value {
         {
             let (cat, status) = match (&a.footprint, &z.footprint) {
                 (Some(_), Some(_)) if owners_proven => {
-                    ("candidate", "footprint_reference_change_candidate")
+                    ("candidate", ChangeStatus::FootprintReferenceChangeCandidate)
                 }
                 (Some(a), Some(b)) if a.library_id != b.library_id => {
-                    ("unknown", "footprint_namespace_differs")
+                    ("unknown", ChangeStatus::FootprintNamespaceDiffers)
                 }
-                (Some(_), Some(_)) => ("unknown", "footprint_owner_unverified"),
-                _ => ("unknown", "footprint_unobserved"),
+                (Some(_), Some(_)) => ("unknown", ChangeStatus::FootprintOwnerUnverified),
+                _ => ("unknown", ChangeStatus::FootprintUnobserved),
             };
             let alias = a
                 .footprint
@@ -518,7 +555,7 @@ pub(super) fn render(s: &Observation, b: &Observation, q: &Compare) -> Value {
                     evidence,
                 )
             });
-            if status == "footprint_namespace_differs" && out.items.len() > slot {
+            if status == ChangeStatus::FootprintNamespaceDiffers && out.items.len() > slot {
                 namespace_slot = Some(slot);
             }
         }
@@ -564,7 +601,7 @@ pub(super) fn render(s: &Observation, b: &Observation, q: &Compare) -> Value {
                     .is_some_and(|v| d.net.as_deref() == Some(v)),
             ),
             if ambiguous { "ambiguous" } else { "unknown" },
-            "unassociated_pcb_evidence",
+            ChangeStatus::UnassociatedPcbEvidence,
             || (Value::Null, json!(d.net), json!({"native_reason":d.reason})),
         );
     }

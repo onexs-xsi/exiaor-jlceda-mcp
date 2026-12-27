@@ -553,9 +553,17 @@ impl Capability {
             | "eco_designator" | "修改pcb位号" | "rename_designator" => {
                 return Some(focused("rename_designator"));
             }
-            "变更清单" | "查看变更清单" | "图板变更" | "板级变更清单" | "网表变更清单" => {
-                &["board.compare_netlist"]
-            }
+            "变更清单"
+            | "查看变更清单"
+            | "图板变更"
+            | "板级变更清单"
+            | "网表变更清单"
+            | "change_status"
+            | "跨库封装"
+            | "重查位号候选"
+            | "重查歧义项"
+            | "footprint_namespace_differs"
+            | "reference_change_candidate" => &["board.compare_netlist"],
             "generate_manifest" | "create_manifest" | "write_manifest" | "生成交付清单"
             | "生成文件清单" | "写出文件清单" | "生成校验清单" => {
                 &["file.manifest"]

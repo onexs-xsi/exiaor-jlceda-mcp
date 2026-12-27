@@ -22,6 +22,20 @@ test('变更清单保留前导零、网络声明和筛选外的统计，续查�
   assert.deepEqual(m.facts.at(-1),['全部 · 证据不足',1]);
   assert.deepEqual(boundReadPage(id,a,v),{...a,offset:1,expected_snapshot:digest});
 });
+test('精确状态绑定本次回显和每一行，其他视图不能带此筛选续页',()=>{
+  const change_status='pin_net_change_candidate';
+  const args={...a,change_status}, reply={...v,change_status,unfiltered_status_counts:{[change_status]:2,reference_unverified:1}};
+  assert.match(result(id,reply,args).range,/引脚网络差异/);
+  assert.deepEqual(boundReadPage(id,args,reply),{...args,offset:1,expected_snapshot:digest});
+  for(const [input,output] of [
+    [a,reply],[args,v],[{...args,change_status:'reference_change_candidate'},reply],
+    [args,{...reply,items:[{...v.items[0],status:'reference_change_candidate'}]}],
+    [{...args,view:'all',change_category:null},{...reply,view:'all'}]
+  ]){
+    assert.equal(result(id,output,input),null);
+    assert.equal(boundReadPage(id,input,output),null);
+  }
+});
 test('跨库引用保留完整端子统计，不把范围声明说成漏件',()=>{
   const t={number_groups:3,paired_terminals:3,net_agree:2,net_differ:0,unverified:1,both_empty:1,
     unknown_number_observations:0,incomplete_inventories:0};

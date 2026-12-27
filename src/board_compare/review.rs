@@ -278,6 +278,7 @@ impl EcoReview {
             designator: None,
             net: None,
             change_category: None,
+            change_status: None,
             expected_snapshot: None,
             paging: Paging {
                 offset: 0,

@@ -40,12 +40,13 @@ function sample(shift=0){
     offset:0,next_offset:null,simultaneous:false,saved:false,applied:false,resolution_verified:false,schematic_live_verified:false};
   return {ctx,v,a};
 }
-test('原清单可带入无筛选基线，初次读取只给复核和预检表单',()=>{
+test('原清单可带入无筛选基线，重查位号与原基线预检各自绑定',()=>{
   const {ctx,v,a}=sample();
   const report={...v,view:'changes',schematic_coverage:v.summary.schematic_coverage,pcb_coverage:v.summary.pcb_coverage,
     change_scope:v.summary.change_scope,unfiltered_category_counts:{candidate:1},electrical_verified:false};
   const eco=require('./board_eco.js');
-  assert.deepEqual(eco.reviewTarget(report,{...a,view:'changes',designator:'C1',change_category:'candidate'},ctx),
+  const change_status='reference_change_candidate';
+  assert.deepEqual(eco.reviewTarget({...report,change_status},{...a,view:'changes',designator:'C1',change_category:'candidate',change_status},ctx),
     {id:'board.eco_review',args:a});
   assert.equal(eco.reviewTarget(report,{...a,view:'changes'},{...ctx,page_id:'pg'}),null);
   const model=review.result('board.eco_review',v,a);
@@ -54,9 +55,10 @@ test('原清单可带入无筛选基线，初次读取只给复核和预检表�
   const exact={...a,baseline_id:v.baseline_id};
   assert.deepEqual(review.choicesFor(v,a,ctx).map(([,act])=>act),[
     {id:'board.eco_review',args:exact},
+    {id:'board.compare_netlist',args:{...a,view:'changes',change_category:'candidate',change_status}},
     {id:'board.import_preview',args:{...exact,expected_snapshot:v.snapshot_id}}
   ]);
-  for(const patch of [{project_id:'z'},{window_id:hash},{pcb_id:'z'},{page_id:'pg'},{board_id:'z'}])
+  for(const patch of [{project_id:'z'},{window_id:hash},{pcb_id:'z'},{page_id:'pg'},{board_id:'z'},{tab_id:'other'}])
     assert.deepEqual(review.choicesFor(v,a,{...ctx,...patch}),[]);
   for(const patch of [{capture_id:'old'},{expected_snapshot:sha},{pcb_id:'wrong'},{baseline_id:v.baseline_id},{offset:1}])
     assert.equal(review.result('board.eco_review',v,{...a,...patch}),null);
@@ -67,6 +69,33 @@ test('原清单可带入无筛选基线，初次读取只给复核和预检表�
   const old=sample(-1000);
   assert.ok(review.result('board.eco_review',old.v,old.a));
   assert.deepEqual(review.choicesFor(old.v,old.a,old.ctx),[]);
+});
+test('同板一份父图也可能只是工程子集，跨库证据与歧义跨页可查，不能放行整板',()=>{
+  const {ctx,v,a}=sample();
+  const scope=v.summary.change_scope;
+  Object.assign(scope,{schematic_subset:true,subset_only:true,
+    footprint_alias:{pairs:1,same_asset_id:1,project_marker_side:{schematic:1,pcb:0,neither:0},
+      metadata_state:{matches_other_reference:1,owner_differs:0,unverified:0,not_applicable:0}}});
+  const statuses={part_scope_incomplete:1,footprint_namespace_differs:1,component_identity_ambiguous:1};
+  const counts={total:3,categories:{unknown:2,ambiguous:1},statuses};
+  Object.assign(v.baseline_summary,counts);
+  Object.assign(v.summary,counts,{gaps:['schematic_subset','ambiguous_rows','unknown_rows']});
+  Object.assign(v,{baseline_created:false,total:3,offset:1,next_offset:2,transitions:{remaining:3,added:0,disappeared:0},
+    items:[{transition:'remaining',kind:'coverage',category:'unknown',status:'part_scope_incomplete',
+      evidence:{subset_only:true,schematic_subset:true,schematic_omitted:0,pads_part_table_present:true,opaque_pads_part_entries:0}}]});
+  const args={...a,baseline_id:v.baseline_id,limit:1,offset:1,expected_snapshot:v.snapshot_id};
+  const m=review.result('board.eco_review',v,args);
+  const facts=Object.fromEntries(m.facts);
+  for(const label of ['同板父图','器件配对','网名一致','跨库 · 同封装编号','元数据吻合'])assert.equal(facts[label],1);
+  assert.match(m.notes.join(' '),/未纳入 0 项.*不代表漏件/);
+  assert.match(m.notes.join(' '),/不能证明封装的几何/);
+  const options=review.choicesFor(v,args,ctx).map(([,item])=>item);
+  assert.deepEqual(options.slice(2),[
+    {id:'board.compare_netlist',args:{...a,view:'changes',change_category:'ambiguous'}},
+    {id:'board.compare_netlist',args:{...a,view:'changes',change_category:'unknown',change_status:'footprint_namespace_differs'}}
+  ]);
+  assert.ok(!options.some(item=>item.id==='board.import_preview'));
+  assert.equal(review.result('board.eco_review',v,{...args,change_status:'footprint_namespace_differs'}),null);
 });
 test('消失项用原基线分类，当前证据不足不能带入整板预检。翻页沿用同一快照，重查清空快照',()=>{
   const {ctx,v,a}=sample();

@@ -87,37 +87,47 @@
         a.metadata_observations!==(applicable&&state!=='unverified'?2:null))return null;
     return [a.same_asset_id?'封装编号相同':'封装编号不同',marker[side],states[state]];
   }
-  function changeList(m,v,a) {
-    const c=v.unfiltered_category_counts, scope=v.change_scope;
-    if (!c || typeof c!=='object' || Array.isArray(c) || !Object.entries(c).every(([k,n])=>Object.hasOwn(categories,k) && count(n)) ||
-        a.change_category!=null && !Object.hasOwn(categories,a.change_category) ||
-        scope?.direction!=='schematic_to_pcb' || scope.applied!==false || scope.saved!==false || scope.executable!==false ||
-        scope.routed_copper_compared!==false || scope.footprint_geometry_compared!==false || !count(scope.unnumbered_mounting_holes_excluded)) return null;
-    m.title='原理图到 PCB 的变更清单';
-    m.range='当前筛选 '+v.total+' 项';
-    for(const [k,name] of Object.entries(categories))m.facts.push(['全部 · '+name,c[k]??0]);
-    m.notes.push('仅供复核，未执行或保存变更。请核对装配意图和封装几何。安装孔单列排除 '+scope.unnumbered_mounting_holes_excluded+' 个。');
+  function appendCoverage(m,scope,statuses) {
     if(scope.terminal_evidence!=null){
       const t=scope.terminal_evidence;
       if(!validTerminals(t)||!['paired_components','unpaired_schematic_components','unpaired_pcb_components',
           'schematic_omitted','opaque_pads_part_entries'].every(k=>count(scope[k])) ||
-          typeof scope.subset_only!=='boolean'||scope.subset_only&&(!scope.schematic_subset||scope.schematic_omitted||
-              !scope.pads_part_table_present||scope.opaque_pads_part_entries))return null;
-      m.facts.push(['器件配对',scope.paired_components],['编号组',t.number_groups],
+          typeof scope.schematic_subset!=='boolean'||![true,false,null].includes(scope.pads_part_table_present)||
+          scope.subset_only!==(scope.schematic_subset && scope.schematic_omitted===0 &&
+            scope.pads_part_table_present===true && scope.opaque_pads_part_entries===0))return false;
+      m.facts.push(['器件配对',scope.paired_components],['编号组',t.number_groups],['一针一焊盘',t.paired_terminals],
         ['网名一致',t.net_agree],['网名不同',t.net_differ],['端子待核实',t.unverified]);
       m.notes.push('未配对的器件 · 原理图 '+scope.unpaired_schematic_components+' 个，PCB '+scope.unpaired_pcb_components+
         ' 个。两侧明确空网 '+t.both_empty+' 组已计入一致数。未核实实际走线。');
-      if(scope.subset_only)m.notes.push('采集范围限当前父图。范围提示本身不代表漏件。');
+      const table=scope.pads_part_table_present===true?'已读到':scope.pads_part_table_present===false?'未读到':'未确认';
+      m.notes.push((scope.schematic_subset?'采集范围限已加载父图中按位号与 UID 唯一核实的子集。':'')+
+        '原理图网表未纳入 '+scope.schematic_omitted+' 项，PCB 器件表'+table+'，未识别 '+scope.opaque_pads_part_entries+' 项。'+
+        (scope.subset_only?'范围提示本身不代表漏件，也不能证明整板覆盖。':''));
       if(t.unknown_number_observations||t.incomplete_inventories)m.warnings.push('有 '+t.unknown_number_observations+
         ' 项编号未知，'+t.incomplete_inventories+' 份端子清单不完整。');
     }
-    const cross=v.unfiltered_status_counts?.footprint_namespace_differs;
-    if(!aliasScope(m,scope,cross))return null;
+    const cross=statuses?.footprint_namespace_differs;
+    if(!aliasScope(m,scope,cross))return false;
     if(count(cross) && cross)m.notes.push('全部记录中有 '+cross+' 项封装报告的库标识不同。尚不能据此判断需要换封装。');
+    return true;
+  }
+  function changeList(m,v,a) {
+    const c=v.unfiltered_category_counts, scope=v.change_scope;
+    if (!c || typeof c!=='object' || Array.isArray(c) || !Object.entries(c).every(([k,n])=>Object.hasOwn(categories,k) && count(n)) ||
+        a.change_category!=null && !Object.hasOwn(categories,a.change_category) ||
+        a.change_status!=null && (!text(a.change_status) || !Object.hasOwn(changes,a.change_status)) ||
+        scope?.direction!=='schematic_to_pcb' || scope.applied!==false || scope.saved!==false || scope.executable!==false ||
+        scope.routed_copper_compared!==false || scope.footprint_geometry_compared!==false || !count(scope.unnumbered_mounting_holes_excluded)) return null;
+    m.title='原理图到 PCB 的变更清单';
+    m.range=(a.change_status?changes[a.change_status]:'当前筛选')+' '+v.total+' 项';
+    for(const [k,name] of Object.entries(categories))m.facts.push(['全部 · '+name,c[k]??0]);
+    m.notes.push('仅供复核，未执行或保存变更。请核对装配意图和封装几何。安装孔单列排除 '+scope.unnumbered_mounting_holes_excluded+' 个。');
+    if(!appendCoverage(m,scope,v.unfiltered_status_counts))return null;
     m.headers=['位号 / 端子','分类与依据','原理图','PCB','网络与封装依据'];
     for (const r of v.items) {
       if (!text(r?.status) || !Object.hasOwn(changes,r.status) || !Object.hasOwn(categories,r.category) ||
           !c[r.category] || a.change_category!=null && a.change_category!==r.category ||
+          a.change_status!=null && a.change_status!==r.status ||
           (r.category==='candidate')!==r.status.endsWith('_candidate')) return null;
       const declaration=r.evidence?.pcb_declarations;
       const nets=Array.isArray(declaration?.nets)?declaration.nets.slice(0,4).map(n=>n||'明确无网名'):[];
@@ -190,8 +200,9 @@
     m.facts.push(['板上器件',pcb.parts],['板上端子记录',pcb.terminal_observations]);
     m.notes.push('比较早先采集的原理图和当前板的网络声明与焊盘。两个文档的读取时间不同，未检查实际走线或制造条件。');
     if(v.total===0)m.notes.push('当前筛选未返回明细，不代表连接已全部验证。');
+    if((v.change_status??null)!==(a.change_status??null))return null;
     if(v.view==='changes')return changeList(m,v,a);
-    if(a.change_category!=null)return null;
+    if(a.change_category!=null || a.change_status!=null)return null;
     m.headers=['两侧位号 / 端子','观察结果','原理图','板上声明','已放焊盘'];
     for(const r of v.items) {
       if(!text(r?.status) || typeof r.finding!=='boolean' ||
@@ -221,7 +232,7 @@
     const h=handles.get(key(target,board));
     return h && now>=h.issued && now<h.expires?h.id:null;
   }
-  const api={result,remember,lookup};
+  const api={result,remember,lookup,appendCoverage};
   if(typeof window==='undefined')module.exports=api;
   else window.boardCompare=Object.freeze(api);
 })();

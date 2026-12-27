@@ -8,7 +8,7 @@
     'editor.map':['summary objects canvas','document_id tab_id family layer net query bounds expected_snapshot'],
     'editor.selection':[null,'document_id tab_id previous_ids wait_ms expected_selection'],
     'parts.instance':['summary pins symbol_pins pads numbers attributes','id'],
-    'board.compare_netlist':['findings all components terminals changes','board_id pcb_id capture_id net designator expected_snapshot change_category'],
+    'board.compare_netlist':['findings all components terminals changes','board_id pcb_id capture_id net designator expected_snapshot change_category change_status'],
     'parts.compare':['summary specs terminals','left right attributes'],
     'parts.binding':[null,'library_id symbol_id footprint_id sub_parts expected_mapping_sha256 scope'],
     'parts.asset':['summary pins pads','library_id asset_type id sub_part'],
@@ -211,8 +211,10 @@
           !hash(result.snapshot_id)||!optional(args.expected_snapshot,result.snapshot_id)||
           result.simultaneous!==false || result.electrical_verified!==false)return null;
       if (result.view==='changes' && (result.change_scope?.applied!==false || result.change_scope.executable!==false ||
-          !items.every(r=>['candidate','ambiguous','unknown'].includes(r.category) && optional(args.change_category,r.category)))) return null;
-      if (args.change_category!=null && result.view!=='changes') return null;
+          !items.every(r=>['candidate','ambiguous','unknown'].includes(r.category) &&
+            optional(args.change_category,r.category) && optional(args.change_status,r.status)))) return null;
+      if ((args.change_category!=null || args.change_status!=null) && result.view!=='changes' ||
+          (args.change_status??null)!==(result.change_status??null))return null;
       following.expected_snapshot=result.snapshot_id;
     }
     if (id==='parts.binding') {

@@ -11,15 +11,29 @@
   "capture_id": "<原理图捕获凭据>",
   "view": "changes",
   "change_category": "candidate",
+  "change_status": "reference_change_candidate",
   "limit": 20
 }
 ```
 
-清单的方向是“当前 PCB 记录 → 较早捕获的原理图记录”。每行分别列出 `pcb_value`、`schematic_value` 与 `evidence`。去掉 `change_category` 可以一起查看候选、歧义和未知，也可按精确位号 `designator` 或网名 `net` 查看；网名筛选主要用于端子行。非首页保留原查询并传入 `offset: next_offset`、`expected_snapshot: snapshot_id`。顶层 `unfiltered_category_counts` 与 `unfiltered_status_counts` 始终是全清单统计。
+清单的方向是“当前 PCB 记录 → 较早捕获的原理图记录”。每行分别列出 `pcb_value`、`schematic_value` 与 `evidence`。上例只查位号差异。去掉 `change_status` 可查所有候选，再去掉 `change_category` 可同时查看歧义和证据不足项。
+
+这两个筛选仅适用于 `view=changes`。状态名须与行的 `status` 完全一致，区分大小写。可从 `unfiltered_status_counts` 取当前清单中实际出现的键。按下表替换示例中的两个筛选字段即可换一组明细。
+
+| 要查看的内容 | `change_category` | `change_status` |
+|---|---|---|
+| 逐件位号候选 | `candidate` | `reference_change_candidate` |
+| 引脚网络差异 | `candidate` | `pin_net_change_candidate` |
+| 跨库封装待核 | `unknown` | `footprint_namespace_differs` |
+| 全部歧义项 | `ambiguous` | 省略 |
+
+筛选取交集。还可用 `designator` 精确指定任一侧位号，或用 `net` 查带有相应网络证据的端子及板端记录。位号变更行本身不带网络，叠加网名会得到空页。空页只说明没有符合全部条件的记录。
+
+指定状态时，结果顶层回显 `change_status`。顶层 `unfiltered_category_counts` 与 `unfiltered_status_counts` 始终是全清单统计。非首页保留原查询并传入 `offset: next_offset`、`expected_snapshot: snapshot_id`。换筛选时去掉旧快照和页码，从头读取。不要使用整板基线复核的快照号续查。
 
 ## 先看覆盖范围
 
-`change_scope` 统计两次观察的全部结果，不随位号、网名、类别或分页变化。多原理图工程只收录与已加载父图中的器件按位号和 UID 唯一核对的网表条目，此时 `schematic_subset` 为真。`schematic_omitted` 是未能归入该范围的网表条目数，可能包含其他原理图的器件。另看 `pads_part_table_present`（PCB 有无 PADS 器件表）与 `opaque_pads_part_entries`（表中未识别条目数）。
+`change_scope` 统计两次观察的全部结果，不随位号、网名、类别、状态或分页变化。多原理图工程只收录与已加载父图中的器件按位号和 UID 唯一核对的网表条目，此时 `schematic_subset` 为真。`schematic_omitted` 是未能归入该范围的网表条目数，可能包含其他原理图的器件。另看 `pads_part_table_present`（PCB 有无 PADS 器件表）与 `opaque_pads_part_entries`（表中未识别条目数）。
 
 当 `part_scope_incomplete` 行的 `evidence.subset_only` 为真，该行仅提醒原理图捕获范围有限。此时未排除网表条目，PCB 器件表存在且无未识别条目。即使范围内所有器件都已配对，也不能据此认定已覆盖工程全部器件。筛选隐藏此行时仍可看 `change_scope.subset_only`。其他缺失、歧义与冲突需分别检查。
 

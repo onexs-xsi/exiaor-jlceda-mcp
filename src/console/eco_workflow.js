@@ -245,10 +245,14 @@
           '整板导入可能改变器件、位号、网络和已有铜。请核对计划范围，并在原预检页手动决定是否提交。原生界面如有选择，请自行逐项确认。':
           '本次只预检一个现有器件的位号。请在原预检页核对器件身份和新旧位号，另行决定是否提交。',4,true);
       }
+      const references=()=>{
+        if(step.single && pcb(ctx) && source!==compare && source!==review)
+          add('查看逐件位号候选',compare,{...requested,view:'changes',change_category:'candidate',
+            change_status:'reference_change_candidate'});
+      };
       if(!step.ready){
         repeat();
-        if(step.single && !step.changed && pcb(ctx) && source!==compare)add('查看逐件位号候选',compare,
-          {...requested,view:'changes',change_category:'candidate'});
+        if(!step.changed)references();
         const detail=step.changed?'当前板或清单与基线有变化。请重新采集并另建基线。':
           step.subset?'工程含多份原理图，采集仅覆盖可核实的子集。原生整板导入要求全工程仅一份原理图，可含多页。':
           step.gapCount?'存在 '+step.gapCount+' 类证据缺口，整板导入的前提未齐。请查阅复核明细。':
@@ -261,8 +265,7 @@
           add('再次采集原页',capture,sourceArgs);
           return show('复核原理图来源','须读取相同标签上的同一页。保留首份采集作为整板基线。',3);
         }
-        if(step.single && source!==compare)add('查看逐件位号候选',compare,
-          {...requested,view:'changes',change_category:'candidate'});
+        references();
         return show('核对 '+step.candidates+' 项候选','单件只改位号。若要原生整板导入，请先查看完整清单，再切回最初的原理图页并刷新目录。',3);
       }
       if(page(ctx))return show('返回建立基线的 PCB',step.message+' '+handoff,4);
