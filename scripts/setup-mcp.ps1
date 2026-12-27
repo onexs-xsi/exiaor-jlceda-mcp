@@ -2,16 +2,22 @@
 # PowerShell 7 on Windows. Preview never changes a client file.
 [CmdletBinding(DefaultParameterSetName='Setup', PositionalBinding=$false)]
 param(
+    [Parameter(ParameterSetName='Inspect', Mandatory)] [switch]$CheckConfig,
+    [Parameter(ParameterSetName='Inspect', Mandatory)]
     [Parameter(ParameterSetName='Setup', Mandatory)]
     [ValidateSet('Json','VSCode','Codex')] [string]$Client,
+    [Parameter(ParameterSetName='Inspect', Mandatory)]
     [Parameter(ParameterSetName='Setup', Mandatory)] [string]$Executable,
+    [Parameter(ParameterSetName='Inspect')]
     [Parameter(ParameterSetName='Setup')] [string]$ServiceName = 'exiaor-jlceda-mcp',
     [Parameter(ParameterSetName='Setup')] [string]$Sha256,
+    [Parameter(ParameterSetName='Inspect')]
     [Parameter(ParameterSetName='Setup')] [string]$Python,
     [Parameter(ParameterSetName='Setup')] [string]$ExpectedConfig,
     [Parameter(ParameterSetName='Setup')] [string]$ExpectedPlan,
     [Parameter(ParameterSetName='Setup')] [switch]$AllowAdditionalService,
     [Parameter(ParameterSetName='Setup')]
+    [Parameter(ParameterSetName='Inspect', Mandatory)]
     [Parameter(ParameterSetName='Restore', Mandatory)] [string]$ConfigPath,
     [Parameter(ParameterSetName='Setup')]
     [Parameter(ParameterSetName='Restore')] [switch]$Apply,
@@ -311,7 +317,7 @@ function Test-AdditionalService([Text.Json.JsonElement]$Value,[string]$Command) 
             ($kind.ValueKind -eq 'String' -and [string]::Equals($kind.GetString(),'stdio')))
 }
 
-function Merge-JsonConfig([string]$Text,[string]$Group,[string]$Command,[ref]$Aliases) {
+function Open-JsonConfig([string]$Text,[string]$Group) {
     $options = [Text.Json.JsonDocumentOptions]::new()
     if ($Group -ceq 'servers') {
         $options.CommentHandling = 'Skip'
@@ -320,6 +326,11 @@ function Merge-JsonConfig([string]$Text,[string]$Group,[string]$Command,[ref]$Al
     $bom = if ($Text.StartsWith([char]0xFEFF)) { 1 } else { 0 }
     try { $doc = [Text.Json.JsonDocument]::Parse($Text.Substring($bom),$options) }
     catch { Stop-Setup 'JSON 配置无法解析，请先核对现有文件和客户端类型。' }
+    return $doc
+}
+
+function Merge-JsonConfig([string]$Text,[string]$Group,[string]$Command,[ref]$Aliases) {
+    $doc = Open-JsonConfig $Text $Group
     try {
         $root = $doc.RootElement
         if ($root.ValueKind -ne 'Object') { Stop-Setup 'JSON 配置必须是对象。' }
@@ -462,6 +473,165 @@ function Restore-Config {
         after_sha256=$saved.hash;applied=[bool]$Apply;backup=$folder}
 }
 
+function Get-ClientPath {
+    $path = Get-LocalPath $ConfigPath -MayCreate
+    if ($Client -eq 'Json' -and [IO.Path]::GetFileName([IO.Path]::GetDirectoryName($path)) -eq '.vscode') {
+        Stop-Setup 'VS Code 工作区请用 -Client VSCode 并指定 .vscode\mcp.json。'
+    }
+    if (($Client -eq 'Json' -and [IO.Path]::GetExtension($path) -ne '.json') -or
+        ($Client -eq 'VSCode' -and [IO.Path]::GetFileName($path) -ne 'mcp.json') -or
+        ($Client -eq 'Codex' -and [IO.Path]::GetFileName($path) -ne 'config.toml')) {
+        Stop-Setup '目标文件名与所选客户端不符。'
+    }
+    return $path
+}
+
+function Get-CodexSnippet([string]$Program) {
+    $snippet = @("[mcp_servers.$ServiceName]",('command = "' + $Program.Replace('\','\\') + '"'),
+                 'args = ["serve"]','') -join [Environment]::NewLine
+    return $snippet
+}
+
+# Read just the selected entry. Never run the recorded command, resolve
+# placeholders, discover a client path or return values from another service.
+function Test-JsonService([string]$Text,[string]$Program,[hashtable]$Report) {
+    $group = if ($Client -eq 'VSCode') { 'servers' } else { 'mcpServers' }
+    $doc = Open-JsonConfig $Text $group
+    try {
+        $root = $doc.RootElement
+        if ($root.ValueKind -ne 'Object') { Stop-Setup 'JSON 配置必须是对象。' }
+        Assert-UniqueJson $root
+        $servers = [Text.Json.JsonElement]::new()
+        if (!$root.TryGetProperty($group,[ref]$servers)) {
+            $Report.issues += if ($root.TryGetProperty('mcpServers',[ref]$servers) -or
+                                 $root.TryGetProperty('servers',[ref]$servers)) { 'wrong_group' }
+                              else { 'missing_group' }
+            return
+        }
+        if ($servers.ValueKind -ne 'Object') { $Report.issues += 'invalid_group'; return }
+        $matchesByName = @($servers.EnumerateObject() | Where-Object {
+            [string]::Equals($_.Name,$ServiceName,[StringComparison]::OrdinalIgnoreCase)
+        })
+        if ($matchesByName.Count -eq 0) { $Report.issues += 'missing_service'; return }
+        if ($matchesByName.Count -ne 1 -or ![string]::Equals($matchesByName[0].Name,$ServiceName)) {
+            $Report.issues += 'name_conflict'
+            return
+        }
+        $entry = $matchesByName[0].Value
+        if ($entry.ValueKind -ne 'Object') { $Report.issues += 'invalid_service'; return }
+        $v = [Text.Json.JsonElement]::new()
+        if (!$entry.TryGetProperty('command',[ref]$v) -or $v.ValueKind -ne 'String' -or
+            ![string]::Equals($v.GetString().Replace('/','\'),$Program,[StringComparison]::OrdinalIgnoreCase)) {
+            $Report.issues += 'command_mismatch'
+        }
+        if (!$entry.TryGetProperty('args',[ref]$v) -or $v.ValueKind -ne 'Array' -or
+            $v.GetArrayLength() -ne 1 -or $v[0].ValueKind -ne 'String' -or
+            ![string]::Equals($v[0].GetString(),'serve')) {
+            $Report.issues += 'args_mismatch'
+        }
+        $transport = if ($entry.TryGetProperty('type',[ref]$v)) {
+            $v.ValueKind -eq 'String' -and [string]::Equals($v.GetString(),'stdio')
+        } else { $Client -eq 'Json' }
+        if (!$transport -or $entry.TryGetProperty('url',[ref]$v)) { $Report.issues += 'transport_mismatch' }
+        foreach ($key in 'enabled','disabled') {
+            if (!$entry.TryGetProperty($key,[ref]$v)) { continue }
+            if ($v.ValueKind -notin 'True','False') { $Report.issues += 'invalid_switch' }
+            elseif ($v.GetBoolean() -eq ($key -eq 'disabled')) { $Report.issues += 'disabled_setting' }
+        }
+    } finally { $doc.Dispose() }
+}
+
+function Test-CodexService([string]$Text,[string]$Program,[hashtable]$Report) {
+    if (!$Python) {
+        # Only the exact generated table and an otherwise empty file have a
+        # safe interpretation without a TOML parser. This never publishes it.
+        $aliases = 0
+        $view = Merge-TomlConfig $Text (Get-CodexSnippet $Program) ([ref]$aliases)
+        if (![string]::Equals($Text,$view)) { $Report.issues += 'missing_service' }
+        return
+    }
+    $interpreter = Get-LocalPath $Python
+    if ([IO.Path]::GetFileName($interpreter) -ne 'python.exe') { Stop-Setup '请指定 python.exe。' }
+    # Parse through stdin in isolated mode. Emit fixed issue codes and the
+    # names of this product's four known entries only, even for malformed input.
+    $code = @'
+import json, sys, tomllib
+text, name, exe, known = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+conf = tomllib.loads(text)
+def issues():
+    if "mcp_servers" not in conf:
+        return ["wrong_group" if "mcpServers" in conf or "servers" in conf else "missing_group"]
+    group = conf["mcp_servers"]
+    if not isinstance(group, dict):
+        return ["invalid_group"]
+    names = [k for k in group if k.casefold() == name.casefold()]
+    if not names:
+        return ["missing_service"]
+    if names != [name]:
+        return ["name_conflict"]
+    entry = group[name]
+    if not isinstance(entry, dict):
+        return ["invalid_service"]
+    found = []
+    cmd = entry.get("command")
+    if not isinstance(cmd, str) or cmd.replace("/", "\\").lower() != exe.lower():
+        found.append("command_mismatch")
+    if entry.get("args") != ["serve"]:
+        found.append("args_mismatch")
+    if "url" in entry or entry.get("type", "stdio") != "stdio":
+        found.append("transport_mismatch")
+    if not isinstance(entry.get("enabled", True), bool):
+        found.append("invalid_switch")
+    elif entry.get("enabled") is False:
+        found.append("disabled_setting")
+    for key in ("enabled_tools", "disabled_tools"):
+        if key not in entry:
+            continue
+        names = entry[key]
+        if not isinstance(names, list) or not all(isinstance(t, str) for t in names):
+            found.append("invalid_tool_policy")
+            continue
+        denied = [t for t in known if (t in names) == (key == "disabled_tools")]
+        if denied:
+            found.append("denylist_restricted" if key == "disabled_tools" else "allowlist_restricted")
+            restricted.update(denied)
+    return found
+restricted = set()
+print(json.dumps({"issues": issues(), "blocked_tools": sorted(restricted)}))
+'@
+    $tools = @('eda_find','eda_read','eda_schema','eda_write')
+    $payload = ConvertTo-Json -InputObject @($Text,$ServiceName,$Program,$tools) -Compress
+    $reply = Invoke-LocalProbe $interpreter @('-I','-B','-S','-c',$code) $payload
+    $summary = $reply | ConvertFrom-Json -AsHashtable
+    $allowed = @('wrong_group','missing_group','invalid_group','missing_service','name_conflict',
+        'invalid_service','command_mismatch','args_mismatch','transport_mismatch','invalid_switch',
+        'disabled_setting','invalid_tool_policy','allowlist_restricted','denylist_restricted')
+    if ($summary.issues -isnot [array] -or $summary.blocked_tools -isnot [array]) {
+        Stop-Setup '无法核对 TOML 诊断结果。'
+    }
+    foreach ($issue in $summary.issues) {
+        if ($issue -isnot [string] -or !$allowed.Contains($issue)) { Stop-Setup '未知的 TOML 诊断项。' }
+        $Report.issues += $issue
+    }
+    foreach ($tool in $summary.blocked_tools) {
+        if ($tool -isnot [string] -or !$tools.Contains($tool)) { Stop-Setup '未知的 TOML 诊断入口。' }
+        $Report.blocked_tools += $tool
+    }
+}
+
+function Get-ClientCheck([string]$Program) {
+    $result = @{operation='check_config';client=$Client;status='attention';issues=@();blocked_tools=@()
+        applied=$false;runtime_verified=$false;permissions_verified=$false}
+    if (![IO.File]::Exists($Program)) { $result.issues += 'executable_missing' }
+    $raw = Read-Config (Get-ClientPath)
+    if ($raw.hash -eq 'absent') { $result.issues += 'config_missing' }
+    elseif ($Client -eq 'Codex') { Test-CodexService ($utf8.GetString($raw.bytes)) $Program $result }
+    else { Test-JsonService ($utf8.GetString($raw.bytes)) $Program $result }
+    $result.issues = @($result.issues | Select-Object -Unique)
+    if (!$result.issues.Count) { $result.status = 'match' }
+    return $result
+}
+
 function Set-ClientConfig([string]$Program,[string]$Hash) {
     if ($Apply -and ![string]::Equals($ServiceName,$server) -and !$bindPlan) {
         Stop-Setup '写入自定义服务名还须指定该名称预览返回的 -ExpectedPlan。'
@@ -475,23 +645,14 @@ function Set-ClientConfig([string]$Program,[string]$Hash) {
     $before = @{hash=$null}
     $path = $null
     if ($ConfigPath) {
-        $path = Get-LocalPath $ConfigPath -MayCreate
-        if ($Client -eq 'Json' -and [IO.Path]::GetFileName([IO.Path]::GetDirectoryName($path)) -eq '.vscode') {
-            Stop-Setup 'VS Code 工作区请用 -Client VSCode 并指定 .vscode\mcp.json。'
-        }
-        if (($Client -eq 'Json' -and [IO.Path]::GetExtension($path) -ne '.json') -or
-            ($Client -eq 'VSCode' -and [IO.Path]::GetFileName($path) -ne 'mcp.json') -or
-            ($Client -eq 'Codex' -and [IO.Path]::GetFileName($path) -ne 'config.toml')) {
-            Stop-Setup '目标文件名与所选客户端不符。'
-        }
+        $path = Get-ClientPath
         $before = Read-Config $path
     }
     if ($ExpectedConfig -and ($ExpectedConfig -notmatch '^(absent|[a-f0-9]{64})\z' -or $ExpectedConfig -ne $before.hash)) {
         Stop-Setup '配置与预览时不同，请重新核对。'
     }
     if ($Client -eq 'Codex') {
-        $snippet = @("[mcp_servers.$ServiceName]",('command = "' + $Program.Replace('\','\\') + '"'),
-                     'args = ["serve"]','') -join [Environment]::NewLine
+        $snippet = Get-CodexSnippet $Program
     } else {
         $group = if ($Client -eq 'VSCode') { 'servers' } else { 'mcpServers' }
         $snippet = (Merge-JsonConfig '{}' $group $Program) + [Environment]::NewLine
@@ -557,7 +718,7 @@ try {
         'Preflight' { Get-BuildPreflight }
         'Build'   { Build-Server }
         'Restore' { Restore-Config }
-        'Setup' {
+        { $_ -in 'Setup','Inspect' } {
             # A literal TOML key and a plain JSON/JavaScript object member.
             # A leading underscore is excluded, including __proto__ and legacy accessors.
             if ($ServiceName -cnotmatch '^[A-Za-z0-9][A-Za-z0-9_-]{0,31}\z' -or
@@ -565,8 +726,13 @@ try {
                                  'hasOwnProperty','isPrototypeOf','propertyIsEnumerable') {
                 Stop-Setup '服务名限 1 至 32 位 ASCII 英文、数字、下划线或连字符，首位须为英文或数字，不能使用原型保留名。'
             }
-            $exe = Get-LocalPath $Executable
+            $inspect = $PSCmdlet.ParameterSetName -eq 'Inspect'
+            $exe = Get-LocalPath $Executable -MayCreate:$inspect
             if ([IO.Path]::GetExtension($exe) -ne '.exe') { Stop-Setup '请指定本地 .exe 文件。' }
+            if ($inspect) {
+                Get-ClientCheck $exe
+                break
+            }
             $handle = [IO.File]::Open($exe,'Open','Read','Read')
             try {
                 $hash = (Get-FileHash -InputStream $handle -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -575,6 +741,7 @@ try {
         }
     }
     $answer | ConvertTo-Json -Depth 6 -Compress
+    if ($PSCmdlet.ParameterSetName -eq 'Inspect' -and $answer.status -ne 'match') { exit 3 }
     exit 0
 } catch {
     if ($recovery) { $failure += ' 请在配置文件同级目录查看 backup_name 指定的文件夹。' }

@@ -21,6 +21,101 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def check_config(base, pwsh):
+    """Never start a server or refer to a real client. The expected EXE is inert."""
+    root = base / "synthetic-config"
+    root.mkdir()
+    home = base / "synthetic-home"
+    home.mkdir()
+    env = os.environ.copy()
+    for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "CODEX_HOME",
+                "TMP", "TEMP"):
+        env[key] = str(home)
+    env.update(POWERSHELL_TELEMETRY_OPTOUT="1", DOTNET_CLI_TELEMETRY_OPTOUT="1",
+               PSModuleAnalysisCachePath=str(home / "modules"))
+    exe = root / "synthetic program.exe"
+    exe.write_bytes(b"not an executable")
+    expected = {"command": str(exe), "args": ["serve"]}
+
+    def inspect(client, file, *options, issues=(), blocked=(), malformed=False, program=exe):
+        def contents():
+            return {p.relative_to(root): p.read_bytes() if p.is_file() else None for p in root.rglob("*")}
+        before = contents()
+        args = [pwsh, "-NoLogo", "-NoProfile", "-NonInteractive", "-File", SCRIPT, "-CheckConfig",
+                "-Client", client, "-Executable", program, "-ConfigPath", file, *options]
+        res = subprocess.run(args, cwd=root, env=env, timeout=40, capture_output=True, encoding="utf-8")
+        assert PRIVATE not in res.stdout + res.stderr
+        assert str(root) not in res.stdout + res.stderr and str(exe.name) not in res.stdout + res.stderr
+        assert contents() == before
+        if malformed:
+            assert res.returncode and not res.stdout
+            return
+        assert not res.stderr and res.returncode == (3 if issues else 0), res.stderr
+        assert json.loads(res.stdout) == {
+            "operation": "check_config", "client": client, "applied": False,
+            "runtime_verified": False, "permissions_verified": False,
+            "status": "attention" if issues else "match",
+            "issues": list(issues), "blocked_tools": sorted(blocked),
+        }
+
+    path = root / "client.json"
+    inspect("Json", path, issues=["config_missing"])
+    entry = {"env": {"KEY": PRIVATE}, **expected}
+    def config(item, group="mcpServers"):
+        path.write_text(json.dumps({group: {SERVICE: item, PRIVATE: {"url": PRIVATE}},
+                                    "other": PRIVATE}), encoding="utf-8")
+    config(entry)
+    inspect("Json", path)
+    inspect("Json", path, program=root / "missing.exe", issues=["executable_missing", "command_mismatch"])
+    inspect("Json", path, "-ServiceName", "Not-Selected", issues=["missing_service"])
+    inspect("Json", path, "-ServiceName", SERVICE.upper(), issues=["name_conflict"])
+    config(dict(entry, command=PRIVATE, args=[PRIVATE, "serve"], enabled=False, disabled=True, url=PRIVATE))
+    inspect("Json", path, issues=["command_mismatch", "args_mismatch", "transport_mismatch", "disabled_setting"])
+    config(dict(entry, enabled=PRIVATE, args="serve"))
+    inspect("Json", path, issues=["args_mismatch", "invalid_switch"])
+    config(entry, "servers")
+    inspect("Json", path, issues=["wrong_group"])
+    path.write_text('{"mcpServers":{},"mcpServers":{"entry":"' + PRIVATE + '"}}', encoding="utf-8")
+    inspect("Json", path, malformed=True)
+
+    path = root / "mcp.json"
+    config(entry)
+    inspect("VSCode", path, issues=["wrong_group"])
+    config(dict(entry, type="stdio"), "servers")
+    raw = path.read_text(encoding="utf-8")
+    path.write_text("{// " + PRIVATE + "\n" + raw[1:-1] + ",}", encoding="utf-8-sig")
+    inspect("VSCode", path)
+    inspect("Json", path, malformed=True)
+    config(dict(entry, type="http", args=[]), "servers")
+    inspect("VSCode", path, issues=["args_mismatch", "transport_mismatch"])
+
+    path = root / "config.toml"
+    parser_args = ("-Python", sys.executable)
+    stub = f'[mcp_servers.{SERVICE}]\ncommand = {json.dumps(str(exe))}\nargs = ["serve"]\n'
+    path.write_bytes(stub.replace("\n", os.linesep).encode("utf-8"))
+    inspect("Codex", path)
+    inspect("Codex", path, *parser_args)
+    settings = f'[mcp_servers."{PRIVATE}"]\ncommand = "{PRIVATE}"\n'
+    path.write_text(settings + stub + 'enabled = false\n' +
+                    'enabled_tools = ["eda_find", "eda_schema", "eda_read"]\n' +
+                    f'disabled_tools = ["{PRIVATE}", "eda_read"]\n', encoding="utf-8")
+    inspect("Codex", path, *parser_args,
+            issues=["disabled_setting", "allowlist_restricted", "denylist_restricted"],
+            blocked=["eda_read", "eda_write"])
+    inspect("Codex", path, malformed=True)
+    path.write_text(stub + 'enabled_tools = []\n', encoding="utf-8")
+    inspect("Codex", path, *parser_args, issues=["allowlist_restricted"],
+            blocked=["eda_find", "eda_read", "eda_schema", "eda_write"])
+    path.write_text(stub + 'enabled_tools = "bad"\n', encoding="utf-8")
+    inspect("Codex", path, *parser_args, issues=["invalid_tool_policy"])
+    path.write_text(stub + 'enabled = false\nenabled = true\n' + settings, encoding="utf-8")
+    inspect("Codex", path, *parser_args, malformed=True)
+    path.write_text(settings + f'[mcp_servers.{SERVICE}]\ncommand="{PRIVATE}"\nargs=["check"]\n',
+                    encoding="utf-8")
+    inspect("Codex", path, *parser_args, issues=["command_mismatch", "args_mismatch"])
+    print("Explicit synthetic client checks: JSON, JSONC, TOML, restrictions, redaction and no changes OK.")
+
+
 def exercise(base, pwsh, exe, also_check):
     home = base / "客户端 [A] & '目录'"
     home.mkdir()
@@ -264,12 +359,17 @@ def exercise(base, pwsh, exe, also_check):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--executable", type=Path, required=True)
+    parser.add_argument("--executable", type=Path, help="Trusted server for deployment integration checks")
+    parser.add_argument("--config-only", action="store_true", help="Read-only diagnostics against synthetic configurations")
     parser.add_argument("--also-check", type=Path, help="Additional trusted local server for stdio only")
     parser.add_argument("--temp-parent", type=Path, required=True)
     cli = parser.parse_args()
+    if (not cli.config_only and not cli.executable) or (cli.config_only and (cli.executable or cli.also_check)):
+        parser.error("Use --config-only alone or specify --executable")
     shell = shutil.which("pwsh.exe")
     if not shell or not __debug__:
         parser.error("Use PowerShell 7 on Windows and Python 3.11+ without -O")
     with tempfile.TemporaryDirectory(dir=cli.temp_parent.resolve(strict=True), prefix="setup-") as tmp:
-        exercise(Path(tmp), shell, cli.executable.resolve(strict=True), cli.also_check)
+        check_config(Path(tmp), shell)
+        if not cli.config_only:
+            exercise(Path(tmp), shell, cli.executable.resolve(strict=True), cli.also_check)

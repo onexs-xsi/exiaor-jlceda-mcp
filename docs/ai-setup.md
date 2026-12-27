@@ -4,7 +4,7 @@
 
 在 Windows 上用 PowerShell 7.2 或更新版本，从已核实来源的仓库根目录运行 [setup-mcp.ps1](../scripts/setup-mcp.ps1)。不需要管理员权限、已启动的 EDA 或已发布的安装包。脚本不安装依赖，不猜测客户端路径，不改工具授权。请先查看本地脚本，不要把远程响应直接交给解释器执行。
 
-运行 MCP、构建 CLI、配置通用 JSON 和 VS Code 均不需要 Python。新建 Codex 配置也可直接完成。只有自动合并已含设置的 Codex 文件需要额外的本机 TOML 解析器。
+运行 MCP、构建 CLI、配置通用 JSON 和 VS Code 均不需要 Python。新建 Codex 配置也可直接完成。检查或自动合并带有其他设置的 Codex 文件需要额外的本机 TOML 解析器。
 
 **给 AI 的操作边界**　先让用户指定要使用的程序来源、客户端和配置路径。没有授权时只生成片段或预览。只在用户已授权的范围内执行程序、构建、联网取依赖、写入或还原配置。授权范围不明时先停在相应步骤。不要把已有配置、凭据、备份或完整本机路径贴进对话。
 
@@ -123,6 +123,35 @@ $preview
 ```
 
 使用 `-AllowAdditionalService` 时，写入必须保留此开关并携带**重新预览**得到的 `-ExpectedPlan`。原计划不能授权增加第二个服务。程序和参数相同也不会复制别名的环境或权限设置。
+
+### 已有服务连不上时先只读检查
+
+用户明确指定配置文件后，可单独运行 `-CheckConfig`。这里只需上面的脚本位置、预期程序绝对路径、客户端类型和配置路径，可以跳过部署预览。脚本只检查指定文件里的目标服务和预期程序是否存在，不搜索其他位置、不执行配置中的命令、不改配置。自定义名称须按原大小写传入。Codex 文件仅有空白、整行注释或脚本生成的原样目标片段时可省去 Python。
+
+```powershell
+$review = @('-CheckConfig', '-Client', $client, '-Executable', $exe, '-ConfigPath', $config)
+# $review += @('-ServiceName', 'eda-review')
+if ($client -eq 'Codex') {
+    $review += @('-Python', (Read-Host '可信 Python 3.11+ 的 python.exe 绝对路径'))
+}
+$answer = pwsh -NoProfile -File $setup @review
+$rc = $LASTEXITCODE
+if ($rc -notin 0,3) { throw '请核对参数、文件格式、读取权限和 TOML 解析条件' }
+$answer | ConvertFrom-Json
+```
+
+退出码 `0` 表示 `match`，检查的静态项一致。退出码 `3` 表示 `attention`，按 `issues` 核对。无法完成解析或输入不合要求时退出码为 `1`。诊断 JSON 只给出客户端类型、状态、问题代码及受限的本服务工具名，省略路径、服务别名、配置值和凭据。
+
+| 提示 | 在本机核对 |
+| --- | --- |
+| `config_missing`、`executable_missing` | 指定文件或预期 exe 缺失。移动程序后核对新位置。 |
+| `wrong_group`、`missing_group`、`invalid_group` | 对照上表确认客户端和服务集合。 |
+| `missing_service`、`name_conflict`、`invalid_service` | 确认服务名、大小写和服务项结构。 |
+| `command_mismatch`、`args_mismatch`、`transport_mismatch` | 核对绝对路径、唯一参数 `serve` 和 stdio。路径忽略大小写与斜杠方向，变量和包装命令不会展开。 |
+| `disabled_setting`、`invalid_switch` | Codex 检查 `enabled`。JSON 与 VS Code 识别服务项的 `enabled` 和 `disabled` 提示，实际支持以客户端为准。 |
+| `allowlist_restricted`、`denylist_restricted`、`invalid_tool_policy` | Codex 的 `enabled_tools` 或 `disabled_tools` 限制入口或格式不正确。`blocked_tools` 仅列出经这两项判断受限的四个入口中的名称。 |
+
+即使匹配，`runtime_verified` 和 `permissions_verified` 仍为 `false`。还需分别确认程序来源和自检结果、客户端加载的配置范围、运行权限与工具授权。保留用户有意设置的限制。
 
 ## 3. 明确授权后合并
 
