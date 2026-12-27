@@ -100,6 +100,27 @@ function withCopper(gap=5){
   return structuredClone({a,v});
 }
 
+test('避障结果保留原端点、板框和净距，不能带入伪造折点或未完成搜索',()=>{
+  const {a,v}=withCopper();
+  v.path=a.path='avoid';
+  v.route.args.min_outline_gap_mil=0;
+  for(const s of v.draft.steps){
+    const e=s.route_constraints;
+    e.requested.min_outline_gap_mil=0;
+    e.outline={requested_gap_mil:0,state:'met',outline_id:'edge',nominal_gap_mil:3};
+  }
+  v.planning={method:'bounded_orthogonal_envelopes',state:'ready',reason:null,rounds:1,states_examined:11,
+    obstacles:2,drc_run:false};
+  assert.deepEqual(padRouteTarget(id,v,a,a,context),v.route);
+  const bad=structuredClone(v);
+  bad.draft.points[1].y++;
+  assert.equal(padRouteTarget(id,bad,a,a,context),null);
+  v.state=v.planning.state='search_limit';
+  v.planning.reason='state_budget';
+  v.draft=v.next=v.route=v.coverage=null;
+  assert.match(workflowResult(id,v,a).title,/搜索上限/);
+  assert.equal(padRouteTarget(id,v,a,a,context),null);
+});
 test('异网铜约束从焊盘草稿保留到路径、单步预览和活动板修订',()=>{
   const {target}=require('./pcb_steps.js');
   for(const gap of [0,3.25]){

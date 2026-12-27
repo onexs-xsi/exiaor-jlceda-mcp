@@ -75,7 +75,9 @@ $draft.draft.points
 
 `path='direct'` 连接两个中心，允许斜线。`x` 先横后竖，`y` 先竖后横。两点水平或垂直对齐时只生成一段。返回的 `draft.steps` 逐段列出当前板上观察到的接触及板边条件。端点未核实时返回 `endpoints_unverified`，此时没有草稿或可交接参数。`blocked` 表示端点已核实但路径含冲突或其他未核实条件，`needs_binding` 表示已有重合图元需要核对。两种状态都不会给出写入预览步骤。
 
-有 `route` 时，可在中控台带入手动路径表单，或把 `$draft.route.args` 原样传给 `Read-Capability 'pcb.route'` 再次读取。只有 `ready` 提供单个后续预览。本操作保留用户选择的拐点方向，使用者可在路径表单修改拐点，或者明确给出换层过孔。异网铜的规则净距仍需另行核对。
+需要尝试绕开障碍时，选择 [同层正交避障](pcb-routing.md) 的 `path='avoid'`，显式提供异网铜净距。成功时再看逐段结果，失败时查看 `planning.reason`。
+
+有 `route` 时，可在中控台带入手动路径表单，或把 `$draft.route.args` 原样传给 `Read-Capability 'pcb.route'` 再次读取。只有 `ready` 提供单个后续预览。使用者可在路径表单修改拐点，或者明确给出换层过孔。异网铜的规则净距仍需另行核对。
 
 ## 按明确拐点分段布线
 

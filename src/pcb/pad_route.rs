@@ -1,4 +1,5 @@
-//! Construct one explicit same-layer route template from two placed component pads.
+//! Construct a same-layer route between two explicitly identified component pads.
+mod avoid;
 use super::{
     change::{Point, copper},
     workflow::Route,
@@ -29,7 +30,7 @@ struct Endpoint {
     pad_id: String,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, PartialEq, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum Path {
     /// One straight segment, including a diagonal.
@@ -38,6 +39,8 @@ enum Path {
     X,
     /// Vertical first, then horizontal. An aligned pair needs one segment.
     Y,
+    /// Bounded orthogonal detour search on one observed signal layer. Requires an explicit foreign-copper gap and a verified single outline.
+    Avoid,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -63,7 +66,7 @@ pub struct Draft {
     path: Path,
     /// Required gap in mil from the track copper edge to a verified straight closed board outline centerline.
     min_outline_gap_mil: Option<f64>,
-    /// Minimum edge gap in mil to observed foreign copper. An unverified or insufficient gap prevents route handoff.
+    /// Minimum edge gap in mil to observed foreign copper. Required for avoid. An unverified or insufficient gap prevents route handoff.
     min_foreign_copper_gap_mil: Option<f64>,
 }
 
@@ -111,6 +114,9 @@ fn read_error(issue: &str) -> Problem {
 }
 
 fn points(path: Path, start: Point, end: Point) -> Result<Vec<Point>, Problem> {
+    if path == Path::Avoid {
+        return Err(INVALID_REPLY);
+    }
     if !start.finite() || !end.finite() {
         return Err(INVALID_REPLY);
     }
@@ -128,7 +134,7 @@ fn points(path: Path, start: Point, end: Point) -> Result<Vec<Point>, Problem> {
                 x: start.x,
                 y: end.y,
             }),
-            Path::Direct => {}
+            Path::Direct | Path::Avoid => {}
         }
     }
     path_points.push(end);
@@ -137,6 +143,11 @@ fn points(path: Path, start: Point, end: Point) -> Result<Vec<Point>, Problem> {
 
 impl Draft {
     fn check(&self) -> Result<(), Problem> {
+        if self.path == Path::Avoid && self.min_foreign_copper_gap_mil.is_none() {
+            return Err(invalid(
+                "For path=avoid, explicitly specify min_foreign_copper_gap_mil. The minimum outline gap defaults to zero.",
+            ));
+        }
         let keys = [
             &self.project,
             &self.project_id,
@@ -184,7 +195,10 @@ impl Draft {
         let mut args = json!({"project":self.project,"project_id":self.project_id,"pcb_id":self.pcb_id,
             "window_id":window_id,"start":points[0],"start_pad":self.start_pad,"end_pad":self.end_pad,
             "net":self.net,"layer":self.layer,"line_width":self.width_mil,"steps":steps});
-        if let Some(gap) = self.min_outline_gap_mil {
+        if let Some(gap) = self
+            .min_outline_gap_mil
+            .or((self.path == Path::Avoid).then_some(0.))
+        {
             args["min_outline_gap_mil"] = json!(gap);
         }
         if let Some(gap) = self.min_foreign_copper_gap_mil {
@@ -234,10 +248,13 @@ impl Action for Draft {
             project_id: Some(self.project_id.clone()),
             window_id: self.window_id.clone(),
         };
+        let searching = self.path == Path::Avoid;
         let (info, raw) = editor::query(
             &target,
-            CENTERS,
+            if searching { avoid::SCRIPT } else { CENTERS },
             json!({"pcb_id":self.pcb_id,"net":self.net,"layer":self.layer,
+            "width_mil":self.width_mil,"min_outline_gap_mil":self.min_outline_gap_mil.unwrap_or(0.),
+            "min_foreign_copper_gap_mil":self.min_foreign_copper_gap_mil,
             "start_pad":self.start_pad,"end_pad":self.end_pad}),
         )
         .await?;
@@ -247,9 +264,30 @@ impl Action for Draft {
         if raw["pcb"]["id"] != self.pcb_id || raw["tab"].as_str().is_none_or(str::is_empty) {
             return Err(editor::CHANGED);
         }
+        let prior_revision = if searching {
+            let rev = crate::edit::document_revision(
+                raw["source"].as_str().ok_or(INVALID_REPLY)?,
+                &self.pcb_id,
+                "PCB",
+            )?;
+            avoid::validate(&raw["planning"])?;
+            if raw["planning"]["state"] != "candidate" {
+                if raw.get("points") != Some(&Value::Null) {
+                    return Err(INVALID_REPLY);
+                }
+                return Ok(avoid::no_handoff(&self, &info, &raw, &rev));
+            }
+            Some(rev)
+        } else {
+            None
+        };
         let start = observation(&raw, "start_pad", &self.start_pad)?;
         let end = observation(&raw, "end_pad", &self.end_pad)?;
-        let points = points(self.path, start.at, end.at)?;
+        let points = if searching {
+            avoid::points(&raw, start.at, end.at)?
+        } else {
+            points(self.path, start.at, end.at)?
+        };
         let window_id = info.window_id();
         let args = self.route_args(&window_id, &points);
         let route: Route = serde_json::from_value(args.clone()).map_err(|_| INVALID_REPLY)?;
@@ -260,6 +298,9 @@ impl Action for Draft {
             || review["tab"] != raw["tab"]
             || review["editor"]["window_id"] != window_id
             || review["editor"]["project_id"] != self.project_id
+            || prior_revision
+                .as_deref()
+                .is_some_and(|s| review["revision"] != s)
         {
             return Err(editor::CHANGED);
         }
@@ -280,6 +321,27 @@ impl Action for Draft {
             "route":null,"next":null,"endpoints":{"start_pad":constraints["start_pad"],"end_pad":constraints["end_pad"]},
             "coverage":review["coverage"],"applied":false,"saved":false,"electrical_verified":false,
             "scope":"User-selected same-layer template. Known contact and explicitly requested edge gaps use current modeled copper and envelopes only. No automatic detour, manufacturing rule certification, or connectivity proof."});
+        if searching {
+            result["planning"] = raw["planning"].clone();
+            result["scope"] = json!(avoid::SCOPE);
+            if !anchors_met
+                || review["state"] != "ready"
+                || review["next"]["id"] != "pcb.preview"
+                || review["next"]["args"]["expected_revision"] != review["revision"]
+                || !self.permits_gap_handoff(steps)
+                || steps.iter().any(|step| {
+                    step["status"] != "pending"
+                        || step["route_constraints"]["met"] != true
+                        || step["route_constraints"]["outline"]["state"] != "met"
+                })
+            {
+                result["state"] = json!("planning_unverified");
+                result["planning"]["state"] = json!("planning_unverified");
+                result["planning"]["reason"] = json!("final_route_preflight_not_ready");
+                return Ok(result);
+            }
+            result["planning"]["state"] = json!("ready");
+        }
         if anchors_met {
             result["state"] = review["state"].clone();
             result["draft"] = json!({"points":points,"steps":review["steps"]});

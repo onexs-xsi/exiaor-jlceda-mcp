@@ -315,7 +315,7 @@
     return a;
   }
   function padDraft(v,a) {
-    const directions={direct:'直线',x:'先横后竖',y:'先竖后横'};
+    const directions={direct:'直线',x:'先横后竖',y:'先竖后横',avoid:'同层正交避障'};
     if(!obj(a)||!obj(v)||v.issue||v.error||v.code||v.workflow!=='route_pads'||v.position_unit!=='mil'||
       v.applied!==false||v.saved!==false||v.electrical_verified!==false||!hash(v.revision)||!precise(v.tab)||
       ![a.project,a.project_id,a.pcb_id,a.net].every(precise)||v.editor?.project!==a.project||
@@ -323,8 +323,27 @@
       a.window_id!=null&&a.window_id!==v.editor.window_id||a.net!==v.net||a.layer!==v.layer||!copper(v.layer)||
       v.width_mil!==a.width_mil||!positive(a.width_mil)||v.path!==a.path||!Object.hasOwn(directions,a.path)||
       a[copperGap]!=null&&!validGap(a[copperGap])||
-      a.min_outline_gap_mil!=null&&(!Number.isFinite(a.min_outline_gap_mil)||a.min_outline_gap_mil<0)||
-      !obj(v.coverage)||v.coverage.manufacturing_clearance_checked!==false||v.coverage.explicit_prefix!==0)return null;
+      a.min_outline_gap_mil!=null&&(!Number.isFinite(a.min_outline_gap_mil)||a.min_outline_gap_mil<0))return null;
+    const search=a.path==='avoid',plan=v.planning;
+    if(search) {
+      if(!validGap(a[copperGap])||plan?.method!=='bounded_orthogonal_envelopes'||plan.state!==v.state||
+          !uint(plan.states_examined)||!uint(plan.rounds)||!uint(plan.obstacles)||plan.drc_run!==false)return null;
+      if(v.state!=='ready'){
+        const labels={planning_unverified:'无法核实规划条件',no_candidate:'没有找到可交接路径',search_limit:'已达搜索上限'};
+        const why={inventory_or_layer_unverified:'铜层或图元清单未核实',single_outline_unverified:'无法核对单一板框',
+          endpoint_not_corroborated:'焊盘端点未核实',unsupported_coordinate_grid:'坐标超出支持的精度',
+          unlocalized_obstacle:'存在位置不明的障碍',coincident_endpoints:'两个端点重合',
+          candidate_preflight_blocked:'候选路径未通过检查',no_corridor_in_conservative_envelopes:'保守包围范围内未发现通道',
+          final_route_preflight_not_ready:'再次核对路径时仍有未满足的条件',outline_budget:'板框边检查达到上限',
+          state_budget:'搜索状态达到上限',review_budget:'候选检查达到上限',candidate_axes_or_step_limit:'候选坐标或线段数达到上限'};
+        if(!Object.hasOwn(labels,v.state)||!Object.hasOwn(why,plan.reason)||v.route!==null||v.next!==null||v.draft!==null)return null;
+        return {m:{title:'焊盘避障 · '+labels[v.state],range:'同层 '+a.layer+' · '+show(a.net),
+          subject:show(a.project),facts:[['障碍范围',plan.obstacles],['已查状态',plan.states_examined]],
+          headers:[],rows:[],warnings:[why[plan.reason]],notes:['本次没有写入。未运行原生 DRC。']},handoff:null};
+      }
+      if(plan.reason!=null||!plan.rounds||!plan.states_examined)return null;
+    }
+    if(!obj(v.coverage)||v.coverage.manufacturing_clearance_checked!==false||v.coverage.explicit_prefix!==0)return null;
     const ends=[],details=[];
     for(const [key,label] of [['start_pad','起点'],['end_pad','终点']]) {
       const ref=a[key],r=v.endpoints?.[key];
@@ -348,11 +367,14 @@
         facts:[['方向',directions[a.path]],['线宽',a.width_mil+' mil']],headers:['端点 / 器件','实例标识 / 请求中心（mil）','核对结果'],
         rows:details,notes:['本次只读。端点证据不足，无法带入路径表单。'],warnings:[]},handoff:null};
     }
-    const points=templatePoints(start,end,a.path);
+    const points=search?v.draft?.points:templatePoints(start,end,a.path);
+    if(search&&(!Array.isArray(points)||points.length<2||points.length>33||!same(points[0],start)||!same(points.at(-1),end)||
+        points.some((p,i)=>!xy(p)||i&&((p.x===points[i-1].x)===(p.y===points[i-1].y))||
+          points.slice(0,i).some(previous=>same(previous,p)))))return null;
     const args={project:a.project,project_id:a.project_id,pcb_id:a.pcb_id,window_id:v.editor.window_id,
       layer:a.layer,line_width:a.width_mil,start,net:a.net,start_pad:a.start_pad,end_pad:a.end_pad,
       steps:points.slice(1).map(to=>({kind:'track',to}))};
-    if(a.min_outline_gap_mil!=null)args.min_outline_gap_mil=a.min_outline_gap_mil;
+    if(search||a.min_outline_gap_mil!=null)args.min_outline_gap_mil=a.min_outline_gap_mil??0;
     const handoff={id:'pcb.route',args};
     if(a[copperGap]!=null)args[copperGap]=a[copperGap];
     if(!same(v.draft?.points,points)||!Array.isArray(v.draft.steps)||
@@ -364,6 +386,10 @@
     if(blocked?v.route!==null:!same(v.route,handoff))return null;
     const m=check.m;
     m.title='双焊盘路径 · '+(v.state==='ready'?'草稿可复核':title[v.state]);
+    if(search){
+      m.facts.push(['折点',points.length-2],['已查状态',plan.states_examined],['障碍范围',plan.obstacles]);
+      m.notes.push('已核对当前板上的候选折线。未运行原生 DRC，不能保证全局最短或制造合规。');
+    }
     m.facts.unshift(['方向',directions[a.path]],['线宽',a.width_mil+' mil']);
     if(blocked)return {m,handoff:null};
     m.notes.push('可将这些端点和拐点带入手动路径表单重新读取。打开表单不会派发预览或写入。');

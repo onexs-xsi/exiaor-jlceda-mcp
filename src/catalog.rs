@@ -1369,8 +1369,8 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::pcb::pad_route::Draft>(
             "pcb.route_pads",
             Channel::Cli,
-            "Read two exact component pad centers and check a same-net, same-layer direct or orthogonal path chosen by the caller. Requires solid centers and complete pad and owner IDs. Optional outline and foreign-net copper gaps in mil. Returns pcb.route arguments only for verified endpoints and satisfied gap conditions. No write, detour search or DRC.",
-            "pcb route pads pad to pad template path between endpoints 器件焊盘 两焊盘走线 按焊盘布线 端点布线 焊盘间连线 焊盘路径 折线模板 异网铜净距 异网间距 板边间距",
+            "Check a same-net, same-layer path between exact component pad centers. Choose direct, x, y or bounded orthogonal detour search (avoid). Avoid requires min_foreign_copper_gap_mil, a single supported outline and corroborated endpoint and obstacle evidence. Returns pcb.route arguments for a reviewed candidate. No write, via or DRC.",
+            "pcb route pads pad to pad template path between endpoints avoid obstacles routing 器件焊盘 两焊盘走线 按焊盘布线 端点布线 焊盘间连线 焊盘路径 折线模板 异网铜净距 异网间距 板边间距 自动避障 自动布线 绕障 路径搜索 多折线路径",
             &[
                 "workflow",
                 "editor",
@@ -1383,6 +1383,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "width_mil",
                 "position_unit",
                 "state",
+                "planning",
                 "draft",
                 "route",
                 "next",
