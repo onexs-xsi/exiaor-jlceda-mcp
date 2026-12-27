@@ -489,9 +489,8 @@
     if (!box) return;
     const items=panel('接入本机客户端');
     window.renderSetupClient(items,info,{element,button,copyText});
-    const aside=element('div','home-column'),health=element('div');
-    health.dataset.health='';aside.append(health);
     const block=panel('本机自检');
+    block.dataset.selfCheck='';
     if (probe) {
       block.append(element('p','tip','已核对 MCP 握手、四个入口、版本和提交标记。测试进程已正常退出。'));
       for (const id of probe.entries) block.append(element('span','tag',id));
@@ -500,13 +499,21 @@
     if (info?.cli_path) block.append(element('p','tip','桌面 CLI · '+info.cli_path));
     else block.append(element('p','tip','非默认安装目录可设置进程环境变量 EXIAOR_JLCEDA_CLI，指向可信的客户端可执行文件。'));
     if (stamp) block.append(element('p','tip','最近自检 · '+stamp));
-    aside.append(block);
-    if (window.renderUpdate) {
-      const updates=panel('版本与升级');
-      window.renderUpdate(updates,info,{element,button,call,confirm});
-      aside.append(updates);
+    const previous=box.querySelector('[data-self-check]');
+    if (previous) {
+      // Keep the update form and any pending staging receipt mounted.
+      box.firstElementChild.replaceWith(items);
+      previous.replaceWith(block);
+    } else {
+      const aside=element('div','home-column'),health=element('div');
+      health.dataset.health='';aside.append(health,block);
+      if (window.renderUpdate) {
+        const updates=panel('版本与升级');
+        window.renderUpdate(updates,()=>info,{element,button,call,confirm,notify});
+        aside.append(updates);
+      }
+      box.append(items,aside);
     }
-    box.replaceChildren(items,aside);
     status();
   }
   function setup(root) {

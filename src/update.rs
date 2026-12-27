@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use crate::{
     NAME, VERSION, build_info,
     catalog::{Outcome, Problem},
+    diagnostics::local_path,
     outputs::{self, local},
 };
 
@@ -81,7 +82,11 @@ impl Request {
     }
 
     fn prepare(&self, current: Value, expected: Option<&str>) -> Outcome {
-        let dest = local::destination(Path::new(&self.dest))?;
+        let destination = Path::new(&self.dest);
+        if !local_path(destination) {
+            return Err(outputs::INVALID_PATH);
+        }
+        let dest = local::destination(destination)?;
         let path = Path::new(&self.manifest);
         let package = bundle::Package::load(path, &self.sha256, &current)?;
         let mut review = json!({
@@ -102,7 +107,10 @@ impl Request {
         if id != digest {
             return Err(STALE);
         }
-        if local::destination(Path::new(&self.dest))? != dest {
+        if !local_path(destination)
+            || !local_path(&dest)
+            || local::destination(destination)? != dest
+        {
             return Err(STALE);
         }
         // Do not clean up on failure. Another writer could own a competing file.

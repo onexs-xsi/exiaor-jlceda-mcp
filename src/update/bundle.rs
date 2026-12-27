@@ -9,6 +9,7 @@ use super::TARGET;
 use crate::{
     NAME, VERSION,
     catalog::Problem,
+    diagnostics::local_path,
     json_input,
     outputs::{self, local},
 };
@@ -40,6 +41,11 @@ const VERSION_ORDER: Problem = Problem {
 };
 
 pub(super) fn read(path: &Path, limit: u64) -> Result<Vec<u8>, Problem> {
+    // A mapped network share can look like an ordinary drive letter.
+    // Reject it before checking ancestors, even for the running executable.
+    if !local_path(path) {
+        return Err(INPUT);
+    }
     let path = local::checked_leaf(path).map_err(|_| INPUT)?;
     let size = fs::symlink_metadata(&path).map_err(|_| INPUT)?.len();
     if !(1..=limit).contains(&size) || !local::regular_file(&path, size) {

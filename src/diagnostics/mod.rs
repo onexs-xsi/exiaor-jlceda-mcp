@@ -17,6 +17,8 @@ use serde_json::{Value, json};
 use crate::build_info::{revision, source_revision};
 use crate::catalog::{Access, CATALOG, Channel};
 
+pub(crate) use storage::local as local_path;
+
 // Use the same local-only path policy in the console's automatic greeting
 // and the manual probe. Neither may follow an arbitrary configured share.
 #[cfg(any(test, all(windows, feature = "desktop")))]
@@ -122,7 +124,7 @@ fn classify(file: &str, line: u32) -> (Module, u16) {
     use Module::*;
     let file = file.replace('\\', "/");
     let module = match file.strip_prefix("src/").unwrap_or_default() {
-        "main.rs" | "build_info.rs" => Main,
+        "main.rs" | "build_info.rs" | "update.rs" | "update/bundle.rs" => Main,
         "terminal.rs"
         | "terminals.rs"
         | "terminal/batch.rs"

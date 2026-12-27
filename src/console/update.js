@@ -3,7 +3,7 @@
   const issues={
     update_changed:'预览已失效，请重新核验本次升级。',
     output_exists:'目标目录已存在。请改用全新的目录，保留原目录。',
-    invalid_output:'请填写新目录的绝对路径，父目录需已存在。',
+    invalid_output:'请填写本地盘上的新目录绝对路径，父目录需已存在。',
     invalid_update_file:'请核对清单和同目录的程序、许可与成分清单是否为本地普通文件。',
     invalid_update_manifest:'清单、程序归属或许可清单不匹配，请核实来源。',
     update_not_newer:'仅接受更高的正式版本，且程序内容须有变化。',
@@ -12,7 +12,7 @@
     update_incomplete:'未能核实新目录完整性。请保留现场，勿运行其中的程序。'
   };
   const digest=s=>typeof s==='string' && /^[a-f0-9]{64}$/.test(s);
-  window.renderUpdate=(panel,info,{element,button,call,confirm})=>{
+  window.renderUpdate=(panel,currentInfo,{element,button,call,confirm,notify})=>{
     const status=element('p','tip'),details=element('details','setup-instructions');
     const summary=element('summary','','核对并暂存离线升级包');
     const feedback=element('p','tip'),review=element('pre','setup-deployment-text');
@@ -22,13 +22,15 @@
       read.disabled=true;
       try {
         const data=await call('update_status');
+        const info=currentInfo();
         if (!digest(data?.sha256) || data?.version!==info?.version || data.name!==info?.name)
           throw Error();
         status.textContent='本机 '+data.version+' · '+data.revision+' · '+(data.desktop?'含中控台':'仅终端')+'\nSHA-256 '+data.sha256;
       } catch {status.textContent='无法核实本机程序。请重新检查本机路径。';}
       finally {read.disabled=false;}
     },null,'btn');
-    status.textContent=(info?.version?'本机 '+info.version+' · '+info.revision+'。':'')+'仅检查本机文件，不联网查询版本。';
+    const initial=currentInfo();
+    status.textContent=(initial?.version?'本机 '+initial.version+' · '+initial.revision+'。':'')+'仅检查本机文件，不联网查询版本。';
     status.setAttribute('class','tip update-identity');
     panel.append(status,read,details);
     details.append(summary,element('p','tip','先从独立可信渠道取得 update.json 的 SHA-256。核验后可将程序和许可文件放入新目录，保留当前运行版本。'));
@@ -67,6 +69,7 @@
       try{
         const r=await call('update_inspect',args);
         if(!panel.isConnected || JSON.stringify(args)!==JSON.stringify(values())){invalidate();return;}
+        const info=currentInfo();
         if(r?.verified!==true || r.staged!==false || r.activated!==false ||
             r.manifest_sha256!==args.sha256 || r.manifest!==args.manifest || r.destination!==args.dest ||
             !digest(r.plan_id)|| !digest(r.current?.sha256) || !digest(r.candidate?.program?.sha256) ||
@@ -93,7 +96,11 @@
             result.activated!==false || result.client_changed!==false || result.candidate_executed!==false)throw Error();
         stage.hidden=true;
         feedback.textContent='已暂存并读回。当前程序和客户端配置保持原样。切换前请先核对来源、等待任务结束并备份配置。';
-      }catch(e){problem(e,true);}finally{lock(false);}
+        if(!panel.isConnected)notify('升级包已暂存并读回，未切换版本。');
+      }catch(e){
+        problem(e,true);
+        if(!panel.isConnected)notify('升级包暂存未确认，请核查目标目录，勿运行候选程序。','error');
+      }finally{lock(false);}
     },null,'btn primary');
     invalidate();details.append(inspect,feedback,review,stage);
   };

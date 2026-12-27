@@ -2,12 +2,12 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const {readFileSync}=require('node:fs');
-const {createDom,named,findAll}=require('./test_dom.cjs');
+const {createDom,named,findAll,deferred,settle}=require('./test_dom.cjs');
 const code=readFileSync(require.resolve('./update.js'),'utf8');
 
-async function open(approve){
+async function open(approve,pendingStage){
   const {window,root}=createDom(code,'update.js');
-  const calls=[];
+  const calls=[],messages=[];
   const element=(tag,css,text)=>{
     const n=new root.constructor(tag);n.className=css;if(text)n.textContent=text;return n;
   };
@@ -25,10 +25,14 @@ async function open(approve){
     assert.equal(op,'update_stage');
     assert.equal(confirmed,true);
     assert.equal(args.plan_id,'f'.repeat(64));
+    if(pendingStage)await pendingStage.promise;
     return {plan_id:args.plan_id,staged:true,verified:true,activated:false,client_changed:false,candidate_executed:false};
   };
-  window.renderUpdate(root,info,{element,button,call,confirm:async()=>approve});
+  let identity=null;
+  window.renderUpdate(root,()=>identity,{element,button,call,confirm:async()=>approve,notify:(...m)=>messages.push(m)});
   assert.equal(calls.length,0);
+  // The setup page can open before the initial hello completes.
+  identity=info;
   const fields=findAll(root,n=>n.localName==='input');
   [fields[0].value,fields[1].value,fields[2].value]=['update.json','A'.repeat(64),'next'];
   const stage=named(root,'暂存到新目录');
@@ -36,7 +40,7 @@ async function open(approve){
   await named(root,'预览升级').fire();
   assert.equal(calls[0].args.sha256,'a'.repeat(64));
   assert.equal(stage.disabled,false);
-  return {root,calls,fields,stage};
+  return {root,calls,fields,stage,messages};
 }
 
 test('local update staging requires the exact visible review and explicit confirmation',async()=>{
@@ -52,6 +56,7 @@ test('local update staging requires the exact visible review and explicit confir
   assert.equal(p.calls.at(-1).args.request.dest,'another');
   assert.ok(p.stage.disabled);
   assert.match(p.root.textContent,/已暂存并读回/);
+  assert.equal(p.messages.length,0);
 });
 
 test('a destination edit without an input event cannot stage a stale package',async()=>{
@@ -60,4 +65,21 @@ test('a destination edit without an input event cannot stage a stale package',as
   await p.stage.fire();
   assert.equal(p.calls.length,1);
   assert.ok(p.stage.disabled);
+});
+
+test('a detached update panel reports only a redacted staging outcome',async()=>{
+  for(const fail of [true,false]){
+    const pending=deferred();
+    const p=await open(true,pending);
+    const done=p.stage.fire();
+    await settle();
+    assert.equal(p.calls.at(-1).op,'update_stage');
+    p.root.parentNode.replaceChildren();
+    if(fail)pending.reject({code:'update_incomplete',message:'PRIVATE'});
+    else pending.resolve();
+    await done;
+    assert.equal(p.messages.length,1);
+    assert.match(p.messages[0][0],fail?/勿运行/:/未切换/);
+    assert.doesNotMatch(JSON.stringify(p.messages),/PRIVATE|update\.json|next|[a-f0-9]{64}/i);
+  }
 });

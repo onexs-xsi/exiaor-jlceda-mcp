@@ -79,7 +79,7 @@ fn plain(meta: &fs::Metadata) -> bool {
     }
 }
 
-fn local(path: &Path) -> bool {
+pub(crate) fn local(path: &Path) -> bool {
     crate::outputs::local::valid_path(path) && platform::check(path)
 }
 
