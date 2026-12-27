@@ -115,4 +115,6 @@
 
 成功时查看 `draft.vertices`：相邻两个点同层代表一段直线，XY 相同而层不同代表一次贯穿过孔。`planning.vias_used` 给出孔数，`draft.steps` 给出逐步的接触、异网铜和板边证据，`route.args.steps` 为可交接的显式 `track`、`via` 清单。单对草稿在同一修订上重新调用 `pcb.route` 后才返回 `ready`。失败时不返回可执行的下一步；`through_span_unverified` 表示换层所需的原生层叠证据不足，`search_limit` 表示已触及有界搜索预算。两种结果都不能证明板上不存在其他走廊。
 
+路线把换层步骤交给 `pcb.preview` 时，过孔动作同时保留 `change.route_transition.from_layer` 和 `to_layer`。两层必须是不同的信号层。预览及应用时会重读当前层叠，任一层缺失、停用、锁定或变为内电层时停止。该约束指明走线从哪层换到哪层，过孔仍是贯穿孔。单独添加贯穿孔可省略整个 `route_transition`。
+
 多网时，`pcb.route_group` 的各个 `pairs[]` 可单独添加同形的 `multilayer` 对象，无需给行添加 `path`。每条成功草稿的线段只占用该信号层，贯穿孔占用所有层。后续允许打孔的行会纳入所有前序层的线段，按实际候选线段或贯穿孔所在的层逐步核距。查看 `prior_indices`、`prior_segments` 与 `prior_vias` 可区分前序来源、线段数和贯穿孔数。选择每一行之后仍需在当前板上重新运行该行的 `pcb.route` 并核对修订。草稿未写入、未保存，且尚未运行原生 DRC。

@@ -1155,7 +1155,11 @@ const inspectChange = async (c, source) => {
     if (c.route_guard===true) {
         const src=source??await eda.sys_FileManager.getDocumentSource();
         const inventory=await pcbRoutingInventory(src,c.net,{},c.route_constraints?.min_foreign_copper_gap_mil!=null);
-        if (!inventory || pcbRouteReview(c,inventory).blocked) return {issue:"pcb_route_uncertain"};
+        if (!inventory) return {issue:"pcb_route_uncertain"};
+        const t=c.route_transition;
+        if(t && (c.kind!=="add_via" || t.from_layer===t.to_layer ||
+            !inventory.signal(t.from_layer) || !inventory.signal(t.to_layer))) return {issue:"pcb_layer_unavailable"};
+        if (pcbRouteReview(c,inventory).blocked) return {issue:"pcb_route_uncertain"};
         if(c.route_constraints){
             const outlineDiagnostic={};
             const outline=c.route_constraints.min_outline_gap_mil!=null?await pcbRouteOutline(src,inventory,outlineDiagnostic):null;

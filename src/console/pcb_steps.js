@@ -95,7 +95,7 @@
         if (!copper(step.to_layer) || layer===step.to_layer || !positive(step.hole_diameter) ||
             !positive(step.diameter) || step.diameter<=step.hole_diameter) return null;
         geometry={at:start,hole_diameter:step.hole_diameter,diameter:step.diameter};
-        change={kind:'add_via',net:a.net,...geometry,route_guard:true};
+        change={kind:'add_via',net:a.net,...geometry,route_guard:true,route_transition:{from_layer:layer,to_layer:step.to_layer}};
         info=['贯穿过孔 · '+layer+' → '+step.to_layer,point(start),'孔 '+step.hole_diameter+' · 外径 '+step.diameter];
         layer=step.to_layer;
       } else {

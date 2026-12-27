@@ -638,6 +638,9 @@
   add('pcb.preview', {
     'change.net': ['过孔网络名', '通常填写已有网络。未分配时用空字符串，编辑器可能初始化空网络及默认规则选择器。仅启用建网选项时填写尚不存在的精确网名。'],
     'change.create_named_net': ['同时创建新网络', '默认关闭。只用于独立贯通过孔。必须提供尚不存在的网名，不与布线保护或端点约束合用。'],
+    'change.route_transition': ['走线换层', '由路线预检携带，仅用于受保护的具名网络过孔。预览和应用均会复核两个信号层，过孔仍为贯穿孔。'],
+    'change.route_transition.from_layer': ['换层前信号层', '走线到达过孔时的层号，须启用且未锁定。'],
+    'change.route_transition.to_layer': ['换层后信号层', '走线从过孔离开的层号，须与来向不同、启用且未锁定。'],
     'change.hole_diameter': ['孔径', '单位为 mil，须为正数并小于过孔外径。'],
     'change.diameter': ['过孔外径', '单位为 mil，须大于孔径。']
   }, 'add_via');

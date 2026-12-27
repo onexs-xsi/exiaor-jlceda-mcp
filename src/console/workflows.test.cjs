@@ -101,6 +101,21 @@ test('map accepts exact half-grid schematic pins without embedding projected coo
     assert.equal(links.endpoint(scene,end),null);
   }
 });
+test('路由过孔的单步预览必须绑定同一对信号层',()=>{
+  const at={x:42,y:10},ctx={...editor,pcb_id:'D'};
+  const a={...ctx,start:at,layer:1,line_width:4,net:'N',steps:[{kind:'via',to_layer:15,diameter:12,hole_diameter:6}]};
+  const geometry={at,diameter:12,hole_diameter:6};
+  const change={kind:'add_via',net:'N',...geometry,route_guard:true,route_transition:{from_layer:1,to_layer:15}};
+  const v={editor,pcb:{id:'D'},tab:'T',workflow:'route',state:'ready',applied:false,saved:false,revision,electrical_verified:false,
+    units:{position:'mil',rotation:'degree'},coverage:{explicit_prefix:0,manufacturing_clearance_checked:false},
+    steps:[{index:0,kind:'add_via',status:'pending',from_layer:1,to_layer:15,net:'N',geometry,bound_id:null,matching_ids:[],relations:[],relation_count:0}],
+    next:{id:'pcb.preview',index:0,args:{...ctx,save:false,expected_revision:revision,change}}};
+  assert.ok(route.target('pcb.route',v,a,a,ctx));
+  change.route_transition.to_layer=2;
+  assert.equal(route.target('pcb.route',v,a,a,ctx),null);
+  delete change.route_transition;
+  assert.equal(route.target('pcb.route',v,a,a,ctx),null);
+});
 
 test('map handoff keeps leading zeroes and cannot join ambiguous pins or mismatched pads',()=>{
   const links=require('./map_links.js');

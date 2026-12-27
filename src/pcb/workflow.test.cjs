@@ -160,6 +160,34 @@ test("the real preview and apply both reject a stale remote endpoint before nati
     const result=await apply({input:dispatch},"p",f.eda,"test","Fixture");
     assert.equal(result.state,"rejected");assert.equal(result.applied,false);assert.equal(dispatched,0);
 });
+test("guarded through vias recheck both routing signal layers even if only the native layer list changes",async()=>{
+    const f=board(),all=f.eda.pcb_Layer.getAllLayers,base=await all();
+    const signal={id:15,type:"SIGNAL",layerStatus:1,locked:false};
+    let layers=[...base,signal],writes=0;
+    f.eda.pcb_Layer.getAllLayers=async()=>layers;
+    f.eda.pcb_PrimitiveVia.create=async()=>{writes++;return null;};
+    f.eda.dmt_Project={getCurrentProjectInfo:async()=>({uuid:"p",friendlyName:"Fixture"})};
+    const load=op=>new AsyncFunction("req","uuid","eda","version","friendlyName",[...scripts.slice(0,-1),op].map(readScript).join("\n"));
+    const prepare=load("pcb_prepare.js"),apply=load("pcb_apply.js");
+    const inspect=change=>prepare({input:{pcb_id:"b",change,save:false}},"p",f.eda,"test","Fixture");
+    for(const [from_layer,to_layer] of [[1,15],[15,1]]){
+        layers=[...base,signal];
+        const change={...via(point(24,24)),route_transition:{from_layer,to_layer}};
+        const plan=await inspect(change);
+        assert.equal(typeof plan.guard,"string");
+        const input={pcb_id:"b",change,save:false,tab:plan.tab,before:plan.before,guard:plan.guard,
+            version:"test",expires:Math.floor(Date.now()/1000)+30};
+        for(const unavailable of [[],[{...signal,layerStatus:0}],[{...signal,locked:true}],[{...signal,type:"PLANE"}]]){
+            layers=[...base,...unavailable];
+            assert.equal((await inspect(change)).issue,"pcb_layer_unavailable");
+            assert.equal((await apply({input},"p",f.eda,"test","Fixture")).state,"rejected");
+        }
+    }
+    layers=base;
+    const independent={...via(point(24,24))};delete independent.route_guard;
+    assert.equal(typeof (await inspect(independent)).guard,"string");
+    assert.equal(writes,0);
+});
 test("a component pad binds through its selected native parent and exact source assignment",async()=>{
     const f=board(),a=point(10,10),b=point(60,10);
     const part={...getters({PrimitiveId:"component"}),getAllPins:async()=>[pad]};

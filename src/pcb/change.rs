@@ -73,6 +73,15 @@ pub struct RouteConstraints {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) end_pad: Option<RouteAnchor>,
 }
+
+/// The signal layers used by the track on each side of a regular through via.
+#[derive(Clone, Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RouteTransition {
+    from_layer: u32,
+    to_layer: u32,
+}
+
 impl RouteConstraints {
     fn valid(&self) -> bool {
         let key =
@@ -309,6 +318,9 @@ pub enum Change {
         /// Recheck the manual routing workflow's nearby copper on all active copper layers.
         #[serde(default, skip_serializing_if = "disabled")]
         route_guard: bool,
+        /// For a routing step, require both selected signal layers to remain present, enabled and unlocked.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        route_transition: Option<RouteTransition>,
         /// Optional named endpoint and board-edge constraints from pcb.route; requires route_guard.
         #[serde(skip_serializing_if = "Option::is_none")]
         route_constraints: Option<RouteConstraints>,
@@ -637,7 +649,25 @@ impl Change {
                     }
                 )
         });
-        if valid && guarded_net && valid_new_net && self.target_id().is_none_or(named) {
+        let valid_transition = match self {
+            Self::AddVia {
+                route_transition: Some(t),
+                route_guard,
+                ..
+            } => {
+                *route_guard
+                    && copper(t.from_layer)
+                    && copper(t.to_layer)
+                    && t.from_layer != t.to_layer
+            }
+            _ => true,
+        };
+        if valid
+            && guarded_net
+            && valid_new_net
+            && valid_transition
+            && self.target_id().is_none_or(named)
+        {
             Ok(())
         } else {
             Err(invalid(

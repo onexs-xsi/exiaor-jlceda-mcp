@@ -454,8 +454,10 @@ impl Route {
                             "A via must continue on a different, explicitly specified copper layer.",
                         ));
                     }
+                    let from_layer = layer;
                     layer = *to_layer;
-                    json!({"kind":"add_via","net":self.net,"at":at,"hole_diameter":hole_diameter,"diameter":diameter,"route_guard":true})
+                    json!({"kind":"add_via","net":self.net,"at":at,"hole_diameter":hole_diameter,"diameter":diameter,"route_guard":true,
+                        "route_transition":{"from_layer":from_layer,"to_layer":layer}})
                 }
             };
             changes.push(change);
@@ -801,6 +803,22 @@ mod tests {
         let c = route.changes().unwrap();
         assert_eq!(c[0]["layer"], 1);
         assert_eq!(c[1]["at"], c[0]["end"]);
+        assert_eq!(
+            c[1]["route_transition"],
+            json!({"from_layer":1,"to_layer":2})
+        );
+        assert!(c[0].get("route_transition").is_none());
+        for (guard, from, to) in [(false, 1, 2), (true, 1, 1), (true, 11, 2), (true, 1, 12)] {
+            let mut invalid_via = c[1].clone();
+            invalid_via["route_guard"] = json!(guard);
+            invalid_via["route_transition"] = json!({"from_layer":from,"to_layer":to});
+            assert!(
+                serde_json::from_value::<Change>(invalid_via)
+                    .unwrap()
+                    .validate()
+                    .is_err()
+            );
+        }
         assert_eq!(c[2]["start"], c[1]["at"]);
         assert_eq!(c[2]["layer"], 2);
         assert!(c.iter().all(|x| x["route_guard"] == true));
