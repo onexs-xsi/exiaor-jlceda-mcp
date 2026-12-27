@@ -7,7 +7,7 @@ const script=readFileSync(require.resolve('./setup.js'),'utf8');
 const name='exiaor-jlceda-mcp', executable="D:"+ "\\示例 目录\\Lab's (1)\\MCP.exe";
 const info={name,executable,cli_path:'private-cli',version:'private-version'};
 
-function page(initial=info) {
+function page(initial=info,complete=done=>done()) {
   const {window,root}=createDom(script+'\nwindow.testDocument=document;','setup.js');
   const doc=window.testDocument;
   const element=(tag,css,text)=>{
@@ -28,10 +28,11 @@ function page(initial=info) {
     return node;
   };
   const copies=[];
-  const copyText=(value,source)=>{
+  const copyText=(value,source,label,onCopied)=>{
     assert.ok(root.contains(source));
     assert.equal(source.textContent,value);
     copies.push(value);
+    complete(onCopied);
   };
   function render(data) {
     root.replaceChildren();
@@ -42,6 +43,46 @@ function page(initial=info) {
   const edit=async value=>{key().value=value;await key().fire('input');};
   return {root,copies,render,key,edit,doc,click:label=>named(root,label).fire()};
 }
+
+test('copy success stays beside the controls and clears on edits or a client change',async()=>{
+  const {root,click,edit}=page();
+  const status=()=>cls(root,'setup-copy-status');
+  assert.equal(status().attributes.get('aria-live'),'polite');
+  await click('复制配置片段');
+  assert.equal(status().textContent,'配置片段已复制。');
+  await click('复制给 AI 的部署说明');
+  assert.equal(status().textContent,'部署说明已复制。');
+  assert.equal(status().children.length,1);
+  await edit('eda-review');
+  assert.equal(status().textContent,'');
+  await click('复制配置片段');
+  await click('恢复默认');
+  assert.equal(status().textContent,'');
+  await click('复制配置片段');
+  await click('VS Code');
+  assert.equal(status().textContent,'');
+});
+
+test('only the latest completed copy can confirm success for the active draft',async()=>{
+  const pending=[];
+  const {root,click,edit}=page(info,done=>pending.push(done));
+  const message=()=>cls(root,'setup-copy-status').textContent;
+  await click('复制给 AI 的部署说明');
+  assert.equal(message(),'');
+  await edit('eda-review');
+  pending.shift()();
+  assert.equal(message(),'');
+  await click('复制配置片段');
+  await click('复制给 AI 的部署说明');
+  pending.pop()();
+  pending.shift()();
+  assert.equal(message(),'部署说明已复制。');
+  await click('复制配置片段');
+  assert.equal(message(),'');
+  await click('Codex');
+  pending.shift()();
+  assert.equal(message(),'');
+});
 
 test('copy only the selected service configuration, with a literal command and one argument',async()=>{
   const {root,copies,click,render}=page();

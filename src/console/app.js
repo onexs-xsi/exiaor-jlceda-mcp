@@ -446,11 +446,10 @@
     recent(main);
     status();
   }
-  async function copyText(value,source,label='完整配置') {
+  async function copyText(value,source,label='完整配置',onCopied) {
     const current=()=>source.isConnected && source.textContent===value;
     try {
       await navigator.clipboard.writeText(value);
-      if (current()) notify(label+'已复制。');
     }
     catch {
       if (!current()) return;
@@ -467,6 +466,11 @@
         }
       } catch { /* 当前宿主可能同时禁用系统剪贴板和页面选区。 */ }
       notify('剪贴板不可用，请手动选中'+label+'后复制。');
+      return;
+    }
+    if (current()) {
+      if (onCopied) onCopied();
+      else notify(label+'已复制。');
     }
   }
   function showDetails(){

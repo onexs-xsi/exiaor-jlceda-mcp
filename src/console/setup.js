@@ -83,13 +83,26 @@
       const client=clients[selected];
       content.replaceChildren(element('p','setup-target',client.merge));
       const actions=element('div','setup-actions'), view=element('pre','setup-snippet');
+      const status=element('div','status-line setup-copy-status');
+      status.setAttribute('role','status');
+      status.setAttribute('aria-live','polite');
+      let attempt=0;
+      function clearCopy(){ status.replaceChildren();return ++attempt; }
+      function copy(node,label){
+        const id=clearCopy();
+        return copyText(node.textContent,node,label,()=>{
+          if (status.isConnected && attempt===id)
+            status.replaceChildren(element('span','mini-status ok',label+'已复制。'));
+        });
+      }
       const copyConfig=button('复制配置片段',()=>{
         if (!view.isConnected) return;
         // A pending paste or autofill must never copy the previous preview.
         if (field.value!==draft) {update();return;}
-        if (!copyConfig.disabled) return copyText(view.textContent,view,'配置片段');
+        if (!copyConfig.disabled) return copy(view,'配置片段');
       },'copy','btn primary');
       update=()=>{
+        clearCopy();
         draft=field.value;
         const issue=keyError(draft);
         field.setAttribute('aria-invalid',String(!!issue));
@@ -111,9 +124,9 @@
       const preview=element('details','setup-instructions'), prompt=element('pre','',instructions(selected));
       preview.append(element('summary','','查看给 AI 的说明 · '+client.name+'，不含本机路径或身份'),prompt);
       actions.append(button('复制给 AI 的部署说明',()=>{
-        if (prompt.isConnected) return copyText(prompt.textContent,prompt,'部署说明');
+        if (prompt.isConnected) return copy(prompt,'部署说明');
       },'copy','btn'));
-      content.append(actions,preview,element('p','tip','保存配置并重新加载服务后，在客户端调用 eda_read，输入 {"id":"server.info","args":{}} 核对版本与 revision。同版本也可能来自不同提交。'));
+      content.append(actions,status,preview,element('p','tip','保存配置并重新加载服务后，在客户端调用 eda_read，输入 {"id":"server.info","args":{}} 核对版本与 revision。同版本也可能来自不同提交。'));
     }
     draw();
     if (caret) Promise.resolve().then(()=>{
