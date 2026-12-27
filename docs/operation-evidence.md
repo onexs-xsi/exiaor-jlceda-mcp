@@ -1,4 +1,4 @@
-# 原理图操作中断后，逐项核对当前图页
+# 桌面操作中断后，核对原理图、PCB 与工程目录
 
 成组修改可能只执行了一部分。例如移动带线器件时，器件位置已变，第二条线仍在原处。遇到超时、保存失败或不确定的回执，先暂停后续写入，保留原窗口和图页。**不要重发原计划，也不要根据已确认的步骤数直接跳到下一项。**
 
@@ -14,18 +14,19 @@ $reply = @{plan_id=$plan} | ConvertTo-Json -Compress | & $exe read operation.sta
 if ($LASTEXITCODE -ne 0) { throw '无法取得本机回执' }
 $receipt = $reply | ConvertFrom-Json -AsHashtable -Depth 60
 $receipt | Select-Object state,backup_verified,recovery
-$receipt.intent | Select-Object operation,project_id,page_id,window_id
+$receipt.intent | Select-Object operation,project_id,page_id,pcb_id,window_id
 ```
 
-`operation.status` 不访问编辑器。核对工程、窗口和图页身份，确认原图页仍在同一窗口的活动标签中，再执行第二段。`operation.recheck` 只读当前图页，不会切换标签。若窗口或备份无法核实，请先查看[窗口与保存说明](desktop.md)。
+`operation.status` 不访问编辑器。核对工程、窗口和图纸身份，确认原图页或 PCB 仍在同一窗口的活动标签中，再执行第二段。`operation.recheck` 只读当前文档，不会切换标签。若窗口或备份无法核实，请先查看[窗口与保存说明](desktop.md)。
 
 ```powershell
 $intent = $receipt.intent
-if (!$receipt.backup_verified -or !$intent.page_id) { throw '缺少可信备份或图页标识' }
+$document = if ($intent.document_type -eq 'pcb') { $intent.pcb_id } else { $intent.page_id }
+if (!$receipt.backup_verified -or !$document) { throw '缺少可信备份或图纸标识' }
 $request = @{
   project = Read-Host '原窗口中的完整工程名'
   project_id = $intent.project_id
-  document_id = $intent.page_id
+  document_id = $document
   plan_id = $plan
 }
 if ($intent.window_id) { $request.window_id = $intent.window_id }
@@ -35,6 +36,8 @@ $live = $reply | ConvertFrom-Json -AsHashtable -Depth 60
 $live | Select-Object recorded_state,recorded_saved,source_relation,tab_matches,observed_at
 if ($null -ne $live.structure_evidence) {
   $live.structure_evidence | Format-List
+} elseif ($null -ne $live.pcb_evidence) {
+  $live.pcb_evidence | Format-List
 } elseif ($null -ne $live.removal_evidence) {
   $live.removal_evidence | Format-List
 } elseif ($null -ne $live.replacement_evidence) {
@@ -46,6 +49,22 @@ if ($null -ne $live.structure_evidence) {
   $live.item_evidence.items | Format-Table id,kind,relation,styles,before_observed,content_matches_target -Wrap
 }
 ```
+
+## 核对 PCB 图元、覆铜和网络记录
+
+先回到原窗口中的目标 PCB。用上面的命令读取 `operation.status`、`operation.recheck`，检查 `$live.document.id`、`$live.tab_matches` 与 `$live.pcb_evidence`。PCB 保存计划不包含单个图元，仍以整板修订和保存范围为准。
+
+| 观察项 | 能确认什么 |
+| --- | --- |
+| `target_id`、`id_source`、`record_type` | 优先使用变更前记录的确切 ID。新增图元只能使用回执给出的 ID。缺少标识、类型不唯一或计划与回执冲突时，不能按位置、外观或名称猜测。 |
+| `target_relation` | 对照目标原语的板源记录。若有明确的层号，另列 `target_layer_before` 和 `target_layer_current`。层号缺失不能推断原语不在板上。 |
+| `derived_relation` | 按覆铜边界标识对照关联的 `POURED` 记录。边界不变时，生成的填充仍可能变化。 |
+| `net_relation` | 只对计划中有依据的网络副作用，核对默认 `NET` 和 `RULE_SELECTOR` 记录。删除最后一个过孔后，网络有可能仍被保留。 |
+| `other_records_unchanged` | 除已定位目标和已识别附带范围外，其余记录的内容与顺序是否相同。`ticket_renumbering_only` 为真时，`other_renumbered` 是仅改变顺序编号的条数。 |
+
+`added` 表示仅当前存在，`removed` 表示仅备份中存在。`changed`、`unchanged` 描述双方都有的记录，`absent_both` 表示两边均未找到。`unverified` 表示证据不足，先查看 `reason`。不适用或未记录的字段可为空。旧回执缺少计划中的目标或网络信息时，只比较能确切定位的范围。
+
+例如重铺后返回 `unknown`，若目标仍为 `unchanged` 而关联填充为 `added`，只能说明当前板源中出现了这组填充。请在 `pcb.inspect` 的 `copper`、`net_objects` 等视图和原生 DRC 中另行核对。不要仅凭两份源记录推断原操作成功、参数正确、导体连通或已经保存。复核不会修改工程或原回执。
 
 ## 新增或改名后核对工程目录
 

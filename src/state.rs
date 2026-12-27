@@ -16,6 +16,7 @@ use crate::{
 };
 
 pub(crate) mod observations;
+pub(crate) mod pcb_evidence;
 mod recheck;
 mod records;
 pub(crate) mod removal;

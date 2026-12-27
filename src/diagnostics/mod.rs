@@ -205,6 +205,7 @@ fn classify(file: &str, line: u32) -> (Module, u16) {
         | "state/records.rs"
         | "state/observations.rs"
         | "state/recheck.rs"
+        | "state/pcb_evidence.rs"
         | "state/removal.rs"
         | "state/replacement.rs"
         | "outputs.rs"

@@ -178,6 +178,45 @@
     if(present||remaining||refs||direct||expected==='neighbors_changed')m.warnings.push('请核对当前图页和备份，避免重复删除。');
     return true;
   }
+  function pcbEvidence(m,v) {
+    const r=v.pcb_evidence;
+    const operations=['add_graphic_line','add_graphic_arc','add_outline_rect','add_outline_polygon','resize_outline_rect',
+      'add_text','modify_text','add_npth_pad','modify_npth_pad','move_component','move_designator','add_track',
+      'modify_track','add_via','modify_via','add_pour_rect','add_pour_polygon','rebuild_pour','remove'];
+    const types=['VIA','POUR','LINE','ARC','POLY','PAD','STRING','COMPONENT','ATTR'];
+    const labels={added:'仅当前存在',removed:'仅备份中存在',changed:'内容有变化',unchanged:'内容一致',
+      absent_both:'两边均未找到',unverified:'无法核实'};
+    const reasons={missing_target_id:'缺少明确的目标标识',conflicting_target_id:'计划与回执的目标标识不同',
+      ambiguous_record_type:'无法确定原语类型',invalid_manifest:'目标记录不完整',backup_source_unavailable:'无法解析板源备份',
+      current_source_unavailable:'无法解析当前板源',ambiguous_target:'无法唯一定位板上目标',
+      derived_scope_unverified:'无法确认填充与覆铜边界的对应关系',net_scope_unverified:'无法核实网络和默认规则的对应关系'};
+    if(v.document?.kind!=='pcb'||!operations.includes(v.operation)||!obj(r)||
+       [v.structure_evidence,v.removal_evidence,v.replacement_evidence,v.item_evidence,v.sheet_evidence].some(x=>x!=null)||
+       (r.id_source!==null && !['intent','result'].includes(r.id_source))||
+       (r.record_type!==null && !types.includes(r.record_type))||
+       (r.target_id!==null && !text(r.target_id))||!own(labels,r.target_relation)||
+       (r.derived_relation!==null && (r.record_type!=='POUR'||!own(labels,r.derived_relation)))||
+       (r.net_relation!==null && !own(labels,r.net_relation))||
+       ![r.target_layer_before,r.target_layer_current].every(n=>n==null||count(n))||
+       ![r.before_records,r.current_records,r.other_renumbered].every(x=>x===null||count(x))||
+       ![r.other_records_unchanged,r.ticket_renumbering_only].every(x=>x===null||typeof x==='boolean')||
+       (r.reason!==null && !own(reasons,r.reason))) return false;
+    if(r.target_relation!=='unverified' && (!r.id_source||!r.record_type||!text(r.target_id)))return false;
+    if(r.ticket_renumbering_only===true && (!r.other_records_unchanged || !r.other_renumbered ||
+        r.other_renumbered>r.before_records || r.other_renumbered>r.current_records)) return false;
+    if(r.target_id)m.facts.push(['目标图元',show(r.target_id)],['标识来源',r.id_source==='intent'?'执行前记录':r.id_source==='result'?'回执':'未核实']);
+    m.facts.push(['板源目标'+(r.record_type?' · '+r.record_type:''),labels[r.target_relation]]);
+    if(r.target_layer_before!=null || r.target_layer_current!=null)
+      m.facts.push(['板源层号',show(r.target_layer_before)+' → '+show(r.target_layer_current)]);
+    if(r.derived_relation!==null)m.facts.push(['关联填充',labels[r.derived_relation]]);
+    if(r.net_relation!==null)m.facts.push(['网络与默认规则',labels[r.net_relation]]);
+    if(count(r.before_records)&&count(r.current_records))m.facts.push(['板源记录数',r.before_records+' → '+r.current_records]);
+    if(r.other_records_unchanged!==null)m.facts.push(['其余记录',r.ticket_renumbering_only?r.other_renumbered+' 条仅序号变化':
+        r.other_records_unchanged?'内容与顺序一致':'另有变化']);
+    if(r.reason)m.warnings.push('PCB 复核 · '+reasons[r.reason]);
+    m.notes.push('仅对比备份和当前板源。还需核对原生图元、变更参数及 DRC。');
+    return true;
+  }
   function structure(m,operation,r) {
     if(!['add_board','add_pcb','add_schematic','rename_board','rename_pcb','rename_schematic'].includes(operation)||!obj(r))return false;
     const origins={intent:'原计划目标',result:'回执中的目标',missing:'缺少标识',conflict:'标识冲突'};
@@ -237,6 +276,7 @@
       m.facts=[['记录状态',show(v.recorded_state)],['原窗口一致',show(v.window_matches)],['标签一致',show(v.tab_matches)]];
       m.subject+=' · '+show(v.document.name);
       m.warnings.push('内容比较无法判定操作是否执行或独立落盘。本次没有重试、恢复或改写回执。');
+      if(v.pcb_evidence!=null && !pcbEvidence(m,v))return null;
       if(v.structure_evidence!=null && !structure(m,v.operation,v.structure_evidence))return null;
       if(v.removal_evidence!=null && !removal(m,v.operation,v.removal_evidence))return null;
       if(v.replacement_evidence!=null){

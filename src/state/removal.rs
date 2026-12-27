@@ -83,7 +83,7 @@ fn unavailable(origin: &str, reason: &str) -> Value {
 
 // Preserve original non-volatile JSON tokens, including unknown numbers which
 // could collide if parsed as f64. Both complete objects passed Unique first.
-fn stable_header(payload: &str) -> Option<BTreeMap<String, &str>> {
+pub(super) fn stable_header(payload: &str) -> Option<BTreeMap<String, &str>> {
     let mut rest = payload.trim().strip_prefix('{')?.trim_start();
     let mut fields = BTreeMap::new();
     while !rest.starts_with('}') {

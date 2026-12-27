@@ -14,6 +14,27 @@ function compare(delta={},extra={}){
     backup_verified:true,automatic_retry:false,restored:false,receipt_modified:false,persistence_verified:false,
     operation:'remove_part',recorded_state:'unknown',removal_evidence:{...evidence,...delta},...extra},args);
 }
+test('PCB comparisons show observed target, fill, default net and peers without promoting unknown results',()=>{
+  const observations={record_type:'POUR',target_id:'outline',id_source:'intent',target_relation:'unchanged',
+    derived_relation:'added',net_relation:null,other_records_unchanged:true,ticket_renumbering_only:true,
+    other_renumbered:1,before_records:148,current_records:149,reason:null};
+  const inspect=(delta={},operation='rebuild_pour')=>compare({},{operation,document:{kind:'pcb',id:'a',name:'demo'},
+    removal_evidence:null,pcb_evidence:{...observations,...delta}});
+  const view=inspect();
+  assert.deepEqual(view.facts[0],['记录状态','unknown']);
+  assert.ok(view.facts.some(([k,v])=>k==='关联填充' && v==='仅当前存在'));
+  assert.ok(view.facts.some(([k,v])=>k==='其余记录' && v==='1 条仅序号变化'));
+  assert.match(view.warnings.join(''),/无法判定/);
+  const via=inspect({record_type:'VIA',target_relation:'removed',derived_relation:null,net_relation:'removed',
+    before_records:147,current_records:144},'remove');
+  assert.ok(via.facts.some(([k,v])=>k==='网络与默认规则' && v==='仅备份中存在'));
+  assert.equal(inspect({record_type:'LINE'}),null);
+  assert.equal(inspect({other_renumbered:888}),null);
+  assert.equal(inspect({id_source:null}),null);
+  assert.equal(inspect({target_relation:'success'}),null);
+  assert.equal(inspect({},'save_pages'),null);
+});
+
 test('removal comparison keeps an uncertain receipt separate from live ticket changes',()=>{
   const view=compare();
   assert.deepEqual(view.facts[0],['记录状态','unknown']);

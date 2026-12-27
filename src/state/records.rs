@@ -32,6 +32,12 @@ fn metadata(dir: &Path, file: &str) -> Result<Option<Value>, Problem> {
                     && value["operation"] == "reorder_pages"
                     && page_ids(v);
             }
+            if key == "pcb_manifest" {
+                return file == "intent.json"
+                    && value["document_type"] == "pcb"
+                    && text(&value["pcb_id"])
+                    && super::pcb_evidence::valid(v, &value["operation"]);
+            }
             if key == "item_manifest" {
                 return file == "intent.json"
                     && !value["document_type"].is_string()
@@ -261,6 +267,48 @@ fn missing_save_evidence(intent: &Value, result: &Value) -> Option<&'static str>
         .find(|key| result.get(*key).is_none())
 }
 
+// Newly recorded PCB operations bind the original object and any optional
+// net side effect. Older entries have no manifest and retain their own scope.
+fn confirmed_pcb(intent: &Value, result: &Value) -> bool {
+    if result["applied"] != true || !text(&result["primitive_id"]) {
+        return false;
+    }
+    let Some(manifest) = intent.get("pcb_manifest") else {
+        return true;
+    };
+    let delta = &result["source_delta"];
+    if result["accepted"] != true
+        || result["phase"] != "complete"
+        || !digest(&result["after_revision"])
+        || !pcb_delta(delta)
+        || manifest
+            .get("target_id")
+            .is_some_and(|id| id != &result["primitive_id"])
+        || matches!(
+            intent["operation"].as_str(),
+            Some("add_graphic_line" | "add_graphic_arc")
+        ) != delta.get("graphic_primitive").is_some()
+        || (intent["operation"] == "rebuild_pour") != delta.get("rebuilt_fill").is_some()
+    {
+        return false;
+    }
+    let effect = manifest["net_effect"].as_str();
+    if let Some(name) = delta.get("created_named_net").and_then(Value::as_str) {
+        return effect == Some("create_named") && manifest["net_sha256"] == sha256(name.as_bytes());
+    }
+    if let Some(name) = delta
+        .get("removed_unused_named_net")
+        .and_then(Value::as_str)
+    {
+        return effect == Some("remove_unused_named")
+            && manifest["net_sha256"] == sha256(name.as_bytes());
+    }
+    effect != Some("create_named")
+        && (delta["initialized_unassigned_net"] != true || effect == Some("create_unassigned"))
+        && (delta["removed_unused_unassigned_net"] != true
+            || effect == Some("remove_unused_unassigned"))
+}
+
 fn confirmed(intent: &Value, result: &Value) -> bool {
     if result["verified"] != true {
         return false;
@@ -323,8 +371,7 @@ fn confirmed(intent: &Value, result: &Value) -> bool {
             && result["independent_persistence_verified"] == false;
     }
     result["saved"] == intent["save"]
-        && (intent["document_type"] != "pcb"
-            || (result["applied"] == true && text(&result["primitive_id"])))
+        && (intent["document_type"] != "pcb" || confirmed_pcb(intent, result))
 }
 
 fn result_state(id: &str, intent: &Value, result: &Value) -> &'static str {
@@ -671,6 +718,28 @@ impl Action for History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pcb_receipts_bind_the_original_id_and_reported_network_effect() {
+        let mut intent = json!({"operation":"remove","pcb_manifest":{"record_type":"VIA","target_id":"v",
+            "net_effect":"remove_unused_named","net_sha256":sha256(b"SIG")}});
+        let mut result = json!({"applied":true,"accepted":true,"primitive_id":"v","phase":"complete",
+            "after_revision":"0".repeat(64),"source_delta":{"sequential_tickets":true,
+            "initialized_unassigned_net":false,"removed_unused_unassigned_net":false,"removed_unused_named_net":"SIG"}});
+        assert!(confirmed_pcb(&intent, &result));
+        result["primitive_id"] = json!("different");
+        assert!(!confirmed_pcb(&intent, &result));
+        result["primitive_id"] = json!("v");
+        result["source_delta"]["removed_unused_named_net"] = json!("OTHER");
+        assert!(!confirmed_pcb(&intent, &result));
+        result["source_delta"]
+            .as_object_mut()
+            .unwrap()
+            .remove("removed_unused_named_net");
+        assert!(confirmed_pcb(&intent, &result)); // A last via may leave its network intact.
+        intent["pcb_manifest"]["net_effect"] = json!("create_named");
+        assert!(!confirmed_pcb(&intent, &result));
+    }
 
     fn group() -> (Value, Value) {
         let digest = "a".repeat(64);

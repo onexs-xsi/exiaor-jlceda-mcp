@@ -123,6 +123,8 @@ $path = Read-Capability 'pcb.route' $route
 
 ## 图形与单项修改
 
+回执为 `unknown` 时，停止下一步，保留完整计划编号，在同一窗口对照[板源目标、填充及网络记录](operation-evidence.md#核对-pcb-图元覆铜和网络记录)。请勿自动重发原计划。
+
 用 `pcb.inspect` 的 `drawing` 视图查看顶/底丝印层 3、4 或板框层 11 上的线、弧和多段线。V4.1.140 按层获取多段线时可能把其他层的路径配给当前图元。工具先读取原生清单，再按层和 ID 筛选。下例预览一段顶层丝印弧。
 
 ```powershell

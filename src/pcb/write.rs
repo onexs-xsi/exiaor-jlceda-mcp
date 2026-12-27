@@ -514,6 +514,59 @@ fn result_state(data: &Value, save: bool) -> &'static str {
     }
 }
 
+// Store a narrow selector alongside the pre-edit backup. Geometry, text,
+// user-provided arguments and raw net names are not needed for source rechecks.
+fn pcb_manifest(change: &Change, before: &Value) -> Value {
+    use Change::*;
+    let record = match change {
+        AddGraphicLine { .. }
+        | AddGraphicArc { .. }
+        | AddOutlineRect { .. }
+        | AddOutlinePolygon { .. }
+        | ResizeOutlineRect { .. } => "POLY",
+        AddText { .. } | ModifyText { .. } => "STRING",
+        AddNpthPad { .. } | ModifyNpthPad { .. } => "PAD",
+        AddTrack { .. } | ModifyTrack { .. } => "LINE",
+        AddVia { .. } | ModifyVia { .. } => "VIA",
+        AddPourRect { .. } | AddPourPolygon { .. } | RebuildPour { .. } => "POUR",
+        MoveComponent { .. } => "COMPONENT",
+        MoveDesignator { .. } => "ATTR",
+        Remove { primitive, .. } => match primitive {
+            Removable::GraphicPolyline | Removable::OutlinePolyline => "POLY",
+            Removable::GraphicLine | Removable::CopperLine => "LINE",
+            Removable::GraphicArc => "ARC",
+            Removable::SilkscreenText => "STRING",
+            Removable::NpthPad => "PAD",
+            Removable::ThroughVia => "VIA",
+            Removable::CopperPour => "POUR",
+        },
+    };
+    let mut value = json!({"record_type":record});
+    if let Some(id) = change.target_id() {
+        value["target_id"] = json!(id);
+    }
+    if let Some(name) = change.new_net() {
+        value["net_effect"] = json!("create_named");
+        value["net_sha256"] = json!(sha256(name.as_bytes()));
+    } else if let Some(name) = last_via_net(change, before) {
+        value["net_effect"] = json!("remove_unused_named");
+        value["net_sha256"] = json!(sha256(name.as_bytes()));
+    } else if change.may_initialize_unassigned_net() {
+        value["net_effect"] = json!("create_unassigned");
+    } else if matches!(
+        change,
+        Remove {
+            primitive: Removable::NpthPad | Removable::ThroughVia | Removable::CopperLine,
+            ..
+        }
+    ) && before["net"] == ""
+        && before["may_remove_unused_unassigned_net"] == true
+    {
+        value["net_effect"] = json!("remove_unused_unassigned");
+    }
+    value
+}
+
 impl Action for Apply {
     const ACCESS: Access = Access::Write;
     async fn run(self) -> Outcome {
@@ -532,17 +585,27 @@ impl Action for Apply {
         });
         check_expiry(&self.plan_id)?;
         let operation = json!(req.change)["kind"].clone();
+        let manifest = pcb_manifest(&req.change, &snapshot.before);
+        if !crate::state::pcb_evidence::valid(&manifest, &operation) {
+            return Err(INVALID_REPLY);
+        }
         lease.begin(&snapshot.source, json!({
             "time_unix":epoch()?,"window_id":snapshot.info.window_id(),"tab_id":snapshot.tab,
                 "scope_id":snapshot.save_evidence["summary"]["scope_id"],"document_type":"pcb","project_id":req.project_id,"pcb_id":req.pcb_id,
-            "revision":snapshot.revision,"operation":operation,"save":req.save
+            "revision":snapshot.revision,"operation":operation,"save":req.save,"pcb_manifest":manifest
         }))?;
         let reply = editor::invoke_bound(&req.target(), APPLY, payload, Some(&snapshot.info)).await;
         let data = match reply {
             Ok((_, data)) if data["pcb"]["id"] == req.pcb_id => data,
             _ => Value::Null,
         };
-        let state = bound_result_state(&data, req, &snapshot.before);
+        let after_revision = data["source"]
+            .as_str()
+            .and_then(|s| document_revision(s, &req.pcb_id, "PCB").ok());
+        let state = match bound_result_state(&data, req, &snapshot.before) {
+            "verified" if after_revision.is_none() => "unknown",
+            state => state,
+        };
         let delta = confirmed_delta(&data).filter(|d| {
             state == "verified"
                 || (d.get("created_named_net").is_none()
@@ -552,7 +615,7 @@ impl Action for Apply {
             "plan_id":self.plan_id,"pcb_id":req.pcb_id,"state":state,"operation":operation,
             "primitive_id":data["id"],"accepted":data["accepted"],"applied":data["applied"],"saved":data["saved"],"verified":state=="verified",
             "phase":data["phase"],"source_delta":delta,"before_revision":snapshot.revision,
-            "after_revision":data["source"].as_str().and_then(|s|document_revision(s,&req.pcb_id,"PCB").ok())
+            "after_revision":after_revision
         });
         lease.finish(&receipt)?;
         match state {
@@ -598,6 +661,48 @@ mod tests {
             "save_failed"
         );
     }
+    #[test]
+    fn pcb_source_selectors_exclude_geometry_and_bind_exact_network_scope() {
+        let sample = [
+            (
+                json!({"kind":"add_graphic_line","layer":11,"start":{"x":1,"y":2},"end":{"x":3,"y":4},"line_width":3}),
+                Value::Null,
+                json!({"record_type":"POLY"}),
+            ),
+            (
+                json!({"kind":"add_track","layer":1,"net":"","start":{"x":1,"y":2},"end":{"x":3,"y":4},"line_width":5}),
+                Value::Null,
+                json!({"record_type":"LINE","net_effect":"create_unassigned"}),
+            ),
+            (
+                json!({"kind":"rebuild_pour","id":"p","layer":1,"net":"GND"}),
+                json!({"id":"p"}),
+                json!({"record_type":"POUR","target_id":"p"}),
+            ),
+            (
+                json!({"kind":"remove","primitive":"through_via","id":"v"}),
+                json!({"id":"v","scope":"direct_pcb","type":"Via","locked":false,"via_type":0,"net":"模拟","may_remove_unused_named_net":"模拟"}),
+                json!({"record_type":"VIA","target_id":"v","net_effect":"remove_unused_named","net_sha256":sha256("模拟".as_bytes())}),
+            ),
+            (
+                json!({"kind":"add_via","at":{"x":141,"y":20},"diameter":18,"hole_diameter":9,"net":"模拟","create_named_net":true}),
+                Value::Null,
+                json!({"record_type":"VIA","net_effect":"create_named","net_sha256":sha256("模拟".as_bytes())}),
+            ),
+            (
+                json!({"kind":"remove","primitive":"npth_pad","id":"n"}),
+                json!({"id":"n","net":"","may_remove_unused_unassigned_net":true}),
+                json!({"record_type":"PAD","target_id":"n","net_effect":"remove_unused_unassigned"}),
+            ),
+        ];
+        for (input, before, expected) in sample {
+            let change: Change = serde_json::from_value(input.clone()).unwrap();
+            let selector = pcb_manifest(&change, &before);
+            assert_eq!(selector, expected);
+            assert!(crate::state::pcb_evidence::valid(&selector, &input["kind"]));
+        }
+    }
+
     #[test]
     fn named_net_evidence_is_bound_to_the_explicit_via_request() {
         let parse = |n: &str, create: bool| -> Request {
