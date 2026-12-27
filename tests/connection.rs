@@ -52,11 +52,7 @@ async fn check_reports_the_verified_stdio_session_and_clean_shutdown() {
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         );
-        assert!(
-            option_env!("EXIAOR_SOURCE_REVISION")
-                .unwrap()
-                .starts_with(revision)
-        );
+        assert!(option_env!("EXIAOR_SOURCE_REVISION").is_some_and(|id| id.starts_with(revision)));
     } else {
         assert!(option_env!("EXIAOR_SOURCE_REVISION").is_none_or(|s| {
             !matches!(s.len(), 12 | 40)

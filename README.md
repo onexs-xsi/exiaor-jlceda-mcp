@@ -151,6 +151,8 @@ $projectName = Read-Host '输入已打开的完整工程名'
 
 也可在 `args` 中传入已知的 `project_id`。每次调用都重新核对窗口和工程，ID 不符时返回 `target_mismatch`。工具执行失败时请检查 `isError` 和 `structuredContent` 中的 `code`、`message`。
 
+若 `eda_write` 返回回执但未能核实写入结果，MCP 会标记 `isError:true`，并在 `structuredContent` 中保留回执、`warning` 和错误码 `write_unverified`。操作可能已生效，切勿自动重放。请先核对原目标和回执。读取 `operation.status` 成功时，`state:"unknown"` 仅表示原操作结果未明，查询本身仍然成功。
+
 - 查看 MCP 程序自身的名称和版本可直接调用 `eda_read`，参数为 `{"id":"server.info"}`。
 - 查询本次连接成功用过的能力可调用 `eda_find`，参数为 `{"recent":true}`。结果按最近使用时间倒序排列，同一 ID 仅出现一次。
 - 参数定义按需生成并在进程内复用。用 `{"recent":true}` 查看本连接成功用过的能力 ID。支持单项操作的工具还会返回上次成功的 `kind`，可以直接交给 `eda_schema` 查看该动作。加上查询词时按本次查询选择动作。每个能力只保留一项，失败不替换成功记录。

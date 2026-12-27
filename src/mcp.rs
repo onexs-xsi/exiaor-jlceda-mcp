@@ -19,7 +19,7 @@ use crate::{
 
 pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let server = Server {
-        image_blocks: true,
+        mcp_stdio: true,
         ..Server::default()
     };
     let service = server.serve(rmcp::transport::stdio()).await?;
@@ -39,9 +39,9 @@ pub(crate) struct Server {
     recent: Mutex<Vec<Recent>>,
     // Scope revision tags to this connection, even for identical lists.
     recent_key: RandomState,
-    // Local JSON clients receive a single encoded field. Stdio clients get
-    // one image block and never pay for base64 in a text representation.
-    image_blocks: bool,
+    // Only the MCP transport uses tool error flags for uncertain receipts
+    // and a separate image block. Local clients handle the full JSON result.
+    mcp_stdio: bool,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -331,9 +331,14 @@ impl Server {
         // Return it in the usual structured channel, without recording success.
         if cap.access == Access::Write && unverified_write(&result) {
             result["warning"] = json!(WRITE_UNVERIFIED);
+            if self.mcp_stdio {
+                result["code"] = json!("write_unverified");
+                result["message"] = json!("Write outcome unverified. Do not replay.");
+                return CallToolResult::structured_error(result);
+            }
             return CallToolResult::structured(result);
         }
-        let response = if self.image_blocks && cap.id == "editor.viewport" {
+        let response = if self.mcp_stdio && cap.id == "editor.viewport" {
             viewport_response(result)
         } else {
             CallToolResult::structured(result)
@@ -405,19 +410,37 @@ mod tests {
     #[test]
     fn uncertain_writes_keep_evidence_without_becoming_successful_recent_calls() {
         let server = Server::default();
+        let stdio = Server {
+            mcp_stdio: true,
+            ..Server::default()
+        };
         for (id, kind, phase) in [
             ("editor.navigate", "open_document", "wait_ready"),
             ("editor.view", "set_selection", "select"),
         ] {
             let receipt = json!({"kind":kind,"phase":phase,"state":"unknown",
                 "verified":false,"dispatched":true,"saved":false});
-            let result = server.respond(lookup(id).unwrap(), Some(kind), receipt);
+            let cap = lookup(id).unwrap();
+            let local = server.respond(cap, Some(kind), receipt.clone());
+            assert_ne!(local.is_error, Some(true));
+            assert_eq!(
+                local.structured_content.unwrap()["warning"],
+                WRITE_UNVERIFIED
+            );
+            let result = stdio.respond(cap, Some(kind), receipt);
+            assert_eq!(result.is_error, Some(true));
             let v = result.structured_content.unwrap();
+            assert_eq!(v["code"], "write_unverified");
+            assert_eq!(v["message"], "Write outcome unverified. Do not replay.");
             assert_eq!(v["phase"], phase);
             assert_eq!(v["dispatched"], true);
             assert_eq!(v["warning"], WRITE_UNVERIFIED);
+            let blocks = json!(result.content);
+            assert_eq!(blocks.as_array().unwrap().len(), 1);
+            assert_eq!(blocks[0]["text"], v.to_string());
         }
         assert!(server.recent.lock().unwrap().is_empty());
+        assert!(stdio.recent.lock().unwrap().is_empty());
         assert!(unverified_write(&json!({"state":"unknown"})));
         assert!(unverified_write(&json!({"verified":false})));
         assert!(!unverified_write(
@@ -426,12 +449,14 @@ mod tests {
         assert!(!unverified_write(
             &json!({"applied":false,"saved":false,"active_restored":true})
         ));
-        let _ = server.respond(
+        let status = stdio.respond(
             lookup("operation.status").unwrap(),
             None,
             json!({"state":"unknown"}),
         );
-        assert_eq!(server.recent.lock().unwrap()[0].id, "operation.status");
+        assert_ne!(status.is_error, Some(true));
+        assert_eq!(status.structured_content, Some(json!({"state":"unknown"})));
+        assert_eq!(stdio.recent.lock().unwrap()[0].id, "operation.status");
     }
 
     #[test]
