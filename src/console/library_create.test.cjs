@@ -231,9 +231,12 @@ test('scaled integers reject a touching pad at either axis and preserve a single
   }
 });
 
-function assistant(data,confirm){
+function drawingDom(){
   const path=require.resolve('./library_create.js');
-  const {root,window}=createDom('document.createElementNS=(_,tag)=>document.createElement(tag);\n'+readFileSync(path,'utf8'),path);
+  return createDom('document.createElementNS=(_,tag)=>document.createElement(tag);\n'+readFileSync(path,'utf8'),path);
+}
+function assistant(data,confirm){
+  const {root,window}=drawingDom();
   const commits=[];
   root.append(window.libraryCreate.designer({read:()=>data,active:()=>true,confirm,
     commit:next=>commits.push(JSON.parse(JSON.stringify(next)))}));
@@ -450,6 +453,64 @@ test('four sides keep central pads on the axes and enforce 128 terminals includi
   for(const patch of [{length:'0'},{length:'256'},{pitch:'0.000001'},{gapX:'0.9'},{gapY:'1.5'},
       {width:'0.5'},{epWidth:'3.2'},{epHeight:'3.701'},{ep:'other'},{gapX:'1e2'},{gapY:'1.2345678'}])
     assert.throws(()=>api.quadRow(project,{...quad,...patch}),undefined,JSON.stringify(patch));
+});
+
+test('local read-only view links exact pin IDs across both figures without context or writes',async()=>{
+  assert.equal(typeof api.designView,'function');
+  const {root,window}=drawingDom();
+  const {body_width,body_height,pin_length,terminals}=api.quadRow({},quad);
+  terminals[1].number='01';
+  terminals[1].name='SDA <信号>';
+  terminals.reverse();
+  const design={body_width,body_height,pin_length,terminals},original=structuredClone(design);
+  root.append(window.libraryCreate.designView(design));
+  assert.equal(findAll(root,n=>n.localName==='button').length,0);
+  const picker=findAll(root,n=>n.localName==='select')[0];
+  const readout=findAll(root,n=>n.className==='lm-readout')[0];
+  const active=()=>findAll(root,n=>n.attributes.get('data-active')==='true')
+    .map(n=>n.attributes.get('data-terminal'));
+  const glyphs=id=>findAll(root,n=>n.attributes.get('data-terminal')===id);
+  assert.equal(readout.attributes.get('aria-live'),'polite');
+  assert.equal(picker.value,'1');
+  assert.deepEqual(active(),['1','1']);
+  await glyphs('01')[0].fire();
+  assert.equal(picker.value,'01');
+  assert.deepEqual(active(),['01','01']);
+  assert.match(readout.textContent,/01 · SDA <信号>/);
+  assert.match(readout.textContent,/符号接点 \(-50, 50\).*10 mil/);
+  assert.match(readout.textContent,/焊盘中心 \(-78.74, 9.843\) mil.*31.496 × 9.843 mil/);
+  await glyphs('EP')[1].fire();
+  assert.equal(picker.value,'EP');
+  assert.deepEqual(active(),['EP','EP']);
+  assert.match(readout.textContent,/焊盘中心 \(0, 0\) mil.*94.488 × 94.488 mil/);
+  picker.value='1';
+  await picker.fire('change');
+  assert.deepEqual(active(),['1','1']);
+  assert.deepEqual(design,original);
+  assert.throws(()=>window.libraryCreate.designView({...design,terminals:[terminals[0],terminals[0]]}));
+});
+
+test('a dense designer can locate an unlabelled terminal and drops the old sketch on form edits',async()=>{
+  const design=api.quadRow(project,{...quad,count:'32',gapX:'20',gapY:'20',ep:'none'});
+  const {root,commits}=assistant(design,async()=>assert.fail('locating terminals cannot request changes'));
+  await named(root,'查看几何').fire();
+  const select=()=>findAll(root,n=>n.attributes.get('aria-label')==='按编号定位端子')[0];
+  const picker=select();
+  assert.equal(picker.children.length,128);
+  assert.ok(findAll(root,n=>n.localName==='text').length<256);
+  picker.value='128';
+  await picker.fire('change');
+  assert.equal(findAll(root,n=>n.attributes.get('data-active')==='true'&&n.attributes.get('data-terminal')==='128').length,2);
+  // The fixture has no bubbling. Deliver the two events to the panel listener.
+  for(const fn of root.listeners.get('input'))fn({target:picker});
+  assert.equal(select(),picker);
+  design.terminals[0].name='ENABLE';
+  for(const fn of root.listeners.get('input'))fn({target:root});
+  assert.equal(select(),undefined);
+  assert.equal(findAll(root,n=>n.localName==='svg').length,0);
+  await named(root,'查看几何').fire();
+  assert.equal(select().value,'1');
+  assert.deepEqual(commits,[]);
 });
 
 test('touching corners are rejected after quantization, a single 0.001 mil gap is distinct',()=>{

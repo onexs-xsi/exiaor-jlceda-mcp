@@ -443,7 +443,7 @@
     return {input,label,value:read};
   }
 
-  function diagram(r,rows,pad) {
+  function diagram(r,rows,pad,choose) {
     const node=el('figure');
     const svg=(name,attributes,label)=>{
       const e=document.createElementNS('http://www.w3.org/2000/svg',name);
@@ -464,26 +464,89 @@
     line(6,110,314,110,'lm-axis');
     line(160,6,160,214,'lm-axis');
     if(!pad)scene.append(svg('rect',{x:x(-w),y:y(h),width:2*w*scale,height:2*h*scale,class:'lm-body'}));
-    const labels=[];
+    const labels=[],marks=new Map();
+    const caption=el('figcaption','',title),badge=el('span','lm-badge');
+    caption.append(badge);
     for(const t of rows){
       const px=x(pad?t.pad_x:t.pin_x),py=y(pad?t.pad_y:t.pin_y);
       const width=scale*t.pad_width,height=scale*t.pad_height;
+      const group=svg('g',{class:'lm-terminal','data-terminal':t.number});
+      group.addEventListener('click',()=>choose(t.number));
+      const gap=pad?0:Math.min(10,...rows.filter(other=>other!==t && other.pin_x===t.pin_x)
+        .map(other=>scale*Math.abs(t.pin_y-other.pin_y)));
       const mark=pad?svg('rect',{x:px-width/2,y:py-height/2,width,height,class:'lm-pad'}):
-        svg('circle',{cx:px,cy:py,r:3,class:'lm-end'});
-      if(!pad)line(px,py,x(t.pin_x<0?-w:w),py,'lm-wire');
-      const placement=pad?' · 中心 ('+t.pad_x+', '+t.pad_y+') · '+t.pad_width+' × '+t.pad_height+' mil':'';
-      mark.append(svg('title',{},t.number+' · '+t.name+placement));
-      scene.append(mark);
+        svg('circle',{cx:px,cy:py,r:Math.max(.55,Math.min(3,gap*.32)),class:'lm-end'});
+      const placement=pad?' · 中心 ('+t.pad_x+', '+t.pad_y+') · '+t.pad_width+' × '+t.pad_height+' mil':
+        ' · 接点 ('+t.pin_x+', '+t.pin_y+') · 10 mil';
+      group.append(svg('title',{},t.number+' · '+t.name+placement));
+      if(!pad)group.append(svg('line',{x1:px,y1:py,x2:x(t.pin_x<0?-w:w),y2:py,class:'lm-wire'}));
+      group.append(mark);
+      scene.append(group);
+      marks.set(t.number,{group,px,py,width,height});
       const room=t.number.length*7+5;
-      const tx=pad?px:px+(t.pin_x<0?-1:1)*(room/2+4);
+      const tx=pad?px:px+(t.pin_x<0?-1:1)*(room/2+10);
       if(tx-room/2<1||tx+room/2>319||pad&&(width<room||height<14)||
         labels.some(p=>Math.abs(py-p.y)<14&&Math.abs(tx-p.x)<(p.room+room)/2))continue;
       labels.push({x:tx,y:py,room});
-      scene.append(svg('text',{x:tx,y:py+4,'text-anchor':'middle'},t.number));
+      group.append(svg('text',{x:tx,y:py+4,'text-anchor':'middle'},t.number));
     }
-    scene.append(svg('circle',{cx:160,cy:110,r:2,class:'lm-origin'}));
-    node.append(el('figcaption','',title),scene);
-    return node;
+    const focus=svg('g',{class:'lm-focus','pointer-events':'none'});
+    scene.append(svg('circle',{cx:160,cy:110,r:2,class:'lm-origin','pointer-events':'none'}),focus);
+    node.append(caption,scene);
+    let selected;
+    function locate(number){
+      const {group,px,py,width,height}=marks.get(number);
+      selected?.setAttribute('data-active','false');
+      selected=group;
+      group.setAttribute('data-active','true');
+      badge.textContent=number;
+      // Keep a visible locator above adjacent terminals, even when the
+      // drawing is too dense to fit a label or the pad is very small.
+      const w=Math.max(12,width+6),h=Math.max(12,height+6);
+      const ring=cls=>pad?svg('rect',{x:px-w/2,y:py-h/2,width:w,height:h,rx:3,class:cls}):
+        svg('circle',{cx:px,cy:py,r:7,class:cls});
+      focus.replaceChildren(ring('lm-halo'),ring('lm-outline'));
+    }
+    return {node,locate};
+  }
+
+  // Independent read-only view. The original form and the tool session
+  // never participate in selection, and no identity is parsed as a number.
+  function designView(design) {
+    const rows=geometry(design),byNumber=new Map(rows.map(t=>[t.number,t]));
+    const root=el('section','libmake lm-view'),selector=el('label','lm-finder'),
+      pick=el('select','select'),detail=el('div','lm-readout'),scenes=el('div','lm-scenes');
+    root.setAttribute('aria-label','符号和焊盘对应关系');
+    pick.setAttribute('aria-label','按编号定位端子');
+    for(const t of rows){
+      const option=el('option','',t.number+' · '+t.name);
+      option.value=t.number;
+      pick.append(option);
+    }
+    selector.append(el('span','label','定位端子'),pick);
+    detail.setAttribute('role','status');
+    detail.setAttribute('aria-live','polite');
+    detail.setAttribute('aria-atomic','true');
+    const views=[diagram(design,rows,false,choose),diagram(design,rows,true,choose)];
+    function choose(number){
+      const t=byNumber.get(number);
+      if(!t)return;
+      pick.value=number;
+      for(const view of views)view.locate(number);
+      detail.replaceChildren(el('strong','',t.number+' · '+t.name),
+        el('span','','符号接点 ('+t.pin_x+', '+t.pin_y+') · 单位 10 mil'),
+        el('span','','焊盘中心 ('+t.pad_x+', '+t.pad_y+') mil · 宽 × 高 '+t.pad_width+' × '+t.pad_height+' mil'));
+    }
+    pick.addEventListener('input',e=>e.stopPropagation?.());
+    pick.addEventListener('change',e=>{
+      e.stopPropagation?.();
+      choose(pick.value);
+    });
+    scenes.append(...views.map(view=>view.node));
+    root.append(selector,detail,scenes,el('p','muted lm-view-note',
+      rows.length+' 对端子 · 可点选引脚或焊盘。两图独立缩放，虚线交点为原点，密集编号可能省略。'));
+    choose(byNumber.has('1')?'1':rows[0].number);
+    return root;
   }
 
   function layoutGuide({read,active,commit,confirm,show,fail},quad=false){
@@ -565,7 +628,7 @@
 
   function designer({read,active,commit,confirm}) {
     const root=el('section','libmake lm-design'),buttons=el('div','lm-actions'),
-      drawings=el('div','lm-scenes'),status=el('p','muted'),picker=el('select','select');
+      drawings=el('div'),status=el('p','muted'),picker=el('select','select');
     status.setAttribute('role','status');
     picker.setAttribute('aria-label','器件设计模板');
     for(const [key,name] of Object.entries(templates)){
@@ -575,9 +638,8 @@
       drawings.replaceChildren();status.textContent='';
     }
     function show(data) {
-      const rows=geometry(data);
-      drawings.replaceChildren(diagram(data,rows,false),diagram(data,rows,true));
-      status.textContent=rows.length+' 对端子 · 两图独立缩放，虚线交点是各自原点。密集编号可能省略。请执行读取核对工程库。';
+      drawings.replaceChildren(designView(data));
+      status.textContent='当前仅展示本地参数。请手动预览以核对工程库。';
     }
     function fail(error){
       drawings.replaceChildren();
@@ -615,7 +677,7 @@
         if(original!==JSON.stringify(read()) || spacing.value!==pitch)throw Error('参数或脚距已改变，请重新核对。');
         commit(next);
         show(next);
-        status.textContent='已带入 '+pitch+' mm 标称脚距。请逐项核对焊盘坐标并手动预览。两图独立缩放。';
+        status.textContent='已带入 '+pitch+' mm 标称脚距。请逐项核对焊盘坐标并手动预览。';
       }catch(e){if(root.isConnected)fail(e);}
       finally{arrange.disabled=false;}
     });
@@ -638,7 +700,7 @@
     return root;
   }
 
-  const api={designer,terminals,template,dualRow,quadRow,geometry,preview,receipt,failure,resume,attachResume};
+  const api={designer,designView,terminals,template,dualRow,quadRow,geometry,preview,receipt,failure,resume,attachResume};
   if(typeof window!=='undefined')window.libraryCreate=api;
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
 })();

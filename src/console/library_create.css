@@ -5,18 +5,39 @@
 .toolspace .libmake .btn,.toolspace .libmake .select,.toolspace .libmake .input { padding:7px 9px; font-size:.83rem; min-height:34px; }
 .toolspace .lm-actions { display:flex; gap:7px; flex-wrap:wrap; }
 .toolspace .lm-actions select { flex:1; min-width:105px; }
-.toolspace .lm-scenes { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
-.toolspace .lm-scenes:not(:empty) { margin-top:12px; }
-.toolspace .lm-scenes figure { background:var(--paper); border:1px solid var(--line); margin:0; border-radius:8px; overflow:hidden; }
-.toolspace .lm-scenes figcaption { font-size:.78rem; font-weight:600; text-align:center; margin:10px 4px 0; }
-.toolspace .lm-scenes svg { width:100%; display:block; max-height:250px; }
-.toolspace .lm-scenes text { font:600 13px var(--mono); fill:var(--ink); }
-.toolspace .lm-axis { stroke:#bacacb; stroke-dasharray:4 3; }
-.toolspace .lm-body { fill:var(--tint); stroke:var(--accent); stroke-width:1.8; }
-.toolspace .lm-wire { stroke:var(--ink); stroke-width:1.8; }
-.toolspace .lm-pad { fill:#ffd694; stroke:#b27125; stroke-width:1.4; }
-.toolspace .lm-end { fill:var(--paper); stroke:var(--accent-dark); stroke-width:1.7; }
-.toolspace .lm-origin { fill:#ac5940; }
+.lm-view { min-width:0; container-type:inline-size; margin:12px 0 0; }
+.lm-view .lm-finder { display:flex; gap:10px; align-items:center; }
+.lm-view .lm-finder .label { flex:none; }
+.lm-view .lm-finder select { min-width:0; flex:1; width:100%; text-overflow:ellipsis; }
+.lm-view .lm-finder select:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.lm-view .lm-readout { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 16px; padding:9px 12px;
+  margin:9px 0; border-radius:8px; background:var(--tint); font-size:.82rem; line-height:1.55;
+  font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.lm-view .lm-readout strong { color:var(--accent-dark); }
+.lm-view .lm-scenes { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+.lm-view .lm-scenes figure { background:var(--paper); border:1px solid var(--line); margin:0; border-radius:8px; overflow:hidden; }
+.lm-view .lm-scenes figcaption { font-size:.78rem; font-weight:600; text-align:center; margin:10px 4px 0; }
+.lm-view .lm-badge { display:inline-block; vertical-align:middle; max-width:calc(100% - 16px); margin-left:7px;
+  font:600 .78rem var(--mono); padding:2px 6px; color:var(--paper); background:var(--accent-dark);
+  border-radius:5px; overflow-wrap:anywhere; }
+.lm-view .lm-scenes svg { width:100%; display:block; max-height:270px; }
+.lm-view .lm-scenes text { font:600 13px var(--mono); fill:var(--ink); }
+.lm-view .lm-axis { stroke:#bacacb; stroke-dasharray:4 3; }
+.lm-view .lm-body { fill:var(--tint); stroke:var(--accent); stroke-width:1.8; }
+.lm-view .lm-wire { stroke:var(--ink); stroke-width:1.8; }
+.lm-view .lm-pad { fill:#ffd694; stroke:#b27125; stroke-width:1.4; }
+.lm-view .lm-end { fill:var(--paper); stroke:var(--accent-dark); stroke-width:1.7; }
+.lm-view .lm-origin { fill:#ac5940; }
+.lm-view .lm-terminal { cursor:pointer; }
+.lm-view .lm-terminal:hover :is(.lm-pad,.lm-end) { fill:#8fd1c3; }
+.lm-view .lm-terminal[data-active=true] :is(.lm-pad,.lm-end) { fill:var(--accent); stroke:var(--accent-dark); }
+.lm-view .lm-terminal[data-active=true] .lm-wire { stroke:var(--accent); stroke-width:3; }
+.lm-view .lm-terminal[data-active=true] text { fill:var(--accent-dark); }
+.lm-view .lm-terminal[data-active=true] .lm-pad + text { fill:var(--paper); }
+.lm-view .lm-focus { fill:none; }
+.lm-view .lm-halo { stroke:var(--paper); stroke-width:4; }
+.lm-view .lm-outline { stroke:var(--accent-dark); stroke-width:2; }
+.lm-view .lm-view-note { font-size:.8rem; margin:.5rem 0 0; }
 .toolspace .lm-list { display:grid; gap:6px; margin:6px 0 10px; }
 .toolspace .lm-list details { padding:9px 11px; background:var(--canvas); border:1px solid var(--line); border-radius:8px; min-width:0; }
 .toolspace .lm-list summary { overflow-wrap:anywhere; }
@@ -25,5 +46,8 @@
 .toolspace .lm-grid label { display:grid; gap:4px; min-width:0; font-size:.77rem; }
 @container (max-width:440px) {
   .toolspace .lm-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
-  .toolspace .lm-scenes { grid-template-columns:minmax(0,1fr); }
+}
+@container (max-width:540px) {
+  .lm-view .lm-scenes { grid-template-columns:minmax(0,1fr); }
+  .lm-view .lm-readout { flex-direction:column; align-items:stretch; }
 }
