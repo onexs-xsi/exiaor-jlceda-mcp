@@ -219,22 +219,36 @@
       observed.editor.window_id===args.window_id&&observed.pcb?.id===args.pcb_id&&
       observed.applied===false&&observed.saved===false&&observed.electrical_verified===false;
   }
+  function appendedPrefix(binding,resumed){
+    const prefix=binding.args.completed_ids??[],now=resumed?.completed_ids;
+    return Array.isArray(now)&&now.length===prefix.length+1&&same(prefix,now.slice(0,-1))&&
+      text(now.at(-1))&&new Set(now).size===now.length&&now.length<=binding.args.steps.length&&
+      hash(resumed.expected_revision)&&resumed.expected_revision!==binding.revision&&
+      same({...binding.args,completed_ids:now,expected_revision:resumed.expected_revision},resumed);
+  }
   function sourceForm(binding,context,resumed){
     if(!routeSources.has(binding)||!same(context,binding.scope))return null;
     const args=structuredClone(binding.submitted);
     if(resumed!=null){
-      const prefix=binding.args.completed_ids??[],now=resumed.completed_ids;
-      if(!Array.isArray(now)||now.length!==prefix.length+1||!same(prefix,now.slice(0,-1))||
-        !text(now.at(-1))||new Set(now).size!==now.length||now.length>binding.args.steps.length||
-        !hash(resumed.expected_revision)||resumed.expected_revision===binding.revision||
-        !same({...binding.args,completed_ids:now,expected_revision:resumed.expected_revision},resumed))return null;
+      if(!appendedPrefix(binding,resumed))return null;
       if(binding.source==='pcb.route_pair'||binding.source==='pcb.route_bundle'){
         const lane=args.lanes[binding.index];
-        if(!lane||!same(lane.completed_ids??[],prefix))return null;
-        lane.completed_ids=[...now];
+        if(!lane||!same(lane.completed_ids??[],binding.args.completed_ids??[]))return null;
+        lane.completed_ids=[...resumed.completed_ids];
       }
     }
     return {id:binding.source,args};
+  }
+  function continueRoute(binding,context,resumed){
+    if(!routeSources.has(binding)||!same(context,binding.scope)||
+      !['pcb.route_pads','pcb.route_group'].includes(binding.source)||!appendedPrefix(binding,resumed)||
+      resumed.completed_ids.length===binding.args.steps.length)return null;
+    const controls=typeof window==='undefined'?require('./pcb_steps.js'):window.pcbSteps;
+    if(!controls?.verifiedRouteResume(resumed,binding.args,binding.tab))return null;
+    const args=freeze(structuredClone(resumed));
+    const next=Object.freeze({...binding,args,revision:args.expected_revision});
+    routeSources.add(next);
+    return {id:'pcb.route',args,routeSource:next};
   }
   function attach(root,value,submitted){
     let model;
@@ -345,6 +359,6 @@
     figure.append(element('p','范围仅含本次两条轨迹。完整板面、板边及其他铜请在 PCB 内核对。'));
     root.append(figure);return true;
   }
-  const api={result,target,bind,matches,sourceForm,attach};
+  const api={result,target,bind,matches,sourceForm,continueRoute,attach};
   if(typeof window==='undefined')module.exports=api;else window.routePair=Object.freeze(api);
 })();

@@ -364,3 +364,77 @@ test('焊盘和组候选进入单线路由必须与同一来源修订一致，�
     assert.equal(bind(name,v,a,{...a,project:'another'},context,index),null);
   }
 });
+
+// Simulate the single-route observation, preview and matching verified receipt.
+// No source form manufactures the completed ID or the post-write revision.
+function finishRouteStep(binding,after,tab=binding.tab){
+  const controls=require('./pcb_steps.js'),args=binding.args,ids=args.completed_ids??[];
+  const sampleRow=(args[gapKey]==null?sample():withCopper(args[gapKey])).v.draft.steps[0];
+  const e=sampleRow.route_constraints;
+  if(args.min_outline_gap_mil!=null){
+    e.requested.min_outline_gap_mil=args.min_outline_gap_mil;
+    e.outline={state:'met',requested_gap_mil:args.min_outline_gap_mil,outline_id:'edge',nominal_gap_mil:4};
+  }
+  let at=args.start;
+  const steps=args.steps.map((s,i)=>{
+    const row={...sampleRow,index:i,bound_id:ids[i]??null,status:ids[i]?'bound':'pending',
+      geometry:{start:at,end:s.to,line_width:args.line_width}};
+    at=s.to;return row;
+  });
+  const i=ids.length,change={kind:'add_track',net:args.net,layer:args.layer,...steps[i].geometry,route_guard:true,route_constraints:e.requested};
+  const request={...editor,pcb_id:'B',expected_revision:binding.revision,save:false,change};
+  const obs={workflow:'route',state:'ready',editor,pcb:{id:'B'},tab,revision:binding.revision,units:{position:'mil',rotation:'degree'},
+    coverage:{explicit_prefix:i,manufacturing_clearance_checked:false},applied:false,saved:false,electrical_verified:false,steps,
+    next:{id:'pcb.preview',index:i,args:request}};
+  const target=controls.target('pcb.route',obs,args,args,context);
+  assert.ok(target);
+  const plan_id='1090-'+rev;
+  const preview={editor,request,route_constraints:e,revision:binding.revision,applied:false,expires_unix:1090,plan_id};
+  const next={id:'pcb.apply',args:{request,plan_id}},step=controls.apply(target,context,preview,next,1000);
+  assert.ok(step);
+  const receipt={state:'verified',verified:true,accepted:true,applied:true,saved:false,phase:'complete',plan_id,pcb_id:'B',
+    primitive_id:'line-'+i,operation:'add_track',before_revision:binding.revision,after_revision:after,
+    source_delta:{initialized_unassigned_net:false,removed_unused_unassigned_net:false,sequential_tickets:true}};
+  assert.equal(controls.resume(step,next.args,{...receipt,state:'unknown',verified:false}),null);
+  return controls.resume(step,next.args,receipt);
+}
+
+test('已确认的单段回执可续接同一焊盘路线或同一组的已选路线，每步重新读板，也可随时回原清单',()=>{
+  const {bind,continueRoute,matches,sourceForm}=require('./route_pair.js');
+  const pad=sample(),group=makeGroup(),item=group.v.items[0];
+  const [start,,end]=item.draft.points;
+  item.draft.points=[start,{x:10,y:start.y},{x:10,y:end.y},end];
+  item.draft.steps.push(structuredClone(item.draft.steps[0]));
+  item.route.args.steps=item.draft.points.slice(1).map(to=>({kind:'track',to}));
+  group.v.items[1].prior_segments=3;
+  for(const [name,{a,v},index] of [[id,pad,null],['pcb.route_group',group,0]]){
+    const first=bind(name,v,a,a,context,index);
+    assert.ok(first);
+    const length=first.args.steps.length;
+    let binding=first;
+    for(let i=0;i<length;i++){
+      const after=['c','d','e'][i].repeat(64);
+      const confirmed=finishRouteStep(binding,after);
+      const ids=Array.from({length:i+1},(_,j)=>'line-'+j);
+      assert.deepEqual(confirmed.completed_ids,ids);
+      assert.equal(continueRoute(binding,context,structuredClone(confirmed)),null);
+      assert.equal(continueRoute(binding,{...context,pcb_id:'other'},confirmed),null);
+      if(i===0){
+        assert.equal(continueRoute(binding,context,finishRouteStep(binding,after,'different-tab')),null);
+        confirmed.completed_ids[i]='wrong';
+        assert.equal(continueRoute(binding,context,confirmed),null);
+        confirmed.completed_ids[i]=ids[i];
+      }
+      const handoff=continueRoute(binding,context,confirmed);
+      assert.deepEqual(sourceForm(binding,context,confirmed),{id:name,args:a});
+      if(i+1===length){assert.equal(handoff,null);break;}
+      assert.deepEqual(handoff.args,{...first.args,completed_ids:ids,expected_revision:after});
+      assert.equal(handoff.id,'pcb.route');
+      binding=handoff.routeSource;
+      const observation={workflow:'route',revision:after,editor,pcb:{id:'B'},tab:v.tab,applied:false,saved:false,electrical_verified:false};
+      assert.ok(matches(binding,context,handoff.args,observation));
+      assert.equal(matches(binding,context,handoff.args,{...observation,revision:rev}),false);
+      assert.deepEqual(sourceForm(binding,context),{id:name,args:a});
+    }
+  }
+});

@@ -291,7 +291,7 @@
     if(state==='complete') m.notes.push('如需保存，请另行核对当前板的保存范围。');
     return {m,args,first};
   }
-  const created=new WeakSet(),reviewed=new WeakSet();
+  const created=new WeakSet(),reviewed=new WeakSet(),verifiedRoutes=new WeakMap();
   function check(target,context,args) {
     return created.has(target) && obj(context) && !context.page_id &&
       ['project','project_id','window_id','pcb_id'].every(k=>!context[k]||context[k]===target.template[k]) && same(target.args,args);
@@ -300,7 +300,7 @@
     if(!same(submitted,current))return null;
     const r=read(id,v,submitted);
     if(!r?.args)return null;
-    const model=deepFreeze(structuredClone({id,template:{...submitted,window_id:v.editor.window_id},
+    const model=deepFreeze(structuredClone({id,tab:v.tab,template:{...submitted,window_id:v.editor.window_id},
        index:r.first,args:r.args,kind:r.args.change.kind,description:v.steps[r.first]}));
     created.add(model);
     return check(model,context,r.args)?model:null;
@@ -336,12 +336,20 @@
         !same(v.source_delta,{initialized_unassigned_net:false,removed_unused_unassigned_net:false,sequential_tickets:false})) return null;
     const a=structuredClone(step.template);
     if (step.workflow.id==='pcb.route') {
-      const prefix=a.completed_ids??=[];
+      const prefix=a.completed_ids??[];
       if(prefix.length!==step.workflow.index || prefix.includes(v.primitive_id))return null;
-      prefix.push(v.primitive_id);
-      if(a.expected_revision!=null)a.expected_revision=v.after_revision;
+      a.completed_ids=[...prefix,v.primitive_id];
+      if(a.expected_revision!=null){
+        a.expected_revision=v.after_revision;
+        verifiedRoutes.set(a,{template:step.template,tab:step.workflow.tab,id:v.primitive_id,revision:v.after_revision});
+      }
     } else if(v.primitive_id!==a.moves[step.workflow.index].id)return null;
     return a;
+  }
+  function verifiedRouteResume(args,previous,tab){
+    const receipt=verifiedRoutes.get(args);
+    return !!receipt && receipt.tab===tab && same(receipt.template,previous) &&
+      args.expected_revision===receipt.revision && args.completed_ids?.at(-1)===receipt.id;
   }
   const outlineReasons={
     outline_missing:'未找到板框。请用 pcb.inspect 的 outline 视图核对当前 PCB 的第 11 层。',
@@ -717,7 +725,7 @@
     return deepFreeze(structuredClone(result));
   }
   const workflowResult=(id,v,args)=>(id==='pcb.route_group'?groupDraft(v,args):id==='pcb.arrange'?arrangement(v,args):id==='pcb.route_pads'?padDraft(v,args):read(id,v,args))?.m??null;
-  const api={workflowResult,groupRoutes,padRouteTarget,arrangementTarget,padRouteFromMap,target,check,apply,valid,resume,copperReadback,outlineIssueMessages};
+  const api={workflowResult,groupRoutes,padRouteTarget,arrangementTarget,padRouteFromMap,target,check,apply,valid,resume,verifiedRouteResume,copperReadback,outlineIssueMessages};
   if(typeof window==='undefined')module.exports=api;
   else window.pcbSteps=Object.freeze(api);
 })();

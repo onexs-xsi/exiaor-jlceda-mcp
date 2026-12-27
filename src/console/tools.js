@@ -1694,11 +1694,28 @@
                 output.prepend(el('p','muted','无法核对写入结果，请先复核本步回执与原板。'));
                 return;
               }
-              const resume=button(routeSource?'带回来源重新预检':'带回清单复查',()=>{
+              const continuation=()=>{
+                if(!routeSource || !sameValues(readArgs(false),data))return null;
+                const verified=window.pcbSteps.resume(step,payload.args,response);
+                if(!verified || !sameValues(next,verified))return null;
+                return window.routePair?.continueRoute?.(routeSource,moduleContext(),verified);
+              };
+              const canContinue=!!continuation();
+              if(canContinue){
+                const follow=button('继续已核实的这条路径',()=>{
+                  if(!valid() || busy || follow.parentNode!==actions)return;
+                  const form=continuation();
+                  if(!form)return ui.notify(staleRoute,'error');
+                  detail(form.id,'',form.args,undefined,{routeSource:form.routeSource});
+                },'primary');
+                actions.append(follow);
+                output.prepend(el('p','muted','保留本条路径的拐点、已完成图元和写后修订。下一步先重新读板，不会自动写入。'));
+              }
+              const resume=button(canContinue?'返回来源重新试排':routeSource?'带回来源重新预检':'带回清单复查',()=>{
                 if (!valid() || busy || resume.parentNode!==actions)return;
                 if(routeSource)returnRouteSource(next);
                 else openList(step.workflow,next);
-              },'primary');
+              },canContinue?'':'primary');
               actions.append(resume);
               return;
             }
