@@ -261,7 +261,16 @@ pub(super) fn constraints_match(row: &Value, c: &Value, net: &Value) -> bool {
                     && r["vertex_count"]
                         .as_u64()
                         .is_some_and(|n| (3..=128).contains(&n))
-                    && r["nominal_gap_mil"].as_f64().is_some_and(f64::is_finite)
+                    && r["nominal_gap_mil"]
+                        .as_f64()
+                        .zip(minimum.as_f64())
+                        .is_some_and(|(gap, wanted)| {
+                            // The host compares squared integer-grid distances. Its
+                            // displayed clearance can differ by a few float ULPs.
+                            gap.is_finite()
+                                && gap + 128. * f64::EPSILON * gap.abs().max(wanted.abs()).max(1.)
+                                    >= wanted
+                        })
                     && r["reason"].is_null() => {}
             Some("blocked" | "unverified") if r["reason"].as_str().is_some_and(exact) => {
                 met = false
@@ -281,6 +290,63 @@ pub(super) fn constraints_match(row: &Value, c: &Value, net: &Value) -> bool {
     }
     row["met"].as_bool() == Some(met)
 }
+// Bind both intermediate and final planar checks to the requested limits.
+// A status alone is insufficient to hand off a move or declare it complete.
+fn placement_evidence(row: &Value, change: &Value) -> bool {
+    let limits = &change["placement_limits"];
+    if limits.is_null() || row["status"] == "blocked" {
+        return true;
+    }
+    let check = &row["clearance"];
+    if check["blocks_preview"] != false || row["pose_status"] != row["status"] {
+        return false;
+    }
+    if let Some(min) = limits["min_component_gap_mil"].as_f64() {
+        let Some([step, last]) = check["phases"].as_array().map(Vec::as_slice) else {
+            return false;
+        };
+        if check["inventory_complete"] != true
+            || step["phase"] != "at_requested_step"
+            || last["phase"] != "final"
+            || ![step, last].iter().all(|p| {
+                p["result"] == "within_requested_box_limit"
+                    && p["strict_limit_mil"].as_f64() == Some(min)
+                    && p["overlaps"] == 0
+                    && p["unverified"] == 0
+                    && match p["compared"].as_u64() {
+                        Some(0) => p.get("minimum_known_gap_mil") == Some(&Value::Null),
+                        Some(_) => p["minimum_known_gap_mil"]
+                            .as_f64()
+                            .is_some_and(|g| g >= min),
+                        None => false,
+                    }
+            })
+        {
+            return false;
+        }
+    }
+    if let Some(min) = limits["min_outline_gap_mil"].as_f64() {
+        let edge = &check["outline"];
+        let margin = edge["signed_margin_mil"].as_f64();
+        let sides = &edge["sides_mil"];
+        if edge["basis"] != "single_rectangle_centerline"
+            || !edge["id"].as_str().is_some_and(exact)
+            || edge["result"] != "within_requested_box_limit"
+            || edge["strict_limit_mil"].as_f64() != Some(min)
+            || !margin.is_some_and(|m| m >= min)
+            || !["left", "right", "bottom", "top"]
+                .iter()
+                .all(|k| sides[*k].as_f64().is_some_and(|g| Some(g) >= margin))
+            || !["left", "right", "bottom", "top"]
+                .iter()
+                .any(|k| sides[*k].as_f64() == margin)
+        {
+            return false;
+        }
+    }
+    true
+}
+
 fn checked(change: Value) -> Result<Value, Problem> {
     serde_json::from_value::<Change>(change.clone())
         .map_err(|_| invalid("Invalid PCB workflow step."))?
@@ -510,6 +576,7 @@ impl Board {
                     }
                 }
             } else if !matches!(status, "at_target" | "pending" | "blocked")
+                || !placement_evidence(r, c)
                 || r["id"] != c["id"]
                 || !same_host_value(&r["from"], &c["expected_pose"])
                 || !same_host_value(&r["to"]["at"], &c["at"])
@@ -715,6 +782,32 @@ mod tests {
             &json!(9007199254740992_f64)
         ));
     }
+    #[test]
+    fn strict_placement_rejects_missing_or_contradictory_evidence() {
+        let change =
+            json!({"placement_limits":{"min_component_gap_mil":5,"min_outline_gap_mil":10}});
+        let mut phase = json!({"phase":"at_requested_step","strict_limit_mil":5,"result":"within_requested_box_limit",
+            "overlaps":0,"unverified":0,"compared":1,"minimum_known_gap_mil":6});
+        let first = phase.clone();
+        phase["phase"] = json!("final");
+        let row = json!({"status":"pending","pose_status":"pending","clearance":{"blocks_preview":false,
+            "inventory_complete":true,"phases":[first,phase],"outline":{"id":"border","result":"within_requested_box_limit",
+            "basis":"single_rectangle_centerline","strict_limit_mil":10,"signed_margin_mil":12,
+            "sides_mil":{"left":12,"right":14,"bottom":22,"top":33}}}});
+        assert!(placement_evidence(&row, &change));
+        for (path, v) in [
+            ("/outline/sides_mil/top", json!(9)),
+            ("/phases/1/unverified", json!(1)),
+            ("/phases/0/minimum_known_gap_mil", json!(4)),
+            ("/phases/0/strict_limit_mil", json!(0)),
+            ("/phases", Value::Null),
+        ] {
+            let mut bad = row.clone();
+            *bad["clearance"].pointer_mut(path).unwrap() = v;
+            assert!(!placement_evidence(&bad, &change));
+        }
+    }
+
     #[test]
     fn a_single_preview_is_bound_to_the_original_placement_and_revision() {
         let mut args = json!({"project":"board","project_id":"p","pcb_id":"b","moves":[{
