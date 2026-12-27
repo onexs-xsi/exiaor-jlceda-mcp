@@ -637,6 +637,9 @@ impl Capability {
             | "查放置结果"
             | "已放置器件"
             | "placement_status" => &["parts.placement_status"],
+            "footprint_diagnostics" | "封装引用诊断" | "封装未命中" => {
+                &["board.capture_schematic"]
+            }
             "previous_placement_plan_id" | "再次放置" | "再放一个实例" | "再次放置自建器件" => {
                 &["parts.place_preview"]
             }

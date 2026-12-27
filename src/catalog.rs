@@ -809,7 +809,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::parts::library_link::Preview>(
             "parts.link_preview",
             Channel::Cli,
-            "Inspect an existing project-library symbol and footprint by exact IDs and names. Use library_id=project with an active schematic page, a new device name and a designator template. Compare unique terminal numbers against native sources and geometry in 10 mil (pins) and mil (pads). Return a ten-minute plan only. No edits, placement or save.",
+            "Preview a new device linking an existing project-library symbol and footprint by exact IDs and names. Use library_id=project with an active schematic page, a new device name and a designator template. Compare unique terminal numbers against native sources and geometry in 10 mil (pins) and mil (pads). Return a ten-minute plan only. No edits, placement or save.",
             "project library bind existing symbol footprint mapping create device reuse 复用符号 复用封装 关联已有封装 工程库配对 关联工程库器件 已有符号建件 preview 预览关联工程库器件",
             &[
                 "editor",
@@ -938,7 +938,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::parts::library_place::Preview>(
             "parts.place_preview",
             Channel::Cli,
-            "Preview one schematic instance from the verified local parts.create_apply or parts.link_apply creation_plan_id. To place another instance after library metadata changes, also pass a verified previous_placement_plan_id for the same device and original creation. Supply new origin x/y in 10 mil units (half steps allowed), rotation in degrees and optional mirror. Rechecks library content, pins and page revision. No supplier code required. No writes.",
+            "Preview one schematic instance from the verified local parts.create_apply or parts.link_apply creation_plan_id. To place another instance after library metadata changes, also pass a verified previous_placement_plan_id for the same device and original creation. Supply new origin x/y in 10 mil units (half steps allowed), rotation in degrees and optional mirror. Rechecks library content, pins and page revision. Returns a ten-minute placement plan. No supplier code required. No placement, edits or save.",
             "place another custom linked project device schematic without supplier reference 放置自建器件 自建器件上图 放置工程库器件 无料号放置 自定义器件放置 再次放置 再放一个实例 previous_placement_plan_id preview 预览放置工程库器件",
             &[
                 "editor",
@@ -1004,7 +1004,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::parts::library_create::Preview>(
             "parts.create_preview",
             Channel::Cli,
-            "Design one project-library device. Supply an active schematic page, library_id=project, a symbol body and pins in 10 mil units and rectangular top SMD pads in mil on a 0.001 mil grid. Pair one pin per pad. For a verified checkpoint after an interruption, repeat the unchanged design with continue_plan_id to inspect the previous objects. Check conflicts and return layout, exact request and ten-minute plan. No creation, placement or save.",
+            "Preview one new project-library device. Supply an active schematic page, library_id=project, a symbol body and pins in 10 mil units and rectangular top SMD pads in mil on a 0.001 mil grid. Pair one pin per pad. For a verified checkpoint after an interruption, repeat the unchanged design with continue_plan_id to inspect the previous objects. Check conflicts and return layout, exact request and ten-minute plan. No creation, placement or save.",
             "project library device create preview custom part 细脚距 贴片封装 双列焊盘 symbol footprint resume 引脚 焊盘 自建器件 工程库建件 新建工程库器件 自定义器件 新建符号 新建封装 预览自建器件 继续建件 续建设计",
             &[
                 "editor",
@@ -1758,8 +1758,8 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::board_compare::Capture>(
             "board.capture_schematic",
             Channel::Cli,
-            "Observe the active schematic netlist under one exact logical board. Cache projected component, pin and net evidence in this program's local state for board.compare_netlist. In a multi-schematic project with one page in the selected schematic, cross-check the page source, component identities and pin numbers. The single_page_parent_inventory_verified scope does not establish electrical isolation or permit native import. Set check_project_footprints to also read project-only footprint definitions after a single-page inventory check. Reads expire in 15 minutes. Later access removes expired records. Does not change tabs, edit or save the design.",
-            "board capture netlist schematic project parent 搭配网表 原理图网表采集 采集原理图 暂存原理图网表 网表对照 逻辑板 设计一致性 图板一致性",
+            "Observe the active schematic netlist under one exact logical board. Cache projected component, pin and net evidence in this program's local state for board.compare_netlist. In a multi-schematic project with one page in the selected schematic, cross-check the page source, component identities and pin numbers. The single_page_parent_inventory_verified scope does not establish electrical isolation or permit native import. Set check_project_footprints to also read project-only footprint definitions after a single-page inventory check. Optional footprint_diagnostics separates missing netlist IDs, identity conflicts, unmatched loaded instances and unavailable footprint references. Counts cover included parts only. Reads expire in 15 minutes. Later access removes expired records. Does not change tabs, edit or save the design.",
+            "board capture netlist schematic project parent 搭配网表 原理图网表采集 采集原理图 暂存原理图网表 网表对照 逻辑板 设计一致性 图板一致性 封装引用诊断 封装未命中 footprint_diagnostics",
             &[
                 "editor",
                 "board_id",
@@ -1771,6 +1771,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "expires_at",
                 "revision",
                 "coverage",
+                "footprint_diagnostics",
                 "retention",
                 "next",
             ],
@@ -1778,7 +1779,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::board_compare::EcoPreview>(
             "board.eco_preview",
             Channel::Cli,
-            "Preview one eligible change on the active PCB from board.compare_netlist view=changes. Use board_id, pcb_id, capture_id and the exact evidence.eco.change. For rename_designator supply unique_id, from and to. For reassign_pad_net also supply the unchanged designator, exact pin number and top-level expected_pcb_revision. Both existing named nets need a separate verified pad and the selected pad must have no native contact reports or detected pad overlaps. Review nearby pads and pours separately. Rechecks the active PCB against a prior schematic capture. No edit, routing or save.",
+            "Preview one eligible change on the active PCB from board.compare_netlist view=changes. Use board_id, pcb_id, capture_id and the exact evidence.eco.change. For rename_designator supply unique_id, from and to. For reassign_pad_net also supply the unchanged designator, exact pin number and top-level expected_pcb_revision. Both existing named nets need a separate verified pad and the selected pad must have no native contact reports or detected pad overlaps. Review nearby pads and pours separately. Rechecks the active PCB against a prior schematic capture. The plan expires after ten minutes or when that capture expires, whichever comes first. No edit, routing or save.",
             "ECO PCB designator rename reference single schematic update sync reassign_pad_net 单焊盘改网 焊盘网络变更 引脚改网 唯一标识 同步位号 单件改号 位号变更 工程变更 预览 PCB 单件改号",
             &[
                 "editor",
@@ -1883,7 +1884,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::board_compare::NativePreview>(
             "board.import_preview",
             Channel::Cli,
-            "In a project with one schematic, check a whole-board native import on the active PCB using a board.eco_review baseline, its expected_snapshot, the first schematic capture_id and a later schematic_recheck_capture_id from the same schematic tab, page, window, parent and board. Recheck the PCB tab, source and evidence. Does not dispatch, show a native dialog, edit or save.",
+            "Preview a whole-board native import on the active PCB in a project with one schematic using a board.eco_review baseline, its expected_snapshot, the first schematic capture_id and a later schematic_recheck_capture_id from the same schematic tab, page, window, parent and board. Recheck the PCB tab, source and evidence. The plan lasts up to ten minutes, bounded by the original capture expiry. Does not dispatch, show a native dialog, edit or save.",
             "ECO board importChanges schematic PCB synchronize 原理图转PCB 原生整板导入 导入变更 整板同步 图板同步 预检原生整板导入",
             &[
                 "operation",

@@ -94,6 +94,22 @@ test('项目别名两次返回同一来源只供核对，不能升级为封装�
   assert.equal(show(matches,withCounts(ok),{...data,schematic_coverage:coverage}),null);
 });
 
+test('封装诊断将已加载实例未命中与封装读取不完整分开，不展示未纳入的记录',()=>{
+  const request={...editor,board_id:'b',page_id:v.page_id,schematic_id:v.schematic_id};
+  const counts={observed:0,uid_missing:0,identity_conflict:0,identity_ambiguous:0,
+    loaded_instance_not_found:1,reference_unavailable:1};
+  const examples={uid_missing:[],identity_conflict:[],identity_ambiguous:[],
+    loaded_instance_not_found:['U2'],reference_unavailable:['R15']};
+  const read=d=>result('board.capture_schematic',{...v,revision:digest,coverage,
+    footprint_diagnostics:{included:2,omitted:0,counts,examples,...d}},request);
+  const report=read({});
+  assert.match(report.warnings.join(' '),/已加载的实例中未找到.*U2.*封装引用不完整.*R15/);
+  assert.match(report.notes.join(' '),/未命中实例不能证明缺少封装/);
+  for(const bad of [{included:0},{omitted:1},{counts:{...counts,observed:1}},
+      {examples:{...examples,identity_conflict:['D1']}},{examples:{...examples,loaded_instance_not_found:['other page']}}])
+    assert.equal(read(bad),null);
+});
+
 test('定义核对须符合采集参数、器件总数和视图，旧响应只按原有证据展示',()=>{
   const capture='board.capture_schematic';
   const args={...editor,board_id:'b',page_id:v.page_id,schematic_id:v.schematic_id};

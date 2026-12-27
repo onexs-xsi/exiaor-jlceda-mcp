@@ -141,7 +141,36 @@ test("other schematic data without positively matched parent identity is omitted
     const r=await capture({input},"project",e,scope);
     assert.equal(r.observation.scope,"loaded_parent_uid_subset");
     assert.equal(r.observation.omitted,1);
+    assert.equal(r.footprint_codes,"R");
     assert.doesNotMatch(JSON.stringify(r),/X8|other-id/);
+});
+test("capture separates netlist identity, loaded instance and footprint diagnostics without disclosing lookup names",async()=>{
+    const {e}=scene();
+    const loaded=(designator,uniqueId)=>({componentType:"part",designator,uniqueId});
+    const parts=[{...loaded("U1","a"),footprint:{libraryUuid:"lib",uuid:"fp"}},
+        loaded("U2","derived"),loaded("U3","wrong"),loaded("U4","d"),loaded("U4","d"),
+        {...loaded("U6","f"),get footprint(){throw Error("private detail");}},loaded("other-reference","g")];
+    const components={seven:schPart("U7","g"),two:schPart("U2"),five:schPart("U5","e"),
+        three:schPart("U3","c"),six:schPart("U6","f"),four:schPart("U4","d"),one:schPart("U1","a")};
+    e.sch_Netlist.getNetlist=()=>JSON.stringify({projectId:"project",components});
+    e.sch_PrimitiveComponent.getAll=()=>parts;
+    const r=await capture({input},"project",e,scope);
+    const codes={U1:"O",U2:"U",U3:"C",U4:"A",U5:"N",U6:"R",U7:"C"};
+    assert.equal(r.footprint_codes,r.observation.parts.map(p=>codes[p.designator]).join(""));
+    assert.ok(!Object.hasOwn(r.observation,"footprint_codes"));
+    assert.doesNotMatch(JSON.stringify(r),/other-reference|private detail|wrong/);
+});
+test("a changed diagnosis alone does not modify the original capture projection",async()=>{
+    const {e}=scene();
+    e.sch_PrimitiveComponent.getAll=()=>[];
+    const initial=await capture({input},"project",e,scope);
+    assert.equal(initial.footprint_codes,"N");
+    let reads=0;
+    e.sch_PrimitiveComponent.getAll=()=>++reads===1?[]:[{componentType:"part",designator:"U1",uniqueId:"id"}];
+    const changed=await capture({input},"project",e,scope);
+    assert.equal(reads,2);
+    assert.deepEqual(initial.observation,changed.observation);
+    assert.ok(!Object.hasOwn(changed,"footprint_codes"));
 });
 test("independent PCB declarations and placed pads preserve leading zeroes",async()=>{
     const {e}=scene(true);

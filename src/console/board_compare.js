@@ -213,6 +213,30 @@
     }
     return m;
   }
+  function captureFootprints(model,coverage,d){
+    if(d==null)return true;
+    const labels={uid_missing:'网表未提供唯一标识',identity_conflict:'位号或唯一标识冲突',
+      identity_ambiguous:'实例身份不唯一',loaded_instance_not_found:'在已加载的实例中未找到',
+      reference_unavailable:'已定位实例，封装引用不完整'};
+    if(d.included!==coverage.parts||d.omitted!==coverage.omitted_unscoped_parts||
+        !count(d.counts?.observed)||!d.examples)return false;
+    let total=d.counts.observed;
+    const warnings=[];
+    for(const [key,label] of Object.entries(labels)){
+      const n=d.counts[key],refs=d.examples[key];
+      if(!count(n)||!Array.isArray(refs)||refs.length>Math.min(4,n)||new Set(refs).size!==refs.length||
+          refs.some(r=>typeof r!=='string'||!/^[A-Za-z]{1,16}[0-9]{1,12}$/.test(r)))return false;
+      total+=n;
+      if(n)warnings.push(label+' '+n+' 项'+(refs.length?'，例如 '+refs.join('、'):'')+'。');
+    }
+    if(total!==d.included)return false;
+    model.facts.push(['已读到封装引用',d.counts.observed+' / '+total]);
+    model.warnings.push(...warnings);
+    if(d.counts.loaded_instance_not_found)
+      model.notes.push('请检查相关图页是否已加载，并确认位号与唯一标识，再重新采集。未命中实例不能证明缺少封装。');
+    if(d.counts.observed)model.notes.push('读到封装引用仅代表取得库和封装标识。是否存在对应定义还需单独核对。');
+    return true;
+  }
   function result(id,v,a,previous=false) {
     const capture=id==='board.capture_schematic',e=v?.editor;
     if (!capture && id!=='board.compare_netlist' || !a || v?.code || v?.error || v?.issue ||
@@ -235,6 +259,7 @@
       if(a.page_id!==v.page_id || a.schematic_id!==v.schematic_id || !hash(v.revision) ||
           a.check_project_footprints!==undefined && typeof a.check_project_footprints!=='boolean' ||
           (a.check_project_footprints===true)!==(sc.project_definitions_requested===true))return null;
+      if(!captureFootprints(m,sc,v.footprint_diagnostics))return null;
       definitionCoverage(m,sc);
       m.title='已在本机保留原理图网表摘要';
       m.range='有效期 15 分钟';

@@ -2,6 +2,7 @@
 mod changes;
 mod compare;
 pub(crate) mod eco;
+mod footprint_diagnostics;
 pub use eco::{EcoApply, EcoPreview};
 pub(crate) mod native;
 pub(crate) mod review;
@@ -508,6 +509,9 @@ impl Action for Capture {
             .filter(|id| exact(id))
             .ok_or(INVALID_REPLY)?;
         let counts = observation.counts();
+        let diagnostics = row["footprint_codes"]
+            .as_str()
+            .and_then(|codes| footprint_diagnostics::summarize(&observation, codes));
         let (id, issued, expires) = cache::store(Captured {
             tab_id: Some(tab_id.to_owned()),
             project: self.board.project,
@@ -519,12 +523,14 @@ impl Action for Capture {
             revision: revision.clone(),
             observation,
         })?;
-        Ok(
-            json!({"editor":info,"board_id":self.board.board_id,"schematic_id":self.schematic_id,"page_id":self.page_id,
+        let mut result = json!({"editor":info,"board_id":self.board.board_id,"schematic_id":self.schematic_id,"page_id":self.page_id,
             "tab_id":tab_id,"capture_id":id,"captured_at":issued,"expires_at":expires,"revision":revision,"coverage":counts,
             "retention":"Only the projected schematic observations and binding are saved locally. Expiry disables access; a later access removes expired captures.",
-            "next":"Manually activate the intended PCB under this logical board and call board.compare_netlist."}),
-        )
+            "next":"Manually activate the intended PCB under this logical board and call board.compare_netlist."});
+        if let Some(diagnostics) = diagnostics {
+            result["footprint_diagnostics"] = diagnostics;
+        }
+        Ok(result)
     }
 }
 
