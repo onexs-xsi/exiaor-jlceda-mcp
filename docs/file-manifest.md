@@ -2,6 +2,39 @@
 
 拿到一个已写出并验证的副本后，可以为它生成单独的 JSON 清单。在另一处目录用这份清单核对入口和每个已识别的文件。全程不需要打开桌面编辑器。
 
+## 用合成工程走一遍
+
+从仓库根目录用 Windows PowerShell 7 运行 [双页工程示例](../examples/eprj-roundtrip.ps1)。请在提示时提供本机程序路径，输出位置使用临时目录下的全新子目录。脚本保留生成物，便于逐项查看。
+
+```powershell
+$exe = Read-Host '程序的完整路径，无需引号'
+$demo = Join-Path ([IO.Path]::GetTempPath()) ('双页交付-' + [guid]::NewGuid().ToString('N'))
+.\examples\eprj-roundtrip.ps1 -Executable $exe -OutputDir $demo
+```
+
+脚本与程序放在同一目录时可省略 `-Executable`。默认每次写入前提示，明确同意全部合成写入后可用 `-ConfirmWrites`。中途取消会保留已完成的阶段，再次演示请选另一个新目录。
+
+| 输出 | 如何核对 |
+| --- | --- |
+| `design`、`wired`、`renamed` | 双页三实例的原件、扩展页新增导线的副本、接口页改网名的副本。 |
+| `parts.csv`、`connections.json` | 来自 `renamed` 的物料和连接证据，保留批量修订前的值。 |
+| `batch` | [整批修改](file-batch.md)两页后生成的独立副本。脚本按[器件与引脚要求](file-requirements.md)核对，并另示范缺失料号的判定。 |
+| `manifest.json` | 为 `batch` 生成的外部清单。脚本显示并使用写出回执的 `manifest_sha256`，同时独立重算文件摘要。 |
+| `moved` | 复制到不同目录名后，原清单核对结果应为 `verified: true`。 |
+| `tampered` | 另建的对照样本。复制时只把接口页 J2 的 `TEST-C` 改为等长的 `TEST-X`。预期 `verified: false`、`counts.changed: 1`，差异行指向 `sch/接口板/接口页.esch2`。 |
+
+两个样本都从 `batch` 独立复制，不会在已核对的副本上覆盖文件。负例只有在工具检出指定差异时才符合预期。需要再次核对时，用下面的命令和刚才显示的原始清单摘要，可将 `tampered` 换为 `moved` 查看两者的差别。
+
+```powershell
+$hash = Read-Host '粘贴 file.manifest 写出回执中的 manifest_sha256'
+@{
+    path = Join-Path $demo 'tampered'
+    manifest_path = Join-Path $demo 'manifest.json'
+    manifest_sha256 = $hash
+    view = 'differences'
+} | ConvertTo-Json -Compress | & $exe read file.verify --stdin
+```
+
 ## 生成并保存回执
 
 通过 `eda_write` 将清单写入工程目录外的新文件。以下路径和指纹均为示意，请换成实际值。副本刚由 `file.batch_apply` 等操作生成时，建议把回执里的 `output_sha256` 传入 `expected_source_sha256`。也可使用 `file.inspect` 返回的 `project.sha256`。

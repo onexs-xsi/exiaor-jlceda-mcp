@@ -27,6 +27,42 @@ def snapshot(folder):
     }
 
 
+def check_delivery(folder, stdout):
+    source = folder / "renamed"
+    revised = folder / "batch"
+    before, after = snapshot(source), snapshot(revised)
+    pages = {
+        Path("sch", "接口板", "接口页.esch2"): b"TEST-C",
+        Path("sch", "接口板", "扩展页.esch2"): b"SIG_EXT",
+    }
+    require(before.keys() == after.keys() and
+            {p for p in after if after[p] != before[p]} == pages.keys(), "batch changed unrelated files")
+    for page, value in pages.items():
+        old, new = (source / page).read_bytes(), (revised / page).read_bytes()
+        require(new.startswith(old) and value not in old and new[len(old):].count(value) == 1,
+                "batch revision missing or history lost")
+
+    raw = (folder / "manifest.json").read_bytes()
+    require(hashlib.sha256(raw).hexdigest() in "".join(stdout.split()), "manifest receipt missing")
+    manifest = json.loads(raw)
+    files = manifest["files"]
+    require(manifest["ignored_entries"] == 0 and len(files) == len(after), "manifest coverage")
+    require({row["file"]: (row["bytes"], row["sha256"]) for row in files} ==
+            {p.as_posix(): ((revised / p).stat().st_size, digest) for p, digest in after.items()},
+            "manifest does not describe the batch output")
+    fingerprint = json.dumps([[row["file"], row["sha256"]] for row in files],
+                             ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    require(hashlib.sha256(fingerprint).hexdigest() == manifest["source_sha256"], "source fingerprint")
+    require(snapshot(folder / "moved") == after, "relocated copy changed")
+    altered = folder / "tampered"
+    diff = snapshot(altered)
+    page = Path("sch", "接口板", "接口页.esch2")
+    require(diff.keys() == after.keys() and {p for p in diff if diff[p] != after[p]} == {page},
+            "unexpected tampering scope")
+    require((altered / page).read_bytes() == (revised / page).read_bytes().replace(b"TEST-C", b"TEST-X"),
+            "expected equal-length value change")
+
+
 def check_files(folder):
     stages = [folder / name for name in ("design", "wired", "renamed")]
     for a, b, title in zip(stages, stages[1:], ("扩展页", "接口页")):
@@ -136,9 +172,10 @@ def main():
         shutil.copyfile(EXAMPLE, example)
         shutil.copyfile(exe, target)
         interactive = base / "逐步确认"
-        result = run(interactive, "Y\n" * 6, example, None)
+        result = run(interactive, "Y\n" * 10, example, None)
         require(result.returncode == 0, result.stdout + result.stderr)
         check_files(interactive)
+        check_delivery(interactive, result.stdout)
         second = repo / "target" / "release" / PROGRAM
         second.parent.mkdir()
         second.touch()
@@ -155,6 +192,7 @@ def main():
         result = run(folder, script=bundle, executable=None)
         require(result.returncode == 0, result.stdout + result.stderr)
         check_files(folder)
+        check_delivery(folder, result.stdout)
         before = snapshot(folder)
         require(run(folder).returncode != 0 and snapshot(folder) == before, "existing output changed")
         require(run(base / "missing" / "project").returncode != 0 and not (base / "missing").exists(),
@@ -171,8 +209,14 @@ def main():
         change_at_prompt(changed, 5, "renamed/design.eprj3")
         require(not (changed / "parts.csv").exists() and not (changed / "connections.json").exists(),
                 "stale exports written")
+        changed = base / "整批预览后变化"
+        change_at_prompt(changed, 7, "renamed/design.eprj3")
+        require(not (changed / "batch").exists(), "stale batch published")
+        changed = base / "搬移前清单变化"
+        change_at_prompt(changed, 9, "manifest.json")
+        require(not (changed / "tampered").exists(), "untrusted manifest accepted")
         require(not any(caller.iterdir()), "unexpected output in caller directory")
-    print("PASS: executable discovery, rotated pins, page-local wiring, exports and change detection")
+    print("PASS: discovery, rotated pins, wiring, exports, batch, requirements, relocation and tampering")
 
 
 if __name__ == "__main__":

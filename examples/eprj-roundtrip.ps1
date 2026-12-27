@@ -1,7 +1,7 @@
 #requires -Version 7.0
 <#
 .SYNOPSIS
-在一个全新目录中创建双页工程、分别修改两页并导出物料与连接证据。无需桌面 EDA。
+在全新目录中创建双页工程，接线、导出、批量修订并核对声明。另生成文件清单和搬移、改动对照样本。无需桌面 EDA。
 .PARAMETER Executable
 可明确指定程序路径。默认使用脚本同目录的程序，在仓库 examples 下也可使用唯一的本机构建。
 .PARAMETER OutputDir
@@ -74,13 +74,14 @@ function Assert-DemoRequest($expected, $actual) {
         for ($n = 0; $n -lt $expected.Count; $n++) { Assert-DemoRequest $expected[$n] $actual[$n] }
     } elseif ((ConvertTo-Json -InputObject $expected -Compress -Depth 16) -cne
               (ConvertTo-Json -InputObject $actual -Compress -Depth 16)) {
-        throw '预览的写入请求与示例不符。'
+        throw '返回的请求或核对条件与示例不符。'
     }
 }
 
 function Write-DemoProject($id, $body, $sourceHash, $expectedPins) {
-    if ($id -eq 'file.wiring') { $body.expected_source_sha256 = $sourceHash }
-    $p = Invoke-DemoTool read ($id + '_preview') $body
+    if ($sourceHash) { $body.expected_source_sha256 = $sourceHash }
+    $preview = if ($id -eq 'file.batch_apply') { 'file.batch_preview' } else { $id + '_preview' }
+    $p = Invoke-DemoTool read $preview $body
     if ($p.applied -ne $false -or $p.plan_id -cnotmatch '^[0-9]+-[a-f0-9]{64}$' -or
         !$p.plan_id.StartsWith("$($p.expires_unix)-")) { throw '预览未核实。' }
     Assert-DemoRequest $body $p.request
@@ -102,6 +103,30 @@ function Write-DemoProject($id, $body, $sourceHash, $expectedPins) {
             }
         }
         $p.instances | Format-Table designator, document_id, component_id, x, y, rotation, mirror | Out-Host
+    } elseif ($id -eq 'file.batch_apply') {
+        $destination = $body.output_dir
+        $fields = 'source_sha256','expected_output_sha256','change_count','changes','connections'
+        $edit, $wire = $p.changes
+        $value, $net = $body.changes
+        $impact = $p.connections[0]
+        $sample = $impact.pin_sample[0]
+        if ($p.source_sha256 -cne $sourceHash -or $p.expected_output_sha256 -cnotmatch '^[a-f0-9]{64}$' -or
+            $p.change_count -ne 2 -or $p.changes.Count -ne 2 -or $p.connections.Count -ne 1 -or
+            $edit.kind -cne 'edit' -or $edit.document_id -cne $value.document_id -or
+            $edit.record_type -cne 'ATTR' -or $edit.record_id -cne $value.record_id -or
+            $edit.attribute_key -cne 'Value' -or !$edit.revision.file -or $edit.revision.parent_id -cne $j2.component_id -or
+            $edit.revision.before -cne $value.old_value -or $edit.revision.after -cne $value.new_value -or
+            $wire.kind -cne 'wiring' -or $wire.document_id -cne $net.document_id -or
+            $wire.operation -cne $net.change.kind -or $wire.revision.wire_id -cne $net.change.wire_id -or
+            $wire.revision.old_net -cne $net.change.old_net -or $wire.revision.new_net -cne $net.change.new_net -or
+            $impact.document_id -cne $net.document_id -or $impact.truncated -ne $false -or
+            $impact.changed_pin_count -ne 1 -or $impact.pin_sample.Count -ne 1 -or
+            $sample.document_id -cne $net.document_id -or $sample.component_id -cne $j3.component_id -or
+            $sample.pin_id -cne $j3.pin_id -or $sample.before.net -cne 'SIG' -or $sample.after.net -cne 'SIG_EXT') {
+            throw '批量修订预览与目标或影响引脚不符。'
+        }
+        Write-Host '接口页 J2 的 Value 从 TEST-B 改为 TEST-C，扩展页 J3.02 从 SIG 改为 SIG_EXT。'
+        Write-Host "预期工程指纹 $($p.expected_output_sha256)"
     } else {
         $destination = $body.output_dir
         $fields = 'source_sha256','change','connections','units'
@@ -137,7 +162,8 @@ function Write-DemoProject($id, $body, $sourceHash, $expectedPins) {
     if ($p.expires_unix -le [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) { throw '计划已过期，未提交。' }
     $r = Invoke-DemoTool write $id @{request=$p.request; plan_id=$p.plan_id}
     if (!$r.applied -or !$r.verified -or $r.plan_id -cne $p.plan_id -or $r.output_dir -cne $destination -or
-        $r.output_sha256 -cnotmatch '^[a-f0-9]{64}$') {
+        $r.output_sha256 -cnotmatch '^[a-f0-9]{64}$' -or
+        ($id -eq 'file.batch_apply' -and $r.output_sha256 -cne $p.expected_output_sha256)) {
         throw "写出未核实，请检查 $destination。"
     }
     foreach ($field in $fields) {
@@ -174,6 +200,116 @@ function Read-DemoPins($copy, $expected) {
         $v.units.coordinates -cne '10 mil' -or $v.units.rotation -cne 'deg') { throw '工程指纹、几何或引脚数量不符。' }
     Assert-DemoPins $v.items $expected
     $v.items
+}
+
+function Assert-DemoRequirements($copy, $pins, $expected) {
+    $source = @{path=$copy.output_dir; expected_source_sha256=$copy.output_sha256}
+    $values = Invoke-DemoTool read file.review @{path=$copy.output_dir; view='materials'}
+    $ordered = @($values.items | Sort-Object designator)
+    if ($values.project.sha256 -cne $copy.output_sha256 -or $values.total -ne 3 -or
+        ($ordered.designator -join ',') -cne 'J1,J2,J3' -or
+        ($ordered.fields.Value -join ',') -cne 'TEST-A,TEST-C,TEST-A') { throw '批量修订后实例值不符。' }
+
+    # Value 与采购料号分开核对。封装 ID 来自创建回执，针号保留前导零。
+    $checks = @(
+        foreach ($i in $design.instances) {
+            @{kind='material'; document_id=$i.document_id; designator=$i.designator
+              footprint_id=$design.footprint_id; footprint_title='信号对'}
+        }
+        foreach ($pin in $pins) {
+            $name = $expected[$pin.designator + '.' + $pin.number]
+            $check = @{kind='pin'; document_id=$pin.document_id; designator=$pin.designator
+                part_id=$pin.part_id; pin_number=$pin.number; unconnected=(!$name)}
+            if ($name) { $check.net = $name }
+            $check
+        }
+    )
+    $result = Invoke-DemoTool read file.requirements ($source + @{checks=$checks})
+    if ($result.project.sha256 -cne $copy.output_sha256 -or $result.all_matched -ne $true -or
+        $result.total -ne 9 -or $result.items.Count -ne 9 -or $result.summary.matched -ne 9) {
+        throw '封装与引脚声明未全部吻合。'
+    }
+    for ($n = 0; $n -lt $checks.Count; $n++) {
+        $row = $result.items[$n]
+        Assert-DemoRequest $checks[$n] $row.check
+        if ($row.index -ne $n -or $row.status -cne 'matched') { throw '逐项核对未通过。' }
+        if ($row.check.kind -ceq 'material') {
+            if ($row.component_id -cne $design.instances[$n].component_id -or
+                $row.fields.footprint_id.status -cne 'matched' -or $row.fields.footprint_title.status -cne 'matched' -or
+                $row.fields.footprint_id.actual -cne $design.footprint_id -or
+                $row.fields.footprint_title.actual -cne '信号对') { throw '封装引用或标题不符。' }
+        } else {
+            $pin = $pins[$n - $design.instances.Count]
+            if ($row.component_id -cne $pin.component_id -or $row.pin_id -cne $pin.pin_id -or
+                $row.observed_net -cne $pin.net -or $row.contact -cne $pin.contact -or
+                ($row.point -join ',') -cne ($pin.point -join ',')) { throw '引脚接触证据不符。' }
+        }
+    }
+    Write-Host '三个实例的封装 ID、标题及六个引脚的同页端点要求均吻合。'
+    $absent = Invoke-DemoTool read file.requirements ($source + @{checks=@(
+        @{kind='material'; document_id=$j2.document_id; designator='J2'; supplier_part='DEMO-02'}
+    )})
+    if ($absent.project.sha256 -cne $copy.output_sha256 -or $absent.all_matched -ne $false -or
+        $absent.summary.missing -ne 1 -or $absent.items[0].component_id -cne $j2.component_id -or
+        $absent.items[0].status -cne 'missing' -or $absent.items[0].fields.supplier_part.status -cne 'missing') {
+        throw '缺失料号的反例未得到预期结果。'
+    }
+    Write-Host '单独要求 J2 的 Supplier Part 时结果为 missing，示例没有声明采购料号。'
+}
+
+function Copy-DemoProject($copy, $destination, $changedFile) {
+    $action = if ($changedFile) { '另建对照样本，复制时将 J2 的 TEST-C 改为 TEST-X' } else { '复制批量修订后的工程' }
+    Confirm-DemoWrite "$action 到 $destination"
+    Assert-DemoOutput $destination
+    Assert-DemoSnapshot $copy.output_dir $copy.output_sha256
+    New-Item -ItemType Directory -Path $destination | Out-Null
+    # 只枚举刚核对的合成目录。清单里的相对路径不参与创建或读取文件。
+    foreach ($item in Get-ChildItem -LiteralPath $copy.output_dir -Recurse -Force) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw '示例目录出现链接。' }
+        $relative = [IO.Path]::GetRelativePath($copy.output_dir, $item.FullName)
+        $target = Join-Path $destination $relative
+        Assert-DemoOutput $target
+        if ($item.PSIsContainer) {
+            New-Item -ItemType Directory -Path $target | Out-Null
+        } elseif ($relative.Replace('\','/') -ceq $changedFile) {
+            $raw = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($item.FullName))
+            if ([regex]::Matches($raw, 'TEST-C').Count -ne 1) { throw '示例修改点不唯一。' }
+            $bytes = [Text.Encoding]::UTF8.GetBytes($raw.Replace('TEST-C','TEST-X'))
+            $out = [IO.File]::Open($target, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+            try { $out.Write($bytes, 0, $bytes.Length) } finally { $out.Dispose() }
+        } else {
+            [IO.File]::Copy($item.FullName, $target, $false)
+        }
+    }
+}
+
+function Test-DemoDelivery($copy, $manifest, $destination, $changedFile) {
+    Copy-DemoProject $copy $destination $changedFile
+    $result = Invoke-DemoTool read file.verify @{
+        path=$destination; manifest_path=$manifest.output; manifest_sha256=$manifest.manifest_sha256; view='differences'
+    }
+    $count = [int][bool]$changedFile
+    if ($result.manifest_sha256 -cne $manifest.manifest_sha256 -or $result.expected_sha256 -cne $copy.output_sha256 -or
+        $result.actual_sha256 -cnotmatch '^[a-f0-9]{64}$' -or $result.view -cne 'differences' -or
+        $result.coverage_complete -ne $true -or $result.verified -ne (!$changedFile) -or
+        $result.recognized_match -ne (!$changedFile) -or $result.counts.same -ne ($manifest.file_count - $count) -or
+        $result.counts.changed -ne $count -or $result.total -ne $count -or $result.items.Count -ne $count -or
+        $result.counts.added -ne 0 -or $result.counts.missing -ne 0) { throw '交付核对结果不符。' }
+    if ($changedFile) {
+        $row = $result.items[0]
+        if ($result.actual_sha256 -ceq $copy.output_sha256 -or $row.file -cne $changedFile -or $row.status -cne 'changed' -or
+            $row.expected_bytes -lt 1 -or $row.expected_bytes -ne $row.actual_bytes -or
+            $row.expected_sha256 -cnotmatch '^[a-f0-9]{64}$' -or $row.actual_sha256 -cnotmatch '^[a-f0-9]{64}$' -or
+            $row.expected_sha256 -ceq $row.actual_sha256) {
+            throw '未定位到预期的等长内容差异。'
+        }
+        Assert-DemoSnapshot $destination $result.actual_sha256
+        Write-Host "对照样本未通过核对。$changedFile 字节数不变，内容摘要不同。"
+    } elseif ($result.actual_sha256 -cne $copy.output_sha256) {
+        throw '搬移后工程指纹不符。'
+    } else {
+        Write-Host "搬移后已逐文件核对 $($manifest.file_count) 份文件。"
+    }
 }
 
 $encoding = [Console]::OutputEncoding
@@ -239,10 +375,40 @@ try {
         $net.units.coordinates -cne '10 mil' -or $net.units.rotation -cne 'degree' -or
         $net.project.sha256 -cne $final.output_sha256) { throw '物料或连接资料不完整。' }
     Assert-DemoPins $net.pins $expected
-    foreach ($copy in @($design,$wired,$final)) {
+
+    # 保留原有物料与连接导出。再从同一份 renamed 原件一次修订两页。
+    $j2 = $design.instances[1]
+    $batch = Write-DemoProject file.batch_apply @{
+        path=$final.output_dir; output_dir=(Join-Path $root 'batch')
+        changes=@(
+            @{kind='edit'; document_id=$j2.document_id; record_type='ATTR'; record_id=$j2.value_attribute_id
+              attribute_key='Value'; old_value='TEST-B'; new_value='TEST-C'}
+            @{kind='wiring'; document_id=$j3.document_id
+              change=@{kind='rename_wire'; wire_id=$wired.change.wire_id; old_net='SIG'; new_net='SIG_EXT'}}
+        )
+    } $final.output_sha256
+    $expected['J3.02'] = 'SIG_EXT'
+    $pins = Read-DemoPins $batch $expected
+    Assert-DemoRequirements $batch $pins $expected
+
+    $path = Join-Path $root 'manifest.json'
+    Confirm-DemoWrite "生成工程外清单 $path"
+    Assert-DemoOutput $path
+    $manifest = Invoke-DemoTool write file.manifest @{
+        path=$batch.output_dir; output=$path; expected_source_sha256=$batch.output_sha256
+    }
+    if ($manifest.output -cne $path -or $manifest.source_sha256 -cne $batch.output_sha256 -or
+        $manifest.readback_verified -ne $true -or $manifest.coverage_complete -ne $true -or
+        $manifest.ignored_entries -ne 0 -or $manifest.file_count -lt 1 -or $manifest.entry -cne $batch.entry -or
+        $manifest.bytes -ne (Get-Item -LiteralPath $path).Length -or $manifest.manifest_sha256 -cnotmatch '^[a-f0-9]{64}$' -or
+        $manifest.manifest_sha256 -ne (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash) { throw '外部清单未核实。' }
+    Write-Host "请独立保留清单摘要 $($manifest.manifest_sha256)"
+    Test-DemoDelivery $batch $manifest (Join-Path $root 'moved')
+    Test-DemoDelivery $batch $manifest (Join-Path $root 'tampered') $batch.changes[0].revision.file
+    foreach ($copy in @($design,$wired,$final,$batch)) {
         Assert-DemoSnapshot $copy.output_dir $copy.output_sha256
     }
-    Write-Host "已核对原件、两个副本、物料明细和页内连接证据。未验证电气连通。目录 $root"
+    Write-Host "原件与修订副本指纹保持不变。示例只核对文件与声明，未验证电气连通或可采购性。目录 $root"
 } finally {
     [Console]::OutputEncoding = $encoding
 }

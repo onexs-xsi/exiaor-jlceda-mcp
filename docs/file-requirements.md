@@ -2,6 +2,18 @@
 
 使用 `eda_read` 调用 `file.requirements`，一次提交 1 至 100 项条件。它直接读取本机 `.eprj3` 目录工程，既不改动文件，也不启动桌面编辑器。每项必须指定图页 UUID 和实际位号。不同图页即使出现相同位号和相同的图元 ID，也分别判定。
 
+## 离线示例的核对结果
+
+按[合成工程演示](file-manifest.md#用合成工程走一遍)运行脚本，可从 `renamed` 一次修订两页并生成 `batch`。接口页 J2 的 `Value` 由 `TEST-B` 改为 `TEST-C`，扩展页的网络由 `SIG` 改为 `SIG_EXT`。脚本先用 `file.review` 查三件实例的值，再向 `file.requirements` 提交九项要求。每个实例一项封装核对，加上每个引脚一项同页端点核对。
+
+| 图页与位号 | 封装要求 | 引脚 01 | 引脚 02 |
+| --- | --- | --- | --- |
+| 接口页 J1 | 创建回执中的封装 UUID，标题为信号对 | 未接导线 | `SIG_MAIN` |
+| 接口页 J2 | 同一封装 | `SIG_MAIN` | 未接导线 |
+| 扩展页 J3 | 同一封装 | 未接导线 | `SIG_EXT` |
+
+J1.02 和 J3.02 共用模板引脚，图面坐标也相同，仍需按各自图页核对。上述九项应全部吻合。脚本再单独要求 J2 的 `supplier_part` 为 `DEMO-02`。示例没有声明供应商料号，预期 `all_matched: false` 且该项为 `missing`。`Value` 不能代替供应商料号。
+
 ## 准备和提交清单
 
 先用 `file.inspect` 查图页，用 `file.review` 的 `materials` 视图看器件字段，用 `file.connections` 的 `pins` 视图看 `part_id`、`number`、`contact` 和 `net`。这里的 `part_id` 指放置实例选用的分部标识。针号填 `number` 的文本值，不填引脚图元 ID。
