@@ -91,7 +91,11 @@ const applyPart = async (c,before) => {
     return changed?.primitiveId===c.id?c.id:null;
 };
 const verifyPart = async (c,id,before) => {
-    const p=(await parts.getAll(undefined,false)).find(x=>x.primitiveId===id);
+    const items=await parts.getAll(undefined,false);
+    if(!Array.isArray(items))return false;
+    const matches=items.filter(x=>x?.primitiveId===id);
+    if(matches.length>1)return false;
+    const p=matches[0];
     if(c.kind==="remove_part"){
         if(p!=null || await parts.get(id)!=null)return false;
         const children=await eda.sch_PrimitiveAttribute.getAll(id);
@@ -113,8 +117,9 @@ const verifyPart = async (c,id,before) => {
             (!before.unit || before.unit===p.subPartName) && Array.isArray(pins) &&
             JSON.stringify(pins.map(x=>String(x.pinNumber??"")).sort())===JSON.stringify(before.pin_numbers);
     }
-    return (c.bom==null || c.bom===p.addIntoBom) && (c.pcb==null || c.pcb===p.addIntoPcb)
-        && before.device_id===p.component?.uuid && before.part===p.supplierId &&
+    return (c.bom??before.bom)===p.addIntoBom && (c.pcb??before.pcb)===p.addIntoPcb &&
+        (c.designator??before.designator)===p.designator && (c.name??before.name)===p.name &&
+        before.unit===p.subPartName && before.device_id===p.component?.uuid && before.part===p.supplierId &&
         Object.entries({...before.retained,...c.properties}).every(([k,v])=>
             Object.prototype.hasOwnProperty.call(p.otherProperty??{},k) && p.otherProperty[k]===v);
 };

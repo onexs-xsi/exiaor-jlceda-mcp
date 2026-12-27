@@ -192,6 +192,52 @@ const wireSourceIssue=(evidence,segments,id=null,net=null,removed=false)=>{
     return status==="occupied"?"wire_conflict":"drawing_unavailable";
 };
 
+// A port attaches to precisely one end of one native wire. Check the entire
+// wire against its source, then exclude only that wire from the point probe.
+const portEndpoint=(d,wires,evidence)=>{
+    const point=[[d.x,d.y,d.x,d.y]], seen=new Set();
+    let endpoint=null;
+    if(!Array.isArray(wires) || !evidence)return {issue:"drawing_unavailable"};
+    for(const w of wires){
+        const groups=wireGroups(w?.line);
+        if(!groups || !connectionText(w.primitiveId) || seen.has(w.primitiveId))return {issue:"drawing_unavailable"};
+        seen.add(w.primitiveId);
+        for(const [x,y,u,v] of groups){
+            if(!drawingCovers([x,y,u,v],d.x,d.y))continue;
+            if(endpoint || w.net!==d.net || !(x===d.x && y===d.y || u===d.x && v===d.y))return {issue:"wire_conflict"};
+            if(!evidence.hasWire(w.primitiveId,groups,d.net))return {issue:"drawing_unavailable"};
+            endpoint=w.primitiveId;
+        }
+    }
+    if(!endpoint)return {issue:"wire_conflict"};
+    const status=evidence.wirePathStatus(point,endpoint);
+    return status==="clear"?{endpoint}:{issue:status==="occupied"?"wire_conflict":"drawing_unavailable"};
+};
+
+const verifyPort=async(d,id,before,source,scene,listed,row)=>{
+    const evidence=pageEvidence(source),records=drawingRecords(source,true);
+    if(!drawingEqual(drawingFields(d.kind,row),[d.net,d.x,d.y,0,false]) ||
+        !evidence?.matchesComponents(listed) || !partNeighborsMatch(scene,records,id,true))return false;
+    const m={id,type:"netport",net:d.net,x:d.x,y:d.y,rotation:0,mirror:false};
+    const native=await eda.sch_PrimitiveComponent.get(id), device=native?.getState_Component?.();
+    // NetportDeviceName defines the device names. A marker's displayed
+    // name, symbol name or geometric rotation cannot establish direction.
+    const name={IN:"Netport-IN",OUT:"Netport-OUT",BI:"Netport-BI"}[d.direction];
+    if(!markerIdentity(native,m) || !name || device?.name!==name || !connectionText(device.uuid) ||
+        row.component?.uuid!=null && row.component.uuid!==device.uuid ||
+        row.component?.name!=null && row.component.name!==name)return false;
+    const attrs=records.rows.filter(r=>r.type==="ATTR" && r.data.parentId===id);
+    const devices=attrs.filter(r=>r.data.key==="Device");
+    if(devices.length!==1 || devices[0].data.value!==device.uuid)return false;
+    const labels=markerLabels(attrs.filter(r=>netLabelCandidate(r.data.key))
+        .map(r=>({id:r.id,key:r.data.key,value:r.data.value})),d.net);
+    if(!labels || !await markerLabelsLive({...m,labels}))return false;
+    const endpoint=portEndpoint(d,await eda.sch_PrimitiveWire.getAll(),evidence);
+    if(!endpoint.endpoint || endpoint.endpoint!==before?.endpoint)return false;
+    const contacts=await drawingContacts(d,[[d.x,d.y,d.x,d.y]],listed.filter(r=>r!==row),evidence);
+    return !contacts.issue;
+};
+
 // The parent of an ATTR NO_CONNECT is a placement-local pin ID. Match its
 // point against all placements before ruling out another pin with that ID.
 // A retained "no" is usable only when it corroborates the live pin.
@@ -286,7 +332,7 @@ const inspectDrawing = async d => {
     const method=adding?(port?"createNetPort":"create"):d.kind==="rename_wire"?"modify":"delete";
     if(typeof api[method]!=="function" || typeof api.getAll!=="function") return unavailable;
     if(!wire && !port) return adding?{before:null}:unavailable;
-    const source=wire?await eda.sys_FileManager.getDocumentSource():undefined;
+    const source=await eda.sys_FileManager.getDocumentSource();
     const wires=await eda.sch_PrimitiveWire.getAll();
     const partApi=eda.sch_PrimitiveComponent;
     const parts=await partApi.getAll(undefined,false);
@@ -297,22 +343,22 @@ const inspectDrawing = async d => {
     const segments=port?[[d.x,d.y,d.x,d.y]]:old?wireGroups(old.line):drawingPath(d.points);
     if(!segments || segments.length>256) return unavailable;
     const conflict={issue:"wire_conflict"};
+    const evidence=pageEvidence(source);
     let endpoint=null;
-    for(const w of wires){
-        if(w===old) continue;
-        const groups=wireGroups(w.line);
-        if(!groups) return unavailable;
-        for(const s of groups){
-            if(!segments.some(t=>drawingTouches(t,s))) continue;
-            if(!port || endpoint || w.net!==d.net ||
-                !(s[0]===d.x && s[1]===d.y || s[2]===d.x && s[3]===d.y)) return conflict;
-            endpoint=w.primitiveId;
-        }
-    }
-    if(port && !endpoint) return conflict;
-    const evidence=wire?pageEvidence(source):null;
     let scene;
-    if(wire){
+    if(port){
+        const result=portEndpoint(d,wires,evidence);
+        if(result.issue)return result;
+        endpoint=result.endpoint;
+        scene=drawingRecords(source,true);
+        if(!scene || !evidence.matchesComponents(parts))return unavailable;
+    }else{
+        for(const w of wires){
+            if(w===old)continue;
+            const groups=wireGroups(w.line);
+            if(!groups)return unavailable;
+            if(groups.some(s=>segments.some(t=>drawingTouches(t,s))))return conflict;
+        }
         const issue=wireSourceIssue(evidence,segments,old?.primitiveId,old?.net);
         if(issue) return {issue};
         if(old){
@@ -406,7 +452,7 @@ const verifyDrawing = async (d,id,before,source,scene) => {
     const row=found[0];
     const fields=drawingFields(d.kind,row);
     switch(d.kind){
-        case "add_net_port": return drawingEqual(fields,[d.net,d.x,d.y,0,false]);
+        case "add_net_port": return verifyPort(d,id,before,source,scene,rows,row);
         case "add_rectangle": return drawingEqual(fields,[d.x,d.y,d.width,d.height,0,0,null]);
         case "add_circle": return drawingEqual(fields,[d.x,d.y,d.radius]);
         case "add_polygon": return drawingEqual(fields,d.points.flat()) ||

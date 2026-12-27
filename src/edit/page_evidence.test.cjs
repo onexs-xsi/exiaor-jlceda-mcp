@@ -278,6 +278,40 @@ test("a returned ID formerly used by an annotation cannot confirm a new part",as
         source.splice(source.findIndex(r=>r.type==="TEXT"),1);
     },initial));
 });
+
+test("metadata edits preserve omitted PCB/BOM, sibling records and inherited values before saving",async()=>{
+    const change={kind:"update_part",id:"U",name:"Renamed",properties:{}};
+    const fixtureWithFlags=(fault,request=change)=>{
+        const h=fixture(request,(_pins,records)=>fault?.(h.components[0],records),
+            [row("TEXT","note",{value:"keep"})]);
+        Object.assign(h.components[0],{addIntoBom:true,addIntoPcb:true});
+        for(const [id,key] of [["bom","Add into BOM"],["pcb","Convert to PCB"]])
+            h.records.push(row("ATTR",id,{parentId:"U",key,value:"yes"}));
+        return h;
+    };
+    for(const fault of [
+        p=>{p.addIntoBom=false;},p=>{p.addIntoPcb=false;},
+        (_,rows)=>{rows.find(r=>r.id==="pcb").data.value="no";},
+        (p,rows)=>{p.addIntoBom=false;rows.find(r=>r.id==="bom").data.value="no";},
+        (_,rows)=>{rows.splice(rows.findIndex(r=>r.id==="bom"),1);},
+        (_,rows)=>{rows.find(r=>r.id==="note").data.value="changed";},
+        (_,rows)=>{rows.find(r=>r.id==="U").data.parentId="another";},
+        (_,rows)=>{rows.push(row("ATTR","extra",{parentId:"U",key:"Footprint",value:"foreign"}));}
+    ]){
+        const h=fixtureWithFlags(fault),r=await h.dispatch(await h.prepare());
+        assert.equal(r.state,"unknown");assert.equal(r.verified,false);
+        assert.deepEqual(h.calls,{create:0,modify:1,save:0});
+    }
+    const permitted=fixtureWithFlags((_,rows)=>{rows.find(r=>r.id==="bom").data.value="no";},
+        {...change,bom:false});
+    assert.equal((await permitted.dispatch(await permitted.prepare())).saved,true);
+    const inherited=fixtureWithFlags();
+    inherited.records.splice(inherited.records.findIndex(r=>r.id==="bom"),1);
+    assert.equal((await inherited.dispatch(await inherited.prepare())).state,"verified");
+    const moved=fixtureWithFlags((_,rows)=>{rows.find(r=>r.id==="pcb").data.value="no";},moving);
+    assert.equal((await moved.dispatch(await moved.prepare())).state,"unknown");
+    assert.equal(moved.calls.save,0);
+});
 test("an unterminated interior record invalidates post-mutation evidence",async()=>{
     await expectUnknown(fixture(place,()=>rows=>doc(rows).replace("|\n","\n")));
 });

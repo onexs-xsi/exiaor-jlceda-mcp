@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const {readFileSync} = require("node:fs");
 const {join} = require("node:path");
 
-const source = ["source_guard","page_evidence","drawing","connected","artwork"].map(name=>
+const source = ["source_guard","page_evidence","drawing","item_evidence","connected","artwork"].map(name=>
     readFileSync(join(__dirname,"..","editor",name+".js"),"utf8")).join("\n");
 const bind = new Function("eda","page",source+"\nreturn {inspectDrawing,applyDrawing,verifyDrawing};");
 const matches = async () => true;
@@ -39,7 +39,7 @@ function host(){
     };
     const wires=collection("Wire",(line,net)=>({line:line.flat(),net}));
     const parts=collection("Component",(direction,net,x,y,rotation,mirror)=>({
-        componentType:"netport",direction,net,x,y,rotation,mirror,component:{uuid:"port-device"},symbol:{uuid:"port-symbol"},
+        componentType:"netport",net,x,y,rotation,mirror,component:{uuid:"port-device",name:"Netport-"+direction},symbol:{uuid:"port-symbol"},
         getState_PrimitiveId(){return this.primitiveId;}, getState_ComponentType(){return this.componentType;},
         getState_Net(){return this.net;}, getState_X(){return this.x;}, getState_Y(){return this.y;},
         getState_Rotation(){return this.rotation;}, getState_Mirror(){return this.mirror;},
@@ -160,6 +160,39 @@ test("ports require a matching exposed endpoint and cannot delete ordinary parts
     h.parts[0].componentType="netport";
     await h.execute({kind:"remove_net_port",id});
     await h.execute({kind:"remove_wire",id:wire});
+});
+
+test("port direction must be witnessed by the native device and its source UUID at the original exposed wire end",async()=>{
+    for(const direction of ["IN","OUT","BI"]){
+        const h=host();
+        await h.execute(path);
+        await h.execute({...port,direction});
+    }
+    for(const fault of [
+        h=>{h.parts[0].component.name="Netport-OUT";},
+        h=>{delete h.parts[0].component.name;h.parts[0].direction="IN";},
+        h=>{h.parts[0].getState_Component=()=>({name:"Netport-IN",uuid:"foreign"});},
+        h=>{h.wires.length=0;},
+        h=>{h.wires[0].primitiveId="different";},
+        h=>{h.wires[0].net="OTHER";},
+        h=>{h.wires[0].line[0]=5;},
+        h=>{h.setSource(rows=>rows.map(r=>r.id==="Component1.Device"?{...r,data:{...r.data,value:"foreign"}}:r));},
+        h=>{h.setSource(rows=>rows.map(r=>r.id==="Component1.NET"?{...r,data:{...r.data,value:"OTHER"}}:r));},
+        h=>{h.eda.sch_PrimitiveWire.getAll=async()=>[];},
+        h=>{h.setSource(rows=>rows.filter(r=>r.type!=="WIRE"));},
+        h=>{h.wires.push({primitiveId:"other",net:"OTHER",line:[0,-6,0,6]});}
+    ]){
+        const h=host();await h.execute(path);
+        const {before}=await h.inspect(port),{id,scene}=await h.apply(port,before,matches);
+        fault(h);
+        assert.equal(await h.verify(port,id,before,scene),false);
+        assert.equal(h.writes.length,2);
+    }
+    const h=host();await h.execute(path);
+    const {before}=await h.inspect(port);
+    h.setSource(rows=>rows.filter(r=>r.type!=="WIRE"));
+    assert.equal(await h.apply(port,before,matches),null);
+    assert.equal(h.writes.length,1);
 });
 
 test("a disjoint diagonal with overlapping bounds is permitted; true intersections still block",async()=>{

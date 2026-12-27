@@ -42,13 +42,16 @@ const removesPageItem=c=>c.kind==="remove_part" || c.kind==="remove_text";
 // Compare page records by their explicit IDs, including their native tickets.
 // Keep unidentified records in order. JSON spelling and object-key order are
 // serialization details; the meaning of an unknown header/body field is not.
-const partNeighborsMatch=(old,source,id,adding)=>{
-    const now=drawingRecords(source,true), target=now?.byId.get(id);
+const partNeighborsMatch=(old,now,id,adding,metadata=null)=>{
+    const target=now?.byId.get(id);
     if(!old || target?.type!=="COMPONENT" || target.data.parentId || target.data.lineGroup ||
         adding===old.byId.has(id) || !drawingEqual(old.header,now.header))return false;
+    const editable=metadata && new Set(partFields(metadata).map(([key])=>key));
     const owned=r=>r.id===id || (r.type==="ATTR" && r.data.parentId===id && !r.data.lineGroup &&
-        typeof r.id==="string" && !!r.id.trim() && typeof r.data.key==="string" && !!r.data.key.trim());
+        typeof r.id==="string" && !!r.id.trim() && typeof r.data.key==="string" && !!r.data.key.trim() &&
+        (!editable || editable.has(r.data.key)));
     const unchanged=(a,b)=>!!b && (a.line===b.line || drawingEqual([a.header,a.data],[b.header,b.data]));
+    if(metadata && !unchanged(old.byId.get(id),target))return false;
     const prior=adding?old.rows:old.rows.filter(r=>!owned(r));
     const remaining=now.rows.filter(r=>!owned(r));
     if(prior.length!==remaining.length || adding && old.rows.some(owned))return false;
@@ -224,7 +227,17 @@ const itemEditMatches=(c,id,before,after,oldPart,removal)=>{
             drawingEqual(r.data,{...old.data,value:c.text});
     if(c.kind!=="update_part" || r.type!=="COMPONENT" ||
         old.data.partId!==r.data.partId || !itemField(r,"Device",oldPart.device_id)) return false;
+    const patch=partFields(c), requested=new Set(patch.map(([k])=>k));
+    // Moving a placement may move its attribute artwork. Its unrequested
+    // electrical, catalog and custom attribute values still belong to it.
+    if(changesPartPose(c,oldPart)){
+        for(const k of new Set([...old.fields.keys(),...r.fields.keys()])){
+            if(requested.has(k))continue;
+            const values=fields=>fields.get(k)?.map(a=>a.value);
+            if(!drawingEqual(values(old.fields),values(r.fields)))return false;
+        }
+    }
     return partGeometryMatches(r,{x:c.x??oldPart.x,y:c.y??oldPart.y,
         rotation:c.rotation??oldPart.rotation,mirror:c.mirror??oldPart.mirror}) &&
-        partFields(c).every(([k,v])=>itemField(r,k,v));
+        patch.every(([k,v])=>itemField(r,k,v));
 };

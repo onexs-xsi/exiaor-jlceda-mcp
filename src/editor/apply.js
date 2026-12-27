@@ -31,7 +31,7 @@ return readPage(async () => {
     const addingPart=c.kind==="add_part";
     const movingPart=c.kind==="update_part" && changesPartPose(c,partBefore);
     let partPage;
-    if(addingPart || movingPart){
+    if(addingPart || c.kind==="update_part"){
         try{partPage=drawingRecords(source,true);}catch{return reject();}
         if(!partPage)return reject();
     }
@@ -82,6 +82,7 @@ return readPage(async () => {
             if(addingPart && (!await pagePositionAvailable(prior,c) || !await confirmDispatch()))
                 return reject();
             if(movingPart && (!await isolatedPartPose(c,partBefore,source) || !await confirmDispatch()))return reject();
+            if(c.kind==="update_part" && !movingPart && !await confirmDispatch())return reject();
             id=await applyPart(c,partBefore);
             accepted=!!id;
             break;
@@ -108,7 +109,8 @@ return readPage(async () => {
         if(!await matches()) return false;
         if((addingPart || addingWire) && prior.hasId(id)) return false;
         if(addingPart && !pageEvidence(snapshot)?.hasComponent(id,c)) return false;
-        if((addingPart || movingPart) && !partNeighborsMatch(partPage,snapshot,id,addingPart))return false;
+        if(partPage && !partNeighborsMatch(partPage,drawingRecords(snapshot,true),id,addingPart,
+            !addingPart && !movingPart?c:null))return false;
         if(movingPart && !await isolatedPartPose(c,partBefore,snapshot,true))return false;
         // verifyDrawing reconciles both channels and terminal contacts for
         // wire creation, renaming and removal on every save checkpoint.
