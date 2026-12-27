@@ -17,8 +17,8 @@ const preview=compile("return inspectPlacement(false);"),apply=compile(script("l
 
 const record=(type,id,body)=>JSON.stringify({type,id})+"||"+JSON.stringify(body)+"|\n";
 const header=(docType,uuid)=>record("DOCHEAD",undefined,{docType,uuid});
-async function fixture(linked=false){
-    const input={project_id:"demo",library_id:"project",name:"测试单端",page_id:"page",
+async function fixture(linked=false,page="page"){
+    const input={project_id:"demo",library_id:"project",name:"测试单端",page_id:page,
         symbol_id:"sym",footprint_id:"fp",device_id:"device",terminal_count:1,
         x:100.5,y:-80.5,rotation:90,mirror:true};
     if(linked)Object.assign(input,{operation:"link_project_device",symbol_name:"已有符号",footprint_name:"已有封装"});
@@ -49,14 +49,14 @@ async function fixture(linked=false){
         getGeometry:async(key,lib)=>lib==="project" && key===row.uuid?{uuid:key,...geometry}:null
     });
     const s={writes:[],wires:[],pin,pad,device,sym,fp,raw,selector:"project",after:()=>{}};
-    const base=header("SCH_PAGE","page")+record("META","meta",{});
+    const base=header("SCH_PAGE",page)+record("META","meta",{});
     const fields=[["Device","device"],["Symbol","sym"],["Footprint",""],["Unique ID",""],["Designator",null]];
     const pageSource=()=>!s.item?base:base+record("COMPONENT","p",{partId:s.partId,x:100.5,y:80.5,rotation:90,isMirror:true})+
         fields.map(([key,value],i)=>record("ATTR","a"+i,{parentId:"p",key,value})).join("");
     const eda={
         dmt_Project:{getCurrentProjectInfo:async()=>({uuid:"demo",teamUuid:linked?"team":undefined,friendlyName:"示例"})},
-        dmt_SelectControl:{getCurrentDocumentInfo:async()=>({documentType:1,uuid:"page",parentProjectUuid:"demo",tabId:"tab"})},
-        dmt_Schematic:{getCurrentSchematicPageInfo:async()=>({uuid:"page"})},
+        dmt_SelectControl:{getCurrentDocumentInfo:async()=>({documentType:1,uuid:page,parentProjectUuid:"demo",tabId:"tab"})},
+        dmt_Schematic:{getCurrentSchematicPageInfo:async()=>({uuid:page})},
         sys_FileManager:{getDocumentSource:async()=>pageSource()},
         lib_LibrariesList:{getProjectLibraryUuid:async()=>s.selector,getSystemLibraryUuid:async()=>"system"},
         lib_Symbol:worker(sym,{pins:[pin]}),
@@ -84,8 +84,8 @@ async function fixture(linked=false){
     s.restamp=async()=>Object.assign(input,await run(linkedStamp));
     if(linked)await s.restamp();
     else input.readback_sha256=await run(stamp);
-    s.preview=()=>run(preview);
-    s.apply=({pins,guard,tab})=>run(apply,{guard,pins,tab,version:"4",expires:Date.now()/1000+60});
+    s.preview=extra=>run(preview,extra);
+    s.apply=({pins,guard,tab},extra)=>run(apply,{...extra,guard,pins,tab,version:"4",expires:Date.now()/1000+60});
     return s;
 }
 
@@ -134,6 +134,39 @@ test("rebind before dispatch and never attach a pin to an existing wire",async()
         change(s);
         assert.equal((await s.apply(plan)).state,"rejected");
         assert.deepEqual(s.writes,[]);
+    }
+});
+
+test("fresh placement on a second active page requires both previous hashes and linked asset proof",async()=>{
+    for(const linked of [false,true]){
+        const first=await fixture(linked);
+        first.after=f=>{
+            f.raw.fp=f.raw.fp.replace('{"type":"DOCHEAD"}','{"type":"DOCHEAD","ticket":5}');
+        };
+        const receipt=await first.apply(await first.preview());
+        assert.equal(receipt.state,"verified");
+        assert.notEqual(receipt.readback_sha256,receipt.post_library_sha256);
+        const previous={previous_placement_plan_id:"2-"+"a".repeat(64),
+            previous_post_library_sha256:receipt.post_library_sha256,
+            previous_library_content_sha256:receipt.library_content_sha256};
+        if(linked)previous.previous_post_assets_sha256=receipt.post_assets_sha256;
+        const second=await fixture(linked,"second");
+        second.raw.fp=first.raw.fp;
+        assert.equal((await second.preview()).issue,"created_device_changed");
+        for(const key of Object.keys(previous).filter(k=>k.endsWith("_sha256"))){
+            assert.equal((await second.preview({...previous,[key]:"0".repeat(64)})).issue,"created_device_changed");
+        }
+        const plan=await second.preview(previous);
+        assert.equal(plan.readback_sha256,receipt.post_library_sha256);
+        assert.equal(plan.library_content_sha256,receipt.library_content_sha256);
+        second.raw.fp=second.raw.fp.replace('"ticket":5','"ticket":6');
+        assert.equal((await second.apply(plan,previous)).state,"rejected");
+        assert.equal(second.writes.length,0);
+        second.raw.fp=first.raw.fp;
+        const next=await second.apply(await second.preview(previous),previous);
+        assert.equal(next.state,"verified");
+        assert.equal(second.writes.length,1);
+        assert.equal(next.readback_sha256,receipt.post_library_sha256);
     }
 });
 

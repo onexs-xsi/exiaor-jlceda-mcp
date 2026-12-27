@@ -1,6 +1,6 @@
 use super::{
     ASSET, Apply, POSITION, Preview, Problem, Snapshot, digest, document_revision, half, hash,
-    parse_plan,
+    parse_plan, previous,
 };
 use crate::parts::library::identifier;
 use serde_json::{Value, json};
@@ -73,14 +73,25 @@ impl Preview {
 impl Apply {
     pub(super) fn intent(&self, s: &Snapshot, now: u64) -> Value {
         let r = &self.request;
-        json!({"operation":OP,"save":false,"time_unix":now,"project_id":r.project_id,"page_id":r.page_id,
+        let mut intent = json!({"operation":OP,"save":false,"time_unix":now,"project_id":r.project_id,"page_id":r.page_id,
             "window_id":s.info.window_id(),"tab_id":s.tab,"revision":s.revision,
             "creation_plan_id":r.creation_plan_id,"library_id":"project","device_id":s.binding["device_id"],
             "symbol_id":s.binding["symbol_id"],"footprint_id":s.binding["footprint_id"],
-            "readback_sha256":s.binding["readback_sha256"],"pins_sha256":digest(&s.pins),
+            "readback_sha256":previous::readback(&s.binding),"pins_sha256":digest(&s.pins),
             "pin_order_v1":s.pins.as_array().map(|rows| super::pin_order_v1(rows)),
             "terminal_count":s.binding["terminal_count"],"designator_template":s.designator,
-            "x":r.x,"y":r.y,"rotation":r.rotation,"mirror":r.mirror})
+            "x":r.x,"y":r.y,"rotation":r.rotation,"mirror":r.mirror});
+        if let Some(id) = &r.previous_placement_plan_id {
+            intent["previous_placement_plan_id"] = json!(id);
+            intent["creation_readback_sha256"] = s.binding["readback_sha256"].clone();
+            for key in ["previous_receipt_sha256", "previous_library_content_sha256"] {
+                intent[key] = s.binding[key].clone();
+            }
+        }
+        if s.binding["operation"] == "link_project_device" {
+            intent["assets_sha256"] = previous::assets(&s.binding).clone();
+        }
+        intent
     }
 
     pub(super) fn receipt(&self, intent: &Value, reply: Value) -> Value {
@@ -103,6 +114,11 @@ impl Apply {
         ] {
             result[key] = intent[key].clone();
         }
+        for key in previous::REFERENCE {
+            if let Some(value) = intent.get(key) {
+                result[key] = value.clone();
+            }
+        }
         if reply["state"] == "rejected" && phase == "prepare" {
             result["state"] = json!("rejected");
             return result;
@@ -124,6 +140,9 @@ impl Apply {
             verified["after_revision"] = json!(revision);
             verified["pins_sha256"] = json!(digest(&reply["pins"]));
             verified["terminal_count"] = json!(pins.len());
+            if let Some(assets) = reply.get("post_assets_sha256") {
+                verified["post_assets_sha256"] = assets.clone();
+            }
             for key in [
                 "unique_id",
                 "designator",
@@ -158,6 +177,17 @@ pub(crate) fn consistent(intent: &Value, result: &Value) -> bool {
         .and_then(|s| result["designator"].as_str()?.strip_prefix(s));
     intent["operation"] == OP
         && super::pin_order(intent).is_ok()
+        && previous::same_previous(intent, result)
+        && match (
+            intent.get("assets_sha256"),
+            result.get("post_assets_sha256"),
+        ) {
+            (None, None) => true,
+            (Some(before), Some(after)) => {
+                before.as_str().is_some_and(hash) && after.as_str().is_some_and(hash)
+            }
+            _ => false,
+        }
         && result["operation"] == OP
         && intent["save"] == false
         && result["state"] == "verified"

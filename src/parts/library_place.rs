@@ -1,6 +1,8 @@
 //! Place one project-only definition verified by a local creation receipt.
 mod evidence;
+mod previous;
 pub(crate) use evidence::consistent;
+pub(super) use previous::same_previous;
 #[cfg(test)]
 mod tests;
 
@@ -60,6 +62,15 @@ pub struct Preview {
     page_id: String,
     /// Local verified parts.create_apply or parts.link_apply plan ID. Does not authorize another library edit.
     creation_plan_id: String,
+    /// Optional verified parts.place_apply from this creation and window. Checks its
+    /// page backup and exact post-placement library and content before a new placement.
+    #[serde(
+        default,
+        deserialize_with = "previous::plan_id",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "String", extend("pattern" = "^[0-9]{1,20}-[a-f0-9]{64}$"))]
+    previous_placement_plan_id: Option<String>,
     /// Origin X, in 10 mil units. Whole and exact half steps only.
     x: f64,
     /// Origin Y, in 10 mil units. Whole and exact half steps only.
@@ -173,6 +184,12 @@ impl Preview {
             ));
         }
         parse_plan(&self.creation_plan_id)?;
+        if let Some(id) = &self.previous_placement_plan_id {
+            parse_plan(id)?;
+            if id == &self.creation_plan_id {
+                return Err(previous::UNVERIFIED);
+            }
+        }
         Ok(())
     }
 
@@ -226,11 +243,22 @@ impl Preview {
         input
     }
 
-    async fn inspect(&self) -> Result<Snapshot, Problem> {
-        self.validate()?;
+    async fn local_binding(&self) -> Outcome {
         let status: Status = serde_json::from_value(json!({"plan_id":self.creation_plan_id}))
             .map_err(|_| CREATION)?;
-        let binding = self.binding(&status.run().await?)?;
+        let mut binding = self.binding(&status.run().await?)?;
+        if let Some(id) = self.previous_placement_plan_id.as_deref() {
+            let prior: Status =
+                serde_json::from_value(json!({"plan_id":id})).map_err(|_| previous::UNVERIFIED)?;
+            let record = prior.run().await.map_err(|_| previous::UNVERIFIED)?;
+            self.bind_previous(&mut binding, &record)?;
+        }
+        Ok(binding)
+    }
+
+    async fn inspect(&self) -> Result<Snapshot, Problem> {
+        self.validate()?;
+        let binding = self.local_binding().await?;
         let target = Target {
             project: self.project.clone(),
             project_id: Some(self.project_id.clone()),
@@ -245,7 +273,7 @@ impl Preview {
             });
         }
         let same_definition = if binding["operation"] == "link_project_device" {
-            reply["assets_sha256"] == binding["assets_sha256"]
+            &reply["assets_sha256"] == previous::assets(&binding)
                 && digest(&reply["layout"]) == binding["mapping_sha256"]
         } else {
             digest(&reply["layout"]) == binding["layout_sha256"]
@@ -253,7 +281,9 @@ impl Preview {
         };
         if !same_definition
             || binding["window_id"] != info.window_id()
-            || reply["readback_sha256"] != binding["readback_sha256"]
+            || &reply["readback_sha256"] != previous::readback(&binding)
+            || self.previous_placement_plan_id.is_some()
+                && reply["library_content_sha256"] != binding["previous_library_content_sha256"]
         {
             return Err(ASSET);
         }
@@ -318,13 +348,15 @@ impl Action for Preview {
     async fn run(self) -> Outcome {
         let s = self.inspect().await?;
         let expires = epoch()? + VALID_SECONDS;
-        Ok(
-            json!({"editor":s.info,"page_id":self.page_id,"revision":s.revision,"request":self,
+        let mut out = json!({"editor":s.info,"page_id":self.page_id,"revision":s.revision,"request":self,
             "plan_id":self.plan(&s,expires),"expires_unix":expires,"applied":false,
             "device":s.binding,"designator_template":s.designator,"supplier_part":s.part,
             "pins":s.pins,"units":{"xy":"10 mil","rotation":"deg"},
-            "effects":"Places one existing project-library device on the active page. No explicit save, library edit, wiring or clearance check."}),
-        )
+            "effects":"Places one existing project-library device on the active page. No explicit save, library edit, wiring or clearance check."});
+        if let Some(id) = self.previous_placement_plan_id {
+            out["previous_placement_plan_id"] = json!(id);
+        }
+        Ok(out)
     }
 }
 
@@ -345,6 +377,11 @@ impl Action for Apply {
         input["version"] = json!(s.info.editor_version);
         input["expires"] = json!(expires);
         input["pins"] = s.pins.clone();
+        // The live inventory read can take time. Recheck both local receipts
+        // and their backups before claiming a fresh single-use placement.
+        if r.previous_placement_plan_id.is_some() && r.local_binding().await? != s.binding {
+            return Err(STALE);
+        }
         check_expiry(&self.plan_id)?;
         let intent = self.intent(&s, epoch()?);
         lease.begin(&s.source, intent.clone())?;

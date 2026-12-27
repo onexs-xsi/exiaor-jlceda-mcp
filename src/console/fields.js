@@ -317,6 +317,7 @@
   });
   add('parts.place_preview',{
     creation_plan_id:['创建或关联计划号','使用本机已核实的 parts.create_apply 或 parts.link_apply 回执，须在原工程窗口内。'],
+    previous_placement_plan_id:['前次放置计划号','选填。再放一个实例时，保留原创建或关联计划号，另填同一器件上次已核实的放置计划号。未定回执不可用。'],
     x:['原点 X（10 mil）','在活动原理图页上定位，支持半格。'],
     y:['原点 Y（10 mil）','在活动原理图页上定位，支持半格。'],
     rotation:['旋转角度（°）','按 90 度的倍数旋转，默认 0。'],

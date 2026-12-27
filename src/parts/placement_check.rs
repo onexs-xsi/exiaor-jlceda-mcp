@@ -94,6 +94,7 @@ impl Inspect {
             || parse_plan(previous).is_err()
             || i["operation"] != "place_project_device"
             || library_place::pin_order(i).is_err()
+            || !library_place::same_previous(i, r)
             || i["save"] != false
             || i["library_id"] != "project"
             || i["project_id"] != self.project_id
@@ -179,15 +180,14 @@ impl Inspect {
             "creation_plan_id":i["creation_plan_id"],"x":i["x"],"y":i["y"],"rotation":i["rotation"],"mirror":i["mirror"]
         })).map_err(|_|RECORD)?;
         if let Ok(binding) = preview.binding(upstream) {
-            if [
-                "device_id",
-                "symbol_id",
-                "footprint_id",
-                "readback_sha256",
-                "terminal_count",
-            ]
-            .iter()
-            .any(|k| binding[*k] != i[*k])
+            // The original definition is still the reference for names and
+            // layout. A repeat's pre-dispatch hash describes the later envelope.
+            if ["device_id", "symbol_id", "footprint_id", "terminal_count"]
+                .iter()
+                .any(|k| binding[*k] != i[*k])
+                || i.get("creation_readback_sha256")
+                    .unwrap_or(&i["readback_sha256"])
+                    != &binding["readback_sha256"]
             {
                 return Err(RECORD);
             }
@@ -229,6 +229,9 @@ impl Action for Inspect {
         };
         let revision = document_revision(&source, &self.page_id, "SCH_PAGE")?;
         let mut out = report::summarize(&status, &q, &data)?;
+        if let Some(id) = status["intent"].get("previous_placement_plan_id") {
+            out["previous_placement_plan_id"] = id.clone();
+        }
         out["editor"] = json!(editor);
         out["revision"] = json!(revision);
         out["page_changed_since_before"] = json!(status["intent"]["revision"] != revision);

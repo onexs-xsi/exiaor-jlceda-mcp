@@ -633,6 +633,9 @@ impl Capability {
             | "查放置结果"
             | "已放置器件"
             | "placement_status" => &["parts.placement_status"],
+            "previous_placement_plan_id" | "再次放置" | "再放一个实例" | "再次放置自建器件" => {
+                &["parts.place_preview"]
+            }
             "放置自建器件" | "自建器件放置" | "自建器件上图" | "place_custom_device" => {
                 &["parts.place_preview", "parts.place_apply"]
             }

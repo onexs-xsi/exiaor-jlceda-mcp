@@ -81,11 +81,17 @@ const projectDevice=async(afterDispatch=false)=>{
     const sym=linkedDevice?seen.sym:await snapshotAsset("symbol");
     const fp=linkedDevice?seen.fp:await snapshotAsset("footprint");
     const readback_sha256=await readbackHash(hit,sym,fp);
-    ensure((afterDispatch || readback_sha256===q.readback_sha256) &&
-        sym.rows.length===q.terminal_count && fp.rows.length===q.terminal_count);
+    ensure(sym.rows.length===q.terminal_count && fp.rows.length===q.terminal_count);
     const content=await placementContent(hit,sym,fp),unit_id=unitEvidence(sym);
+    if(!afterDispatch){
+        // Both the exact new envelope and the unchanged drawing content must
+        // come from one verified placement. No fallback to a nearby revision.
+        const repeat=q.previous_placement_plan_id!==undefined;
+        ensure(readback_sha256===(repeat?q.previous_post_library_sha256:q.readback_sha256));
+        if(repeat)ensure(content===q.previous_library_content_sha256);
+        if(linkedDevice)ensure(seen.assets_sha256===(repeat?q.previous_post_assets_sha256:q.assets_sha256));
+    }
     if(linkedDevice){
-        ensure(afterDispatch || seen.assets_sha256===q.assets_sha256);
         return {hit,unit:sym.unit,unit_id,content,layout:seen.mapping,definition:[template,part],
             assets_sha256:seen.assets_sha256,readback_sha256};
     }
@@ -174,6 +180,7 @@ const inspectPlacement=async writing=>{
             return {source,bound,pins};
         }
         const {definition,layout,readback_sha256,assets_sha256}=bound;
-        return {tab:q.tab,guard,source,definition,layout,pins,readback_sha256,assets_sha256};
+        return {tab:q.tab,guard,source,definition,layout,pins,readback_sha256,assets_sha256,
+            library_content_sha256:bound.content};
     }catch{return {issue:"page_changed"};}
 };

@@ -128,6 +128,33 @@ fn reordered_ic_pins_need_the_original_digest_even_when_the_library_is_unavailab
 }
 
 #[test]
+fn unknown_repeat_keeps_its_creation_and_predecessor_distinct() {
+    let (request, mut status, _) = fixture();
+    let previous = format!("7-{}", "7".repeat(64));
+    for key in ["intent", "result"] {
+        status[key]["previous_placement_plan_id"] = json!(previous);
+        status[key]["previous_receipt_sha256"] = json!("8".repeat(64));
+        status[key]["creation_readback_sha256"] = json!("9".repeat(64));
+    }
+    status["intent"]["previous_library_content_sha256"] = json!("a".repeat(64));
+    assert_eq!(
+        request.placement(&status).unwrap(),
+        status["intent"]["creation_plan_id"].as_str().unwrap()
+    );
+    // Missing upstream evidence can never turn a later observation into an
+    // authorization to place again, even if the instance is still present.
+    assert!(
+        request
+            .input(&status, &Value::Null)
+            .unwrap()
+            .get("readback_sha256")
+            .is_none()
+    );
+    status["result"]["previous_receipt_sha256"] = json!("0".repeat(64));
+    assert!(request.placement(&status).is_err());
+}
+
+#[test]
 fn placement_order_must_be_a_complete_permutation_if_present() {
     let (request, mut status, data) = fixture();
     for order in [

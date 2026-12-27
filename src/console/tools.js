@@ -1571,15 +1571,15 @@
               return;
             }
             if(!guide && id==='board.capture_schematic') window.boardCompare?.remember(response,data);
-            if(id==='parts.create_apply'||id==='parts.link_apply'){
+            if(id==='parts.create_apply'||id==='parts.link_apply'||id==='parts.place_apply'){
               const next=libraryPlace?.target(response,data,ui.context());
               if(next){
-                const place=button('预览放置自建器件',()=>{
+                const place=button(id==='parts.place_apply'?'预览再放一个实例':'预览放置自建器件',()=>{
                   if(!valid()||busy||place.parentNode!==actions)return;
                   try{
                     if(!sameValues(readArgs(false),data) ||
                         !sameValues(libraryPlace.target(response,data,ui.context()),next))
-                      throw new Error('创建回执、工程窗口或图页已变化，请重新核对。');
+                      throw new Error('器件回执、工程窗口或图页已变化，请重新核对。');
                     detail(next.id,'',next.args);
                   }catch(e){place.disabled=true;message.textContent=errorText(e);}
                 },'tool-link');

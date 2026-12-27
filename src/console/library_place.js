@@ -14,9 +14,12 @@
   };
   const phases={prepare:'派发前核对',place:'调用放置',readback:'读回图页与工程库',complete:'最终复核',transport:'未取得可核对的回复'};
   const footprint={present:'直接标识一致',empty:'原文标识为空，按实例和工程库核对',absent:'原文无标识，按实例和工程库核对'};
-  const fields=['project','project_id','window_id','page_id','creation_plan_id','x','y','rotation','mirror','expected_revision'];
+  const fields=['project','project_id','window_id','page_id','creation_plan_id','previous_placement_plan_id',
+    'x','y','rotation','mirror','expected_revision'];
   const valid = r => obj(r) && Object.keys(r).every(k=>fields.includes(k)) &&
     [r.project,r.project_id,r.page_id].every(text) && plan(r.creation_plan_id) &&
+    (r.previous_placement_plan_id===undefined ||
+      plan(r.previous_placement_plan_id)&&r.previous_placement_plan_id!==r.creation_plan_id) &&
     grid(r.x) && grid(r.y) && [0,90,180,270].includes(r.rotation) && typeof r.mirror==='boolean' &&
     (r.window_id===undefined || hash(r.window_id)) && (r.expected_revision===undefined || hash(r.expected_revision));
   const matches = (r,row,revision) => hash(row.window_id) && (!r.window_id || r.window_id===row.window_id) &&
@@ -28,14 +31,15 @@
   function target(v,a,c){
     const r=a?.request;
     if(!obj(c) || !obj(r) || !text(r.project) || v?.state!=='verified')return null;
-    const linked=v.operation==='link_project_device';
-    const evidence=linked?(typeof window==='undefined'?require('./library_link.js'):window.libraryLink):creation;
+    const linked=v.operation==='link_project_device', repeat=v.operation==='place_project_device';
+    const evidence=repeat?{receipt}:linked?(typeof window==='undefined'?require('./library_link.js'):window.libraryLink):creation;
     if(linked && (v.symbol_name!==r.symbol_name || v.footprint_name!==r.footprint_name))return null;
     if(evidence?.receipt(v,a)?.tone!=='good' || c.project!==r.project || c.project_id!==v.project_id ||
        c.window_id!==v.window_id || c.page_id!==v.page_id || c.pcb_id!=null && c.pcb_id!=='' ||
        c.document_id!=null && c.document_id!==c.page_id)return null;
     return {id:'parts.place_preview',args:{project:r.project,project_id:v.project_id,
-      window_id:v.window_id,page_id:v.page_id,creation_plan_id:v.plan_id}};
+      window_id:v.window_id,page_id:v.page_id,creation_plan_id:repeat?v.creation_plan_id:v.plan_id,
+      ...(repeat?{previous_placement_plan_id:v.plan_id,expected_revision:v.after_revision}:{})}};
   }
 
   function preview(v,a){
@@ -52,8 +56,14 @@
        v.supplier_part!==null&&(!text(v.supplier_part)||!/^C[0-9]{1,31}$/.test(v.supplier_part))||
        v.units?.xy!=='10 mil'||v.units?.rotation!=='deg'||
        !count(d.terminal_count)||!Array.isArray(v.pins)||v.pins.length!==d.terminal_count)return null;
+    const previous=r.previous_placement_plan_id;
+    if(v.previous_placement_plan_id!==previous || v.plan_id===previous)return null;
+    const proof=[d.previous_post_library_sha256,d.previous_library_content_sha256,d.previous_receipt_sha256];
+    if(linked)proof.push(d.previous_post_assets_sha256);
+    if(!linked&&d.previous_post_assets_sha256!==undefined)return null;
+    if(previous?!proof.every(hash):proof.some(value=>value!==undefined))return null;
     const sent={rotation:0,mirror:false,...a};
-    for(const k of ['window_id','expected_revision'])if(sent[k]==null)delete sent[k];
+    for(const k of ['window_id','expected_revision','previous_placement_plan_id'])if(sent[k]==null)delete sent[k];
     if(!valid(sent)||fields.some(k=>r[k]!==sent[k]))return null;
     const numbers=new Set(),sites=new Set(),rows=[];
     for(const p of v.pins){
@@ -68,7 +78,8 @@
     return {title:linked?'放置已关联器件 · 等待确认':'放置自建器件 · 等待确认',subject:r.project+' · '+d.name,range:rows.length+' 个引脚',
       facts:[['目标图页',r.page_id],['器件标识',d.device_id],['原点与姿态 · 10 mil',pose(r)],
         ...assets,['位号模板',v.designator_template],['供应商料号',v.supplier_part??'未声明'],
-        [linked?'关联计划':'创建计划',r.creation_plan_id]],
+        [linked?'关联计划':'创建计划',r.creation_plan_id],
+        ...(previous?[['前次放置计划',previous],['本次放置','已核对前次库读回，另放一个实例']]:[])],
       warnings:['确认后只在当前活动页放置一个实例。写前备份该页，不接线、不调用保存。'],
       notes:['下表为图页绝对接点。请另行检查本体、文字避让及布线间距。'],
       targets:[],headers:['引脚编号','X · 10 mil','Y · 10 mil'],rows};
@@ -78,10 +89,12 @@
     const r=a?.request;
     if(!valid(r)||!obj(v)||v.error||v.code||v.issue||v.operation!=='place_project_device'||
        !plan(a.plan_id)||v.plan_id!==a.plan_id||v.creation_plan_id!==r.creation_plan_id||
+       v.previous_placement_plan_id!==r.previous_placement_plan_id||v.plan_id===v.previous_placement_plan_id||
        v.plan_id===v.creation_plan_id||!matches(r,v,v.before_revision)||v.page_id!==r.page_id||
        !assetIds(v)||v.saved!==false||v.independent_persistence_verified!==false||
        !Object.hasOwn(phases,v.phase)||v.primitive_id!=null&&!text(v.primitive_id))return null;
     const rows=[['图页',v.page_id],['器件标识',v.device_id],['请求原点与姿态 · 10 mil',pose(r)]];
+    if(r.previous_placement_plan_id)rows.push(['前次放置计划',r.previous_placement_plan_id]);
     if(v.primitive_id)rows.push(['图元标识',v.primitive_id]);
     if(v.state==='unknown'&&v.verified===false){
       rows.push(['最后报告阶段',phases[v.phase]]);
@@ -91,6 +104,9 @@
     if(v.state!=='verified'||v.phase!=='complete'||v.verified!==true||!text(v.primitive_id)||
        ![v.after_revision,v.readback_sha256,v.pins_sha256].every(hash)||v.after_revision===v.before_revision||
        ![v.post_library_sha256,v.library_content_sha256].every(hash)||
+       v.post_assets_sha256!==undefined&&!hash(v.post_assets_sha256)||
+       (r.previous_placement_plan_id?![v.previous_receipt_sha256,v.creation_readback_sha256].every(hash):
+          v.previous_receipt_sha256!==undefined||v.creation_readback_sha256!==undefined)||
        !['qualified_refs','project_attributes'].includes(v.reference_evidence)||
        !count(v.terminal_count)||!Object.hasOwn(footprint,v.footprint_source)||
        !text(v.designator)||!/^[A-Z]{1,8}(?:[0-9]+|\?)$/.test(v.designator)||

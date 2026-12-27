@@ -91,6 +91,7 @@ try{
     return {state:"verified",verified:true,phase:"complete",primitive_id,unique_id:uid,
         designator:label,footprint_source,readback_sha256:fresh.readback_sha256,
         post_library_sha256:checked.readback_sha256,library_content_sha256:checked.content,
+        ...(linkedDevice?{post_assets_sha256:checked.assets_sha256}:{}),
         reference_evidence:emptyOwners?"project_attributes":"qualified_refs",
         source:after,pins:observed};
 }catch{

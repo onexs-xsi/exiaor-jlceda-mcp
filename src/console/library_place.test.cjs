@@ -76,6 +76,36 @@ test('a verified link keeps the two original names and permits half-step local t
   assert.equal(api.preview({...plan,device:{...source,mapping_sha256:null}},args),null);
 });
 
+test('another instance keeps both plan IDs but not the original position or confirmation',()=>{
+  const target=api.target(receipt,submitted,context);
+  const previous_placement_plan_id=receipt.plan_id;
+  assert.deepEqual(target,{id:'parts.place_preview',args:{...project,creation_plan_id,
+    previous_placement_plan_id,expected_revision:receipt.after_revision}});
+  for(const change of [{state:'unknown',verified:false},{state:'rejected'},{verified:false},{post_library_sha256:null}])
+    assert.equal(api.target({...receipt,...change},submitted,context),null);
+  assert.equal(api.target(receipt,submitted,{...context,page_id:'other'}),null);
+  const next={...target.args,x:450.5,y:20};
+  const request={...next,rotation:0,mirror:false};
+  const previous_receipt_sha256='6'.repeat(64);
+  const proof={...device,previous_receipt_sha256,previous_post_library_sha256:receipt.post_library_sha256,
+    previous_library_content_sha256:receipt.library_content_sha256};
+  const plan={...preview,previous_placement_plan_id,device:proof,request,revision:receipt.after_revision,
+    expires_unix:12347,plan_id:'12347-'+'7'.repeat(64),pins:[{number:'01',x:400.5,y:20},{number:'02',x:500.5,y:20}]};
+  assert.match(JSON.stringify(api.preview(plan,next).facts),/前次放置计划/);
+  assert.equal(api.preview({...plan,device},next),null);
+  assert.equal(api.preview({...plan,previous_placement_plan_id:creation_plan_id},next),null);
+  assert.equal(api.preview(plan,{...next,previous_placement_plan_id:undefined}),null);
+  const placed={...receipt,plan_id:plan.plan_id,previous_placement_plan_id,previous_receipt_sha256,
+    creation_readback_sha256:device.readback_sha256,before_revision:plan.revision,after_revision:'8'.repeat(64)};
+  const write={request,plan_id:plan.plan_id};
+  assert.equal(api.receipt(placed,write).tone,'good');
+  for(const field of ['previous_placement_plan_id','previous_receipt_sha256','creation_readback_sha256'])
+    assert.equal(api.receipt({...placed,[field]:undefined},write),null);
+  const another=api.target(placed,write,context);
+  assert.equal(another.args.creation_plan_id,creation_plan_id);
+  assert.equal(another.args.previous_placement_plan_id,plan.plan_id);
+});
+
 test('a new primitive can be unannotated; unknown dispatch never implies success or absence',()=>{
   const result=api.receipt(receipt,submitted);
   assert.equal(result.tone,'good');

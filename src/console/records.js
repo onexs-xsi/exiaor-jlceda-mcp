@@ -484,6 +484,11 @@
         dataRow(meta, "图元 ID", result.primitive_id, true);
       }
       if (result.phase) dataRow(meta, "执行阶段", valueOf(phases, result.phase, result.phase));
+      if(intent.operation==="place_project_device" && reply.state!=="corrupt"){
+        dataRow(meta,"原创建或关联计划",intent.creation_plan_id,true);
+        if(intent.previous_placement_plan_id)
+          dataRow(meta,"前次放置计划",intent.previous_placement_plan_id,true);
+      }
       if(intent.operation==="create_project_device" && result.operation===intent.operation &&
           ["unknown","rejected"].includes(reply.state) && result.state===reply.state){
         const failure=window.libraryCreate?.failure?.(result.failure_step);

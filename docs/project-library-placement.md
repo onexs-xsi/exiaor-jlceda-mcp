@@ -43,6 +43,29 @@
 - `state=verified` 和 `verified=true` 表示读回时，图页源、实例、端子位置、工程库绑定及未修改的相邻记录均符合检查。用 `primitive_id` 在该页定位实例。回执的 `pins_sha256` 摘要对应预览的有序端点，`terminal_count` 是数量。
 - `uid_pending=true` 表示宿主明确返回空的 Unique ID，`designator_pending=true` 表示仍为 `U?` 一类待编号位号。不要据此跨页认定唯一器件。若图页源的 `footprint_source` 为 `absent` 或 `empty`，表示未写入直接封装标识，封装由实例读取和工程库关联核对。显式值一致时为 `present`。
 - `reference_evidence=project_attributes` 表示两次原生实例查询中三个库归属字段都为空。此时须核对器件、符号及封装的完整标识和名称、原生属性、图页单元 ID、符号中唯一分部的标题和全部引脚所属单元。任一明确的外部库归属都会停止确认。含库标识的实例使用 `qualified_refs`。
-- 派发前完整工程库摘要必须与创建回执匹配。派发后 `post_library_sha256` 与原 `readback_sha256` 可能有差异。工具还会对照去掉文档头和记录票号的图形数据、几何与关联属性，报告 `library_content_sha256`。内容改变时保留待核对状态。
+- 首次派发前完整工程库摘要必须与创建回执匹配。派发后 `post_library_sha256` 与派发前 `readback_sha256` 可能有差异。工具还会对照去掉文档头和记录票号的图形数据、几何与关联属性，报告 `library_content_sha256`。内容改变时保留待核对状态。
 - `saved=false` 表示本次没有显式保存。另行保存前请查看 `editor.save_scope`，确认受影响的文档范围。当前读回不能证明关闭重开后仍然存在。
 - 若 `state=unknown`、超时或回执缺失，先用放置的 `plan_id` 查询 `operation.status`，并用 `operation.recheck` 核对原图页修订。按已返回的 `primitive_id` 使用 `parts.instance` 查看实例，或在原页按坐标和器件证据查找。缺少标识也不表示没有放置。不要重放、自动删除或重新创建。
+
+## 再放一个实例
+
+首次放置可能更新工程库的文档头或记录票号。此时保留原始 `creation_plan_id`，再将**前一次成功放置**的 `plan_id` 填入 `previous_placement_plan_id`。中控台的「预览再放一个实例」可在原活动图页带入这两个编号和最新修订，不沿用前一次坐标。若准备在同一工程窗口内的另一张图页放置，请先核对当前页，改用该页的标识及修订。
+
+```json
+{
+  "id": "parts.place_preview",
+  "args": {
+    "project": "电源模块示例",
+    "project_id": "<工程 UUID>",
+    "page_id": "<目标图页 UUID>",
+    "creation_plan_id": "<最初创建或关联的计划号>",
+    "previous_placement_plan_id": "<前一次已核实放置的计划号>",
+    "x": 450.5,
+    "y": 120
+  }
+}
+```
+
+工具重新核实两份本机回执、图页备份、工程窗口、器件、符号、封装和端子证据。当前工程库的完整读回与稳定内容都要与上一次放置后的记录相同。关联创建的器件还会核对原有符号与封装资料，旧记录缺少 `post_assets_sha256` 时只能按原关联摘要核实。如果返回 `previous_placement_unverified`，请检查原计划和备份。`unknown` 回执或事后只读核查结果不能代替成功回执。
+
+逐项检查新坐标和引脚后，使用本次预览返回的新 `plan_id` 和完整 `request` 执行 `parts.place_apply`。每次仅新放一个实例，单独备份和读回。下次仍使用同一个 `creation_plan_id`，并将前次放置计划号换成最新成功记录。

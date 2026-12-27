@@ -8,6 +8,10 @@ fn request() -> Preview {
 #[test]
 fn project_pins_exactly_on_the_doubled_grid_and_reject_overflow() {
     let mut r = request();
+    let mut serialized = json!(r);
+    assert!(serialized.get("previous_placement_plan_id").is_none());
+    serialized["previous_placement_plan_id"] = Value::Null;
+    assert!(serde_json::from_value::<Preview>(serialized).is_err());
     let layout = json!([{"number":"01","pin_x":-30,"pin_y":10}]);
     let binding = json!({"terminal_count":1});
     assert!(r.validate().is_ok());
@@ -20,6 +24,9 @@ fn project_pins_exactly_on_the_doubled_grid_and_reject_overflow() {
     r.x = (i32::MAX as f64) / 2.0;
     assert!(r.validate().is_ok());
     assert!(r.project(&layout, &binding).is_err());
+    r.x = 0.;
+    r.previous_placement_plan_id = Some(r.creation_plan_id.clone());
+    assert!(r.validate().is_err());
 }
 
 #[test]
@@ -116,6 +123,21 @@ fn linked_asset_names_and_mapping_are_bound_before_projecting_native_points() {
 
 #[test]
 fn receipt_binds_every_measured_pin_and_distinguishes_unassigned_uid() {
+    let (a, s, mut reply) = successful_sample();
+    let intent = a.intent(&s, 10);
+    let verified = a.receipt(&intent, reply.clone());
+    assert!(consistent(&intent, &verified));
+    assert_eq!(verified["uid_pending"], true);
+    assert_eq!(verified["designator_pending"], true);
+    assert!(verified.get("previous_placement_plan_id").is_none());
+    reply["pins"][0]["x"] = json!(110);
+    let unknown = a.receipt(&intent, reply);
+    assert_eq!(unknown["state"], "unknown");
+    assert_eq!(unknown["primitive_id"], "p");
+    assert!(unknown.get("source").is_none());
+}
+
+fn successful_sample() -> (Apply, Snapshot, Value) {
     let r = request();
     let before = "{\"type\":\"DOCHEAD\"}||{\"docType\":\"SCH_PAGE\",\"uuid\":\"target\"}|\n{\"type\":\"META\"}||{}|\n";
     let s = Snapshot {
@@ -135,7 +157,8 @@ fn receipt_binds_every_measured_pin_and_distinguishes_unassigned_uid() {
         source: before.into(),
         guard: "g".into(),
         revision: document_revision(before, "target", "SCH_PAGE").unwrap(),
-        binding: json!({"device_id":"device","symbol_id":"sym","footprint_id":"fp","terminal_count":1,"readback_sha256":"e".repeat(64)}),
+        binding: json!({"device_id":"device","symbol_id":"sym","footprint_id":"fp","library_id":"project",
+            "terminal_count":1,"readback_sha256":"e".repeat(64)}),
         pins: json!([{"number":"01","x":110.5,"y":-110.5}]),
         designator: "U?".into(),
         part: None,
@@ -144,18 +167,112 @@ fn receipt_binds_every_measured_pin_and_distinguishes_unassigned_uid() {
         plan_id: r.plan(&s, 1000),
         request: r,
     };
-    let intent = a.intent(&s, 10);
-    let mut reply = json!({"state":"verified","phase":"complete","verified":true,"pins":s.pins,"primitive_id":"p",
+    let reply = json!({"state":"verified","phase":"complete","verified":true,"pins":s.pins,"primitive_id":"p",
         "footprint_source":"empty","readback_sha256":s.binding["readback_sha256"],"unique_id":"","designator":"U?",
         "post_library_sha256":"d".repeat(64),"library_content_sha256":"c".repeat(64),"reference_evidence":"project_attributes",
         "source":format!("{before}{{\"type\":\"COMPONENT\",\"id\":\"p\"}}||{{}}|\n")});
-    let verified = a.receipt(&intent, reply.clone());
-    assert!(consistent(&intent, &verified));
-    assert_eq!(verified["uid_pending"], true);
-    assert_eq!(verified["designator_pending"], true);
-    reply["pins"][0]["x"] = json!(110);
-    let unknown = a.receipt(&intent, reply);
-    assert_eq!(unknown["state"], "unknown");
-    assert_eq!(unknown["primitive_id"], "p");
-    assert!(unknown.get("source").is_none());
+    (a, s, reply)
+}
+
+#[test]
+fn repeat_binds_previous_success_and_backup_without_replacing_creation_evidence() {
+    for linked in [false, true] {
+        let (first, mut s, mut reply) = successful_sample();
+        s.binding["window_id"] = json!(s.info.window_id());
+        if linked {
+            s.binding["operation"] = json!("link_project_device");
+            s.binding["assets_sha256"] = json!("1".repeat(64));
+            reply["post_assets_sha256"] = json!("2".repeat(64));
+        }
+        let original = s.binding.clone();
+        let intent = first.intent(&s, 10);
+        let result = first.receipt(&intent, reply.clone());
+        let status = json!({"plan_id":first.plan_id,"state":"verified","backup_verified":true,
+            "recovery":{"revision_matches":true},"intent":intent,"result":result});
+        let mut next = request();
+        next.previous_placement_plan_id = Some(first.plan_id.clone());
+        for (path, value) in [
+            ("/state", json!("unknown")),
+            ("/backup_verified", json!(false)),
+            ("/recovery/revision_matches", json!(false)),
+            ("/result/verified", json!(false)),
+            ("/result/phase", json!("readback")),
+            ("/result/post_library_sha256", Value::Null),
+            ("/result/library_content_sha256", Value::Null),
+        ] {
+            let mut bad = status.clone();
+            *bad.pointer_mut(path).unwrap() = value;
+            assert!(next.bind_previous(&mut original.clone(), &bad).is_err());
+        }
+        for field in [
+            "creation_plan_id",
+            "device_id",
+            "symbol_id",
+            "footprint_id",
+            "window_id",
+            "project_id",
+            "readback_sha256",
+        ] {
+            let mut bad = status.clone();
+            let mismatch = match field {
+                "creation_plan_id" => format!("3-{}", "3".repeat(64)),
+                "window_id" | "readback_sha256" => "3".repeat(64),
+                _ => "other".to_string(),
+            };
+            bad["intent"][field] = json!(mismatch);
+            bad["result"][field] = json!(mismatch);
+            assert!(next.bind_previous(&mut original.clone(), &bad).is_err());
+        }
+        if linked {
+            let mut old = status.clone();
+            old["intent"]
+                .as_object_mut()
+                .unwrap()
+                .remove("assets_sha256");
+            old["result"]
+                .as_object_mut()
+                .unwrap()
+                .remove("post_assets_sha256");
+            let mut legacy = original.clone();
+            next.bind_previous(&mut legacy, &old).unwrap();
+            assert_eq!(previous::assets(&legacy), &original["assets_sha256"]);
+        }
+        next.bind_previous(&mut s.binding, &status).unwrap();
+        assert_eq!(s.binding["readback_sha256"], original["readback_sha256"]);
+        let second = Apply {
+            plan_id: next.plan(&s, 1001),
+            request: next,
+        };
+        let mut changed = status.clone();
+        changed["result"]["primitive_id"] = json!("other");
+        let mut alternate = original.clone();
+        second
+            .request
+            .bind_previous(&mut alternate, &changed)
+            .unwrap();
+        assert_ne!(
+            alternate["previous_receipt_sha256"],
+            s.binding["previous_receipt_sha256"]
+        );
+        let intent = second.intent(&s, 12);
+        assert_eq!(intent["readback_sha256"], result["post_library_sha256"]);
+        assert_eq!(
+            intent["creation_readback_sha256"],
+            result["readback_sha256"]
+        );
+        if linked {
+            assert_eq!(intent["assets_sha256"], result["post_assets_sha256"]);
+        }
+        reply["readback_sha256"] = result["post_library_sha256"].clone();
+        reply["post_library_sha256"] = json!("9".repeat(64));
+        let confirmed = second.receipt(&intent, reply.clone());
+        assert!(consistent(&intent, &confirmed));
+        assert_eq!(confirmed["previous_placement_plan_id"], first.plan_id);
+        reply["library_content_sha256"] = json!("8".repeat(64));
+        assert_eq!(second.receipt(&intent, reply)["state"], "unknown");
+        let mut third = request();
+        third.previous_placement_plan_id = Some(second.plan_id.clone());
+        third.bind_previous(&mut original.clone(),&json!({"plan_id":second.plan_id,"state":"verified",
+            "backup_verified":true,"recovery":{"revision_matches":true},"intent":intent,"result":confirmed})).unwrap();
+    }
 }
