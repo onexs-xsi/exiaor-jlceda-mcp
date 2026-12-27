@@ -44,6 +44,20 @@ $plan | ConvertTo-Json -Depth 8
 
 名称在同类对象中须唯一，比较时考虑大小写和 Unicode 规范化差异。使用 1 至 80 个字符，避开首尾空白、结尾句点、控制字符和文件名保留标点。检测到可能关联复用模块、身份重复或上下级关系不明确时，工具会停止。
 
+## 在当前原理图里安排图页
+
+目录里的 `page_number` 是编辑器返回的同一原理图内的次序，从 1 开始。它和图框上手工填写的页码可能不同。`schematic_page_count` 是该原理图的总页数。这两项在筛选或分页前计算，活动图页也会带回。全工程的图页数看 `counts.pages`。
+
+中控台「桌面工程」在活动图页旁提供「新建同级图页」「当前页改名」和「调整页序」。调整页序时可上移、下移或恢复草稿。带入预览前会重新核对目录快照。更改草稿不会写入编辑器。
+
+从终端或 MCP 操作时，先核对活动页的 `id`、`parent_id` 和窗口。调用 `project.page_preview` 时提供工程、窗口、`page_id` 和 `schematic_id`。
+
+- `add_page` 和 `rename_page` 使用同一原理图内唯一的 `name`。新增时会打开新标签。若命名失败，先复查目录，避免再次创建。
+- `reorder_pages` 提交同一原理图的完整 `page_ids` 数组，按目标顺序排列，支持 2 至 256 页。读取时用 `project.documents` 筛选 `kind=page` 和精确的 `parent_id`。若需要续查，带入 `expected_snapshot`，直到 `next_offset` 为 `null`。只提交当前筛选命中的几页会被拒绝。
+- 预览里的 `schematic_page_count` 只统计当前原理图，`project_page_count` 和 `page_count` 都统计全工程。调序时将 `previous_order` 与刚读到的顺序逐项核对。
+
+确认后将预览的 `request` 和 `plan_id` 原样交给 `project.page_apply`。页序变化可再从目录核对。要保存图页内容，请单独[检查关联页保存范围](desktop.md)。
+
 ## 确认提交并核对
 
 核对 `active`、`target`、`request` 和 `effects`。提交时不要切换工程、标签或编辑文档。计划有效期十分钟。下段会更改桌面工程。

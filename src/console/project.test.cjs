@@ -47,6 +47,105 @@ function mount({cached = docs(), connected = true, onCall, onConnect, onWindows,
   return {root, documentNode, context, navigation, calls, connections, notifications, clipboard, selection, synced};
 }
 
+function siblings(count=3) {
+  const rows=Array.from({length:count},(_,i)=>({...page,id:"p-"+(i+1),page_number:i+1,schematic_page_count:count}));
+  const active=rows.at(-1), editor={...docs().editor,window_id:"8".repeat(64)};
+  const cached=docs({editor,active,counts:{boards:1,schematics:2,pages:count+2,pcbs:1},
+    items:[diagram,active,pcb],total:3});
+  const target={project:editor.project,project_id:editor.project_id,window_id:editor.window_id,
+    page_id:active.id,schematic_id:diagram.id};
+  const slice=({offset,limit})=>({...cached,offset,total:count,snapshot_id:"b".repeat(64),
+    next_offset:offset+limit<count?offset+limit:null,items:rows.slice(offset,offset+limit)});
+  const open=(onCall=slice)=>{
+    const app=mount({cached,onCall});
+    Object.assign(app.context,target,{document_id:active.id,path:"unused",plan_id:"unused"});
+    return app;
+  };
+  return {rows,active,target,cached,slice,open};
+}
+
+test("图页入口仅准备已绑定的同级新页或当前页改名，不自动查询或预览",async()=>{
+  const {open,target}=siblings();
+  const app=open();
+  assert.match(cls(app.root,"pr-list").textContent,/第 3 \/ 3 页/);
+  for(const [title,kind] of [["新建同级图页","add_page"],["当前页改名","rename_page"]]){
+    await named(app.root,title).fire();
+    assert.deepEqual(app.navigation.pop(),["tools",{id:"project.page_preview",kind,args:{...target,kind}}]);
+  }
+  app.context.schematic_id="another";
+  await named(app.root,"当前页改名").fire();
+  assert.equal(app.navigation.length,0);
+  assert.equal(app.calls.length,0);
+  assert.match(app.notifications.at(-1)[0],/刷新目录/);
+  for(const n of [1,257]){
+    const blocked=siblings(n).open();
+    assert.equal(findAll(blocked.root,n=>n.textContent==="调整页序").length,0);
+  }
+});
+
+test("跨页按独立快照读取完整页序，只改草稿，提交给预览前复查同一快照",async()=>{
+  const {open,rows,target,cached}=siblings(101);
+  const app=open(), tree=cls(app.root,"pr-list").textContent;
+  await named(app.root,"调整页序").fire();
+  const base={project:target.project,project_id:target.project_id,window_id:target.window_id,
+    kind:"page",parent_id:diagram.id,offset:0,limit:100};
+  const expected_snapshot="b".repeat(64);
+  assert.deepEqual(app.calls.map(c=>c[1].args),[base,{...base,offset:100,expected_snapshot}]);
+  assert.equal(findAll(app.root,hasClass("pr-order-row")).length,101);
+  const preview=named(app.root,"带入页序预览");
+  assert.equal(preview.disabled,true);
+  await named(app.root,"下移第 1 页 · 同名").fire();
+  assert.equal(preview.disabled,false);
+  await named(app.root,"恢复原顺序").fire();
+  assert.equal(preview.disabled,true);
+  await named(app.root,"上移第 101 页 · 同名").fire();
+  assert.equal(cls(app.root,"pr-list").textContent,tree);
+  assert.equal(cached.active.page_number,101);
+  assert.equal(app.navigation.length,0);
+  await preview.fire();
+  assert.deepEqual(app.calls[2][1].args,{...base,limit:1,expected_snapshot});
+  const page_ids=rows.map(p=>p.id);
+  [page_ids[99],page_ids[100]]=[page_ids[100],page_ids[99]];
+  const kind="reorder_pages";
+  assert.deepEqual(app.navigation,[["tools",{id:"project.page_preview",kind,args:{...target,kind,page_ids}}]]);
+  assert.equal(app.synced.length,0);
+});
+
+test("拒绝缺页、重号、错序、其他原理图、窗口变化及失效快照",async()=>{
+  const {slice,open}=siblings();
+  for(const change of [
+    v=>v.items.pop(), v=>v.items[0]={...v.items[1],page_number:1},
+    v=>v.items.reverse(), v=>v.items[1]={...v.items[1],parent_id:"other"},
+    v=>v.editor={...v.editor,window_id:"f".repeat(64)},v=>v.active=v.items[0],
+    v=>v.items[0]={...v.items[0],schematic_page_count:4},v=>v.snapshot_id=null
+  ]){
+    const app=open(args=>{const data=slice(args);change(data);return data;});
+    await named(app.root,"调整页序").fire();
+    assert.ok(cls(app.root,"pr-error"));
+    assert.equal(findAll(app.root,hasClass("pr-order-row")).length,0);
+    assert.equal(app.navigation.length,0);
+  }
+  const app=open(a=>a.expected_snapshot?{...slice(a),snapshot_id:"d".repeat(64)}:slice(a));
+  await named(app.root,"调整页序").fire();
+  await named(app.root,"下移第 2 页 · 同名").fire();
+  await named(app.root,"带入页序预览").fire();
+  assert.ok(cls(app.root,"pr-error"));
+  assert.equal(app.navigation.length,0);
+});
+
+test("刷新目录后丢弃旧的页序加载，不继续读取后续切片",async()=>{
+  const {cached,open,slice}=siblings(101),wait=deferred();
+  const app=open(a=>a.kind?wait.promise:cached);
+  const loading=named(app.root,"调整页序").fire();
+  await settle();
+  await named(app.root,"刷新目录").fire();
+  wait.resolve(slice({offset:0,limit:100}));
+  await loading;
+  assert.equal(app.calls.length,2);
+  assert.equal(findAll(app.root,hasClass("pr-order-row")).length,0);
+  assert.equal(app.navigation.length,0);
+});
+
 test("目录新建和改名只带入当前工程、备份图纸及精确目标，不切换标签或执行预览",async()=>{
   const window_id="7".repeat(64);
   const data=docs();

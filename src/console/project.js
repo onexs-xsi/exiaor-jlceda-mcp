@@ -47,6 +47,12 @@
     return row && Object.hasOwn(kinds,row.kind) && typeof row.id === "string" && row.id.length > 0 &&
       typeof row.name === "string" && (row.parent_id == null || typeof row.parent_id === "string");
   }
+  const numbered = p => validRow(p) && p.kind==="page" && p.id.trim() && p.name.trim() &&
+    p.parent_id?.trim() && p.parent_id!==p.id && Number.isSafeInteger(p.page_number) && p.page_number>0 &&
+    Number.isSafeInteger(p.schematic_page_count) && p.page_number<=p.schematic_page_count;
+  const samePage = (a,b) => numbered(a) && numbered(b) && a.id===b.id && a.name===b.name &&
+    a.parent_id===b.parent_id && a.page_number===b.page_number && a.schematic_page_count===b.schematic_page_count;
+  const pagePosition = p => "第 "+p.page_number+" / "+p.schematic_page_count+" 页";
   function validate(result,name,id,windowId,expected) {
     if (!result || result.editor?.project !== name || !result.editor.project_id ||
         (windowId && result.editor.window_id !== windowId) || (id && result.editor.project_id !== id) || !Array.isArray(result.items) || !result.items.every(validRow) ||
@@ -306,6 +312,125 @@
         tools.append(button("保存与导出","",()=>ui.go("tools",{id:"editor.save_scope",args:{...projectArgs,document_id:active.id}}),"file"));
         activeBox.append(text,tools);
       }
+      function pageActions({active,items,editor,counts}) {
+        if (!numbered(active) || !selectedWindow || !/^[a-f0-9]{64}$/.test(selectedWindow) ||
+            editor.window_id!==selectedWindow || counts.pages<active.schematic_page_count ||
+            new Set(items.map(r=>r.id)).size!==items.length ||
+            items.some(r=>r.id===active.id && !samePage(r,active))) return;
+        const count=active.schematic_page_count, ticket=requestVersion;
+        const base={...projectArgs,schematic_id:active.parent_id,page_id:active.id};
+        const group=el("div","pr-pages"), header=el("div","pr-actions"), draft=el("div","pr-draft");
+        let open=false, cycle=0;
+        const attached=()=>alive() && requestVersion===ticket && frame.contains(group);
+        const current=()=>{
+          const c=ui.context();
+          return attached() && bound() && c.document_id===active.id && c.page_id===active.id &&
+            c.schematic_id===active.parent_id && !c.pcb_id;
+        };
+        const stale="工程、活动图页或页序已变化，请刷新目录后重新核对。";
+        function prepare(kind,extra={}) {
+          if (!current()) { if(attached()) ui.notify(stale,"error");return; }
+          ui.go("tools",{id:"project.page_preview",kind,args:{...base,kind,...extra}});
+        }
+        header.append(el("strong","",pagePosition(active)),
+          button("新建同级图页","",()=>prepare("add_page")),
+          button("当前页改名","",()=>prepare("rename_page")));
+        const toggle=button("调整页序","",toggleOrder);
+        if (count>=2 && count<=256) {
+          toggle.setAttribute("aria-expanded","false");
+          header.append(toggle);
+        } else if(count>256) header.append(el("span","muted","调整页序最多支持 256 页。"));
+        header.append(el("span","muted","仅准备预览，操作范围为当前原理图。"));
+        group.append(header,draft);activeBox.append(group);
+
+        async function toggleOrder() {
+          const turn=++cycle;
+          open=!open;toggle.setAttribute("aria-expanded",String(open));
+          toggle.textContent=open?"收起页序":"调整页序";
+          draft.replaceChildren();
+          if (!open) return;
+          const live=()=>attached() && turn===cycle;
+          const fail=error=>{if(live())draft.replaceChildren(errorBox(error));};
+          const status=el("p","muted","正在核对当前原理图的全部 "+count+" 页…");
+          status.setAttribute("role","status");draft.append(status);
+          // The visible directory can be a filtered slice. A different filter
+          // needs its own snapshot, also reused when checking the final handoff.
+          let key=null;
+          async function read(start,limit) {
+            if (!live() || !current()) throw new Error(stale);
+            const args={...projectArgs,kind:"page",parent_id:active.parent_id,offset:start,limit};
+            if(key)args.expected_snapshot=key;
+            const data=await ui.call("read",{id:"project.documents",args});
+            if (!live() || !current()) throw new Error(stale);
+            validate(data,name,id,selectedWindow,key);
+            const end=Math.min(start+limit,count);
+            if (!samePage(data.active,active) || data.counts.pages!==counts.pages ||
+                data.offset!==start || data.total!==count || data.items.length!==end-start ||
+                data.next_offset!==(end<count?end:null) ||
+                !data.items.every((p,i)=>numbered(p) && p.parent_id===active.parent_id &&
+                  /^[a-zA-Z0-9_-]{1,96}$/.test(p.id) && p.page_number===start+i+1 &&
+                  p.schematic_page_count===count)) throw new Error(stale);
+            key=data.snapshot_id;
+            return data.items;
+          }
+          const original=[];
+          try {
+            while(original.length<count) original.push(...await read(original.length,100));
+            if (new Set(original.map(p=>p.id)).size!==count || !samePage(original[active.page_number-1],active) ||
+                items.some(r=>r.kind==="page" && r.parent_id===active.parent_id &&
+                  !samePage(r,original[r.page_number-1]))) throw new Error(stale);
+          } catch(error) { fail(error);return; }
+          if (!live()) return;
+          const order=original.slice(), list=el("ol","pr-order"), controls=el("div","pr-actions");
+          const reset=button("恢复原顺序","",()=>{ order.splice(0,count,...original);draw(); });
+          const preview=button("带入页序预览","primary",async()=>{
+            if(!live() || preview.disabled) return;
+            preview.disabled=reset.disabled=true;list.inert=true;
+            status.textContent="正在复核目录快照…";
+            try {
+              const [first]=await read(0,1);
+              if (!samePage(original[0],first)) throw new Error(stale);
+              if (live()) prepare("reorder_pages",{page_ids:order.map(p=>p.id)});
+            } catch(error) { fail(error); }
+          },"arrow");
+          const parent=items.find(p=>p.kind==="schematic" && p.id===active.parent_id);
+          const identity=el("p","pr-order-parent","原理图 · "+(parent?parent.name+" · ":"")+active.parent_id);
+          controls.append(reset,preview);
+          draft.replaceChildren(identity,status,controls,list);
+          // Rows keep fixed positions, so a swap only updates two rows and
+          // keyboard focus follows the moved page. Never mutate the tree.
+          const positions=order.map((_,i)=>{
+            const row=el("li","pr-order-row"), info=el("div"), title=el("strong"), code=el("code","mono");
+            const up=button("上移","pr-quiet",()=>move(i,i-1)),down=button("下移","pr-quiet",()=>move(i,i+1));
+            up.disabled=i===0;down.disabled=i===count-1;
+            info.append(title,code);row.append(el("span","pr-index",String(i+1)),info,up,down);
+            list.append(row);
+            return {up,down,show(p){
+              title.textContent=p.name+(p.id===active.id?" · 活动页":"");
+              code.textContent="原第 "+p.page_number+" 页 · "+p.id;
+              row.className="pr-order-row"+(p===original[i]?"":" pr-moved");
+              up.setAttribute("aria-label","上移第 "+(i+1)+" 页 · "+p.name);
+              down.setAttribute("aria-label","下移第 "+(i+1)+" 页 · "+p.name);
+            }};
+          });
+          function draw(from,to) {
+            if(from===undefined) positions.forEach((p,i)=>p.show(order[i]));
+            else {positions[from].show(order[from]);positions[to].show(order[to]);}
+            const changed=order.filter((p,i)=>p!==original[i]).length;
+            reset.disabled=preview.disabled=!changed;
+            status.textContent="已核对 "+count+" 页。"+(changed?changed+" 页位置有变化，尚未修改工程。":"用上移、下移调整草稿，目录保留原顺序。");
+          }
+          function move(from,to) {
+            if(!live() || list.inert || to<0 || to>=count) return;
+            if(!current()) return fail(new Error(stale));
+            [order[from],order[to]]=[order[to],order[from]];
+            draw(from,to);
+            const {up,down}=positions[to];
+            (to===0 || to>from && !down.disabled ? down : up).focus();
+          }
+          draw();
+        }
+      }
       function structureActions({active,items,editor}) {
         structure.replaceChildren();
         if (!active || !active.id.trim() || !active.name.trim()) {
@@ -360,6 +485,7 @@
           const body = el("div","pr-row-body"), top = el("div","pr-row-title");
           const isActive = active?.kind === row.kind && active.id === row.id;
           top.append(el("strong","",row.name),el("span","pr-kind",kinds[row.kind].title));
+          if (numbered(row)) top.append(el("span","pr-kind",pagePosition(row)));
           if (isActive) top.append(el("span","pr-live","活动"));
           body.append(top,identifier(row.id,kinds[row.kind].title+" ID"));
           const pk = kinds[row.kind].parent;
@@ -394,7 +520,7 @@
           const cell = el("div","pr-count");cell.append(icon(desc.icon),el("span","",desc.title),el("strong","",String(data.counts[desc.count])));
           countStrip.append(cell);
         }
-        activeDisplay(data.active,data.items);crumbs();list(data.items,data.active,structureActions(data));
+        activeDisplay(data.active,data.items);pageActions(data);crumbs();list(data.items,data.active,structureActions(data));
         range.textContent = data.items.length ? (offset+1)+"–"+(offset+data.items.length)+" / "+data.total : "0 / "+data.total;
         prev.disabled = offset === 0;next.disabled = nextOffset === null;footer.hidden = false;
         feedback.textContent = "";

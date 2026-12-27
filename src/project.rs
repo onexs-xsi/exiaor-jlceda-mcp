@@ -55,6 +55,11 @@ struct Item {
     id: String,
     name: String,
     parent_id: Option<String>,
+    // Compute both values from all native siblings before filtering or paging.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    page_number: Option<usize>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    schematic_page_count: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -103,7 +108,7 @@ impl Documents {
         )
     }
 
-    fn render(&self, info: Info, tree: Tree) -> Result<Value, Problem> {
+    fn render(&self, info: Info, mut tree: Tree) -> Result<Value, Problem> {
         let mut seen = HashMap::new();
         for row in &tree.items {
             if row.id.trim().is_empty()
@@ -122,6 +127,19 @@ impl Documents {
                 (Kind::Board | Kind::Schematic | Kind::Pcb, None) => {}
                 _ => return Err(INVALID_REPLY),
             }
+        }
+        // getAllSchematicPagesInfo also supplies the order used by a page
+        // reorder. Neither a repeated name nor a title-block number is a key.
+        let mut totals = HashMap::<String, usize>::new();
+        for row in tree.items.iter_mut().filter(|row| row.kind == Kind::Page) {
+            let parent = row.parent_id.as_deref().ok_or(INVALID_REPLY)?;
+            let n = totals.entry(parent.to_owned()).or_default();
+            *n += 1;
+            row.page_number = Some(*n);
+        }
+        for row in tree.items.iter_mut().filter(|row| row.kind == Kind::Page) {
+            let parent = row.parent_id.as_deref().ok_or(INVALID_REPLY)?;
+            row.schematic_page_count = totals.get(parent).copied();
         }
         let count = |kind| tree.items.iter().filter(|i| i.kind == kind).count();
         let active = tree.items.iter().find(|i| {
@@ -216,6 +234,25 @@ mod tests {
         assert_eq!(page["active"]["id"], "a");
         q.parent_id = Some("different".into());
         assert_eq!(q.render(info(), tree()).unwrap()["total"], 0);
+    }
+    #[test]
+    fn sibling_order_ignores_other_parents_and_survives_single_id_filter() {
+        let mut t = tree();
+        let extra: Vec<Item> = serde_json::from_value(json!([
+            {"kind":"schematic","id":"s2","name":"Other"},
+            {"kind":"page","id":"other","parent_id":"s2","name":"P1","page_number":44}
+        ]))
+        .unwrap();
+        t.items.splice(2..2, extra);
+        let mut q: Documents = serde_json::from_value(json!({"project":"Demo","id":"b"})).unwrap();
+        let only = q.render(info(), t).unwrap();
+        assert_eq!(only["items"][0]["page_number"], 2);
+        assert_eq!(only["items"][0]["schematic_page_count"], 2);
+        assert_eq!(only["active"]["page_number"], 1);
+        assert_eq!(only["counts"]["pages"], 3);
+        q.id = Some("s".into());
+        let doc = q.render(info(), tree()).unwrap();
+        assert!(doc["items"][0].get("page_number").is_none());
     }
     #[test]
     fn directory_snapshot_binds_context_order_and_filters_but_not_paging() {

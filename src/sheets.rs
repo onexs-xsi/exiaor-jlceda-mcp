@@ -90,6 +90,7 @@ struct Snapshot {
     other_pages: Value,
     inventory_sha256: String,
     page_count: usize,
+    schematic_page_count: usize,
 }
 
 impl Preview {
@@ -179,6 +180,10 @@ impl Preview {
         let list = data["list"].take();
         let rows = list.as_array().ok_or(INVALID_REPLY)?;
         let page_count = rows.iter().filter(|row| row[0] == "page").count();
+        let schematic_page_count = rows
+            .iter()
+            .filter(|r| r[0] == "page" && r[3] == self.schematic_id)
+            .count();
         if !rows.iter().any(|row| {
             row[0] == "page"
                 && row[1] == self.page_id
@@ -214,11 +219,7 @@ impl Preview {
                             r[0] == "page" && r[1] == id.as_str() && r[3] == self.schematic_id
                         })
                 })
-                || rows
-                    .iter()
-                    .filter(|r| r[0] == "page" && r[3] == self.schematic_id)
-                    .count()
-                    != ids.len()
+                || schematic_page_count != ids.len()
             {
                 return Err(INVALID_REPLY);
             }
@@ -239,6 +240,7 @@ impl Preview {
             other_pages,
             list,
             page_count,
+            schematic_page_count,
         })
     }
 
@@ -273,6 +275,7 @@ impl Action for Preview {
         };
         Ok(json!({"editor":s.info,"page":s.page,"revision":s.revision,
             "inventory_sha256":s.inventory_sha256,"page_count":s.page_count,
+            "project_page_count":s.page_count,"schematic_page_count":s.schematic_page_count,
             "plan_id":self.plan(&s,expires),"expires_unix":expires,"request":self,
             "effects":effects,"applied":false,"previous_order":s.previous_order}))
     }
@@ -402,6 +405,7 @@ mod tests {
             previous_order: Value::Null,
             other_pages: Value::Null,
             page_count: 1,
+            schematic_page_count: 1,
         }
     }
 

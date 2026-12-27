@@ -400,7 +400,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<project::Documents>(
             "project.documents",
             Channel::Cli,
-            "List boards, schematics, pages and PCBs of one open project by exact name. Counts and the active page or PCB ignore filters. An unconfirmed board parent is null. Pass snapshot_id as expected_snapshot to bind the window, project, active document, full directory order and filters across pages. No drawing content check or tab change.",
+            "List boards, schematics, pages and PCBs of one open project by exact name. Counts and the active document ignore filters. Pages have a 1-based page_number within their schematic and schematic_page_count. Unconfirmed board parents are null. Pass snapshot_id as expected_snapshot to bind the window, project, active document, full directory order and filters across pages. No drawing content check or tab change.",
             "documents tree list hierarchy board schematic pages pageid pageuuid page_id documentid documentuuid pcb pcbid pcbuuid pcb_id schematicid schematicuuid schematic_id boardid boarduuid active tab cli current 工程目录 工程文档目录 工程结构 工程文档 图页ID 页面ID 原理图页ID 文档ID 图页UUID 文档UUID 原理图ID 原理图UUID PCBID PCBUUID 逻辑板ID 逻辑板UUID 图页列表 原理图列表 电路板 当前图页 活动文档",
             &[
                 "editor",
@@ -1009,7 +1009,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::sheets::Preview>(
             "project.page_preview",
             Channel::Cli,
-            "Preview a new sibling, active page rename or full page reorder. Provide a unique name for add/rename or all page_ids for reorder_pages. Requires project, schematic and active page IDs. Returns a ten-minute plan bound to the page inventory. No changes.",
+            "Preview a new sibling, active page rename or full page reorder. Provide a unique name for add/rename or all page_ids for reorder_pages. Requires project, schematic and active page IDs. Returns a ten-minute plan, schematic_page_count and project_page_count. No changes.",
             "cli schematic page preview add create rename reorder order sibling tab 图页顺序 新增图页预览 图页改名预览 图页管理 新建页面 重命名图页 图页顺序 页序 图页排序 重排图页 reorder pages",
             &[
                 "editor",

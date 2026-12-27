@@ -431,11 +431,14 @@ $target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
 
 - `kind` 可选 `board`、`schematic`、`page`、`pcb`，省略时查询全部类型。名称 `name` 按不区分大小写的子串匹配，`id` 和 `parent_id` 精确匹配。图页名可重复，应使用 ID 定位。
 - `items` 包含类型、ID、名称和父级 ID。图页的父级是原理图，原理图和 PCB 的父级是板。没有唯一对应的板时父级为空。每次默认返回 20 行，`limit` 为 1 到 100。保持过滤条件不变，将 `next_offset` 传给下一次的 `offset`，为空即读完。续查时建议把首批的 `snapshot_id` 原样带入 `expected_snapshot`。窗口、活动文档、目录顺序或筛选条件变化时将返回 `directory_changed`，此时从头查询。目录快照不证明图纸内容没有变化。
+- 图页的 `page_number` 和 `schematic_page_count` 表示该页在所属原理图中的位置与该原理图的总页数。位置从 1 开始，使用编辑器返回的实际顺序。
 - `total` 为匹配数。`editor`、整个工程的 `counts` 及当前图页或 PCB 的 `active` 不受筛选影响。没有匹配的活动文档时 `active` 为空。该操作不打开或切换标签，不读取图纸内容。
 
 ### 在当前原理图中新增、重命名或排序图页
 
-先用 `eda_read` 调用 `project.page_preview`，传入工程、父原理图、当前页和新名称。预览会绑定原页内容及项目中原理图和图页的清单。ID 可从 `project.documents` 中取得。
+从中控台的「桌面工程」可以[新建同级图页、改名和调整页序](docs/document-structure.md#在当前原理图里安排图页)。调整草稿后再带入预览。
+
+用 MCP 时，先从 `project.documents` 取得工程、原理图和当前页 ID。用 `eda_read` 调用 `project.page_preview`，新增或改名时提供 `name`，调序时提供完整的 `page_ids`。预览绑定活动页内容和图页清单，分别给出当前原理图与全工程的页数。
 
 ```json
 {
