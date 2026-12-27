@@ -18,6 +18,7 @@ use crate::catalog::{Access, CATALOG, Channel};
 
 // Use the same local-only path policy in the console's automatic greeting
 // and the manual probe. Neither may follow an arbitrary configured share.
+#[cfg(any(test, all(windows, feature = "desktop")))]
 pub(crate) use storage::local_file as local_cli_candidate;
 
 const VERSION: &str = concat!(
@@ -247,7 +248,7 @@ fn snapshot(candidate: Option<&Path>, root: Option<&Path>) -> Value {
         json!({"read":read,"write":write})
     };
     let (os, arch) = platform();
-    let cli = candidate.is_some_and(local_cli_candidate);
+    let (cli, cli_file_version) = storage::probe_candidate(candidate);
     let target_env = if cfg!(target_env = "msvc") {
         "msvc"
     } else if cfg!(target_env = "gnu") {
@@ -258,11 +259,12 @@ fn snapshot(candidate: Option<&Path>, root: Option<&Path>) -> Value {
         "other"
     };
     json!({
-        "schema":1,"version":VERSION,"revision":revision(REVISION),"os":os,"arch":arch,
+        "schema":2,"version":VERSION,"revision":revision(REVISION),"os":os,"arch":arch,
         "target_env":target_env,"pointer_bits":usize::BITS,
         "desktop":cfg!(all(windows, feature="desktop")),"debug":cfg!(debug_assertions),
         "panic":if cfg!(panic="abort") {"abort"} else {"unwind"},
         "storage":storage::status(root),"cli":if cli {"available"} else {"unavailable"},
+        "cli_file_version":cli_file_version,
         "capabilities":{"local":count(Channel::Local),"cli":count(Channel::Cli),"file":count(Channel::File)}
     })
 }

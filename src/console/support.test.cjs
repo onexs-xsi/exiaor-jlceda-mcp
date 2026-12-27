@@ -8,7 +8,7 @@ const {createDom, cls, named, findAll, deferred} = require("./test_dom.cjs");
 
 const source = readFileSync(join(__dirname, "support.js"), "utf8");
 const caps = {read:2,write:1};
-const probe = {schema:1, version:"1.2.3", cli:"available", storage:"absent", revision:"unknown",
+const probe = {schema:2, version:"1.2.3", cli:"available", cli_file_version:"4.1.140", storage:"absent", revision:"unknown",
   os:"windows",arch:"x86_64",target_env:"msvc",pointer_bits:64,capabilities:{cli:caps,file:caps,local:caps}};
 const panic = {kind:"panic",version:"1.2.3",revision:"unknown",os:"windows",arch:"x86_64",
   scene:"serve",module:"mcp",site:7,hour_utc:490000};
@@ -36,6 +36,22 @@ function page(...results) {
   });
   return {...dom,calls,prompts,answers,copied,click:label=>named(dom.root,label).fire()};
 }
+
+test("候选文件版本与窗口核对分开，仅接受 Windows 数字版本", async () => {
+  const p = page(probe,{...probe,cli_file_version:null});
+  await p.click("查看本机环境");
+  assert.match(p.root.textContent,/4\.1\.140/);
+  assert.match(p.root.textContent,/editor\.info/);
+  await p.click("查看本机环境");
+  assert.match(p.root.textContent,/未读到数字版本/);
+  for (const patch of [{cli:"unavailable"},{os:"other"},{cli_file_version:"4.01.140"},
+      {cli_file_version:"4.1.140.0"},{cli_file_version:"65536.1.140"},{cli_file_version:"private path"}]) {
+    const other=page({...probe,...patch});
+    await other.click("查看本机环境");
+    assert.match(other.root.textContent,/无法检查环境/);
+    assert.doesNotMatch(other.root.textContent,/private path/);
+  }
+});
 
 test("打开不采集，预览展示完整 JSON，取消与重复授权相互独立", async () => {
   const p = page(preview(), ack);

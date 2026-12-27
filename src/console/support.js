@@ -31,7 +31,15 @@
   const integer=v=>Number.isSafeInteger(v) && v>=0;
   const record=v=>v?.kind==='panic' && Object.hasOwn(scenes,v.scene) && Object.hasOwn(modules,v.module) &&
     integer(v.site) && integer(v.hour_utc) && v.hour_utc<=70389527 && typeof v.version==='string';
-  const snapshot=v=>v?.schema===1 && typeof v.version==='string' &&
+  const fileVersion=v=>{
+    const value=v.cli_file_version;
+    if(value===null)return true;
+    if(v.os!=='windows'||v.cli!=='available'||typeof value!=='string'||value==='0.0.0')return false;
+    const parts=value.split('.');
+    return (parts.length===3||parts.length===4&&parts[3]!=='0')&&
+      parts.every(part=>/^[0-9]{1,5}$/.test(part)&&Number(part)<=65535&&String(Number(part))===part);
+  };
+  const snapshot=v=>v?.schema===2 && fileVersion(v) && typeof v.version==='string' &&
     ['available','unavailable'].includes(v.cli) && ['available','absent','unavailable'].includes(v.storage) &&
     ['cli','file','local'].every(k=>integer(v.capabilities?.[k]?.read)&&integer(v.capabilities[k].write));
 
@@ -62,7 +70,7 @@
     clear.disabled=true;
     const localActions=el('div','actions');
     localActions.append(button('查看本机环境',scan),button('预览环境报告',()=>preview('probe'),'btn primary'));
-    environment.append(el('h2','','环境探针'),el('p','tip','查看程序版本、平台、功能数量和本机目录状态。不会启动 EDA 或读取工程。'),localActions);
+    environment.append(el('h2','','环境探针'),el('p','tip','查看程序版本、平台、功能数量、目录状态和本机 EDA 候选文件版本。不会启动 EDA 或读取工程。'),localActions);
     const historyActions=el('div','actions');
     historyActions.append(refresh,clear);
     history.append(el('h2','','本机异常记录'),el('p','tip',
@@ -112,11 +120,12 @@
         pair('程序版本','v'+v.version+' · '+(v.revision==='unknown'?'提交未知':v.revision),true);
         pair('平台',[v.os,v.arch,v.target_env,v.pointer_bits+' 位'].join(' · '));
         pair('桌面 CLI 程序',v.cli==='available'?'发现候选文件':'未确认可用文件');
+        if(v.cli==='available')pair('候选文件版本',v.cli_file_version??'未读到数字版本');
         pair('异常记录目录',{available:'可访问',absent:'尚未创建',unavailable:'无法访问'}[v.storage]);
         for(const [k,name] of [['local','本机工具'],['cli','桌面工具'],['file','文件工具']]){
           const item=v.capabilities[k]; pair(name,'读取 '+item.read+' · 写入 '+item.write);
         }
-        detail.append(el('p','tip','程序文件是否存在不能证明 EDA 已启动、授权或连接。'));
+        detail.append(el('p','tip','候选文件的版本可能与已打开的 EDA 窗口不同。用 editor.info 核对目标窗口的实际版本。'));
       }catch{if(current(n)) show('无法检查环境','本次未发送报告。',true);}
     }
     async function loadHistory(){

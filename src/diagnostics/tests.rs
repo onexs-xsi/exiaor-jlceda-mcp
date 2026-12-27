@@ -41,17 +41,22 @@ fn panic_projection_discards_external_locations_and_accepts_only_release_ids() {
 }
 
 #[test]
-fn manual_probe_counts_the_compiled_catalog_without_reading_files_or_creating_state() {
+fn manual_probe_counts_catalog_without_executing_candidates_or_creating_state() {
     let tmp = tempfile::tempdir().unwrap();
     let store = tmp.path().join("diagnostics");
     let cli = tmp.path().join("local candidate.exe");
     fs::write(&cli, "private marker").unwrap();
     let value = snapshot(Some(&cli), Some(&store));
     assert_eq!(value["cli"], "available");
+    assert_eq!(value["schema"], 2);
+    assert_eq!(value.get("cli_file_version"), Some(&Value::Null));
     assert_eq!(value["storage"], "absent");
     assert!(!store.exists());
     assert!(!value.to_string().contains("private"));
     assert!(!value.to_string().contains("candidate"));
+    let missing = snapshot(None, None);
+    assert_eq!(missing["cli"], "unavailable");
+    assert_eq!(missing.get("cli_file_version"), Some(&Value::Null));
     assert_eq!(
         snapshot(Some(Path::new("//invalid/share/application")), None)["cli"],
         "unavailable"

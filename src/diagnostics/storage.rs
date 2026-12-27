@@ -116,18 +116,32 @@ fn directory(path: &Path, create: bool) -> io::Result<Option<Vec<File>>> {
     Ok(Some(pins))
 }
 
-pub(crate) fn local_file(path: &Path) -> bool {
+fn candidate_pins(path: &Path) -> Option<Vec<File>> {
     if !local(path) {
-        return false;
+        return None;
     }
-    let Some(parent) = path.parent() else {
-        return false;
+    let pins = directory(path.parent()?, false).ok()??;
+    let meta = path.symlink_metadata().ok()?;
+    (meta.is_file() && plain(&meta)).then_some(pins)
+}
+
+#[cfg(any(test, all(windows, feature = "desktop")))]
+pub(crate) fn local_file(path: &Path) -> bool {
+    candidate_pins(path).is_some()
+}
+
+pub(super) fn probe_candidate(path: Option<&Path>) -> (bool, Option<String>) {
+    let Some((path, _pins)) = path.and_then(|p| candidate_pins(p).map(|pins| (p, pins))) else {
+        return (false, None);
     };
-    let Ok(Some(_pins)) = directory(parent, false) else {
-        return false;
+    #[cfg(windows)]
+    let version = platform::file_version(path);
+    #[cfg(not(windows))]
+    let version = {
+        let _ = path;
+        None
     };
-    path.symlink_metadata()
-        .is_ok_and(|m| m.is_file() && plain(&m))
+    (true, version)
 }
 
 pub(super) fn status(path: Option<&Path>) -> &'static str {

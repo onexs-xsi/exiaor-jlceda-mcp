@@ -107,3 +107,79 @@ pub(super) fn remove(file: File, _: &Path) -> io::Result<()> {
     }
     Ok(())
 }
+
+// Query only the fixed binary resource. Never execute the candidate or
+// return localized strings, names or paths from its version information.
+pub(super) fn file_version(path: &Path) -> Option<String> {
+    use std::{mem::size_of, os::windows::ffi::OsStrExt, ptr};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_VER_GET_NEUTRAL, GetFileVersionInfoExW, GetFileVersionInfoSizeExW, VS_FIXEDFILEINFO,
+        VerQueryValueW,
+    };
+
+    let pin = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(1 | 2)
+        .custom_flags(OPEN_REPARSE_POINT)
+        .open(path)
+        .ok()?;
+    let meta = pin.metadata().ok()?;
+    if !meta.is_file() || meta.file_attributes() & 0x400 != 0 {
+        return None;
+    }
+    let name: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut unused = 0;
+    // SAFETY: name is a complete NUL-terminated local path. Its ancestors
+    // and the file are held open without sharing delete access.
+    let bytes =
+        unsafe { GetFileVersionInfoSizeExW(FILE_VER_GET_NEUTRAL, name.as_ptr(), &mut unused) };
+    if !(size_of::<VS_FIXEDFILEINFO>() as u32..=1024 * 1024).contains(&bytes) {
+        return None;
+    }
+    let mut buf = vec![0u32; (bytes as usize).div_ceil(size_of::<u32>())];
+    // SAFETY: the aligned buffer covers the requested byte count and outlives
+    // the query below. The path is the same as for the size query.
+    if unsafe {
+        GetFileVersionInfoExW(
+            FILE_VER_GET_NEUTRAL,
+            name.as_ptr(),
+            0,
+            bytes,
+            buf.as_mut_ptr().cast(),
+        )
+    } == 0
+    {
+        return None;
+    }
+    let mut view = ptr::null_mut();
+    let mut length = 0;
+    // SAFETY: query the root of the version block with live output slots.
+    if unsafe {
+        VerQueryValueW(
+            buf.as_ptr().cast(),
+            [b'\\' as u16, 0].as_ptr(),
+            &mut view,
+            &mut length,
+        )
+    } == 0
+    {
+        return None;
+    }
+    let offset = view.addr().checked_sub(buf.as_ptr().addr())?;
+    if (length as usize) < size_of::<VS_FIXEDFILEINFO>()
+        || offset.checked_add(length as usize)? > bytes as usize
+    {
+        return None;
+    }
+    // SAFETY: the complete fixed block fits in buf. Its fields are integers.
+    let fixed = unsafe { view.cast::<VS_FIXEDFILEINFO>().read_unaligned() };
+    let (ms, ls) = (fixed.dwFileVersionMS, fixed.dwFileVersionLS);
+    if fixed.dwSignature != 0xfeef04bd || (ms == 0 && ls == 0) {
+        return None;
+    }
+    let mut number = format!("{}.{}.{}", ms >> 16, ms & 0xffff, ls >> 16);
+    if ls & 0xffff != 0 {
+        number.push_str(&format!(".{}", ls & 0xffff));
+    }
+    Some(number)
+}
