@@ -30,10 +30,11 @@ const pcbLayerSearch=(q,inv,outline,start,end)=>{
             through=false;viaReason="unlocalized_obstacle";for(const j of affected)blind.add(j);continue;
         }
         const gap=o.trusted && o.net===q.net?0:q.min_foreign_copper_gap_mil;
-        const drill=expand(b,cfg.via_diameter_mil/2+gap);
+        const drill={...expand(b,cfg.via_diameter_mil/2+gap),
+            diagonal:pcbPadDiagonalRule(o,q.net,cfg.via_diameter_mil,gap)};
         drills.push(drill);axes.push(drill);
         if(affected.length){
-            const box=expand(b,q.width_mil/2+gap);
+            const box={...expand(b,q.width_mil/2+gap),diagonal:pcbPadDiagonalRule(o,q.net,q.width_mil,gap)};
             for(const j of affected)tracks[j].push({...box,
                 port:pcbPadLanding(o,q,start,end,layers[j])});
             axes.push(box);
@@ -44,6 +45,7 @@ const pcbLayerSearch=(q,inv,outline,start,end)=>{
     axes.sort((a,b)=>proximity(a)-proximity(b)||a.l-b.l||a.b-b.b||a.r-b.r||a.t-b.t);
     const low=v=>(Math.floor(v*1000)-1)/1000,high=v=>(Math.ceil(v*1000)+1)/1000;
     let clipped=false,rejected=false,reviewWork=0;
+    const budget=pcbPadMaskBudget();
     for(const cap of [16,28,44]){
         p.rounds++;
         const X=new Set([start.x,end.x]),Y=new Set([start.y,end.y]);
@@ -67,7 +69,7 @@ const pcbLayerSearch=(q,inv,outline,start,end)=>{
         }
         const xs=[...X].sort((a,b)=>a-b),ys=[...Y].sort((a,b)=>a-b);
         const w=xs.length,h=ys.length,n=w*h,planes=n*layers.length;
-        const masks=tracks.map(boxes=>pcbPadGridMasks(xs,ys,boxes)),drillMask=pcbPadGridMasks(xs,ys,drills,true);
+        const masks=tracks.map(boxes=>pcbPadGridMasks(xs,ys,boxes,false,budget)),drillMask=pcbPadGridMasks(xs,ys,drills,true,budget);
         const xy=k=>({x:xs[k%w],y:ys[Math.floor(k/w)]});
         const cell=v=>ys.indexOf(v.y)*w+xs.indexOf(v.x);
         const startCell=cell(start),endCell=cell(end);
@@ -155,6 +157,7 @@ const pcbLayerSearch=(q,inv,outline,start,end)=>{
         rejected=true;
     }
     if(!through||blind.size)return stop("planning_unverified",!through?viaReason:"unlocalized_obstacle");
+    if(budget.limited)return stop("search_limit","review_budget");
     return stop(clipped?"search_limit":"no_candidate",clipped?"candidate_axes_or_step_limit":
         rejected?"candidate_preflight_blocked":"no_corridor_in_conservative_envelopes");
 };

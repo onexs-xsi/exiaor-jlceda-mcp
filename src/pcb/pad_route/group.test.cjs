@@ -43,7 +43,7 @@ async function observeGroup(pairs,{names=pairs.map(p=>p.net),unstable=false,noEd
         pcb_PrimitiveArc:list([]),pcb_PrimitiveLine:list([]),pcb_PrimitivePolyline:list([{...getters({
             PrimitiveId:"edge",PrimitiveType:"Polyline",Layer:11,Net:"",LineWidth:1,Polygon:{getSource:()=>path}})}])};
     const q={pairs:pairs.map(byPair),pcb_id:"board",min_foreign_copper_gap_mil:gap,min_outline_gap_mil:1};
-    modify(q,eda);
+    modify(q,eda,{record,summaries,getters});
     const result=await observe({input:q},"project",eda);
     assert.equal(reads,2);
     assert.equal(lookups,1);
@@ -85,6 +85,22 @@ test("a full-width reservation wins by input order, later blocked paths produce 
     const reverse=await observeGroup([cross,barrier]);
     assert.deepEqual(reverse.items[0].points,[cross.a,cross.b]);
     assert.deepEqual(reverse.items[1].prior_indices,[0]);
+});
+
+test("group search narrows an existing diagonal only when serialized, getter and spatial geometry agree",async()=>{
+    const pairs=[pair("N",{x:20,y:60},{x:30,y:70},1,4),pair("M",{x:85,y:16},{x:105,y:16},2,4)];
+    for(const conflict of [false,true]){
+        const result=await observeGroup(pairs,{names:["N","M","F"],gap:5,modify:(_q,eda,{record,summaries,getters})=>{
+            record("LINE","D",{startX:5,startY:5,endX:75,endY:75,layerId:1,width:4,netName:"F",locked:false,groupId:0});
+            const line=getters({PrimitiveId:"D",PrimitiveType:"Line",Layer:1,Net:"F",PrimitiveLock:false,
+                StartX:5,StartY:5,EndX:75,EndY:conflict?74:75,LineWidth:4});
+            eda.pcb_PrimitiveLine.getAll=async(_net,layer)=>layer===11?[]:[line];
+            summaries.push({primitiveId:"D",type:"Line",layerId:1,net:"F",bbox:{left:3,bottom:3,right:77,top:77}});
+        }});
+        assert.equal(result.items[0].state==="candidate",!conflict);
+        assert.equal(result.items[1].state,"candidate");
+        if(!conflict)assert.ok(result.items[0].steps.every(s=>s.contact_clear && s.foreign_copper.state==="met"));
+    }
 });
 
 test("a different layer does not inherit an unrelated synthetic line",async()=>{

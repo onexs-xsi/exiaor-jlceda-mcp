@@ -4,7 +4,7 @@ const {readFileSync}=require("node:fs");
 const {join}=require("node:path");
 const js=name=>readFileSync(join(__dirname,"../../editor",name+".js"),"utf8");
 const logic=["pcb_source","pcb_change","pcb_route_guard","pcb_placement","pcb_route_constraints","pcb_pad_route_search"].map(js).join("\n");
-const functions=new Function(logic+"\nreturn {pcbPadSearch,pcbRouteOutlineShape,pcbForeignCopper,pcbRouteEdgeCheck,pcbRouteReview};")();
+const functions=new Function(logic+"\nreturn {pcbPadSearch,pcbRouteOutlineShape,pcbForeignCopper,pcbRouteEdgeCheck,pcbRouteReview,pcbPadGridMasks,pcbPadDiagonalRule};")();
 const {pcbPadSearch:search,pcbRouteOutlineShape:shape}=functions;
 const outline={id:"edge",...shape([0,0,"L",120,0,120,80,0,80,0,0])};
 const config={net:"N",layer:1,width_mil:2,min_outline_gap_mil:1,min_foreign_copper_gap_mil:3,
@@ -44,6 +44,39 @@ test("unknown location, missing outline, unsupported grid and incomplete invento
 test("a full-width barrier blocks; confirmed opposite-layer obstacles do not",()=>{
     assert.equal(search(config,inventory([box("wall",45,0,65,80)]),outline,start,end).planning.state,"no_candidate");
     assert.deepEqual(search(config,inventory([box("wall",45,0,65,80,2)]),outline,start,end).points,[start,end]);
+});
+test("a corroborated foreign diagonal permits a real corridor inside its box, but never a crossing",()=>{
+    const a={x:20,y:60},b={x:30,y:70},bbox={l:-2,b:-2,r:82,t:82};
+    const line={id:"slant",kind:"line",type:"Line",layer:1,net:"F",a:{x:0,y:0},b:{x:80,y:80},
+        width:4,hole:0,bbox,clearance_bbox:bbox,trusted:true,clearance_geometry_verified:true};
+    const q={...config,width_mil:4,min_foreign_copper_gap_mil:5};
+    const inv=inventory([line]),r=search(q,inv,outline,a,b);
+    assert.equal(r.planning.state,"candidate");
+    for(let i=1;i<r.points.length;i++){
+        const change={kind:"add_track",net:"N",layer:1,line_width:4,start:r.points[i-1],end:r.points[i]};
+        assert.equal(functions.pcbForeignCopper(change,inv,5).state,"met");
+        assert.equal(functions.pcbRouteReview(change,inv).blocked,false);
+    }
+    assert.equal(search(q,inv,outline,a,{x:60,y:20}).points,null);
+    for(const unsupported of [{kind:"unknown",type:"Arc"},{trusted:false},{clearance_geometry_verified:false},
+        {net:""},{net:"N"},{clearance_bbox:null},{a:{x:0.0001,y:0}}])
+        assert.equal(search(q,inventory([{...line,...unsupported}]),outline,a,b).points,null);
+});
+
+test("drill-mask equality, tangent copper, overlapping blockers and exhausted work preserve conservative behavior",()=>{
+    const bbox={l:-35,b:-45,r:35,t:45},o={id:"D",kind:"line",type:"Line",net:"F",layer:15,width:4,
+        trusted:true,clearance_geometry_verified:true,clearance_bbox:bbox,a:{x:-30,y:-40},b:{x:30,y:40}};
+    // (-4,3) is exactly 5 mil from the line. A 2 mil drill envelope and 4 mil line leave 2 mil.
+    const hit=(diameter,gap,left,other=[])=>{
+        const budget={left,limited:false},diagonal=functions.pcbPadDiagonalRule(o,"N",diameter,gap);
+        const masks=functions.pcbPadGridMasks([-4],[3],[{...bbox,diagonal},...other],true,budget);
+        return [masks.horizontal[0]>0,budget.limited];
+    };
+    assert.deepEqual(hit(2,2,1),[false,false]);
+    assert.deepEqual(hit(2,2.001,1),[true,false]);
+    assert.deepEqual(hit(6,0,1),[true,false]);
+    assert.deepEqual(hit(2,2,1,[bbox]),[true,false]);
+    assert.deepEqual(hit(2,2,0),[true,true]);
 });
 test("a same-net stub uses only the shared endpoint; the router must leave the occupied direction",()=>{
     const a={x:10,y:10},b={x:80,y:10};

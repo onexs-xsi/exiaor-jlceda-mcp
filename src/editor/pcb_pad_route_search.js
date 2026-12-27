@@ -19,7 +19,20 @@ const pcbPadLanding=(o,q,start,end,layer)=>{
     const at=connected[0],other=pcbEqual(at,o.a)?o.b:o.a;
     return {at,other};
 };
-const pcbPadGridMasks=(xs,ys,boxes,centers=false)=>{
+// Native straight copper only. A spatial-only observation, a conflicting
+// source, an off-grid end or an unassigned net retains its entire envelope.
+const pcbPadDiagonalRule=(o,net,diameter,gap)=>{
+    if(o.kind!=="line" || o.type!=="Line" || !pcbRouteNamed(o.id) || o.owner ||
+        !o.trusted || o.clearance_geometry_verified!==true || !o.clearance_bbox ||
+        !pcbRouteNamed(o.net) || o.net===net || !Number.isInteger(o.layer) || !pcbIsCopper(o.layer) ||
+        !o.a || !o.b || o.a.x===o.b.x || o.a.y===o.b.y)return null;
+    const a=pcbRouteGridPoint(o.a),b=pcbRouteGridPoint(o.b),w=pcbRouteGrid(o.width),
+        d=pcbRouteGrid(diameter),g=pcbRouteGrid(gap);
+    if(!a || !b || w===null || w<=0n || d===null || d<=0n || g===null || g<0n)return null;
+    return {a,b,threshold:(w+d+2n*g)**2n,allowEquality:g>0n};
+};
+const pcbPadMaskBudget=()=>({left:16000,limited:false});
+const pcbPadGridMasks=(xs,ys,boxes,centers=false,budget=pcbPadMaskBudget())=>{
     const w=xs.length,h=ys.length,stride=w+1;
     const lower=(a,v,upper=false)=>{
         let lo=0,hi=a.length;
@@ -32,13 +45,35 @@ const pcbPadGridMasks=(xs,ys,boxes,centers=false)=>{
         if(x1>x2||y1>y2)return;
         g[y1*stride+x1]+=delta;g[y1*stride+x2+1]-=delta;g[(y2+1)*stride+x1]-=delta;g[(y2+1)*stride+x2+1]+=delta;
     };
+    const gridX=xs.map(pcbRouteGrid),gridY=ys.map(pcbRouteGrid);
+    // Only visit grid edges/centers intersecting this one broad-phase box.
+    // If it cannot fit, retain the whole rectangle using the prefix mask.
+    const block=(g,x1,y1,x2,y2,dx,dy,rule)=>{
+        if(x1>x2 || y1>y2)return;
+        const work=(x2-x1+1)*(y2-y1+1);
+        if(!rule || work>budget.left){
+            if(rule)budget.limited=true;
+            mark(g,x1,y1,x2,y2);
+            return;
+        }
+        budget.left-=work;
+        for(let y=y1;y<=y2;y++)for(let x=x1;x<=x2;x++){
+            const a={x:gridX[x],y:gridY[y]},b={x:gridX[x+dx],y:gridY[y+dy]};
+            if(a.x!==null && a.y!==null && b.x!==null && b.y!==null){
+                const [num,den]=pcbRouteSeparation(a,b,rule.a,rule.b);
+                const distance=4n*num,required=rule.threshold*den;
+                if(distance>required || distance===required && rule.allowEquality)continue;
+            }
+            mark(g,x,y,x,y);
+        }
+    };
     for(const b of boxes){
         const lx=lower(xs,b.l),rx=lower(xs,b.r,true)-1,by=lower(ys,b.b),ty=lower(ys,b.t,true)-1;
-        if(centers)mark(horizontal,lx,by,rx,ty);
+        if(centers)block(horizontal,lx,by,rx,ty,0,0,b.diagonal);
         else{
             const x1=Math.max(0,lx-1),x2=Math.min(w-2,rx),y1=Math.max(0,by-1),y2=Math.min(h-2,ty);
-            mark(horizontal,x1,by,x2,ty);
-            mark(vertical,lx,y1,rx,y2);
+            block(horizontal,x1,by,x2,ty,1,0,b.diagonal);
+            block(vertical,lx,y1,rx,y2,0,1,b.diagonal);
             if(b.port){
                 const {at,other}=b.port,ix=lower(xs,at.x),iy=lower(ys,at.y);
                 if(xs[ix]!==at.x||ys[iy]!==at.y)continue;
@@ -82,7 +117,7 @@ const pcbPadSearch = (q, inventory, outline, start, end) => {
             return stop("planning_unverified","unlocalized_obstacle");
         const pad=radius+(o.trusted && o.net===q.net ? 0 : q.min_foreign_copper_gap_mil);
         envelope.push({l:box.l-pad,r:box.r+pad,b:box.b-pad,t:box.t+pad,
-            port:pcbPadLanding(o,q,start,end,q.layer)});
+            port:pcbPadLanding(o,q,start,end,q.layer),diagonal:pcbPadDiagonalRule(o,q.net,q.width_mil,q.min_foreign_copper_gap_mil)});
         planning.obstacles=envelope.length;
         if(!o.trusted) planning.unknown_envelopes++;
     }
@@ -94,6 +129,7 @@ const pcbPadSearch = (q, inventory, outline, start, end) => {
     const low=x=>(Math.floor(x*1000)-1)/1000,high=x=>(Math.ceil(x*1000)+1)/1000;
     const inset=radius+q.min_outline_gap_mil, seenPaths=new Set();
     let clipped=false,failedReview=false;
+    const budget=pcbPadMaskBudget();
     for (const maxAxes of [16,32,56]) {
         planning.rounds++;
         const X=new Set([start.x,end.x]),Y=new Set([start.y,end.y]);
@@ -109,7 +145,7 @@ const pcbPadSearch = (q, inventory, outline, start, end) => {
         const xs=[...X].sort((a,b)=>a-b), ys=[...Y].sort((a,b)=>a-b);
         const w=xs.length,h=ys.length, px=i=>({x:xs[i%w],y:ys[Math.floor(i/w)]});
         const index=p=>ys.indexOf(p.y)*w+xs.indexOf(p.x);
-        const {stride,horizontal,vertical}=pcbPadGridMasks(xs,ys,envelope);
+        const {stride,horizontal,vertical}=pcbPadGridMasks(xs,ys,envelope,false,budget);
         const first=index(start),last=index(end),parent=new Int32Array(w*h).fill(-1),queue=[first];
         parent[first]=first;
         let head=0;
@@ -158,6 +194,7 @@ const pcbPadSearch = (q, inventory, outline, start, end) => {
         if(valid)return {planning:{...planning,state:"candidate",reason:null},points};
         failedReview=true;
     }
+    if(budget.limited)return stop("search_limit","review_budget");
     return stop(clipped?"search_limit":"no_candidate",clipped?"candidate_axes_or_step_limit":
         failedReview?"candidate_preflight_blocked":"no_corridor_in_conservative_envelopes");
 };

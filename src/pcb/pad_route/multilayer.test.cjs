@@ -60,6 +60,21 @@ test("a verified same-layer solution does not require drill evidence or consume 
     assert.equal(r.planning.vias_used,0);
     assert.deepEqual(r.vertices,[{...a,layer:1},{...b,layer:1}]);
 });
+test("an unselected layer's diagonal checks each possible through drill with its own diameter",()=>{
+    const bbox={l:-2,b:-2,r:122,t:82},line={kind:"line",type:"Line",id:"inner",net:"F",layer:15,
+        width:4,hole:0,trusted:true,clearance_geometry_verified:true,bbox,clearance_bbox:bbox,
+        a:{x:0,y:0},b:{x:120,y:80}};
+    const q={...request,multilayer:{...options,end_layer:2,max_vias:1}},inv=inventory([line],2);
+    const r=search(q,inv,bound,a,b);
+    assert.equal(r.planning.state,"candidate",JSON.stringify(r.planning));
+    assert.equal(r.planning.vias_used,1);
+    const k=r.vertices.findIndex((v,i,arr)=>i && arr[i-1].layer!==v.layer);
+    assert.ok(k>0);
+    const {x,y}=r.vertices[k];
+    const distance=Math.abs(120*y-80*x)/Math.hypot(120,80);
+    assert.ok(distance>=q.multilayer.via_diameter_mil/2+line.width/2+q.min_foreign_copper_gap_mil);
+    assert.equal(search(q,inventory([{...line,clearance_geometry_verified:false}],2),bound,a,b).vertices,null);
+});
 test("same-net pad fanout retains the terminal stroke as a barrier in the multilayer grid",()=>{
     const stem={kind:"line",type:"Line",net:"N",id:"connected",trusted:true,layer:1,width:2,hole:0,
         a,b:{x:50,y:a.y},bbox:{l:a.x-1,r:51,b:a.y-1,t:a.y+1}};

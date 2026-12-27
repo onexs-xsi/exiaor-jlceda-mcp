@@ -81,6 +81,12 @@ const pcbRouteSquared=(p,a,b)=>{
     if(dot>=len) return [(p.x-b.x)**2n+(p.y-b.y)**2n,1n];
     return [(dx*y-dy*x)**2n,len];
 };
+// Exact squared centerline separation, including a zero-length drill center.
+const pcbRouteSeparation=(a,b,u,v)=>{
+    if(pcbRouteIntersect(a,b,u,v))return [0n,1n];
+    return [pcbRouteSquared(a,u,v),pcbRouteSquared(b,u,v),pcbRouteSquared(u,a,b),pcbRouteSquared(v,a,b)]
+        .reduce((p,q)=>p[0]*q[1]<=q[0]*p[1]?p:q);
+};
 const pcbRouteEdgeCheck=(c,outline,gap)=>{
     const stroke=pcbRouteProposed(c),a=pcbRouteGridPoint(stroke?.a),b=pcbRouteGridPoint(stroke?.b);
     const width=pcbRouteGrid(stroke?.width),clearance=pcbRouteGrid(gap);
@@ -181,12 +187,7 @@ const pcbForeignCopper=(c,inventory,gap)=>{
                 continue;
             }
             modeled_pairs++;
-            let best=[0n,1n];
-            if(!pcbRouteIntersect(a,b,u,v)){
-                const distances=[pcbRouteSquared(a,u,v),pcbRouteSquared(b,u,v),pcbRouteSquared(u,a,b),pcbRouteSquared(v,a,b)];
-                best=distances.reduce((p,q)=>p[0]*q[1]<=q[0]*p[1]?p:q);
-            }
-            const [num,den]=best,diameters=w+ow;
+            const [num,den]=pcbRouteSeparation(a,b,u,v),diameters=w+ow;
             if(4n*num>=(diameters+2n*g)**2n*den)continue;
             // Where outer disks overlap, a drill can exclude all of the modeled
             // overlap. The ordinary contact guard remains independently active.
