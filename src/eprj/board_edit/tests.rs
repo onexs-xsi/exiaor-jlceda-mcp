@@ -488,3 +488,163 @@ fn equal_replacements_never_create_a_plan_or_destination() {
     assert_eq!(preview(&req).unwrap_err(), INVALID);
     assert!(!dir.path().join("copy").exists());
 }
+
+fn board_batch() -> (TempDir, Value) {
+    let (dir, single) = fixture();
+    let input = dir.path().join("input");
+    let other = BOARD
+        .split_once(r#"{"type":"DOCHEAD"}||{"docType":"FOOTPRINT""#)
+        .unwrap()
+        .0
+        .replace(r#""uuid":"b""#, r#""uuid":"b2""#);
+    fs::write(input.join("pcb/second.epcb2"), other).unwrap();
+    let request = json!({
+        "path":input,"output_dir":single["output_dir"],
+        "expected_source_sha256":Snapshot::read(&input).unwrap().sha256,
+        "changes":[
+            {"document_id":"b","record_id":"track","change":single["change"]},
+            {"document_id":"b","record_id":"v","change":{"kind":"via_size","net":"SIG",
+                "old_diameter_mil":20,"old_hole_mil":10,"new_diameter_mil":24,"new_hole_mil":10}},
+            {"document_id":"b","record_id":"mark","change":{"kind":"silk_text","layer_id":3,
+                "old_text":"REV A","new_text":"版本||B"}},
+            {"document_id":"b2","record_id":"track","change":{"kind":"line_width","layer_id":1,
+                "net":"SIG","old_width_mil":6,"new_width_mil":9}}
+        ]
+    });
+    (dir, request)
+}
+
+async fn batch_preview(request: &Value) -> Outcome {
+    serde_json::from_value::<batch::Request>(request.clone())
+        .unwrap()
+        .run()
+        .await
+}
+async fn batch_apply(plan: &Value) -> Outcome {
+    serde_json::from_value::<batch::Apply>(json!({
+        "request":plan["request"], "plan_id":plan["plan_id"]
+    }))
+    .unwrap()
+    .run()
+    .await
+}
+
+#[tokio::test]
+async fn board_batch_rereads_all_targets_across_boards_and_preserves_history() {
+    let (dir, request) = board_batch();
+    let input = dir.path().join("input");
+    let output = dir.path().join("copy");
+    let plan = batch_preview(&request).await.unwrap();
+    assert_eq!(plan["applied"], false);
+    assert_eq!(plan["source_sha256"], request["expected_source_sha256"]);
+    assert_eq!(plan["change_count"], 4);
+    for (i, change) in plan["changes"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(change["new_ticket"], 17 + i);
+        assert_eq!(change["document_id"], request["changes"][i]["document_id"]);
+        assert_eq!(change["record_id"], request["changes"][i]["record_id"]);
+    }
+    assert!(!output.exists());
+    let result = batch_apply(&plan).await.unwrap();
+    assert_eq!(result["verified"], true);
+    assert_eq!(result["changes"], plan["changes"]);
+    assert_eq!(result["output_sha256"], plan["expected_output_sha256"]);
+    assert_eq!(
+        plan["source_sha256"],
+        Snapshot::read(&input).unwrap().sha256
+    );
+    assert_eq!(
+        fs::read_to_string(output.join("sch/S/A.esch2")).unwrap(),
+        SCH
+    );
+    let raw = fs::read_to_string(output.join(PCB)).unwrap();
+    assert!(raw.starts_with(BOARD));
+    assert!(raw[BOARD.len()..].contains(r#""holeDiameter":10.000"#));
+    let copy = Project::read(&output).unwrap();
+    let data = |doc: &str, id: &str| {
+        copy.log
+            .effective()
+            .find(|r| r.document_id == doc && r.header["id"] == id)
+            .unwrap()
+            .data
+            .clone()
+    };
+    for (doc, width) in [("b", 8.25), ("b2", 9.0), ("f", 6.0)] {
+        assert_eq!(data(doc, "track")["width"].as_f64(), Some(width));
+    }
+    assert_eq!(data("b", "v")["viaDiameter"].as_f64(), Some(24.0));
+    assert_eq!(data("b", "mark")["text"], "版本||B");
+    assert_eq!(data("b2", "mark")["text"], "REV A");
+    assert_eq!(
+        batch_apply(&plan).await.unwrap_err(),
+        crate::outputs::EXISTS
+    );
+}
+
+#[tokio::test]
+async fn board_batch_rejects_repeated_targets_stale_values_and_changed_order_or_source() {
+    let (dir, mut request) = board_batch();
+    for id in ["b", "B", "b "] {
+        let mut duplicate = request.clone();
+        duplicate["changes"][3]["document_id"] = json!(id);
+        duplicate["changes"][3]["change"]["old_width_mil"] = json!(8.25);
+        assert_eq!(
+            batch_preview(&duplicate).await.unwrap_err().code,
+            "invalid_args"
+        );
+    }
+    let mut wrong = request.clone();
+    wrong["changes"][3]["change"]["old_width_mil"] = json!(7);
+    assert_eq!(batch_preview(&wrong).await.unwrap_err(), MISMATCH);
+    let plan = batch_preview(&request).await.unwrap();
+    let mut swapped = plan.clone();
+    swapped["request"]["changes"]
+        .as_array_mut()
+        .unwrap()
+        .swap(0, 1);
+    assert_eq!(batch_apply(&swapped).await.unwrap_err(), edit::STALE);
+    let mut stripped = plan.clone();
+    stripped["request"]
+        .as_object_mut()
+        .unwrap()
+        .remove("expected_source_sha256");
+    assert_eq!(batch_apply(&stripped).await.unwrap_err(), edit::STALE);
+    let other = dir.path().join("input/pcb/second.epcb2");
+    let locked = fs::read_to_string(&other)
+        .unwrap()
+        .replace(r#""locked":0"#, r#""locked":1"#);
+    fs::write(&other, locked).unwrap();
+    assert_eq!(batch_apply(&plan).await.unwrap_err().code, "stale_source");
+    assert_eq!(
+        batch_preview(&request).await.unwrap_err().code,
+        "stale_source"
+    );
+    request
+        .as_object_mut()
+        .unwrap()
+        .remove("expected_source_sha256");
+    assert_eq!(batch_preview(&request).await.unwrap_err(), LAYER);
+    for bad in [Value::Null, json!("A".repeat(64))] {
+        request["expected_source_sha256"] = bad;
+        assert!(serde_json::from_value::<batch::Request>(request.clone()).is_err());
+    }
+    assert!(!dir.path().join("copy").exists());
+}
+
+#[tokio::test]
+async fn board_batch_reserves_ticket_space_for_every_revision() {
+    let (dir, mut request) = board_batch();
+    request
+        .as_object_mut()
+        .unwrap()
+        .remove("expected_source_sha256");
+    let page = dir.path().join("input/sch/S/A.esch2");
+    fs::write(&page, SCH.replace("16", "9007199254740988")).unwrap();
+    assert_eq!(batch_preview(&request).await.unwrap_err(), SCOPE);
+    request["changes"].as_array_mut().unwrap().pop();
+    let plan = batch_preview(&request).await.unwrap();
+    assert_eq!(plan["changes"][2]["new_ticket"], 9_007_199_254_740_991_u64);
+    assert!(plan["request"].get("expected_source_sha256").is_none());
+    fs::write(&page, SCH).unwrap();
+    assert_eq!(batch_apply(&plan).await.unwrap_err(), edit::STALE);
+    assert!(!dir.path().join("copy").exists());
+}

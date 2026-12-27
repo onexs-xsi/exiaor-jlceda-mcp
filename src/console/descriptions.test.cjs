@@ -41,10 +41,10 @@ test('各项预览说明计划和副作用，文件执行另写新目录', () =>
     assert.match(text, /仅预览.*十分钟计划/, id);
     assert.match(text, channel === 'File' ? /不写文件/ : /不修改|不保存/, id);
   }
-  for (const id of ['file.apply', 'file.create', 'file.design', 'file.wiring', 'file.board_apply']) {
+  for (const id of ['file.apply', 'file.create', 'file.design', 'file.wiring', 'file.board_apply','file.batch_apply','file.board_batch_apply']) {
     assert.match(describeTool(id), /预览计划.*新目录.*写入.*回读/, id);
   }
-  for (const id of ['file.apply', 'file.wiring', 'file.board_apply']) {
+  for (const id of ['file.apply', 'file.wiring', 'file.board_apply','file.batch_apply','file.board_batch_apply']) {
     assert.match(describeTool(id), /源工程不变.*不完整/, id);
   }
 });

@@ -48,6 +48,7 @@
     'file.records': '查询原语与历史', 'file.review': '审查原理图与物料',
     'file.manifest':'生成交付清单','file.verify':'核对工程与交付清单','file.requirements':'核对物料和引脚要求',
     'file.diff': '比较工程差异', 'file.preview': '预览文字与属性替换',
+    'file.board_batch_preview':'预览多板批量修订','file.board_batch_apply':'写出多板修订副本',
     'file.batch_preview':'预览跨页批量修订','file.batch_apply':'写出批量修订副本',
     'file.apply': '写出替换副本', 'file.create_preview': '预览新建工程',
     'file.create': '新建文件工程', 'file.library': '查看内嵌器件库',
@@ -62,6 +63,7 @@
     'editor.save_scope':'editor.save', 'editor.review_pages':'editor.save_pages',
     'schematic.preview': 'schematic.apply', 'pcb.preview': 'pcb.apply',
     'project.page_preview': 'project.page_apply', 'file.preview': 'file.apply',
+    'file.board_batch_preview':'file.board_batch_apply',
     'file.batch_preview':'file.batch_apply',
     'project.structure_preview':'project.structure_apply',
     'file.create_preview': 'file.create', 'file.design_preview': 'file.design',
@@ -646,8 +648,8 @@
       }
       return { view: 'records', initial };
     }
-    if (!['file.create', 'file.design', 'file.apply', 'file.wiring', 'file.board_apply','file.batch_apply'].includes(id)) return null;
-    if(id==='file.batch_apply' && (result.verified!==true||result.output_sha256!==result.expected_output_sha256||
+    if (!['file.create', 'file.design', 'file.apply', 'file.wiring', 'file.board_apply','file.batch_apply','file.board_batch_apply'].includes(id)) return null;
+    if(['file.batch_apply','file.board_batch_apply'].includes(id) && (result.verified!==true||result.output_sha256!==result.expected_output_sha256||
         result.change_count!==request?.changes?.length||!Array.isArray(result.changes)||result.changes.length!==result.change_count))return null;
     const path = (id === 'file.design' ? request.project : request)?.output_dir;
     const expectedHash = result.output_sha256;
@@ -697,6 +699,7 @@
   }
 
   window.operationLabel = kindLabel;
+  window.toolTitle = title;
   window.renderTools = (root, ui, initial = {}) => {
     // One manually picked start, local to this toolbox. Never persist a pin ID.
     const endpoints={start:null};

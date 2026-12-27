@@ -249,6 +249,8 @@ $projectName = Read-Host '输入已打开的完整工程名'
 
 ### 在新副本中修订 PCB 记录
 
+同一目录中有多条板级记录要修改时，用 [多板批量修订](docs/file-board-batch.md) 的 `file.board_batch_preview` 和 `file.board_batch_apply`。一次可以核对同一工程中 1～32 项线宽、普通过孔尺寸或独立丝印，保留原件并写出一份新目录。
+
 先用 `file.board` 定位 PCB 文档，用 `file.records` 核对图元 ID、类型和原值。文件渠道不会打开编辑器。将下例交给 `eda_read` 进行预览。
 
 ```json

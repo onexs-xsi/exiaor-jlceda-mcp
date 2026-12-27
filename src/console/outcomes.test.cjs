@@ -48,6 +48,18 @@ function show(id,data,submitted,expected) {
   assert.equal(findAll(root,n=>["a","button","script","img"].includes(n.localName)).length,0);
   return root;
 }
+test("批量板级回执逐项核对 PCB 和尺寸，拒绝跨板错位",()=>{
+  const entry=document_id=>({document_id,record_id:'a1',change:{kind:'line_width',old_width_mil:8,new_width_mil:10}});
+  const s={plan_id,request:{path:'/input',output_dir:'/copy',changes:[entry('A'),entry('B')]}};
+  const changes=s.request.changes.map(r=>({document_id:r.document_id,record_id:r.record_id,kind:r.change.kind,
+    file:'PCB/board',old_ticket:1,new_ticket:2,before:{width:8},after:{width:10}}));
+  const v={plan_id,output_dir:'/copy',entry:'one.eprj3',applied:true,verified:true,change_count:2,changes,units:'mil',
+    source_sha256:digest,output_sha256:'b'.repeat(64),expected_output_sha256:'b'.repeat(64)};
+  show('file.board_batch_apply',v,s,['板级批量副本','A · a1','B · a1']);
+  show('file.board_batch_apply',{...v,changes:changes.slice().reverse()},s);
+  changes[1].after.width=9;
+  show('file.board_batch_apply',v,s);
+});
 test("交付清单回执必须有读回与目标绑定",()=>{
   const s={path:'/input',output:'/delivery.json',expected_source_sha256:digest};
   const v={output:s.output,bytes:135,entry:'one.eprj3',manifest_sha256:'b'.repeat(64),source_sha256:digest,

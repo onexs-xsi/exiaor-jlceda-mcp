@@ -31,6 +31,7 @@ pub(crate) fn preview_target(preview: &str) -> Option<&'static str> {
     Some(match preview {
         "file.preview" => "file.apply",
         "file.batch_preview" => "file.batch_apply",
+        "file.board_batch_preview" => "file.board_batch_apply",
         "file.create_preview" => "file.create",
         "file.design_preview" => "file.design",
         "file.wiring_preview" => "file.wiring",

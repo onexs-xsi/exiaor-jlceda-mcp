@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const editors = ['editor.save','editor.save_pages','project.page_apply','project.structure_apply', 'schematic.apply', 'pcb.apply'];
-  const projects = ['file.create', 'file.design', 'file.apply', 'file.wiring', 'file.board_apply','file.batch_apply'];
+  const projects = ['file.create', 'file.design', 'file.apply', 'file.wiring', 'file.board_apply','file.batch_apply','file.board_batch_apply'];
   const exports = ['schematic.report','file.export', 'schematic.export', 'pcb.export'];
   const supported = ['review.drc_capture','file.manifest','editor.review_pages','editor.navigate','editor.view',...editors, ...projects, ...exports];
   const obj = x => x !== null && typeof x === 'object' && !Array.isArray(x);
@@ -303,6 +303,29 @@
       v.saved ? '已从当前文档读回。' : '变更已在当前文档中读回，本次请求未保存文档。');
   }
 
+  function boardRevision(rows,c,r,units) {
+    if(!obj(c) || !obj(r) || !text(c.file) || !count(c.old_ticket) || !count(c.new_ticket) || c.new_ticket<=c.old_ticket) return null;
+    if (!matching(c.document_id,r.document_id) || !matching(c.record_id,r.record_id) ||
+        !matching(c.kind,r.change?.kind) || !obj(c.before) || !obj(c.after) || units!=='mil') return null;
+    const defs={
+      line_width:[['线宽（mil）','width','old_width_mil','new_width_mil']],
+      via_size:[['过孔外径（mil）','viaDiameter','old_diameter_mil','new_diameter_mil'],
+                ['孔径（mil）','holeDiameter','old_hole_mil','new_hole_mil']],
+      silk_text:[['丝印文字','text','old_text','new_text']]
+    };
+    if (!Object.hasOwn(defs,c.kind)) return null;
+    const modified=defs[c.kind].filter(([,key])=>Object.hasOwn(c.after,key));
+    if (!modified.length || Object.keys(c.after).length!==modified.length || Object.keys(c.before).length!==modified.length) return null;
+    rows.push(['板级原语',c.document_id+' · '+c.record_id]);
+    for (const [label,key,oldField,newField] of defs[c.kind]) {
+      const a=r.change[oldField],b=r.change[newField];
+      if (c.kind==='silk_text' ? (!text(a)||!text(b)) : (!Number.isFinite(a)||!Number.isFinite(b))) return null;
+      if (a===b && !Object.hasOwn(c.after,key)) continue;
+      if (a===b || c.before[key]!==a || c.after[key]!==b) return null;
+      rows.push([label,a+' → '+b]);
+    }
+    return true;
+  }
   function fileProject(id,v,s) {
     // Detailed placement and wiring successes require the full evidence model.
     if (id==='file.design' || id==='file.wiring') return null;
@@ -311,6 +334,15 @@
         !localPath(r.output_dir) || !matching(v.output_dir,r.output_dir) || v.applied!==true || v.verified!==true ||
         !hash(v.output_sha256) || !text(v.entry) || !/^[^/\\]+\.eprj3$/i.test(v.entry)) return null;
     const rows=[['输出目录',v.output_dir],['工程入口',v.entry]];
+    if(id==='file.board_batch_apply'){
+      if(!localPath(r.path) || !hash(v.source_sha256) || v.output_sha256!==v.expected_output_sha256 ||
+          r.expected_source_sha256!=null && r.expected_source_sha256!==v.source_sha256 ||
+          !Array.isArray(r.changes) || !Array.isArray(v.changes) || v.changes.length!==v.change_count ||
+          !v.change_count || v.change_count>32 || v.change_count!==r.changes.length) return null;
+      if(!v.changes.every((c,i)=>boardRevision(rows,c,r.changes[i],v.units)))return null;
+      rows.push(['源快照 SHA-256',v.source_sha256],['输出快照 SHA-256',v.output_sha256]);
+      return answer('板级批量副本已写出并读回',rows,'已核对整批记录和输出摘要。间距、覆铜和生产规则需要另外检查。');
+    }
     if(id==='file.batch_apply'){
       if(!localPath(r.path)||!hash(v.source_sha256)||v.output_sha256!==v.expected_output_sha256||
           r.expected_source_sha256!=null&&r.expected_source_sha256!==v.source_sha256||
@@ -347,25 +379,7 @@
       if (!localPath(r.path) || !text(r.document_id) || !hash(v.source_sha256) || !obj(c)) return null;
       if (!text(c.file) || !count(c.old_ticket) || !count(c.new_ticket) || c.new_ticket<=c.old_ticket) return null;
       if (id==='file.board_apply') {
-        if (!matching(c.document_id,r.document_id) || !matching(c.record_id,r.record_id) ||
-            !matching(c.kind,r.change?.kind) || !obj(c.before) || !obj(c.after) || v.units!=='mil') return null;
-        const defs={
-          line_width:[['线宽（mil）','width','old_width_mil','new_width_mil']],
-          via_size:[['过孔外径（mil）','viaDiameter','old_diameter_mil','new_diameter_mil'],
-                    ['孔径（mil）','holeDiameter','old_hole_mil','new_hole_mil']],
-          silk_text:[['丝印文字','text','old_text','new_text']]
-        };
-        if (!Object.hasOwn(defs,c.kind)) return null;
-        const modified=defs[c.kind].filter(([,key])=>Object.hasOwn(c.after,key));
-        if (!modified.length || Object.keys(c.after).length!==modified.length || Object.keys(c.before).length!==modified.length) return null;
-        rows.push(['板级原语',c.record_id]);
-        for (const [label,key,oldField,newField] of defs[c.kind]) {
-          const a=r.change[oldField],b=r.change[newField];
-          if (c.kind==='silk_text' ? (!text(a)||!text(b)) : (!Number.isFinite(a)||!Number.isFinite(b))) return null;
-          if (a===b && !Object.hasOwn(c.after,key)) continue;
-          if (a===b || c.before[key]!==a || c.after[key]!==b) return null;
-          rows.push([label,a+' → '+b]);
-        }
+        if (!boardRevision(rows,c,r,v.units)) return null;
       } else {
         if (!text(r.record_id) || typeof r.old_value!=='string' || typeof r.new_value!=='string' ||
             c.before!==r.old_value || c.after!==r.new_value) return null;

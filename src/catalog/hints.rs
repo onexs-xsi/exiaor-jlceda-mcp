@@ -5,7 +5,7 @@ type Hint = (&'static str, &'static str);
 const SCHEMATIC: &[Hint] = &[
     (
         "branch_wire",
-        "导线分支 分支接线 多分支接线 批量分支 多路分接 分支导线 引出分支 添加分支 t形接线 t形分支 支线接入 tap_wire",
+        "导线分支 分支接线 多分支接线 批量分支 多路分接 分支导线 引出分支 引出导线分支 导线多分支 添加分支 t形接线 t形分支 支线接入 tap_wire branch_wires",
     ),
     (
         "extend_wire",
@@ -74,7 +74,7 @@ const SCHEMATIC: &[Hint] = &[
     ),
     (
         "replace_parts",
-        "批量换件 批量换料 批量替换器件 批量替换元件 成组替换 replace_multiple_parts",
+        "批量换件 批量换料 批量替换器件 批量替换元件 成组替换 replace_multiple_parts batch_replace_parts",
     ),
     ("remove_part", "移除器件 删除器件 删除元件"),
     ("drawing", "图形操作"),
@@ -270,6 +270,10 @@ const PAGE: &[Hint] = &[
     ("rename_page", "重命名图页 重命名页面 修改图页名称 图页改名"),
 ];
 
+// The file batch accepts a list of mixed changes. Even a specific page
+// reorder must keep that outer schema, without a top-level kind selector.
+const FILE_BATCH: &[&str] = &["file.batch_preview", "file.batch_apply"];
+
 // A precise export request can narrow the format without discarding the
 // destination, save confirmation or other arguments required by its channel.
 fn formats(id: &str) -> &'static [Hint] {
@@ -331,6 +335,11 @@ fn formats(id: &str) -> &'static [Hint] {
 
 fn hints(id: &str) -> &'static [Hint] {
     match id {
+        "pcb.arrange" => &[
+            ("align", "对齐摆件 对齐器件 align_components"),
+            ("distribute", "等距摆件 等距分布 distribute_components"),
+            ("grid", "矩阵摆件 阵列摆件 grid_components"),
+        ],
         "editor.navigate" => NAVIGATE,
         "editor.view" => VIEW,
         "schematic.preview" | "schematic.apply" => SCHEMATIC,
@@ -370,13 +379,17 @@ impl Capability {
         }
         let mut allowed = true;
         let mut reading = false;
+        let mut file_scope = false;
         let mut task = String::new();
         for word in query.split_whitespace() {
             if word == self.id {
                 continue;
             }
             match word {
-                "file" | "文件" => allowed &= self.channel == Channel::File,
+                "file" | "eprj3" | ".eprj3" | "文件" => {
+                    file_scope = true;
+                    allowed &= self.channel == Channel::File;
+                }
                 "cli" | "桌面" => allowed &= self.channel == Channel::Cli,
                 "read" | "preview" | "预览" => {
                     reading |= word == "read";
@@ -390,8 +403,16 @@ impl Capability {
         }
         let mut phrase = task.as_str();
         if !phrase.is_ascii() {
-            for (word, channel) in [("文件", Channel::File), ("桌面", Channel::Cli)] {
+            for (word, channel) in [
+                ("文件工程", Channel::File),
+                ("目录工程", Channel::File),
+                ("文件", Channel::File),
+                (".eprj3", Channel::File),
+                ("eprj3", Channel::File),
+                ("桌面", Channel::Cli),
+            ] {
                 if let Some(body) = phrase.strip_prefix(word) {
+                    file_scope |= channel == Channel::File;
                     allowed &= self.channel == channel;
                     phrase = body;
                     break;
@@ -421,6 +442,14 @@ impl Capability {
                 Some(kind),
             )
         };
+        let schematic_task = phrase.strip_prefix("原理图").unwrap_or(phrase);
+        if let Some(&(kind, _)) = SCHEMATIC.iter().find(|(kind, aliases)| {
+            matches!(*kind, "branch_wire" | "replace_parts")
+                && (*kind == schematic_task
+                    || aliases.split_whitespace().any(|a| a == schematic_task))
+        }) {
+            return Some(focused(kind));
+        }
         if let Some(&(kind, _)) =
             STRUCTURE
                 .iter()
@@ -430,9 +459,94 @@ impl Capability {
                     *kind == phrase || aliases.split_whitespace().any(|a| a == phrase)
                 })
         {
+            if kind == "reorder_pages" && FILE_BATCH.contains(&self.id) {
+                return Some((allowed, None));
+            }
             return Some(focused(kind));
         }
         let ids: &[&str] = match phrase {
+            // Recognize complete tasks and console labels. Shorter ambiguous
+            // nouns need an explicit file scope. Access filters still apply.
+            "batch" | "批量" | "批量修改" | "批量编辑" if file_scope => FILE_BATCH,
+            "batch_edits" | "batch_edit" | "跨页批量修订" | "多页批量修订" | "批量修订"
+            | "多页修订" | "批量修订副本" => FILE_BATCH,
+            "写出批量修订副本" => &["file.batch_apply"],
+            "board_batch" | "batch_board" | "pcb_batch" | "批量修改线宽" | "批量修改过孔"
+            | "批量丝印" | "板级批量修订" | "pcb批量修订" | "多板修订" | "多板批量修订"
+            | "批量板级修订" => &["file.board_batch_preview", "file.board_batch_apply"],
+            "写出多板修订副本" => &["file.board_batch_apply"],
+            "drc_capture" | "保存drc观察" | "原生检查留档" | "drc留档" | "保存检查结果"
+            | "采集drc" => &["review.drc_capture"],
+            "drc_compare"
+            | "查询与比较drc留档"
+            | "drc对比"
+            | "比较drc"
+            | "drc差异"
+            | "对比检查结果" => &["review.drc_compare"],
+            "变更清单" | "查看变更清单" | "图板变更" | "板级变更清单" | "eco" | "网表变更清单" => {
+                &["board.compare_netlist"]
+            }
+            "generate_manifest" | "create_manifest" | "write_manifest" | "生成交付清单"
+            | "生成文件清单" | "写出文件清单" | "生成校验清单" => {
+                &["file.manifest"]
+            }
+            "生成清单" | "写出清单" if file_scope => &["file.manifest"],
+            "verify" | "核对清单" | "验证清单" | "清单验证" if file_scope => {
+                &["file.verify"]
+            }
+            "verify_manifest"
+            | "check_manifest"
+            | "manifest_sha256"
+            | "核对交付清单"
+            | "核对工程与交付清单"
+            | "验证文件清单"
+            | "核对文件清单"
+            | "验证工程副本" => &["file.verify"],
+            "manifest" if file_scope => &["file.manifest", "file.verify"],
+            "交付清单" | "校验清单" => &["file.manifest", "file.verify"],
+            "requirements" | "物料核对" | "检查要求" if file_scope => {
+                &["file.requirements"]
+            }
+            "check_requirements"
+            | "pin_requirements"
+            | "核对物料和引脚要求"
+            | "核对物料要求"
+            | "核对引脚网络要求"
+            | "检查接线要求"
+            | "核对工程要求" => &["file.requirements"],
+            "select_parts"
+            | "select_candidates"
+            | "rank_candidates"
+            | "parts_select"
+            | "器件选型"
+            | "筛选候选器件"
+            | "按条件筛选候选器件"
+            | "系统库选型" => &["parts.select"],
+            "parts_binding"
+            | "check_symbol_footprint"
+            | "project_library_binding"
+            | "核对符号与封装编号"
+            | "工程库符号封装核对"
+            | "工程库引脚焊盘核对" => &["parts.binding"],
+            "schematic_index"
+            | "index_schematic"
+            | "原理图索引"
+            | "跨页查找器件"
+            | "跨页查找器件、引脚和网络"
+            | "跨页查找引脚"
+            | "跨页查找网络" => &["schematic.index"],
+            "pcb_assembly_compare"
+            | "compare_bom_cpl"
+            | "核对pcb、bom和贴片表"
+            | "pcb装配核对"
+            | "贴片表与bom核对"
+            | "核对贴片表" => &["pcb.assembly_compare"],
+            "pcb_arrange" | "pcb摆件" | "对齐、等距或矩阵摆件" => &["pcb.arrange"],
+            "route_around_obstacles" | "pcb避障布线" | "焊盘避障" | "焊盘间避障布线" => {
+                &["pcb.route_pads"]
+            }
+            // The file qualifier consumes the format in "create an eprj3 project".
+            "create_an_project" if file_scope => &["file.create_preview", "file.create"],
             "create_project"
             | "new_project"
             | "create_new_project"
@@ -727,6 +841,78 @@ mod tests {
             .filter(|cap| cap.matches(&query))
             .map(|cap| cap.id)
             .collect()
+    }
+
+    #[test]
+    fn a_file_reorder_keeps_batch_inputs_and_a_desktop_reorder_keeps_its_kind() {
+        for q in [
+            "file reorder_pages",
+            "文件图页排序",
+            ".eprj3 reorder sheets",
+        ] {
+            assert_eq!(hits(q), FILE_BATCH, "{q}");
+            assert!(focused(q).is_empty(), "{q}");
+        }
+        assert_eq!(hits("文件工程图页重排预览"), ["file.batch_preview"]);
+        assert_eq!(hits("文件板级批量修订预览"), ["file.board_batch_preview"]);
+        assert_eq!(hits("写出多板修订副本"), ["file.board_batch_apply"]);
+        assert_eq!(hits("文件 图页排序 写入"), ["file.batch_apply"]);
+        // A caller can also apply a channel filter separately from the text.
+        assert!(
+            FILE_BATCH
+                .iter()
+                .all(|id| hits("reorder pages").contains(id))
+        );
+        assert_eq!(hits("cli reorder pages preview"), ["project.page_preview"]);
+        assert_eq!(
+            focused("桌面图页排序写入"),
+            [("project.page_apply", "reorder_pages")]
+        );
+        assert!(hits("file rename page").is_empty());
+        for (q, kind) in [
+            ("原理图批量换料预览", "replace_parts"),
+            ("桌面多分支接线预览", "branch_wire"),
+        ] {
+            assert_eq!(hits(q), ["schematic.preview"]);
+            assert_eq!(focused(q), [("schematic.preview", kind)]);
+        }
+        assert!(hits("文件批量换料").is_empty());
+    }
+
+    #[test]
+    fn whole_workflow_queries_respect_channel_access_and_selector_boundaries() {
+        for (q, id) in [
+            ("预览跨页批量修订", "file.batch_preview"),
+            ("写出批量修订副本", "file.batch_apply"),
+            ("生成交付清单", "file.manifest"),
+            ("write file manifest", "file.manifest"),
+            ("manifest_sha256", "file.verify"),
+            ("核对工程与交付清单", "file.verify"),
+            ("文件 核对物料和引脚要求", "file.requirements"),
+            ("check file requirements", "file.requirements"),
+            ("按条件筛选候选器件", "parts.select"),
+            ("核对符号与封装编号", "parts.binding"),
+            ("跨页查找器件、引脚和网络", "schematic.index"),
+            ("核对 PCB、BOM 和贴片表", "pcb.assembly_compare"),
+            ("对齐、等距或矩阵摆件", "pcb.arrange"),
+            ("焊盘间避障布线", "pcb.route_pads"),
+        ] {
+            assert_eq!(hits(q), [id], "{q}");
+            assert!(focused(q).is_empty(), "{q}");
+        }
+        for q in [
+            "cli verify manifest",
+            "read generate manifest",
+            "file check requirements write",
+            "file select candidates",
+            "文件 核对符号与封装编号",
+            "桌面生成交付清单",
+            "file pcb arrange",
+            "file reorder pages read write",
+            "生成交付清单并写入工程",
+        ] {
+            assert!(hits(q).is_empty(), "{q}");
+        }
     }
 
     #[test]

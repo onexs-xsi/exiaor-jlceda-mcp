@@ -89,6 +89,40 @@ fn copies_one_verified_combination_and_preserves_original_history_and_unknown_va
 }
 
 #[test]
+fn a_batch_cannot_introduce_a_reference_to_a_removed_wire_in_either_order() {
+    let (dir, mut req) = fixture();
+    let root = dir.path().join("original");
+    let sheet = [r#"{"type":"DOCHEAD"}||{"docType":"DEVICE","uuid":"dev"}|
+{"type":"META","ticket":1}||{"attributes":{"Symbol":"sym","Footprint":"fp"}}|
+{"type":"DOCHEAD"}||{"docType":"FOOTPRINT","uuid":"fp"}|
+{"type":"PAD","ticket":1,"id":"pad"}||{"num":"1"}|
+{"type":"DOCHEAD"}||{"docType":"SYMBOL","uuid":"sym"}|
+{"type":"PART","ticket":1,"id":"unit"}||{}|
+{"type":"PIN","ticket":2,"id":"pin"}||{"x":0,"y":0,"partId":"unit"}|
+{"type":"ATTR","ticket":3,"id":"n"}||{"parentId":"pin","partId":"unit","key":"Pin Number","value":"1"}|
+"#, A, r#"|
+{"type":"COMPONENT","ticket":6,"id":"part"}||{"x":100,"y":100,"rotation":0,"isMirror":false,"partId":"unit"}|
+{"type":"ATTR","ticket":7,"id":"d"}||{"parentId":"part","key":"Device","value":"dev"}|
+{"type":"ATTR","ticket":8,"id":"ref"}||{"parentId":"part","key":"Designator","value":"J1"}|
+{"type":"ATTR","ticket":9,"id":"link"}||{"parentId":"part","key":"Link","value":"old"}|"#].concat();
+    fs::write(root.join("sch/演示/甲.esch2"), sheet).unwrap();
+    req["expected_source_sha256"] = json!(Snapshot::read(&root).unwrap().sha256);
+    let remove = json!({"kind":"wiring","document_id":"a","change":{"kind":"remove_wire","wire_id":"w","old_net":"A"}});
+    let mut edit = json!({"kind":"edit","document_id":"a","record_type":"ATTR",
+        "record_id":"link","attribute_key":"Link","old_value":"old","new_value":"unrelated"});
+    req["changes"] = json!([edit, remove]);
+    preview(&req).unwrap();
+    for id in ["w", "l", "net"] {
+        edit["new_value"] = json!(id);
+        for changes in [json!([edit, remove]), json!([remove, edit])] {
+            req["changes"] = changes;
+            assert_eq!(preview(&req).unwrap_err().code, "unsupported_wiring");
+        }
+    }
+    assert!(!dir.path().join("新副本").exists());
+}
+
+#[test]
 fn conflicts_geometry_and_unconfirmed_page_order_never_publish() {
     let (dir, req) = fixture();
     for (index, change) in [

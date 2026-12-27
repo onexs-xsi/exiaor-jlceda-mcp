@@ -341,7 +341,20 @@ impl Patch {
         let attr = find("ATTR", &self.attribute_id);
         // A name inferred from a neighboring wire cannot substitute for a direct attribute.
         match (net, wire, line, attr) {
-            (None, None, None, None) => {}
+            (None, None, None, None) => {
+                // Batch selectors all address the original. Another edit in
+                // that batch can introduce a new dependency on a removed ID.
+                if after {
+                    let ids = self.ids();
+                    if project
+                        .log
+                        .effective()
+                        .any(|row| row.document_id == doc && references(row, &ids))
+                    {
+                        return Err(UNSUPPORTED);
+                    }
+                }
+            }
             (Some(name), Some(_), Some(l), Some(a))
                 if l.data["lineGroup"] == self.wire_id
                     && a.data["parentId"] == self.wire_id

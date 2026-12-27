@@ -161,6 +161,7 @@ $arguments
 | `file.design_preview` | `file.design` |
 | `file.wiring_preview` | `file.wiring` |
 | `file.batch_preview` | `file.batch_apply` |
+| `file.board_batch_preview` | `file.board_batch_apply` |
 | `file.board_preview` | `file.board_apply` |
 | `schematic.preview` | `schematic.apply` |
 | `pcb.preview` | `pcb.apply` |
