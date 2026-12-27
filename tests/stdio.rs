@@ -484,6 +484,89 @@ async fn discovery_pages_are_stable_and_channel_filters_do_not_execute() {
 }
 
 #[tokio::test]
+async fn whole_task_search_routes_only_the_matching_channel_and_operation() {
+    let mut c = Client::connect().await;
+    c.call("eda_read", json!({"id":"server.info"})).await;
+    let recent = c.call("eda_find", json!({"recent":true})).await;
+    for (query, channel, access, id, kind) in [
+        (
+            "create project preview",
+            "file",
+            "read",
+            "file.create_preview",
+            None,
+        ),
+        ("新建文件工程", "file", "write", "file.create", None),
+        (
+            "new schematic",
+            "cli",
+            "read",
+            "project.structure_preview",
+            Some("add_schematic"),
+        ),
+        (
+            "cli new PCB",
+            "cli",
+            "write",
+            "project.structure_apply",
+            Some("add_pcb"),
+        ),
+        (
+            "新建图页",
+            "cli",
+            "read",
+            "project.page_preview",
+            Some("add_page"),
+        ),
+        ("read schematic page", "cli", "read", "schematic.page", None),
+        ("save active", "cli", "read", "editor.save_scope", None),
+        (
+            "open schematic page",
+            "cli",
+            "write",
+            "editor.navigate",
+            Some("open_document"),
+        ),
+    ] {
+        let page = c
+            .call(
+                "eda_find",
+                json!({"query":query,"channel":channel,"access":access}),
+            )
+            .await;
+        let data = &page["structuredContent"];
+        assert_eq!(data["total"], 1, "{query}");
+        let row = &data["items"][0];
+        assert_eq!(row["id"], id, "{query}");
+        assert_eq!(row["kind"].as_str(), kind, "{query}");
+        assert_eq!(row["channel"], channel);
+        assert_eq!(row["tool"], format!("eda_{access}"));
+        let mut lookup = json!({"id":row["id"]});
+        if kind.is_some() {
+            lookup["kind"] = row["kind"].clone();
+        }
+        let schema = c.call("eda_schema", lookup).await;
+        assert_eq!(schema["isError"], false, "{query}");
+        assert_eq!(schema["structuredContent"]["tool"], row["tool"]);
+        assert_eq!(schema["structuredContent"]["kind"], row["kind"]);
+    }
+    for args in [
+        json!({"query":"create project","channel":"cli"}),
+        json!({"query":"new schematic","channel":"file"}),
+        json!({"query":"read schematic","access":"write"}),
+        json!({"query":"open schematic","access":"read"}),
+        json!({"query":"save project","access":"write"}),
+        json!({"query":"new PCB preview","access":"write"}),
+    ] {
+        let found = c.call("eda_find", args).await;
+        assert_eq!(found["structuredContent"]["items"], json!([]));
+    }
+    // Looking up the new routes neither dispatches them nor records success.
+    assert_eq!(c.call("eda_find", json!({"recent":true})).await, recent);
+    c.close().await;
+}
+
+#[tokio::test]
 async fn execution_tools_do_not_accept_the_other_access_mode() {
     let mut c = Client::connect().await;
     for (tool, id, expected) in [

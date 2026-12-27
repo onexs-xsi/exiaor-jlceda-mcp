@@ -62,7 +62,7 @@ const SCHEMATIC: &[Hint] = &[
     ("remove_text", "删除文字 删除文本 移除文本 移除文字"),
     (
         "add_part",
-        "添加器件 添加元件 放置元件 放置器件 新增器件 新增元件 器件放置 add_component place_component place_part place_device",
+        "添加器件 添加元件 放置元件 放置器件 新增器件 新增元件 器件放置 添加元器件 放置元器件 新增元器件 add_component place_component place_part place_device",
     ),
     (
         "update_part",
@@ -212,7 +212,7 @@ const NAVIGATE: &[Hint] = &[
     ),
     (
         "open_document",
-        "打开文档 打开图页 打开图纸 打开已有图页 切换图纸 切换图页 切换页面 打开pcb open_page open_pcb",
+        "打开文档 打开图页 打开图纸 打开已有图页 切换图纸 切换图页 切换页面 打开pcb 打开原理图 打开原理图页 打开原理图页面 open_page open_pcb open_schematic open_schematic_page 打开电路板",
     ),
 ];
 const VIEW: &[Hint] = &[
@@ -240,15 +240,15 @@ const VIEW: &[Hint] = &[
 const STRUCTURE: &[Hint] = &[
     (
         "add_board",
-        "新建板 新建逻辑板 创建板 添加逻辑板 create_board",
+        "新建板 新建逻辑板 创建板 添加逻辑板 新建逻辑板卡 添加板 新增逻辑板 创建逻辑板 创建逻辑板卡 新增板 new_board create_board create_a_board create_new_board",
     ),
     (
         "add_schematic",
-        "新建原理图 添加原理图 创建原理图 create_schematic",
+        "新建原理图 添加原理图 创建原理图 新增原理图 增加原理图 new_schematic create_schematic create_a_schematic create_new_schematic",
     ),
     (
         "add_pcb",
-        "新建pcb 新建电路板 创建pcb 创建电路板 create_pcb",
+        "新建pcb 新建电路板 创建pcb 创建电路板 添加pcb 新增pcb 增加pcb 添加电路板 新增电路板 new_pcb create_pcb create_a_pcb create_new_pcb",
     ),
     ("rename_board", "重命名板 修改板名 重命名逻辑板 逻辑板改名"),
     ("rename_schematic", "重命名原理图 原理图改名 修改原理图名称"),
@@ -259,7 +259,10 @@ const PAGE: &[Hint] = &[
         "reorder_pages",
         "调整图页顺序 图页重排 图页排序 页面排序 排列图页 顺序调整 reorder_sheets",
     ),
-    ("add_page", "添加图页 新增图页 新建图页 新建页面 添加页面"),
+    (
+        "add_page",
+        "添加图页 新增图页 新建图页 新建页面 添加页面 创建页面 创建图页 新增页面 添加原理图页 创建原理图页 创建原理图页面 原理图新建图页 新建原理图页 新增原理图页 新建原理图页面 new_page create_page new_schematic_page add_schematic_page create_schematic_page",
+    ),
     ("rename_page", "重命名图页 重命名页面 修改图页名称 图页改名"),
 ];
 
@@ -277,9 +280,191 @@ fn hints(id: &str) -> &'static [Hint] {
     }
 }
 
+// English action tags use underscores. Chinese phrases, including mixed
+// forms such as "新建 PCB", are matched without inserting punctuation.
+fn append_word(out: &mut String, word: &str) {
+    if out.as_bytes().last().is_some_and(u8::is_ascii) && word.is_ascii() {
+        out.push('_');
+    }
+    out.push_str(word);
+}
+
 impl Capability {
     pub(crate) fn operation_kinds(&self) -> Vec<&'static str> {
         hints(self.id).iter().map(|&(kind, _)| kind).collect()
+    }
+
+    // Common whole requests where independent keyword hits give the wrong
+    // workflow (e.g. "create project" used to omit its own file preview).
+    // Keep the channel and access requirements, even when they conflict.
+    fn task_match(&self, query: &str) -> Option<(bool, Option<&'static str>)> {
+        if query.len() > 128 {
+            return None;
+        }
+        let mut allowed = true;
+        let mut reading = false;
+        let mut task = String::new();
+        for word in query.split_whitespace() {
+            if word == self.id {
+                continue;
+            }
+            match word {
+                "file" | "文件" => allowed &= self.channel == Channel::File,
+                "cli" | "桌面" => allowed &= self.channel == Channel::Cli,
+                "read" | "preview" | "预览" => {
+                    reading |= word == "read";
+                    allowed &= self.access == Access::Read;
+                }
+                "apply" | "write" | "执行" | "写入" | "应用" => {
+                    allowed &= self.access == Access::Write
+                }
+                _ => append_word(&mut task, word),
+            }
+        }
+        let mut phrase = task.as_str();
+        if !phrase.is_ascii() {
+            for (word, channel) in [("文件", Channel::File), ("桌面", Channel::Cli)] {
+                if let Some(body) = phrase.strip_prefix(word) {
+                    allowed &= self.channel == channel;
+                    phrase = body;
+                    break;
+                }
+            }
+            for (word, access) in [
+                ("预览", Access::Read),
+                ("写入", Access::Write),
+                ("执行", Access::Write),
+            ] {
+                if let Some(body) = phrase
+                    .strip_prefix(word)
+                    .or_else(|| phrase.strip_suffix(word))
+                {
+                    allowed &= self.access == access;
+                    phrase = body;
+                    break;
+                }
+            }
+        }
+
+        // Match a whole operation, never isolated fragments from multiple
+        // actions. Share typed aliases with the schema and recent selectors.
+        let focused = |kind: &'static str| {
+            (
+                allowed && hints(self.id).iter().any(|&(k, _)| k == kind),
+                Some(kind),
+            )
+        };
+        if let Some(&(kind, _)) =
+            STRUCTURE
+                .iter()
+                .chain(PAGE)
+                .chain(NAVIGATE)
+                .find(|(kind, aliases)| {
+                    *kind == phrase || aliases.split_whitespace().any(|a| a == phrase)
+                })
+        {
+            return Some(focused(kind));
+        }
+        let ids: &[&str] = match phrase {
+            "create_project"
+            | "new_project"
+            | "create_new_project"
+            | "create_a_project"
+            | "create_a_new_project"
+            | "create_local_project"
+            | "new_local_project"
+            | "new_project_folder"
+            | "create_project_folder"
+            | "new_schematic_project"
+            | "create_schematic_project"
+            | "new_eprj3_project"
+            | "create_eprj3_project"
+            | "create_an_eprj3_project"
+            | "new_.eprj3_project"
+            | "create_.eprj3_project"
+            | "create_an_.eprj3_project"
+            | "新建项目"
+            | "新建工程"
+            | "建立项目"
+            | "创建新项目"
+            | "创建新工程"
+            | "创建项目"
+            | "创建工程"
+            | "建立工程"
+            | "新建目录工程"
+            | "新建文件工程"
+            | "创建文件工程"
+            | "新建文件项目"
+            | "创建文件项目"
+            | "新建原理图工程"
+            | "创建原理图工程"
+            | "新建本地工程"
+            | "创建本地工程"
+            | "新建eprj3工程"
+            | "创建eprj3工程"
+            | "新建.eprj3工程"
+            | "创建.eprj3工程" => &["file.create_preview", "file.create"],
+            "project" if reading => &["editor.info", "file.inspect"],
+            "active_project"
+            | "current_project"
+            | "current_project_info"
+            | "get_project_info"
+            | "当前工程"
+            | "当前项目"
+            | "查看当前项目信息"
+            | "获取当前工程信息" => &["editor.info"],
+            "schematic"
+            | "schematic_page"
+            | "active_page"
+            | "active_schematic"
+            | "active_schematic_page"
+            | "current_schematic"
+            | "current_page"
+                if reading =>
+            {
+                &["schematic.page"]
+            }
+            "查看当前原理图"
+            | "读取当前原理图"
+            | "读取当前图页"
+            | "查看当前图页"
+            | "读取原理图页"
+            | "查看当前原理图页"
+            | "查看当前活动图页" => &["schematic.page"],
+            "active_pcb" | "current_pcb" | "pcb" if reading => &["pcb.inspect"],
+            // A whole-project save is not available. Offer only the scope
+            // inspection, whose summary explains the active-document boundary.
+            "save_project"
+            | "save_active_project"
+            | "save_current_project"
+            | "保存工程"
+            | "保存项目"
+            | "项目保存"
+            | "工程保存" => &["editor.save_scope"],
+            "save_related_pages" | "save_multiple_pages" | "save_linked_pages" => &[
+                "editor.save_scope",
+                "editor.review_pages",
+                "editor.save_pages",
+            ],
+            "save_active"
+            | "save_current"
+            | "save_active_document"
+            | "save_current_document"
+            | "save_active_page"
+            | "save_current_page"
+            | "save_active_pcb"
+            | "save_current_pcb"
+            | "保存当前文档"
+            | "保存当前图页"
+            | "保存活动文档"
+            | "保存当前pcb"
+            | "保存活动图页" => &["editor.save_scope", "editor.save"],
+            "save_schematic" | "save_page" | "save_schematic_page" => {
+                return Some(focused("save_document"));
+            }
+            _ => return None,
+        };
+        Some((allowed && ids.contains(&self.id), None))
     }
 
     // A field copied from another result should lead to a useful next step.
@@ -325,6 +510,9 @@ impl Capability {
                 return Some(hits.contains(&self.id));
             }
         }
+        if let Some((hit, _)) = self.task_match(query) {
+            return Some(hit);
+        }
         let words = query.split_whitespace();
         let contains = |want| words.clone().any(|w| w == want);
         // "place" also occurs inside "replacement" and "placement" in risk
@@ -337,12 +525,7 @@ impl Capability {
             return Some(self.matching_kind(query) == Some("add_part"));
         }
         if contains("new") && contains("project") {
-            return Some(
-                matches!(self.id, "file.create_preview" | "file.create")
-                    && words
-                        .clone()
-                        .all(|w| matches!(w, "new" | "project" | "create") || self.qualifier(w)),
-            );
+            return Some(false);
         }
 
         let mut terms = words;
@@ -421,14 +604,14 @@ impl Capability {
         // silently narrow a caller's schema.
         let mut action = String::new();
         let lower = query.to_ascii_lowercase();
+        if let Some((hit, kind)) = self.task_match(&lower) {
+            return kind.filter(|_| hit);
+        }
         for word in lower.split_whitespace() {
             if self.qualifier(word) {
                 continue;
             }
-            if !action.is_empty() && word.is_ascii() {
-                action.push('_');
-            }
-            action.push_str(word);
+            append_word(&mut action, word);
         }
         let prefix = match self.id.split_once('.')?.0 {
             "schematic" => "原理图",
@@ -526,6 +709,134 @@ mod tests {
         assert_eq!(hits("place component write"), ["schematic.apply"]);
         assert!(hits("file place component").is_empty());
         assert!(hits("replacement risk").contains(&"schematic.substitution"));
+    }
+
+    #[test]
+    fn common_phrases_keep_creation_channels_and_preview_order_distinct() {
+        for q in [
+            "create project",
+            "create a new project",
+            "create an eprj3 project",
+            "创建 项目",
+            "新建文件工程",
+            "新建目录工程",
+            "创建原理图工程",
+        ] {
+            assert_eq!(hits(q), ["file.create_preview", "file.create"], "{q}");
+        }
+        for q in [
+            "create project preview",
+            "file create project read",
+            "文件创建工程预览",
+            "file.create_preview new project",
+            "create a project file preview",
+            "预览新建项目",
+            "新建 文件 工程 预览",
+        ] {
+            assert_eq!(hits(q), ["file.create_preview"], "{q}");
+        }
+        assert_eq!(hits("apply create project"), ["file.create"]);
+        assert_eq!(hits("file.create create project"), ["file.create"]);
+        for q in [
+            "cli create project",
+            "桌面创建工程",
+            "create project preview write",
+            "file create schematic",
+            "文件 新建 PCB",
+            "new board read write",
+            "open project",
+            "创建项目并保存",
+        ] {
+            assert!(hits(q).is_empty(), "{q}");
+        }
+        for (q, id) in [
+            ("read active page", "schematic.page"),
+            ("read schematic", "schematic.page"),
+            ("read schematic page", "schematic.page"),
+            ("查看当前原理图页", "schematic.page"),
+            ("read PCB", "pcb.inspect"),
+            ("read active pcb", "pcb.inspect"),
+            ("cli read project", "editor.info"),
+            ("file read project", "file.inspect"),
+            ("save project", "editor.save_scope"),
+            ("save project preview", "editor.save_scope"),
+            ("save active document preview", "editor.save_scope"),
+            ("预览保存当前图页", "editor.save_scope"),
+        ] {
+            assert_eq!(hits(q), [id], "{q}");
+        }
+        assert!(hits("save project write").is_empty());
+        assert_eq!(hits("save active"), ["editor.save_scope", "editor.save"]);
+    }
+
+    #[test]
+    fn a_new_item_in_an_open_project_is_one_typed_operation() {
+        for (q, kind) in [
+            ("new schematic", "add_schematic"),
+            ("create schematic", "add_schematic"),
+            ("创建 原理图", "add_schematic"),
+            ("添加原理图", "add_schematic"),
+            ("add board", "add_board"),
+            ("new board", "add_board"),
+            ("创建逻辑板", "add_board"),
+            ("new PCB", "add_pcb"),
+            ("增加PCB", "add_pcb"),
+            ("新建 PCB", "add_pcb"),
+        ] {
+            assert_eq!(
+                hits(q),
+                ["project.structure_preview", "project.structure_apply"],
+                "{q}"
+            );
+            assert_eq!(
+                focused(q),
+                [
+                    ("project.structure_apply", kind),
+                    ("project.structure_preview", kind)
+                ],
+                "{q}"
+            );
+        }
+        for (q, id, kind) in [
+            (
+                "cli new pcb preview",
+                "project.structure_preview",
+                "add_pcb",
+            ),
+            (
+                "新建原理图预览",
+                "project.structure_preview",
+                "add_schematic",
+            ),
+            ("桌面新建PCB写入", "project.structure_apply", "add_pcb"),
+            ("new page preview", "project.page_preview", "add_page"),
+            ("创建图页 预览", "project.page_preview", "add_page"),
+            ("原理图 新建 图页 预览", "project.page_preview", "add_page"),
+            ("新建原理图页 预览", "project.page_preview", "add_page"),
+            ("open schematic", "editor.navigate", "open_document"),
+            ("打开原理图", "editor.navigate", "open_document"),
+            ("open PCB", "editor.navigate", "open_document"),
+            (
+                "save schematic preview",
+                "schematic.preview",
+                "save_document",
+            ),
+            ("原理图 添加元器件 预览", "schematic.preview", "add_part"),
+        ] {
+            assert_eq!(hits(q), [id], "{q}");
+            assert_eq!(focused(q), [(id, kind)], "{q}");
+        }
+        for q in [
+            "read open schematic",
+            "new board rename board",
+            "new schematic add page",
+            "add pcb cli file",
+            "cli create project",
+            "file open pcb",
+            "preview new PCB write",
+        ] {
+            assert!(focused(q).is_empty(), "{q}");
+        }
     }
 
     #[test]
