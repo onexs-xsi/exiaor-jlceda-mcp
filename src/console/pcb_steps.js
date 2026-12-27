@@ -381,6 +381,7 @@
     unlocalized_obstacle:'存在位置不明的障碍',coincident_endpoints:'两个端点重合',
     candidate_preflight_blocked:'候选路径未通过检查',no_corridor_in_conservative_envelopes:'保守包围范围内未发现通道',
     final_route_preflight_not_ready:'再次核对路径时仍有未满足的条件',outline_budget:'板框边检查达到上限',
+    chamfer_unavailable:'原折线无法在 0.001 mil 网格和 32 段上限内完成 45° 削角。可单独选择同层正交避障重新查询',
     state_budget:'搜索状态达到上限',review_budget:'候选检查达到上限',candidate_axes_or_step_limit:'候选坐标或线段数达到上限',
     inventory_unverified:'铜图元清单未核实',net_not_unique_or_missing:'未找到唯一网络',signal_layer_unverified:'信号层未核实',
     through_span_unverified:'贯穿孔经过的层叠未核实',
@@ -388,6 +389,27 @@
   function orthogonal(points){
     return Array.isArray(points)&&points.length>=2&&points.length<=33&&points.every((p,i)=>
       xy(p)&&(!i||((p.x===points[i-1].x)!==(p.y===points[i-1].y)))&&!points.slice(0,i).some(prev=>same(prev,p)));
+  }
+  // Compare the actual reviewed path against a fresh integer-grid construction.
+  // Neither the source corners nor their shortened counterparts are editable here.
+  function chamferSteps(d,width){
+    const points=d?.orthogonal_points;
+    const grid=v=>Number.isFinite(v)&&Math.abs(v)<=1e9&&Math.round(v*1000)/1000===v;
+    if(d?.vertices!=null || !orthogonal(points) || points.length>17 ||
+        !positive(width) || !grid(width) || !points.every(p=>grid(p.x)&&grid(p.y)))return null;
+    const ints=points.map(p=>[Math.round(p.x*1000),Math.round(p.y*1000)]);
+    const expected=[points[0]];
+    for(let i=1;i<ints.length-1;i++){
+      const [x,y]=ints[i],a=ints[i-1],b=ints[i+1];
+      if((x===a[0])===(x===b[0]))return null;
+      const length=p=>Math.abs(p[0]-x)+Math.abs(p[1]-y);
+      const trim=Math.min(2*Math.round(width*1000),Math.floor(Math.min(length(a),length(b))/3));
+      if(trim<1)return null;
+      for(const p of [a,b])expected.push({x:(x+Math.sign(p[0]-x)*trim)/1000,y:(y+Math.sign(p[1]-y)*trim)/1000});
+    }
+    expected.push(points.at(-1));
+    if(!same(d.points,expected)||expected.some((p,i)=>expected.slice(0,i).some(q=>same(p,q))))return null;
+    return expected.slice(1).map(to=>({kind:'track',to}));
   }
   function validLayers(c,start){
     return obj(c)&&Object.keys(c).length===5&&Array.isArray(c.signal_layers)&&
@@ -613,7 +635,7 @@
     return deepFreeze(structuredClone(candidates));
   }
   function padDraft(v,a) {
-    const directions={direct:'直线',x:'先横后竖',y:'先竖后横',diagonal_first:'先走 45° 再沿长轴',diagonal_last:'先沿长轴再走 45°',avoid:'同层正交避障',avoid_layers:'多层正交避障'};
+    const directions={direct:'直线',x:'先横后竖',y:'先竖后横',diagonal_first:'先走 45° 再沿长轴',diagonal_last:'先沿长轴再走 45°',avoid:'同层正交避障',avoid_45:'同层避障 · 45° 削角',avoid_layers:'多层正交避障'};
     if(!obj(a)||!obj(v)||v.issue||v.error||v.code||v.workflow!=='route_pads'||v.position_unit!=='mil'||
       v.applied!==false||v.saved!==false||v.electrical_verified!==false||!hash(v.revision)||!precise(v.tab)||
       ![a.project,a.project_id,a.pcb_id,a.net].every(precise)||v.editor?.project!==a.project||
@@ -622,7 +644,9 @@
       v.width_mil!==a.width_mil||!positive(a.width_mil)||v.path!==a.path||!Object.hasOwn(directions,a.path)||
       a[copperGap]!=null&&!validGap(a[copperGap])||
       a.min_outline_gap_mil!=null&&(!Number.isFinite(a.min_outline_gap_mil)||a.min_outline_gap_mil<0))return null;
-    const c=a.multilayer,layered=a.path==='avoid_layers',search=a.path==='avoid'||layered,plan=v.planning;
+    const c=a.multilayer,layered=a.path==='avoid_layers',chamfer=a.path==='avoid_45',
+      search=a.path==='avoid'||chamfer||layered,plan=v.planning;
+    if(!chamfer && v.draft && Object.hasOwn(v.draft,'orthogonal_points'))return null;
     if(layered?!validLayers(c,a.layer)||!same(c,v.multilayer):c!=null||v.multilayer!=null)return null;
     const layerRange=layered?'起 '+a.layer+' 层 → 终 '+c.end_layer+' 层':'同层 '+a.layer;
     const layerFacts=layered?[['可走信号层',c.signal_layers.join('、')],['过孔上限',c.max_vias],
@@ -677,7 +701,8 @@
     }
     const points=search?v.draft?.points:templatePoints(start,end,a.path);
     if(!Array.isArray(points))return null;
-    const steps=search?candidateSteps(v.draft,a.layer,c,plan):points.slice(1).map(to=>({kind:'track',to}));
+    const steps=chamfer?chamferSteps(v.draft,a.width_mil):
+      search?candidateSteps(v.draft,a.layer,c,plan):points.slice(1).map(to=>({kind:'track',to}));
     if(!steps||!same(points[0],start)||!same(points.at(-1),end))return null;
     const args={project:a.project,project_id:a.project_id,pcb_id:a.pcb_id,window_id:v.editor.window_id,
       expected_revision:v.revision,layer:a.layer,line_width:a.width_mil,start,net:a.net,start_pad:a.start_pad,end_pad:a.end_pad,
@@ -698,6 +723,11 @@
       m.facts.push(...(layered?[...layerFacts,['采用贯穿孔',plan.vias_used],['走线段',steps.length-plan.vias_used]]:
         [['折点',points.length-2]]),['已查状态',plan.states_examined],['障碍范围',plan.obstacles]);
       if(layered)m.notes.push(layerRange+'。贯穿孔按整个已观察层叠核对，每个换层位置见步骤表。');
+      if(chamfer){
+        const count=v.draft.orthogonal_points.length-2;
+        m.facts.push(['45° 削角',count+' 处']);
+        m.notes.push(count?'已按原始直角和线宽重新计算每处削角。步骤表按实际复核的线段顺序列出。':'原路径为一条直线，无需削角。');
+      }
       m.notes.push('已核对当前板上的候选折线。未运行原生 DRC，不能保证全局最短或制造合规。');
     }
     m.facts.unshift(['方向',directions[a.path]],['线宽',a.width_mil+' mil']);

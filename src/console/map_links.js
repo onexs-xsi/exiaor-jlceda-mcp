@@ -32,12 +32,13 @@
     const diagonal=x!==u&&y!==z;
     const axis=options.axis;
     const layered=!page&&axis==='avoid_layers';
+    const search=!page&&['avoid','avoid_45','avoid_layers'].includes(axis);
     const beveled=!page&&['diagonal_first','diagonal_last'].includes(axis);
     if(!page && from.net!==to.net)return reject('请选择同一具名网络的两个焊盘。');
     if(!page && from.layer!==to.layer&&!layered)return reject('两端在不同铜层，请选择多层避障草稿。');
-    if(layered && (!a.component_id||!b.component_id||a.pad_id===b.pad_id))
-      return reject('多层草稿需要两个具有明确器件归属和不同完整标识的实例焊盘。');
-    if(diagonal&&!layered&&!beveled&&!['x','y',...(page?[]:['direct'])].includes(axis))
+    if(search && (!a.component_id||!b.component_id||a.pad_id===b.pad_id))
+      return reject('避障草稿需要两个具有明确器件归属和不同完整标识的实例焊盘。');
+    if(diagonal&&!search&&!beveled&&!['x','y',...(page?[]:['direct'])].includes(axis))
       return reject('请选择两点之间的走线方向。');
     let points=[from.data,to.data];
     if(beveled){
@@ -45,7 +46,7 @@
       const route=controls?.templatePoints({x,y},{x:u,y:z},axis);
       if(!route)return reject('生成 45° 拐点需要两个焊盘中心位于 0.001 mil 网格。可改用直连或正交路径，原坐标保持不动。');
       points=route.map(p=>[p.x,p.y]);
-    }else if(diagonal&&!layered&&axis!=='direct')points.splice(1,0,axis==='x'?[u,y]:[x,z]);
+    }else if(diagonal&&!search&&axis!=='direct')points.splice(1,0,axis==='x'?[u,y]:[x,z]);
     const {project,project_id,window_id}=v.editor;
     const target={project,project_id,window_id};
     if(page) {
@@ -60,10 +61,13 @@
       return {points,message:'异网铜最小净距请填写非负数（mil），或留空。'};
     const width=Number(options.width);
     if(!Number.isFinite(width)||width<=0)return {points,message:'请填写正数线宽，单位 mil。'};
-    if(layered){
+    if(search){
       if(![project,project_id,v.document.id].every(text)||typeof window_id!=='string'||!/^[a-f0-9]{64}$/.test(window_id))
         return reject('无法核对本次图面的工程、窗口和 PCB。');
-      if(gap===undefined)return reject('多层避障需要填写异网铜净距，单位 mil。');
+      if(gap===undefined)return reject('避障需要填写异网铜净距，单位 mil。');
+      if(!layered)return {points,message:'仅带入两个端点。请先核对板边和铜间距参数，再读取同层避障草稿。',
+        next:{id:'pcb.route_pads',args:{...target,pcb_id:v.document.id,path:axis,net:from.net,
+          start_pad:a,end_pad:b,layer:from.layer,width_mil:width,min_foreign_copper_gap_mil:gap}}};
       return {points,message:'仅带入已选端点及其层。请在表单中指定允许的信号层、孔径、外径和过孔上限，再读取草稿。',
         next:{id:'pcb.route_pads',args:{...target,pcb_id:v.document.id,path:'avoid_layers',net:from.net,
           start_pad:a,end_pad:b,layer:from.layer,width_mil:width,min_foreign_copper_gap_mil:gap,multilayer:{end_layer:to.layer}}}};

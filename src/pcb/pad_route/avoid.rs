@@ -214,7 +214,7 @@ pub(super) fn no_handoff(draft: &Draft, info: &Info, raw: &Value, revision: &str
         "path":draft.path,"net":draft.net,"layer":draft.layer,"width_mil":draft.width_mil,"position_unit":"mil",
         "state":raw["planning"]["state"],"planning":raw["planning"],"draft":null,"route":null,"next":null,
         "endpoints":{"start_pad":null,"end_pad":null},"coverage":null,
-        "applied":false,"saved":false,"electrical_verified":false,"scope":if draft.multilayer.is_some(){super::multilayer::SCOPE}else{SCOPE}});
+        "applied":false,"saved":false,"electrical_verified":false,"scope":draft.path.search_scope()});
     if let Some(m) = &draft.multilayer {
         result["multilayer"] = json!(m);
     }

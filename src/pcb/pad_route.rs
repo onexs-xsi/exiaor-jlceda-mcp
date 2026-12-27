@@ -1,5 +1,6 @@
 //! Draft routes between two explicitly identified component pads.
 mod avoid;
+mod chamfer;
 mod group;
 mod multilayer;
 use super::{
@@ -48,8 +49,25 @@ enum Path {
     DiagonalLast,
     /// Bounded orthogonal detour search on one observed signal layer. Requires an explicit foreign-copper gap and a verified single outline.
     Avoid,
+    /// Single-layer obstacle search with 45-degree chamfers. The modified route must pass a new, revision-bound preflight.
+    #[serde(rename = "avoid_45")]
+    Avoid45,
     /// Bounded orthogonal search over explicitly allowed signal layers and through-via dimensions.
     AvoidLayers,
+}
+
+impl Path {
+    fn searches(self) -> bool {
+        matches!(self, Self::Avoid | Self::Avoid45 | Self::AvoidLayers)
+    }
+
+    fn search_scope(self) -> &'static str {
+        match self {
+            Self::Avoid45 => chamfer::SCOPE,
+            Self::AvoidLayers => multilayer::SCOPE,
+            _ => avoid::SCOPE,
+        }
+    }
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -77,7 +95,7 @@ pub struct Draft {
     multilayer: Option<multilayer::Options>,
     /// Required gap in mil from the track copper edge to a verified straight closed board outline centerline.
     min_outline_gap_mil: Option<f64>,
-    /// Minimum edge gap in mil to observed foreign copper. Required for avoid and avoid_layers. An unverified or insufficient gap prevents route handoff.
+    /// Minimum edge gap in mil to observed foreign copper. Required for avoid, avoid_45 and avoid_layers. An unverified or insufficient gap prevents route handoff.
     min_foreign_copper_gap_mil: Option<f64>,
 }
 
@@ -124,12 +142,13 @@ fn read_error(issue: &str) -> Problem {
     }
 }
 
+fn mil_ticks(v: f64) -> Option<i64> {
+    let n = (1000. * v).round();
+    (v.abs() <= 1e9 && n / 1000. == v).then_some(n as i64)
+}
+
 fn diagonal_corner(path: Path, a: Point, b: Point) -> Result<Option<Point>, Problem> {
-    let grid = |v: f64| {
-        let n = (1000. * v).round();
-        (v.abs() <= 1e9 && n / 1000. == v).then_some(n as i64)
-    };
-    let [Some(x), Some(y), Some(u), Some(v)] = [a.x, a.y, b.x, b.y].map(grid) else {
+    let [Some(x), Some(y), Some(u), Some(v)] = [a.x, a.y, b.x, b.y].map(mil_ticks) else {
         // TwoDiff gives the rounded span and its residual. A rounded subtraction
         // alone can hide a small offset and misclassify a line as 45 degrees.
         let span = |p: f64, q: f64| {
@@ -163,7 +182,7 @@ fn diagonal_corner(path: Path, a: Point, b: Point) -> Result<Option<Point>, Prob
 }
 
 fn points(path: Path, start: Point, end: Point) -> Result<Vec<Point>, Problem> {
-    if matches!(path, Path::Avoid | Path::AvoidLayers) {
+    if path.searches() {
         return Err(INVALID_REPLY);
     }
     if !start.finite() || !end.finite() {
@@ -186,7 +205,7 @@ fn points(path: Path, start: Point, end: Point) -> Result<Vec<Point>, Problem> {
             Path::DiagonalFirst | Path::DiagonalLast => {
                 path_points.extend(diagonal_corner(path, start, end)?)
             }
-            Path::Direct | Path::Avoid | Path::AvoidLayers => {}
+            Path::Direct | Path::Avoid | Path::Avoid45 | Path::AvoidLayers => {}
         }
     }
     path_points.push(end);
@@ -205,9 +224,7 @@ impl Draft {
                 "For avoid_layers specify two to four distinct allowed signal layers including the start and end, a positive via hole smaller than its diameter, and a maximum of one to four vias. Omit multilayer for other paths.",
             ));
         }
-        if matches!(self.path, Path::Avoid | Path::AvoidLayers)
-            && self.min_foreign_copper_gap_mil.is_none()
-        {
+        if self.path.searches() && self.min_foreign_copper_gap_mil.is_none() {
             return Err(invalid(
                 "For an obstacle search, explicitly specify min_foreign_copper_gap_mil. The minimum outline gap defaults to zero.",
             ));
@@ -263,9 +280,9 @@ impl Draft {
         let mut args = json!({"project":self.project,"project_id":self.project_id,"pcb_id":self.pcb_id,
             "window_id":window_id,"start":start,"start_pad":self.start_pad,"end_pad":self.end_pad,
             "net":self.net,"layer":self.layer,"line_width":self.width_mil,"steps":steps});
-        if let Some(gap) =
-            self.min_outline_gap_mil
-                .or(matches!(self.path, Path::Avoid | Path::AvoidLayers).then_some(0.))
+        if let Some(gap) = self
+            .min_outline_gap_mil
+            .or(self.path.searches().then_some(0.))
         {
             args["min_outline_gap_mil"] = json!(gap);
         }
@@ -316,7 +333,7 @@ impl Action for Draft {
             project_id: Some(self.project_id.clone()),
             window_id: self.window_id.clone(),
         };
-        let searching = matches!(self.path, Path::Avoid | Path::AvoidLayers);
+        let searching = self.path.searches();
         let (info, raw) = editor::query(
             &target,
             if searching { avoid::SCRIPT } else { CENTERS },
@@ -373,7 +390,18 @@ impl Action for Draft {
             let (points, steps) = m.path(&raw, self.layer, start.at, end.at)?;
             (points, self.route_steps(&window_id, start.at, &steps))
         } else {
-            let points = if searching {
+            let points = if self.path == Path::Avoid45 {
+                let revision = prior_revision.as_deref().ok_or(INVALID_REPLY)?;
+                let Some(candidate) = chamfer::candidate(&raw, start.at, end.at, self.width_mil)
+                else {
+                    let mut result = avoid::no_handoff(&self, &info, &raw, revision);
+                    result["state"] = json!("planning_unverified");
+                    result["planning"]["state"] = json!("planning_unverified");
+                    result["planning"]["reason"] = json!("chamfer_unavailable");
+                    return Ok(result);
+                };
+                candidate
+            } else if searching {
                 avoid::points(&raw, start.at, end.at)?
             } else {
                 points(self.path, start.at, end.at)?
@@ -381,6 +409,9 @@ impl Action for Draft {
             let args = self.route_args(&window_id, &points);
             (points, args)
         };
+        if self.path == Path::Avoid45 {
+            args["expected_revision"] = json!(prior_revision.as_deref().ok_or(INVALID_REPLY)?);
+        }
         let route: Route = serde_json::from_value(args.clone()).map_err(|_| INVALID_REPLY)?;
         // Reuse the ordinary route's bound source, per-step clearance observations
         // and next preview. No write or persistence capability is dispatched here.
@@ -417,11 +448,7 @@ impl Action for Draft {
         }
         if searching {
             result["planning"] = raw["planning"].clone();
-            result["scope"] = json!(if self.multilayer.is_some() {
-                multilayer::SCOPE
-            } else {
-                avoid::SCOPE
-            });
+            result["scope"] = json!(self.path.search_scope());
             if !anchors_met
                 || review["state"] != "ready"
                 || review["next"]["id"] != "pcb.preview"
@@ -446,6 +473,9 @@ impl Action for Draft {
         if anchors_met {
             result["state"] = review["state"].clone();
             result["draft"] = json!({"points":points,"steps":review["steps"]});
+            if self.path == Path::Avoid45 {
+                result["draft"]["orthogonal_points"] = raw["points"].clone();
+            }
             if self.multilayer.is_some() {
                 result["draft"]["vertices"] = raw["vertices"].clone();
             }
@@ -483,6 +513,38 @@ mod tests {
             }
             assert!(points(path, a, a).is_err());
         }
+    }
+
+    #[test]
+    fn chamfered_search_uses_the_explicit_wire_format_and_keeps_both_pad_and_clearance_guards() {
+        let mut args = request();
+        args["path"] = json!("avoid_45");
+        let read = |v: &Value| serde_json::from_value::<Draft>(v.clone()).unwrap();
+        assert!(read(&args).check().is_err());
+        args["min_foreign_copper_gap_mil"] = json!(0.5);
+        let draft = read(&args);
+        draft.check().unwrap();
+        assert_eq!(json!(draft.path), "avoid_45");
+        assert!(draft.path.searches());
+        let a = point(0., 0.);
+        let b = point(12., 12.);
+        let raw = json!({"points":[a,point(0.,12.),b]});
+        let cut = chamfer::candidate(&raw, a, b, draft.width_mil).unwrap();
+        let route = draft.route_args(&"a".repeat(64), &cut);
+        assert_eq!(route["start_pad"], args["start_pad"]);
+        assert_eq!(route["end_pad"], args["end_pad"]);
+        assert_eq!(
+            route["steps"],
+            json!([{"kind":"track","to":point(0.,8.)},
+            {"kind":"track","to":point(4.,12.)},{"kind":"track","to":b}])
+        );
+        assert_eq!(route["min_foreign_copper_gap_mil"], 0.5);
+        assert_eq!(route["min_outline_gap_mil"], 0.);
+        args["multilayer"] = json!({"signal_layers":[1,2],"end_layer":1,"via_diameter_mil":8.,
+            "via_hole_diameter_mil":4.,"max_vias":1});
+        assert!(read(&args).check().is_err());
+        args["path"] = json!("avoid45");
+        assert!(serde_json::from_value::<Draft>(args).is_err());
     }
 
     #[test]

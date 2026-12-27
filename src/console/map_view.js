@@ -113,7 +113,8 @@
     bar.hidden=true;
     const line=node('div','map-connect-line'),summary=node('strong','map-terminals');
     const axis=selector('选择走向',[['x','先横后竖'],['y','先竖后横'],...(page?[]:[
-      ['direct','两点直连'],['diagonal_first','先走 45° 再沿长轴'],['diagonal_last','先沿长轴再走 45°'],['avoid_layers','多层避障草稿']])]);
+      ['direct','两点直连'],['diagonal_first','先走 45° 再沿长轴'],['diagonal_last','先沿长轴再走 45°'],
+      ['avoid','同层正交避障'],['avoid_45','同层避障 · 45° 削角'],['avoid_layers','多层避障草稿']])]);
     const input=node('input','input');
     input.placeholder=page?'网络名':'线宽 (mil)';
     input.setAttribute('aria-label',input.placeholder);
@@ -123,7 +124,7 @@
       input.step='any';input.min='0';
       copper.placeholder='异网净距 (mil，可选)';
       copper.setAttribute('aria-label','异网铜最小净距（mil，可选）');
-      copper.title='多层避障必须填写异网铜净距。走线核对所在层，贯穿孔核对跨层铜。';
+      copper.title='避障必须填写异网铜净距。走线核对所在层，贯穿孔核对跨层铜。';
       copper.inputMode='decimal';
       copper.addEventListener('input',refresh);
     }
@@ -159,7 +160,7 @@
       const diagonal=!!to&&from.data[0]!==to.data[0]&&from.data[1]!==to.data[1];
       axis.hidden=page?!diagonal:!to;
       const draft=read();
-      const path=axis.value!=='avoid_layers'&&(!!draft.next || diagonal && axis.value && draft.points.length>2);
+      const path=!['avoid','avoid_45','avoid_layers'].includes(axis.value)&&(!!draft.next || diagonal && axis.value && draft.points.length>2);
       points=draft.points.map((p,i)=>({p,draw:i>0&&path}));
       open.disabled=!draft.next;
       note.textContent=draft.message || '虚线只表示所选路径。下一步核对目标与参数，预览时会重新读取现场并检查连接。';

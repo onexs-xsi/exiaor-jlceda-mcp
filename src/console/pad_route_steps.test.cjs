@@ -168,6 +168,71 @@ test('避障结果保留原端点、板框和净距，不能带入伪造折点�
   assert.match(workflowResult(id,v,a).title,/搜索上限/);
   assert.equal(padRouteTarget(id,v,a,a,context),null);
 });
+function chamferExample(){
+  const {a,v}=withCopper(2.25);
+  v.path=a.path='avoid_45';
+  const points=[{x:3,y:8},{x:12.667,y:8},{x:17,y:3.667},{x:17,y:-5}];
+  v.draft.orthogonal_points=structuredClone(v.draft.points);
+  v.draft.points=points;
+  v.route.args.min_outline_gap_mil=0;
+  v.route.args.steps=points.slice(1).map(to=>({kind:'track',to}));
+  v.draft.steps=points.slice(1).map((end,index)=>{
+    const step=structuredClone(v.draft.steps[0]);
+    step.index=index;
+    step.geometry={start:points[index],end,line_width:6};
+    step.route_constraints.requested.min_outline_gap_mil=0;
+    step.route_constraints.outline={requested_gap_mil:0,state:'met',outline_id:'edge',nominal_gap_mil:3};
+    return step;
+  });
+  v.next.args.change.end=points[1];
+  v.next.args.change.route_constraints.min_outline_gap_mil=0;
+  v.planning={method:'bounded_orthogonal_envelopes',state:'ready',reason:null,rounds:1,
+    states_examined:11,obstacles:2,drc_run:false};
+  return {a,v};
+}
+
+test('45° 避障在千分 mil 网格上根据正交顶点重算退距，保留线宽、板边及铜距',()=>{
+  const {a,v}=chamferExample();
+  const model=workflowResult(id,v,a);
+  assert.equal(model.rows.length,3);
+  assert.ok(model.facts.some(([k,n])=>k==='45° 削角'&&n==='1 处'));
+  assert.deepEqual(padRouteTarget(id,v,a,a,context),v.route);
+  for(const f of [r=>delete r.draft.orthogonal_points,r=>r.draft.orthogonal_points[1].y++,
+    r=>r.draft.orthogonal_points[0].x+=0.0001,r=>r.draft.points[1].x+=0.001,
+    r=>r.draft.steps[1].route_constraints.met=false,r=>r.draft.steps[1].geometry.line_width=3,
+    r=>r.draft.steps[1].route_constraints.foreign_copper.state='unverified',
+    r=>r.route.args.expected_revision='3'.repeat(64),r=>r.draft.vertices=r.draft.points]){
+    const report=structuredClone(v);f(report);
+    assert.equal(padRouteTarget(id,report,a,a,context),null,String(f));
+  }
+  v.state=v.planning.state='planning_unverified';
+  v.planning.reason='chamfer_unavailable';
+  v.draft=v.next=v.route=v.coverage=null;
+  assert.match(workflowResult(id,v,a).warnings[0],/32 段上限.*45°/);
+  assert.equal(padRouteTarget(id,v,a,a,context),null);
+});
+
+test('在图面选择同层避障只交接端点，不画假定折角，不丢失零间距',()=>{
+  const {prepare}=require('./map_links.js');
+  const pad={kind:'pad',shape:'point',basis:'native_component_pad_center',owner_id:'P',net:'N',layer:1};
+  const start={...pad,id:'P1',number:'1',data:[0,0]},end={...pad,id:'P2',number:'2',data:[12,20]};
+  const board={view:'canvas',editor,document:{kind:'pcb',id:'B'},items:[{kind:'component',id:'P'},start,end]};
+  for(const axis of ['avoid','avoid_45']){
+    const options={axis,width:'5',copper:'0'};
+    const draft=prepare(board,start,end,options);
+    assert.deepEqual(draft.points,[start.data,end.data]);
+    assert.equal(draft.next.id,'pcb.route_pads');
+    assert.equal(draft.next.args.path,axis);
+    assert.equal(draft.next.args[gapKey],0);
+    assert.equal(draft.next.args.multilayer,undefined);
+    assert.equal(draft.next.args.steps,undefined);
+    assert.equal(prepare(board,start,end,{...options,copper:''}).next,undefined);
+    end.layer=2;
+    assert.equal(prepare(board,start,end,options).next,undefined);
+    end.layer=1;
+  }
+});
+
 test('异网铜约束从焊盘草稿保留到路径、单步预览和活动板修订',()=>{
   const {target}=require('./pcb_steps.js');
   for(const gap of [0,3.25]){
