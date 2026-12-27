@@ -168,6 +168,35 @@
         ...(r.source?.id != null ? ['原语 ' + shown(r.source.id)] : []), where(r.source)]];
   }
 
+  const slots=v=>Array.isArray(v)&&v.length===9&&v.every(Number.isFinite);
+  function declaration(r) {
+    if(!text(r.id)||!text(r.model_status)||!text(r.transform_format)||r.geometry_checked!==false||
+        r.rotation_order_verified!==false||r.assembly_verified!==false)return null;
+    const values=r.raw_parameters, valid=r.transform_format==='nine_numbers';
+    if(valid?!slots(values):values!==null)return null;
+    const detail=valid?['尺寸字段 '+values.slice(0,3).join(' / '),'旋转字段 '+values.slice(3,6).join(' / '),
+      '偏移字段 '+values.slice(6).join(' / ')]:[title(r.transform_format)];
+    if(valid&&values.slice(0,3).some(n=>n<=0))detail.push('含非正尺寸字段，需核对原始模型');
+    return [[shown(r.title),shown(r.id)],[shown(r.model_id),shown(r.model_title),title(r.model_status)],detail];
+  }
+  function modelDiff(r) {
+    const keys={'3D Model':'模型引用','3D Model Title':'模型名称','3D Model Transform':'变换参数'};
+    if(!Object.hasOwn(keys,r.key)||!text(r.status)||!text(r.before?.status)||!text(r.after?.status))return null;
+    const transform=r.key==='3D Model Transform', detail=[title(r.status)];
+    const show=v=>v.status!=='present'?[title(v.status)]:transform?
+      [v.raw_parameters.join(' / ')]:[shown(v.value)];
+    if(transform){
+      for(const v of [r.before,r.after])if(v.status==='present'&&
+        (!slots(v.raw_parameters)||v.rotation_order_verified!==false||v.assembly_verified!==false))return null;
+      if(r.before.status==='present'&&r.after.status==='present'){
+        const changed=r.before.raw_parameters.flatMap((a,i)=>a===r.after.raw_parameters[i]?[]:[i+1]);
+        if((changed.length?'changed':'same_fields')!==r.status)return null;
+        if(changed.length)detail.push('变化位置 '+changed.join('、'));
+      }
+    }
+    return [[keys[r.key]],show(r.before),show(r.after),detail];
+  }
+
   function libraryResult(id, v) {
     const local = id === 'file.library';
     if ((!local && id !== 'file.compare_library') || !object(v) || ['issue','error','code','state'].some(k=>Object.hasOwn(v,k)) ||
@@ -176,10 +205,12 @@
     const end = v.offset + v.items.length;
     if ((v.items.length ? end > v.total : v.offset < v.total) || v.next_offset !== (end < v.total ? end : null)) return null;
     const defs = local ? {
+      models:['模型声明',['器件','引用 / 名称','文件原始参数'],declaration],
       devices:['内嵌器件编号对照',['器件 / 状态','符号 / 封装','编号对照'],device],
       pins:['符号引脚',['编号 / 原语','符号 / 来源','局部坐标 / 单元'],r=>terminal(r,true)],
       pads:['封装焊盘',['编号 / 原语','封装 / 来源','局部坐标 / 层'],r=>terminal(r,false)]
     } : {
+      models:['模型字段对照',['字段','前项','后项','差异'],modelDiff],
       numbers:['两项器件的编号计数',['编号','前项','后项','计数差异'],numberRow],
       pins:['同编号引脚字段对照',['编号','前项数量 / 来源','后项数量 / 来源','比较结果'],pair],
       pads:['同编号焊盘字段对照',['编号','前项数量 / 来源','后项数量 / 来源','比较结果'],pair],
@@ -194,7 +225,8 @@
       m.subject = shown(v.project.name) + ' · ' + shown(v.project.entry);
       m.notes.push('文件快照 SHA-256 · ' + v.project.sha256);
     } else if (v.units.stored_rotation !== 'deg' || !side(m,v.before,'前项') || !side(m,v.after,'后项')) return null;
-    m.notes.push('编号保留前导零，符号统计含所有单元。未编号焊盘的用途未知。编号或已比较字段相同，仍需另行核实装配。');
+    if(v.view==='models')m.warnings.push('按文件原始顺序显示，参数位置从 1 开始。未加载模型，也未核实旋转轴顺序、单位、实际尺寸和装配。');
+    else m.notes.push('编号保留前导零，符号统计含所有单元。未编号焊盘的用途未知。编号或已比较字段相同，仍需另行核实装配。');
     for (const row of v.items) {
       const cells = format(row,v);
       if (!cells) return null;

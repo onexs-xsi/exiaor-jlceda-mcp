@@ -14,6 +14,15 @@ const compare=(view,...items)=>({...slice(view,items),before:side('dev1'),after:
   units:{pins:'10 mil',pads:'mil',stored_rotation:'deg'}});
 const rendered=(id,v)=>{const m=libraryResult(id,v);assert.ok(m);return JSON.stringify(m);};
 
+test('mixed rotation slots remain raw and model assembly stays unverified',()=>{
+  const before={status:'present',raw_parameters:[0,3,4,90,15,10,0,0,0],assembly_verified:false,rotation_order_verified:false};
+  const row={...before,id:'D',model_status:'declared',transform_format:'nine_numbers',geometry_checked:false};
+  assert.match(rendered(local,library('models',row)),/非正尺寸/);
+  const change={key:'3D Model Transform',status:'changed',before,after:{...before,raw_parameters:[0,3,4,10,15,90,0,0,0]}};
+  assert.match(rendered(diff,compare('models',change)),/变化位置 4、6/);
+  assert.equal(libraryResult(diff,compare('models',{...change,status:'same_fields'})),null);
+});
+
 test('embedded device states keep unresolved comparisons distinct from a completed number count',()=>{
   const row={id:'dev',title:'连接器',status:'present',attributes_available:true,symbol:{id:'sym',status:'present',terminals:2},
     footprint:{id:'fp',status:'present',unnumbered:1,terminals:2},comparison_status:'compared',

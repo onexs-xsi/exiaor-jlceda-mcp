@@ -12,25 +12,16 @@ pub(super) struct Attributes {
 }
 
 fn transform(v: &str) -> Value {
-    if v.starts_with("v2:") {
+    if v.trim_start().starts_with("v2:") {
         return json!({"status":"unsupported_matrix"});
     }
-    if v.len() <= 512 {
-        let mut values = v.split(',');
+    if let Some(values) = super::library::model_values(v) {
         let mut params = json!({});
-        for field in PARAMS {
-            let Some(n) = values
-                .next()
-                .and_then(|v| v.trim().parse::<f64>().ok())
-                .filter(|n| n.is_finite())
-            else {
-                return json!({"status":"invalid_transform"});
-            };
+        for (field, n) in PARAMS.into_iter().zip(values) {
             params[field] = json!(n);
         }
-        if values.next().is_none() {
-            return json!({"status":"present","parameters":params});
-        }
+        return json!({"status":"present","parameters":params,"raw_parameters":values,
+          "rotation_order_verified":false,"assembly_verified":false});
     }
     json!({"status":"invalid_transform"})
 }
@@ -109,6 +100,15 @@ pub(super) fn compare(query: &Compare, a: &Attributes, b: &Attributes) -> Value 
         };
         let mut item = json!({"key":key,"before":old,"after":new,"status":status});
         if key == MODEL_KEYS[2] && old["status"] == "present" && new["status"] == "present" {
+            item["changes"] = json!(
+                (0..9)
+                    .filter_map(|i| {
+                        let a = &old["raw_parameters"][i];
+                        let b = &new["raw_parameters"][i];
+                        (a != b).then(|| json!({"slot":i+1,"before":a,"after":b}))
+                    })
+                    .collect::<Vec<_>>()
+            );
             item["changed_parameters"] = json!(
                 PARAMS
                     .iter()

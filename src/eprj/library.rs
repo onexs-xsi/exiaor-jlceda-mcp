@@ -353,17 +353,31 @@ fn device(d: &Embedded, index: &Index, project: &Project) -> Value {
     row
 }
 
+pub(super) fn model_values(s: &str) -> Option<[f64; 9]> {
+    if s.len() > 512 {
+        return None;
+    }
+    let mut input = s.split(',');
+    let mut values = [0.0; 9];
+    for item in &mut values {
+        *item = input
+            .next()?
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite())?;
+    }
+    input.next().is_none().then_some(values)
+}
+
 fn transform_format(value: &Value) -> &'static str {
     match value {
         Value::Null => "absent",
         Value::String(s) if s.len() > 512 => "value_omitted",
         Value::String(s) if s.trim().is_empty() => "absent",
-        Value::String(s) if s.starts_with("v2:") => "unsupported_matrix",
+        Value::String(s) if s.trim_start().starts_with("v2:") => "unsupported_matrix",
         Value::String(s) => {
-            let mut parts = s.split(',');
-            if parts.clone().count() == 9
-                && parts.all(|s| s.trim().parse::<f64>().is_ok_and(f64::is_finite))
-            {
+            if model_values(s).is_some() {
                 "nine_numbers"
             } else {
                 "invalid"
@@ -422,6 +436,16 @@ fn model(d: &Embedded) -> Value {
         Value::Null
     };
     row["geometry_checked"] = json!(false);
+    let values = row["transform"].as_str().and_then(model_values);
+    row["raw_parameters"] = json!(values);
+    row["nonpositive_size_slots"] = json!(values.map(|v| {
+        (0..3)
+            .filter(|&i| v[i] <= 0.)
+            .map(|i| i + 1)
+            .collect::<Vec<_>>()
+    }));
+    row["rotation_order_verified"] = json!(false);
+    row["assembly_verified"] = json!(false);
     row
 }
 

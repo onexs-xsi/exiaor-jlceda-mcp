@@ -254,6 +254,13 @@ fn model_parameters_and_opaque_data_are_bounded_and_never_evaluated() {
         page["items"][2]["changed_parameters"],
         json!(["rotZ", "offX"])
     );
+    assert_eq!(
+        page["items"][2]["changes"],
+        json!([
+            {"slot":4,"before":90.0,"after":45.0},{"slot":7,"before":1.0,"after":5.0}
+        ])
+    );
+    assert_eq!(page["items"][2]["after"]["rotation_order_verified"], false);
     for (value, status) in [
         ("v2:opaque", "unsupported_matrix"),
         ("1,2,3", "invalid_transform"),

@@ -228,6 +228,8 @@ fn mixed_coordinate_pairs_and_wrong_target_types_are_explicit() {
 fn model_transform_syntax_is_not_geometry_validation() {
     for (value, status) in [
         ("1,2,3,4,5,6,7,8,9", "nine_numbers"),
+        ("0,2,-3,90,45,10,0,0,0", "nine_numbers"),
+        ("  v2:opaque", "unsupported_matrix"),
         ("v2:opaque", "unsupported_matrix"),
         ("   ", "absent"),
         ("1,2,3", "invalid"),
@@ -241,6 +243,11 @@ fn model_transform_syntax_is_not_geometry_validation() {
         let page = read(&dir, json!({"view":"models"})).unwrap();
         let model = &page["items"][0];
         assert_eq!(model["transform_format"], status);
+        assert_eq!(model["raw_parameters"].is_array(), status == "nine_numbers");
+        if value.starts_with("0,") {
+            assert_eq!(model["nonpositive_size_slots"], json!([1, 3]));
+        }
+        assert_eq!(model["assembly_verified"], false);
         assert_eq!(
             model["transform"],
             json!((status == "nine_numbers").then_some(value))

@@ -270,6 +270,7 @@ $projectName = Read-Host '输入已打开的完整工程名'
 - `footprint.unnumbered` 单列未编号的焊盘。缺少 `num`、值为 `null` 或空白时，不妨碍核对同一封装中有编号的焊盘。全部未编号时显示 `no_numbered_pads`。无法辨认的编号会产生 `uncertain_numbers`，需要检查原始记录。
 - `symbols`、`footprints` 列出文档与端子摘要。`pins` 和 `pads` 可按所属 `document_id`、编号 `number` 筛选。局部引脚坐标单位为 10 mil，焊盘坐标及名义尺寸单位为 mil，角度单位为度。
 - `attributes` 查看器件元数据和来源位置，`models` 查看显式的模型引用及变换字段。`nine_numbers` 仅表示读到九个有限数值。没有下载或加载模型，也没有核对装配位置。
+- 模型视图的 `raw_parameters` 按存储顺序列出九个数。前三项中非正值的位置列在 `nonpositive_size_slots`，位置从 1 开始。两份声明都可解析时，`file.compare_library` 在 `changes` 中列出变化位置及前后数值。中控台可直接查看。参数名仅作字段标签，轴顺序、混合旋转、实际单位及装配仍需在宿主中独立验证。
 
 ### 比较两个内嵌器件
 
