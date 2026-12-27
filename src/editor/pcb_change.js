@@ -275,6 +275,7 @@ const pcbDelta = (c,id,before,after,evidence={},rebuild) => {
         (["add_track","add_via"].includes(c.kind) && c.net==="");
     const removesPossibleDefault=c.kind==="remove" &&
         ["npth_pad","copper_line","through_via"].includes(c.primitive);
+    const removesPour=c.kind==="remove" && c.primitive==="copper_pour";
     const collect=src=>{
         let head=null,target=null,targetHeader=null,targetPosition=null,numbered=true,position=0;
         const attrs=new Map(),peers=[],defaults=new Map(),fillIds=new Set();
@@ -297,10 +298,10 @@ const pcbDelta = (c,id,before,after,evidence={},rebuild) => {
             }
             if (!head) return null;
             if (header.ticket!==++position) numbered=false;
-            if (c.kind==="rebuild_pour" && header.type==="POURED") {
+            if ((c.kind==="rebuild_pour" || removesPour) && header.type==="POURED") {
                 if (typeof header.id!=="string" || fillIds.size>=30000 || fillIds.has(header.id)) return null;
                 fillIds.add(header.id);
-                const owned=pcbFillRecord(record,c);
+                const owned=removesPour?pcbRemovalFillRecord(record,c):pcbFillRecord(record,c);
                 if (owned===undefined || owned && fill) return null;
                 if (owned) {fill=owned;continue;}
             }
@@ -326,7 +327,7 @@ const pcbDelta = (c,id,before,after,evidence={},rebuild) => {
                 }
             }
         }
-        return head?{head,target,targetHeader,targetPosition,targetPeerPosition,attrs,numbered,peers,defaults,fill}:null;
+        return head?{head,target,targetHeader,targetPosition,targetPeerPosition,attrs,numbered,peers,defaults,fill,fillIds}:null;
     };
     try {
         const a=collect(before),b=collect(after);
@@ -354,7 +355,9 @@ const pcbDelta = (c,id,before,after,evidence={},rebuild) => {
                 source_path_nonempty:b.fill.body.path.length!==0,derived_record_changed:!pcbEqual(a.fill,b.fill)};
             return true;
         }
-        if (c.kind==="remove") return pcbStandaloneUnlocked(a.target) && b.target===null;
+        if (c.kind==="remove") return pcbStandaloneUnlocked(a.target) && b.target===null &&
+            (!removesPour || b.fill===null && pcbDerivedAgrees(rebuild?.before??null,a.fill) &&
+                !(a.fill && b.fillIds.has(a.fill.id)));
         if(c.kind==="modify_npth_pad"){
             if(!pcbCenteredRoundNpth(a.target)||!pcbCenteredRoundNpth(b.target)||
                 !pcbEqual(a.targetHeader,b.targetHeader)||a.targetPosition!==b.targetPosition||
@@ -563,8 +566,7 @@ const pcbDesignatorAgrees = async (c,state,source) => {
     if (placement?.id!==c.component_id || placement.locked!==false || placement.designator!==c.designator)
         return false;
     const d=pcbDirectRecord(source,c.component_id,"component");
-    const pairs=[["x","y"],["positionX","positionY"]].filter(([x,y])=>d && (Object.hasOwn(d,x)||Object.hasOwn(d,y)));
-    if (!d || d.layerId!==placement.layer || !pairs.length || !pairs.every(([x,y])=>d[x]===placement.at.x && d[y]===placement.at.y) ||
+    if (!d || d.layerId!==placement.layer || !pcbSourcePoseAt(d,placement.at) ||
         !Number.isFinite(d.angle) || (d.angle-placement.rotation)%360!==0) return false;
     let value=null;
     const all=pcbVisitRecords(source,r=>{
@@ -879,6 +881,12 @@ const inspectChange = async (c, source) => {
                     before.derived=await pcbCurrentFill(c,item,native);
                     if (before.derived===undefined) return {issue:"pcb_fill_unverified"};
                 }
+                if(c.kind==="remove" && category==="copper_pour"){
+                    const witness={};
+                    before.derived=await pcbCurrentFill({...c,layer:before.layer},item,native,witness);
+                    if(before.derived===undefined)return {issue:"pcb_ownership_unverified"};
+                    before.other_fill_inventory_sha256=witness.peers;
+                }
                 if (category==="npth_pad"){
                     if (!await pcbPadHasNoOwner(c.id)) return {issue:"pcb_ownership_unverified"};
                     const {padType:type,width,height}=direct.defaultPad;
@@ -986,7 +994,7 @@ const inspectChange = async (c, source) => {
     return (await sameTab()) ? {before,...(routeEvidence?{route_constraints:routeEvidence}:{})} : {issue:"pcb_changed"};
 };
 
-const applyChange = async (c, before, expires) => {
+const applyChange = async (c, before, expires, initial) => {
     const category = pcbCategory(c);
     const api = pcbApi(category);
     if (!api || !(await sameTab()) || (expires != null && Date.now() >= expires * 1000)) return null;
@@ -1048,6 +1056,20 @@ const applyChange = async (c, before, expires) => {
         break;
     case "remove":
         if (category === "component" || before?.scope !== "direct_pcb" || before.id !== c.id || before.locked !== false) return null;
+        if(category==="copper_pour"){
+            const item=await api.get(c.id),target={...c,layer:before.layer};
+            if(!item || !await sameTab() || !Object.hasOwn(before,"derived"))return {precondition_failed:true};
+            const {scope,derived,other_fill_inventory_sha256,may_remove_unused_unassigned_net,...definition}=before;
+            const witness={};
+            const original=pcbFillState(await item.getCopperRegion(),target);
+            if(original===undefined || !pcbEqual(pcbSnapshot(category,item),definition) ||
+                !pcbEqual(await pcbCompactFill(original),derived) || !pcbEqual(await pcbListedFill(target,original?.id,witness),original) ||
+                witness.peers!==other_fill_inventory_sha256 ||
+                !await sameTab() || initial && !sameNativeSource(initial,await eda.sys_FileManager.getDocumentSource(),pcb.uuid,"PCB") ||
+                !await sameTab() || expires!=null && Date.now()>=expires*1000)return {precondition_failed:true};
+            if(await api.delete(c.id)!==true)return null;
+            return original?{id:c.id,previous_derived:original}:{id:c.id};
+        }
         return (await api.delete(c.id)) === true ? {id:c.id} : null;
     case "add_track":
         changed = await api.create(c.net, c.layer, c.start.x, c.start.y, c.end.x, c.end.y, c.line_width, false);
@@ -1089,6 +1111,11 @@ const verifyChange = async (c, id, before, receipt) => {
     if (c.kind === "remove") {
         // A miss on a single native ID can return an empty list.
         if (!before || before.id !== id || (item!=null && !(Array.isArray(item) && item.length===0))) return false;
+        if(category==="copper_pour"){
+            const witness={};
+            if(!Object.hasOwn(before,"derived") || await pcbListedFill({...c,layer:before.layer},before.derived?.id,witness)!==null ||
+                witness.peers!==before.other_fill_inventory_sha256)return false;
+        }
         const remaining = await api.getAllPrimitiveId();
         return Array.isArray(remaining) && remaining.every(v=>typeof v==="string" && v.length>0 && v!==id) && await sameTab();
     }

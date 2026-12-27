@@ -53,6 +53,17 @@ const pcbFillRecord = (record,c) => {
         ![true,false,0,1].includes(body.fill) || !Number.isFinite(body.strokeWidth) || body.strokeWidth<0) return undefined;
     return {id,body};
 };
+// Inner-plane fills can lack a pour boundary. Keep their complete source
+// records among the protected peers. At preflight require a matching native
+// region without an owner before classifying an unbound row this way.
+const pcbRemovalFillRecord=(record,c,unowned)=>{
+    const d=record.body();
+    if(d && typeof d==="object" && !Array.isArray(d) && (d.targetId==null || d.targetId==="")){
+        const id=record.header.id;
+        return pcbFillId(id) && (unowned===undefined || unowned.has(id))?null:undefined;
+    }
+    return pcbFillRecord(record,c);
+};
 const pcbDerivedAgrees = (native,source) => {
     if (native===null || source===null) return native===null && source===null;
     if (!native || !source || native.id!==source.id) return false;
@@ -60,18 +71,49 @@ const pcbDerivedAgrees = (native,source) => {
     return native.fill_count===1 && source.body.path.length>0 && pcbEqual(native.geometry,{
         fill:Boolean(source.body.fill),width:source.body.strokeWidth,path:pcbFillContours(source.body.path)});
 };
-const pcbCurrentFill = async (c,item,source) => {
-    if (typeof item.getCopperRegion!=="function" || typeof item.rebuildCopperRegion!=="function" ||
+// getCopperRegion() belongs to the boundary. The separate Poured inventory
+// remains queryable after that boundary is deleted and can reveal an orphan.
+const pcbListedFill=async(c,previousId,witness)=>{
+    if(!await sameTab())return undefined;
+    const rows=await eda.pcb_PrimitivePoured.getAll();
+    if(!Array.isArray(rows)||rows.length>30000||!await sameTab())return undefined;
+    let result=null;
+    const ids=new Set(),peers=[];
+    witness.unowned=new Set();
+    for(const row of rows){
+        const id=row.getState_PrimitiveId(),owner=row.getState_PourPrimitiveId();
+        if(!pcbFillId(id)||ids.has(id))return undefined;
+        ids.add(id);
+        if(owner!==c.id){
+            const layer=row.getState_Layer();
+            if(id===previousId || owner!=null && !pcbFillId(owner) || !Number.isSafeInteger(layer))return undefined;
+            if(owner==null)witness.unowned.add(id);
+            peers.push([id,owner??null,layer]);
+            continue;
+        }
+        if(result || row.getState_PrimitiveType()!=="Poured")return undefined;
+        result=pcbFillState(row,c);
+        if(!result)return undefined;
+    }
+    peers.sort((a,b)=>a[0]<b[0]?-1:1);
+    const bytes=new globalThis.TextEncoder().encode(JSON.stringify(peers));
+    const hash=new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256",bytes));
+    witness.peers=Array.from(hash,b=>b.toString(16).padStart(2,"0")).join("");
+    return result;
+};
+const pcbCurrentFill = async (c,item,source,witness=null) => {
+    if (typeof item.getCopperRegion!=="function" || !witness && typeof item.rebuildCopperRegion!=="function" ||
         !await sameTab()) return undefined;
     const observed=pcbFillState(await item.getCopperRegion(),c);
-    if (observed===undefined || !await sameTab()) return undefined;
+    if (observed===undefined || !await sameTab() ||
+        witness && !pcbEqual(observed,await pcbListedFill(c,observed?.id,witness))) return undefined;
     let fill=null;
     const ids=new Set();
     const valid=pcbVisitRecords(source,r=>{
         if (r.header.type!=="POURED") return true;
         if (typeof r.header.id!=="string" || ids.size>=30000 || ids.has(r.header.id)) return false;
         ids.add(r.header.id);
-        const match=pcbFillRecord(r,c);
+        const match=witness?pcbRemovalFillRecord(r,c,witness.unowned):pcbFillRecord(r,c);
         if (match===undefined || match && fill) return false;
         if (match) fill=match;
         return true;

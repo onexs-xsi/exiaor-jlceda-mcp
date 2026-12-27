@@ -147,6 +147,8 @@ $graphic = Read-Capability 'pcb.preview' ($pcb + @{
 
 ## 确认、保存与异常核对
 
+删除覆铜边框时，用 `remove` 指定 `primitive: copper_pour` 和边框 ID。预览的 `before.derived` 为 `null` 表示未观察到该边框的生成区，有生成区时显示其 ID、子填充数量及形状摘要。执行只调用一次边框删除，随后核对边框及其生成区已从板源和原生清单消失，并复查其他生成区的 ID、归属和层。当前支持每个边框至多一个可核实生成区、其中至多一个子填充。读回仍有残留或出现旁路变化时，请查回执与活动 PCB，不要重放删除。
+
 工作流的 `next.args` 应整份送入 `pcb.preview`，其中包含当时修订和本步保护字段。独立图元操作可直接预览。核对预览的 `pcb`、`before`、`request.change`、`save_scope`、`expires_unix`。确认后，把预览原样返回的 `request` 与 `plan_id` 交给写入入口。以下以已预览的丝印弧为例。
 
 ```powershell

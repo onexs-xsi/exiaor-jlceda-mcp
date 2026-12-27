@@ -52,6 +52,8 @@ const OBSERVED: &str = concat!(
 const DRC: &str = concat!(
     include_str!("editor/pcb_guard.js"),
     "\n",
+    include_str!("editor/source_guard.js"),
+    "\n",
     include_str!("editor/pcb_drc.js")
 );
 

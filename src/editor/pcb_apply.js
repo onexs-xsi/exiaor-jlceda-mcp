@@ -21,7 +21,8 @@ return readPcb(async () => {
     let delta=null;
     const unknown = () => ({state:"unknown", id, accepted, applied, saved, verified:false, phase,delta});
     try {
-        const receipt = await applyChange(q.change, live.before, q.expires);
+        const receipt = await applyChange(q.change, live.before, q.expires,initial);
+        if(receipt?.precondition_failed===true)return rejected();
         if (!receipt) return unknown();
         id = receipt.id;
         accepted = true;
@@ -38,7 +39,8 @@ return readPcb(async () => {
             if (typeof source!=="string" || !source) return unknown();
             const mark=guardSource(source,pcb.uuid,"PCB");
             const evidence={};
-            const rebuild=q.change.kind==="rebuild_pour"?{before:receipt.previous_derived,after:receipt.derived}:undefined;
+            const rebuild=q.change.kind==="rebuild_pour" || q.change.kind==="remove" && q.change.primitive==="copper_pour" ?
+                {before:receipt.previous_derived,after:receipt.derived}:undefined;
             if (pcbDelta(q.change,id,initial,source,evidence,rebuild)) {delta=evidence;changedStamp=mark;changedSource=source;break;}
             if (mark!==q.guard) return unknown();
         }

@@ -4,7 +4,7 @@ const {readFileSync} = require("node:fs");
 const {join} = require("node:path");
 const {webcrypto} = require("node:crypto");
 
-const sourceCode = ["pcb_guard.js", "pcb_drc.js"]
+const sourceCode = ["pcb_guard.js", "source_guard.js", "pcb_drc.js"]
     .map(name => readFileSync(join(__dirname, "..", "editor", name), "utf8")).join("\n");
 const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
 const observe = new AsyncFunction("req", "uuid", "eda", "globalThis", "crypto", sourceCode);
@@ -114,6 +114,22 @@ test("continuations require a batch, cannot refresh and cannot proceed without a
     delete f.globals.crypto;
     assert.equal((await f.read({mode:"run"})).issue,"drc_digest_unavailable");
     assert.equal(f.calls.includes("refresh"),false);
+});
+
+test("DRC preserves quoted header separators and refuses duplicate identity fields before refreshing",async()=>{
+    const f=fixture(),raw=(outer,inner)=>outer+"||"+inner+"|\nrecord|";
+    const outer=JSON.stringify({type:"DOCHEAD",comment:'literal "||" in header'}),
+        inner=JSON.stringify({uuid:"board",docType:"PCB",note:"left||right"});
+    f.source=()=>raw(outer,inner);
+    const first=await f.read({mode:"run"});
+    assert.equal(first.state,"failed");
+    assert.equal((await f.read({offset:1,batch_id:first.batch_id})).batch_id,first.batch_id);
+    for(const invalid of [raw(outer,'{"uuid":"other","uuid":"board","docType":"PCB"}'),
+        raw('{"type":"foreign","type":"DOCHEAD"}',inner)]){
+        f.calls.length=0;f.source=()=>invalid;
+        assert.equal((await f.read({mode:"run"})).issue,"drc_source_unavailable");
+        assert.equal(f.calls.includes("refresh"),false);
+    }
 });
 
 test("malformed, partial and excessive native data remain distinguishable", async () => {

@@ -5,14 +5,12 @@ const {join} = require("node:path");
 
 const script = name => readFileSync(join(__dirname, "..", "editor", name), "utf8");
 const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
-const withGuard = name => new AsyncFunction("req", "uuid", "eda",
-    script("pcb_guard.js") + "\n" + script(name));
 const inspect = new AsyncFunction("req","uuid","eda",["pcb_guard.js","pcb_source.js","pcb_inspect.js"].map(script).join("\n"));
 const padLinks = new AsyncFunction("req","uuid","eda",
     ["pcb_guard.js","source_guard.js","pcb_source.js","pcb_observation.js","pcb_pad_links.js"].map(script).join("\n"));
 const observed = new AsyncFunction("req","uuid","eda",
     ["pcb_guard.js","source_guard.js","pcb_source.js","pcb_observation.js","pcb_netlist.js","pcb_observed_views.js"].map(script).join("\n"));
-const drc = withGuard("pcb_drc.js");
+const drc = new AsyncFunction("req","uuid","eda",["pcb_guard.js","source_guard.js","pcb_drc.js"].map(script).join("\n"));
 const input = args => ({input:{offset:0, limit:20, ...args}});
 const doc = {documentType:3, parentProjectUuid:"project", uuid:"pcb", tabId:"tab"};
 const host = (extra = {}) => ({

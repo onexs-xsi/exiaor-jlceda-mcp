@@ -78,6 +78,12 @@ function host(sameTab = async () => true) {
     family("pcb_PrimitivePour","Pour",(Net,Layer,ComplexPolygon,PourFillMethod,PreserveSilos,PourName,PourPriority,LineWidth) =>
         ({Net,Layer,ComplexPolygon,PourFillMethod,PreserveSilos,PourName,PourPriority,LineWidth}));
     family("pcb_PrimitiveComponent","Component",() => ({}));
+    const getPour=eda.pcb_PrimitivePour.get;
+    eda.pcb_PrimitivePour.get=async id=>{
+        const boundary=await getPour(id);
+        return boundary && {...boundary,getCopperRegion:async()=>undefined};
+    };
+    eda.pcb_PrimitivePoured={getAll:async()=>[]};
     eda.pcb_PrimitiveComponent.getAll = async () => [];
     eda.pcb_PrimitiveComponent.modify = async (id, props) => {
         writes.push("modify");
@@ -213,6 +219,11 @@ test("designator move binds the visible attribute and its individual owner witho
     label.ValueVisible=true;component.positionX=7;component.positionY=9;
     assert.equal((await f.inspectChange(c)).issue,"pcb_ownership_unverified");
     delete component.positionX;delete component.positionY;
+    component.x=1000;owner.X=1000+2.2737367544323206e-13;
+    assert.equal((await f.inspectChange(c)).issue,undefined);
+    owner.X+=.000001;
+    assert.equal((await f.inspectChange(c)).issue,"pcb_ownership_unverified");
+    component.x=4;owner.X=4;
     const old=source(),{before}=await f.inspectChange(c);
     assert.equal(before.component_id,"part");assert.deepEqual(f.writes,[]);
     assert.deepEqual(await f.applyChange(c,before),{id:"label"});
@@ -288,6 +299,52 @@ test("resize changes only the selected four-sided source outline and preserves i
     assert.equal(f.pcbDelta(c,id,old,await f.eda.sys_FileManager.getDocumentSource()),true);
     raw.Source.width++;assert.equal(f.pcbDelta(c,id,old,await f.eda.sys_FileManager.getDocumentSource()),false);
     assert.deepEqual(f.writes,["create","resize"]);
+});
+
+test("removing a rebuilt pour verifies disappearance of precisely its derived region before and after saving",async()=>{
+    const c={kind:"remove",primitive:"copper_pour",id:"boundary"};
+    const fill=(id,owner)=>state({PrimitiveId:id,PrimitiveType:"Poured",Layer:2,PourPrimitiveId:owner,
+        PourFills:[{id:"child-"+id,path:polygon([ring]),lineWidth:0,fill:true}]});
+    const body=owner=>({targetId:owner,partitionId:null,strokeWidth:0,fill:1,path:[ring]});
+    for(const mode of ["clean","source_orphan","getter_orphan","reassigned","sibling_source_lost","sibling_getter_lost",
+        "before_dispatch","after_save"]){
+        const result=await exerciseSave({change:c,setup:async h=>{
+            const boundary=sourceBody("POUR"),shape={PrimitiveId:c.id,PrimitiveType:"Pour",PrimitiveLock:false,
+                Net:"N",Layer:2,ComplexPolygon:polygon([ring]),PourFillMethod:"solid",PreserveSilos:false,LineWidth:1,
+                PourName:"main",PourPriority:1};
+            let present=true,priorReads=0,postReads=0;
+            h.eda.sys_FileManager.getDocumentSource=async()=>{
+                const rows=present?[rec("POUR",c.id,boundary)]:[];
+                rows.push(rec("POURED","plane",body(null)));
+                if(present || mode!=="sibling_source_lost")rows.push(rec("POURED","sibling",body("other")));
+                if(present || ["source_orphan","reassigned"].includes(mode))
+                    rows.push(rec("POURED","fill",body(!present && mode==="reassigned"?"other":c.id)));
+                return emit(rows);
+            };
+            const region=fill("fill",c.id);
+            const api=h.eda.pcb_PrimitivePour;
+            api.get=async id=>present && id===c.id?{...state(shape),getCopperRegion:async()=>region}:undefined;
+            api.getAllPrimitiveId=async()=>present?[c.id]:[];
+            api.delete=async id=>{assert.equal(id,c.id);present=false;h.writes.push("delete boundary");return true;};
+            h.eda.pcb_PrimitivePoured.getAll=async()=>{
+                const rows=present || mode!=="sibling_getter_lost"?[fill("sibling","other")]:[];
+                rows.push(fill("plane",undefined));
+                if(present || mode==="getter_orphan")rows.push(region);
+                if(!present && mode==="reassigned")rows.push(fill("fill","other"));
+                if(present && ++priorReads>=3 && mode==="before_dispatch")rows.push(fill("unexpected","other"));
+                if(!present && ++postReads>=2 && mode==="after_save")rows.push(region);
+                return rows;
+            };
+            const preview=await h.inspectChange(c);
+            assert.equal(preview.before.derived.id,"fill");
+            assert.match(preview.before.other_fill_inventory_sha256,/^[a-f0-9]{64}$/);
+            return preview.before;
+        }});
+        assert.equal(result.reply.state,mode==="clean"?"verified":mode==="before_dispatch"?"rejected":"unknown",mode);
+        assert.equal(result.saves,["clean","after_save"].includes(mode)?1:0,mode);
+        assert.deepEqual(result.writes,mode==="before_dispatch"?[]:["delete boundary"],mode);
+        if(mode==="after_save")assert.equal(result.reply.saved,true);
+    }
 });
 
 test("partial text editing preserves omitted style, exact layer and other source records",async()=>{

@@ -64,12 +64,11 @@ return readPcb(async () => {
         let line = (end < 0 ? source : source.slice(0, end)).trimEnd();
         if (line.endsWith("|")) line = line.slice(0, -1);
         else if (end >= 0) stop("drc_source_unavailable");
-        const split = line.indexOf("||");
-        if (split < 0) stop("drc_source_unavailable");
         let meta, head;
         try {
-            meta = JSON.parse(line.slice(0, split));
-            head = JSON.parse(line.slice(split + 2));
+            const [outer,inner]=sourceFields(line);
+            meta = sourceHeaderObject(outer);
+            head = sourceHeaderObject(inner);
         } catch {
             stop("drc_source_unavailable");
         }
