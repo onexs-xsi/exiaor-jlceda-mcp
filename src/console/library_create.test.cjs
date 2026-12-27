@@ -403,3 +403,113 @@ test('dual-row controls require a visible explicit confirmation against unchange
     if(scenario==='manual')assert.equal(data.name,'临时修改');
   }
 });
+
+const quad={count:'4',gapX:'4',gapY:'4.5',pitch:'0.5',length:'0.8',width:'0.25',
+  ep:'center',epWidth:'2.4',epHeight:'2.4'};
+
+test('four-side top view starts upper left, winds counterclockwise and swaps X/Y extents on horizontal rows',()=>{
+  const request=api.quadRow(project,quad),pins=request.terminals;
+  assert.equal(pins.length,17);
+  assert.equal(request.designator,'U?');
+  const centres=[
+    [-78.74,29.528],[-78.74,9.843],[-78.74,-9.843],[-78.74,-29.528],
+    [-29.528,-88.583],[-9.843,-88.583],[9.843,-88.583],[29.528,-88.583],
+    [78.74,-29.528],[78.74,-9.843],[78.74,9.843],[78.74,29.528],
+    [29.528,88.583],[9.843,88.583],[-9.843,88.583],[-29.528,88.583],[0,0]];
+  assert.deepEqual(pins.map(t=>[t.pad_x,t.pad_y]),centres);
+  assert.deepEqual(pins.map(t=>t.number),Array.from({length:16},(_,i)=>String(i+1)).concat('EP'));
+  assert.deepEqual(pins.map(t=>t.pin_y),[70,50,30,10,-10,-30,-50,-70,-70,-50,-30,-10,10,30,50,70,-90]);
+  const layout=api.geometry(request);
+  for(const [i,t] of layout.entries()){
+    assert.equal(t.pin_rotation,i<8?180:0);
+    assert.deepEqual([t.pad_width,t.pad_height],i===16?[94.488,94.488]:
+      Math.floor(i/4)%2===0?[31.496,9.843]:[9.843,31.496]);
+  }
+  assert.equal(pins[16].direction,'undefined');
+  assert.equal(pins[16].side,'right');
+  const {root,window}=dom(),table=window.libraryCreate.terminals(pins);
+  root.append(table.label);
+  const chosen=findAll(root,n=>n.localName==='input'&&n.value==='P5');
+  assert.equal(chosen.length,1);
+  chosen[0].value='DATA';
+  const args={...request,terminals:JSON.parse(JSON.stringify(table.value()))};
+  const result={...read,request:args,layout:api.geometry(args)};
+  assert.deepEqual(api.preview(result,args).rows[4][0],['5','DATA']);
+  result.layout[4].pad_height=9.843;
+  assert.equal(api.preview(result,args),null);
+});
+
+test('four sides keep central pads on the axes and enforce 128 terminals including independent EP',()=>{
+  const plain={...quad,ep:'none'},wide={...plain,gapX:'20',gapY:'20'};
+  const single=api.quadRow(project,{...plain,count:'1',gapX:'2.54',gapY:'5.08'});
+  assert.deepEqual(single.terminals.map(t=>[t.pad_x,t.pad_y]),[[-50,0],[0,-100],[50,0],[0,100]]);
+  assert.equal(api.quadRow(project,{...wide,count:'32'}).terminals.length,128);
+  assert.equal(api.quadRow(project,{...wide,count:'31',ep:'center'}).terminals.length,125);
+  for(const count of ['0','2.5','33','-4','04'])assert.throws(()=>api.quadRow(project,{...wide,count}));
+  assert.throws(()=>api.quadRow(project,{...wide,count:'32',ep:'center'}),/128/);
+  for(const patch of [{length:'0'},{length:'256'},{pitch:'0.000001'},{gapX:'0.9'},{gapY:'1.5'},
+      {width:'0.5'},{epWidth:'3.2'},{epHeight:'3.701'},{ep:'other'},{gapX:'1e2'},{gapY:'1.2345678'}])
+    assert.throws(()=>api.quadRow(project,{...quad,...patch}),undefined,JSON.stringify(patch));
+});
+
+test('touching corners are rejected after quantization, a single 0.001 mil gap is distinct',()=>{
+  // 20 mil pitch and 30 x 10 mil pads: pads 4 and 5 touch at (-35,-35).
+  const exact={...quad,pitch:'0.508',gapX:'2.54',gapY:'2.54',length:'0.762',width:'0.254',ep:'none'};
+  for(const gapX of ['2.54','2.53995','2.54002'])assert.throws(()=>api.quadRow(project,{...exact,gapX}),/接触或重叠/);
+  const pins=api.quadRow(project,{...exact,gapX:'2.54005'}).terminals;
+  assert.equal(pins[3].pad_x,-50.001);
+  assert.equal(pins[4].pad_x,-30);
+  assert.equal(pins[4].pad_height,30);
+  assert.equal(pins[4].pad_width,10);
+});
+
+test('four-side replacement binds exact user numbering and refuses incomplete or resumed designs',()=>{
+  const current={...project,designator:'IC?',name:'测试器件',supplier_part:'C456',body_height:200,
+    terminals:[{number:'9',name:'CLK',direction:'input'},{number:'EP',name:'底板',direction:'passive'}]};
+  const original=structuredClone(current);
+  const next=api.quadRow(current,quad);
+  assert.equal(next.terminals[8].name,'CLK');
+  assert.equal(next.terminals[8].direction,'input');
+  assert.equal(next.terminals[16].name,'底板');
+  assert.equal(next.terminals[16].direction,'passive');
+  assert.deepEqual([next.name,next.designator,next.supplier_part,next.body_height],[current.name,'IC?','C456',200]);
+  for(const patch of [{body_height:180},{library_id:'foreign'},{continue_plan_id:plan_id},
+      {terminals:[{}]},{terminals:[{number:'1'},{number:'1'}]},{terminals:[{number:'01'}]}])
+    assert.throws(()=>api.quadRow({...current,...patch},quad));
+  assert.throws(()=>api.quadRow(current,{...quad,ep:'none'}));
+  assert.deepEqual(current,original);
+});
+
+test('four-side generation only fills the reviewed local form and keeps the dual-row defaults independent',async()=>{
+  for(const scenario of ['cancel','form','distance','overlap','apply']){
+    let count=0;
+    const input={...project};
+    const {root,commits}=assistant(input,async(title,detail)=>{
+      count++;
+      assert.match(title,/四边/);
+      assert.match(detail,/1 脚.*逆时针/);
+      assert.match(detail,/EP .*中心 \(0, 0\)/);
+      if(scenario==='form')input.name='新输入';
+      if(scenario==='distance')pick('上下中心距 Y · mm').value='6';
+      return scenario!=='cancel';
+    });
+    const pick=label=>findAll(root,n=>n.attributes.get('aria-label')===label)[0];
+    assert.equal(pick('双排编号').value,'wrap');
+    assert.equal(pick('同列脚距 · mm').value,'1.27');
+    const ep=pick('四边 · 中心散热焊盘');
+    assert.ok(pick('四边 · EP 宽 X · mm').disabled);
+    ep.value='center';await ep.fire('change');
+    assert.equal(pick('四边 · EP 宽 X · mm').disabled,false);
+    if(scenario==='overlap')pick('焊盘宽 · 沿边 mm').value='0.55';
+    assert.equal(commits.length,0);
+    await named(root,'生成四边参数').fire();
+    assert.equal(count,scenario==='overlap'?0:1);
+    assert.equal(commits.length,scenario==='apply'?1:0);
+    if(scenario==='apply'){
+      assert.deepEqual(commits[0],api.quadRow(project,quad));
+      assert.equal(findAll(root,n=>n.localName==='svg').length,2);
+      assert.match(root.textContent,/17 对端子/);
+    }
+    assert.equal(pick('中心散热焊盘').value,'none');
+  }
+});

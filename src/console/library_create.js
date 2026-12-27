@@ -114,14 +114,19 @@
   }
   const toMil=(nm,halfSteps=2)=>Math.sign(halfSteps)*Math.round(Math.abs(halfSteps)*nm*5/254)/1000;
 
-  function dualRow(base,spec){
+  function rowCount(base,spec,edges){
     if(!obj(base) || base.library_id!=null && base.library_id!=='' && base.library_id!=='project')throw Error('请先选择当前工程库。');
     if(base.continue_plan_id!=null)throw Error('续建须沿用原设计，不能生成新布局。');
-    if(!obj(spec)||!['wrap','pairs'].includes(spec.order)||!['none','center'].includes(spec.ep))
-      throw Error('请核对双排编号和中心焊盘选项。');
-    const exposed=spec.ep==='center', n=Number(spec.count), limit=exposed?63:64;
+    if(!obj(spec)||!['none','center'].includes(spec.ep))throw Error('请核对中心焊盘选项。');
+    const n=Number(spec.count),limit=Math.floor((spec.ep==='center'?127:128)/edges);
     if(!/^[1-9]\d?$/.test(spec.count)||!integer(n,1,limit))
       throw Error('每侧请填 1–'+limit+' 个端子。连同中心焊盘最多 128 个。');
+    return n;
+  }
+
+  function dualRow(base,spec){
+    const n=rowCount(base,spec,2);
+    if(!['wrap','pairs'].includes(spec.order))throw Error('请核对双排编号。');
     const gap=millimetres(spec.gap,'两列中心距'), pitch=millimetres(spec.pitch,'同列脚距');
     const width=toMil(millimetres(spec.width,'焊盘宽')),height=toMil(millimetres(spec.height,'焊盘高'));
     const pins=[];
@@ -132,6 +137,34 @@
       pins.push({number:String(i+1),name:'P'+(i+1),side:left?'left':'right',direction:'undefined',
         pin_y:level*10,pad_x:toMil(gap,left?-1:1),pad_y:toMil(pitch,level),pad_width:width,pad_height:height});
     }
+    return finishLayout(base,spec,pins,'双排',spec.order==='wrap'?'U?':'J?');
+  }
+
+  function quadRow(base,spec){
+    const n=rowCount(base,spec,4),pitch=millimetres(spec.pitch,'同边脚距');
+    const x=toMil(millimetres(spec.gapX,'左右中心距'),1),y=toMil(millimetres(spec.gapY,'上下中心距'),1);
+    const length=toMil(millimetres(spec.length,'焊盘长')),width=toMil(millimetres(spec.width,'焊盘宽'));
+    const pins=[];
+    // Top view: down the left side, right along the bottom, up the right
+    // side, then left along the top. Swap dimensions instead of a rotation.
+    for(let i=0;i<4*n;i++){
+      const edge=Math.floor(i/n),level=n-1-2*(i%n),d=toMil(pitch,level);
+      const back=d===0?0:-d;
+      const [pad_x,pad_y]=[[-x,d],[back,-y],[x,back],[d,y]][edge];
+      const horizontal=edge%2===0,left=i<2*n;
+      const pinRow=left?i:4*n-1-i;
+      pins.push({number:String(i+1),name:'P'+(i+1),side:left?'left':'right',direction:'undefined',
+        pin_y:(2*n-1-2*pinRow)*10,pad_x,pad_y,
+        pad_width:horizontal?length:width,pad_height:horizontal?width:length});
+    }
+    const span=toMil(pitch,n-1);
+    if(x<=span||y<=span)
+      throw Error('四边焊盘中心须落在对应外侧。请增大左右或上下中心距，核对角部接触或重叠。');
+    return finishLayout(base,spec,pins,'四边','U?');
+  }
+
+  function finishLayout(base,spec,pins,label,designator){
+    const exposed=spec.ep==='center',n=pins.length/2;
     if(exposed)pins.push({number:'EP',name:'EP',side:'right',direction:'undefined',pin_y:-(n+1)*10,
       pad_x:0,pad_y:0,pad_width:toMil(millimetres(spec.epWidth,'EP 宽')),pad_height:toMil(millimetres(spec.epHeight,'EP 高'))});
 
@@ -150,7 +183,7 @@
     if(base.body_height!=null && base.body_height<minHeight)
       throw Error('现有符号高度不足。请先把本体高度调到至少 '+minHeight+'（10 mil，偶数）。');
     const out={...base,library_id:'project',terminals:pins,
-      designator:base.designator??(spec.order==='wrap'?'U?':'J?'),name:base.name??('双排'+pins.length+'端_示例'),
+      designator:base.designator??designator,name:base.name??(label+pins.length+'端_示例'),
       body_width:base.body_width??60,body_height:base.body_height??2*(pinExtent+20),pin_length:base.pin_length??20};
     geometry(out);
     return out;
@@ -453,7 +486,8 @@
     return node;
   }
 
-  function dualRowGuide({read,active,commit,confirm,show,fail}){
+  function layoutGuide({read,active,commit,confirm,show,fail},quad=false){
+    const shape=quad?'四边':'双排',generateLayout=quad?quadRow:dualRow;
     const box=el('details'),grid=el('div','lm-grid'),controls={};
     function field(key,title,value,options){
       const label=el('label'),c=el(options?'select':'input',options?'select':'input');
@@ -465,17 +499,26 @@
         c.inputMode=key==='count'?'numeric':'decimal';
         c.autocomplete='off';c.spellcheck=false;
       }
-      c.value=value;c.setAttribute('aria-label',title);
+      c.value=value;c.setAttribute('aria-label',quad && key.startsWith('ep')?'四边 · '+title:title);
       label.append(el('span','muted',title),c);
       controls[key]=c;
       grid.append(label);
     }
-    field('count','每侧脚数','4');
-    field('gap','两列中心距 · mm','5.4');
-    field('pitch','同列脚距 · mm','1.27');
-    field('width','焊盘宽 X · mm','1.6');
-    field('height','焊盘高 Y · mm','0.6');
-    field('order','双排编号','wrap',{wrap:'环绕',pairs:'左奇右偶'});
+    if(quad){
+      field('count','每边脚数','4');
+      field('pitch','同边脚距 · mm','0.5');
+      field('gapX','左右中心距 X · mm','4');
+      field('gapY','上下中心距 Y · mm','4.5');
+      field('length','焊盘长 · 径向 mm','0.8');
+      field('width','焊盘宽 · 沿边 mm','0.25');
+    }else{
+      field('count','每侧脚数','4');
+      field('gap','两列中心距 · mm','5.4');
+      field('pitch','同列脚距 · mm','1.27');
+      field('width','焊盘宽 X · mm','1.6');
+      field('height','焊盘高 Y · mm','0.6');
+      field('order','双排编号','wrap',{wrap:'环绕',pairs:'左奇右偶'});
+    }
     field('ep','中心散热焊盘','none',{none:'无',center:'独立 EP'});
     field('epWidth','EP 宽 X · mm','2.4');
     field('epHeight','EP 高 Y · mm','2.4');
@@ -483,30 +526,39 @@
     controls.ep.addEventListener('change',sync);
     sync();
     const readSpec=()=>Object.fromEntries(Object.entries(controls).map(([k,c])=>[k,c.value]));
-    const generate=button('生成双排参数',async()=>{
+    const generate=button('生成'+shape+'参数',async()=>{
       if(generate.disabled || !active())return;
       generate.disabled=true;
       try{
-        const base=read(),original=JSON.stringify(base),spec=readSpec(),next=dualRow(base,spec);
+        const base=read(),original=JSON.stringify(base),spec=readSpec(),next=generateLayout(base,spec);
         const first=next.terminals[0],ep=spec.ep==='center'?next.terminals[next.terminals.length-1]:null;
-        const detail=['每侧 '+spec.count+' 脚 · '+(ep?'另加独立 EP，符号引脚在右下':'无中心焊盘'),
+        const dimensions=quad?[
+          '顶视图从左列最上端 1 脚开始，逆时针沿左、下、右、上编号。',
+          '左右中心距 '+spec.gapX+' mm · 上下中心距 '+spec.gapY+' mm · 脚距 '+spec.pitch+' mm',
+          '左右焊盘 X × Y 为 '+first.pad_width+' × '+first.pad_height+' mil，上下焊盘交换宽高。'
+        ]:[
           '顶视图 1 脚在左上。'+(spec.order==='wrap'?'左列向下，右列向上。':'左奇右偶，两列向下。'),
           '列距 '+spec.gap+' mm · 脚距 '+spec.pitch+' mm',
-          '单焊盘 '+first.pad_width+' × '+first.pad_height+' mil',
+          '单焊盘 '+first.pad_width+' × '+first.pad_height+' mil'
+        ];
+        const detail=['每侧 '+spec.count+' 脚 · '+(ep?'另加独立 EP，符号引脚在右下':'无中心焊盘'),
+          ...dimensions,
           ...(ep?['EP '+ep.pad_width+' × '+ep.pad_height+' mil，中心 (0, 0)']:[]),
           '将按编号重排全部端子，替换引脚位置和焊盘坐标、尺寸。保留已填的同号引脚名和电气类型。',
           '只更新本地参数。请按器件资料核对后再手动预览。'];
-        if(!await confirm('带入双排参数',detail.join('\n')))return;
+        if(!await confirm('带入'+shape+'参数',detail.join('\n')))return;
         if(!box.isConnected||!active())return;
-        if(original!==JSON.stringify(read())||!same(spec,readSpec()))throw Error('表单或双排参数已改变，请重新核对。');
+        if(original!==JSON.stringify(read())||!same(spec,readSpec()))throw Error('表单或布局参数已改变，请重新核对。');
         commit(next);
         show(next);
       }catch(e){if(box.isConnected)fail(e);}
       finally{generate.disabled=false;}
     });
-    box.append(el('summary','label','双排 IC / 贴片连接器'),
-      el('p','muted','顶视图从左上 1 脚开始。环绕沿左列向下再从右下向上，奇偶按左奇右偶逐行向下。每侧 1–64 脚，含 EP 时最多 63。'),
+    box.append(el('summary','label',quad?'四边贴片 IC · QFN / QFP 类':'双排 IC / 贴片连接器'),
+      el('p','muted',quad?'顶视图左列最上端为 1 脚，逆时针沿左列向下、下行向右、右列向上、上行向左。每边 1–32 脚，含 EP 时最多 31。':
+        '顶视图从左上 1 脚开始。环绕沿左列向下再从右下向上，奇偶按左奇右偶逐行向下。每侧 1–64 脚，含 EP 时最多 63。'),
       grid,el('p','muted','毫米最多六位小数，各点按绝对位置取至 0.001 mil。可选 EP 在封装中心，符号右下同号脚默认未定义。'+
+        (quad?'焊盘长沿本体内外方向，宽沿同边脚距。尺寸仅作示例。':'')+
         '只生成顶层矩形焊盘。确认带入后可在下方逐项编辑，请按规格核对方向和尺寸。'),generate);
     return box;
   }
@@ -572,8 +624,9 @@
       '左右各至少两个端子，同列焊盘 X 相同。按各侧引脚 Y 从大到小排布，焊盘以 Y=0 居中。'+
       '每个坐标独立取到 0.001 mil，相邻间距可能略有差异。细脚距请先按实物规格核对焊盘高度。'),actions);
     buttons.append(picker,load,draw);
+    const local={read,active,commit,confirm,show,fail};
     root.append(el('strong','label','本地设计示意'),el('p','muted','模板仅填入下方参数。请按实际规格修改名称、引脚与焊盘。'),
-      buttons,dualRowGuide({read,active,commit,confirm,show,fail}),guide,drawings,status);
+      buttons,layoutGuide(local),layoutGuide(local,true),guide,drawings,status);
     // The surrounding tool owns the form, so its input invalidates either sketch.
     const watch=()=>{
       if(!root.parentNode)return;
@@ -585,7 +638,7 @@
     return root;
   }
 
-  const api={designer,terminals,template,dualRow,geometry,preview,receipt,failure,resume,attachResume};
+  const api={designer,terminals,template,dualRow,quadRow,geometry,preview,receipt,failure,resume,attachResume};
   if(typeof window!=='undefined')window.libraryCreate=api;
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
 })();
