@@ -86,6 +86,54 @@ fn only_the_latest_slots_survive_and_expiry_never_creates_an_empty_folder() {
 }
 
 #[test]
+fn a_clock_step_back_hides_an_event_without_purging_or_replacing_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("diagnostics");
+    let run = |task| storage::run(Some(&root), task);
+    storage::record(&root, event(NOW + 1));
+    let early = run(Task::History(NOW));
+    assert!(matches!(early.status, Status::Partial));
+    assert!(early.events.is_empty());
+    assert_eq!(early.removed, 0);
+    for _ in 0..LIMIT {
+        storage::record(&root, event(NOW));
+    }
+    let back = run(Task::History(NOW + 1));
+    assert!(matches!(back.status, Status::Ok));
+    assert_eq!(back.events.len(), LIMIT);
+    assert_eq!(back.events[0].hour_utc, NOW + 1);
+    assert_eq!(run(Task::Clear).removed, LIMIT);
+}
+
+#[test]
+fn bursts_use_local_file_times_to_keep_recent_sites_without_more_report_fields() {
+    use std::time::Duration;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("diagnostics");
+    for i in 0..LIMIT + 2 {
+        let mut item = event(NOW);
+        item.site = (i + 1) as u16;
+        storage::record(&root, item);
+        // Keep ties deterministic, even on filesystems with a coarse clock.
+        let slot = LIMIT - 1 - i % LIMIT;
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(root.join(format!("panic-{slot}.v1")))
+            .unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_000 + i as u64 * 10))
+            .unwrap();
+    }
+    let recent = storage::run(Some(&root), Task::History(NOW));
+    assert_eq!(
+        recent.events.iter().map(|e| e.site).collect::<Vec<_>>(),
+        [10, 9, 8, 7, 6, 5, 4, 3]
+    );
+    for entry in recent.events {
+        assert_eq!(json!(entry).as_object().unwrap().len(), 9);
+    }
+}
+
+#[test]
 fn damaged_foreign_and_linked_records_do_not_become_events_or_deletion_targets() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("diagnostics");
@@ -142,4 +190,7 @@ fn redirection_cannot_export_or_delete_another_directories_records() {
     let seen = storage::run(Some(&own), Task::History(NOW + 1));
     assert_eq!(seen.events.len(), 1);
     assert_eq!(seen.events[0].hour_utc, NOW);
+    let file = format!("panic-{}.v1", LIMIT - 1);
+    assert!(local_cli_candidate(&own.join(&file)));
+    assert!(!local_cli_candidate(&redirected.join(file)));
 }

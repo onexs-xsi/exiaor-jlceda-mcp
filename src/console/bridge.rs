@@ -35,7 +35,7 @@ struct Message {
 
 fn hello() -> Value {
     let executable = std::env::current_exe().ok();
-    let cli = editor::executable().ok();
+    let cli = editor::candidate().filter(|p| diagnostics::local_cli_candidate(p));
     json!({
         "name":NAME, "version":VERSION, "platform":std::env::consts::OS,
         "executable":executable.as_ref().map(|p|p.to_string_lossy()),

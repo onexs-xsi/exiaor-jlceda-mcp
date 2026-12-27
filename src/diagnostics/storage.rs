@@ -116,7 +116,7 @@ fn directory(path: &Path, create: bool) -> io::Result<Option<Vec<File>>> {
     Ok(Some(pins))
 }
 
-pub(super) fn local_file(path: &Path) -> bool {
+pub(crate) fn local_file(path: &Path) -> bool {
     if !local(path) {
         return false;
     }
@@ -218,17 +218,6 @@ pub(super) enum Task {
     Record(Event),
 }
 
-impl Task {
-    fn expired(&self, event: &Event) -> bool {
-        let now = match self {
-            Self::Clear => return true,
-            Self::History(now) => *now,
-            Self::Record(new) => new.hour_utc,
-        };
-        event.hour_utc > now || now - event.hour_utc >= HOURS
-    }
-}
-
 pub(super) fn run(root: Option<&Path>, task: Task) -> Report {
     let mut report = Report {
         status: Status::Unavailable,
@@ -243,11 +232,22 @@ pub(super) fn run(root: Option<&Path>, task: Task) -> Report {
     let Some(_pins) = pins else { return report };
     let mut vacant = None;
     let mut oldest = None;
+    let mut visible = Vec::new();
+    let now = match &task {
+        Task::Clear => None,
+        Task::History(hour) => Some(*hour),
+        Task::Record(new) => Some(new.hour_utc),
+    };
     for index in 0..LIMIT {
         let path = root.join(format!("panic-{index}.v1"));
         match inspect(&path) {
             Ok(None) => vacant = Some(path),
-            Ok(Some((file, event))) if task.expired(&event) => {
+            // A clock correction can move the current hour backwards. Hide
+            // these entries until the clock catches up. Only Clear removes them.
+            Ok(Some((_, event))) if now.is_some_and(|hour| event.hour_utc > hour) => {
+                report.status = Status::Partial;
+            }
+            Ok(Some((file, event))) if now.is_none_or(|hour| hour - event.hour_utc >= HOURS) => {
                 if platform::remove(file, &path).is_ok() {
                     report.removed += 1;
                     vacant = Some(path);
@@ -256,14 +256,18 @@ pub(super) fn run(root: Option<&Path>, task: Task) -> Report {
                 }
             }
             Ok(Some((file, event))) => {
+                // The journal deliberately stores only hours. Break same-hour
+                // ties locally using the open file, never in a report payload.
+                let order = (
+                    event.hour_utc,
+                    file.metadata().and_then(|m| m.modified()).ok(),
+                );
                 if matches!(task, Task::Record(_))
-                    && oldest
-                        .as_ref()
-                        .is_none_or(|(_, _, time)| event.hour_utc < *time)
+                    && oldest.as_ref().is_none_or(|(_, _, time)| order < *time)
                 {
-                    oldest = Some((file, path, event.hour_utc));
+                    oldest = Some((file, path, order));
                 }
-                report.events.push(event);
+                visible.push((order, event));
             }
             Err(_) => report.status = Status::Partial,
         }
@@ -285,7 +289,8 @@ pub(super) fn run(root: Option<&Path>, task: Task) -> Report {
             report.status = Status::Partial;
         }
     }
-    report.events.sort_by_key(|e| std::cmp::Reverse(e.hour_utc));
+    visible.sort_by_key(|(order, _)| std::cmp::Reverse(*order));
+    report.events = visible.into_iter().map(|(_, event)| event).collect();
     report
 }
 

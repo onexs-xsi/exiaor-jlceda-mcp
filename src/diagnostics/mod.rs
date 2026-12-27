@@ -16,6 +16,10 @@ use serde_json::{Value, json};
 
 use crate::catalog::{Access, CATALOG, Channel};
 
+// Use the same local-only path policy in the console's automatic greeting
+// and the manual probe. Neither may follow an arbitrary configured share.
+pub(crate) use storage::local_file as local_cli_candidate;
+
 const VERSION: &str = concat!(
     env!("CARGO_PKG_VERSION_MAJOR"),
     ".",
@@ -243,7 +247,7 @@ fn snapshot(candidate: Option<&Path>, root: Option<&Path>) -> Value {
         json!({"read":read,"write":write})
     };
     let (os, arch) = platform();
-    let cli = candidate.is_some_and(storage::local_file);
+    let cli = candidate.is_some_and(local_cli_candidate);
     let target_env = if cfg!(target_env = "msvc") {
         "msvc"
     } else if cfg!(target_env = "gnu") {

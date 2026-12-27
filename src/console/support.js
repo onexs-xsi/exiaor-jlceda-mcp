@@ -129,8 +129,8 @@
         if(v?.schema!==1 || v.limit!==8 || v.retention_days!==14 || !Array.isArray(v.events) ||
             v.events.length>8 || !v.events.every(record) || !['partial','ok'].includes(v.status)) throw Error();
         records=v.events;
-        clear.disabled=!records.length;
-        notice.textContent=(v.status==='partial'?'部分记录无法读取或清理。':'')+
+        clear.disabled=!records.length && v.status!=='partial';
+        notice.textContent=(v.status==='partial'?'部分记录无法读取或清理。时间晚于当前小时的记录会暂时隐藏，请核对系统时钟。':'')+
           (records.length?'已读到 '+records.length+' 条，时间按 UTC 小时记录。':'当前没有可读记录。');
         records.forEach((event,i)=>{
           const row=button('',b=>preview('panic-'+(i+1),event,b),'support-event');
@@ -146,11 +146,11 @@
       }
     }
     async function clearHistory(){
-      if(locked || !records.length) return;
+      if(locked || clear.disabled) return;
       lock(true);
       try{
         if(!await ui.confirm('清空本机异常记录？',
-            '将删除执行时本机全部可识别的 Rust panic 记录，包括刚产生的记录。此操作不可撤销。\n不会清除工程、操作备份或已发送的报告。') || !root.isConnected) return;
+            '将删除执行时本机全部可识别的 Rust panic 记录，包括刚产生和因时钟异常暂时隐藏的记录。此操作不可撤销。\n不会清除工程、操作备份或已发送的报告。') || !root.isConnected) return;
         start('正在清空本机记录…');
         clear.disabled=true;records=[];list.replaceChildren();notice.textContent='';
         const v=await ui.call('support_clear',{},true);
@@ -170,6 +170,8 @@
         if(!current(n)) return;
         if(!validPreview(v,target,event)) return show('预览无法核对','请重新查看环境或刷新本机异常记录。未发送报告。',true);
         const label=event?'第 '+target.slice(6)+' 条异常报告':'环境报告';
+        const scope=event?'序号以预览时为准。即使列表顺序变化，也只发送本机仍保留、未过期且内容与本次预览完全一致的记录。':
+          '发送前重新检查本机环境，若报告内容变化，须重新预览。';
         show(label+'预览','下方为完整报告内容。SHA-256 对应发送时的紧凑 JSON。',true);
         pair('接收地址',v.destination,true);
         pair('SHA-256',v.sha256,true);
@@ -184,13 +186,13 @@
         receipt.append(caption,id,copy);
         if(v.send_supported) actions.append(send);
         else state.textContent='当前系统仅支持本机预览。';
-        detail.append(code,el('p','support-note',privacy),receipt,state,actions);
+        detail.append(code,el('p','support-note',scope+privacy),receipt,state,actions);
         async function submit(){
           if(locked || !current(n) || send.disabled) return;
           lock(true);
           try{
             const approved=await ui.confirm('确认发送这份报告？',
-              label+'\n'+v.destination+'\n'+privacy+'\n只授权本次发送，不自动重试。\n\n'+body);
+              label+'\n'+v.destination+'\n'+scope+'\n'+privacy+'\n只授权本次发送，不自动重试。\n\n'+body);
             if(!approved || !current(n)) return;
             send.disabled=true;state.textContent='正在等待接收端确认…';
             const ack=await ui.call('support_send',{report_id:v.report_id,sha256:v.sha256},true);
@@ -205,7 +207,10 @@
             state.textContent=(messages[e.code] || (e.notSent?'本次未发出。':'无法确认接收结果，请保留编号。'))+' 不会自动重试。';
             const retry=e.notSent || ['report_unconfirmed','report_throttled','receiver_unavailable'].includes(e.code);
             send.hidden=!retry;
-            if(retry){send.disabled=false;send.textContent='重新确认并发送';}
+            if(retry){
+              state.textContent+=' 如需重试，请在此重新确认。沿用同一编号和内容，接收端可避免重复入库。';
+              send.disabled=false;send.textContent='重新确认并发送';
+            }
           }finally{lock(false);}
         }
       }catch(e){if(current(n))show('未能生成预览',messages[e.code] || '请重新核对所选记录。未发送报告。',true);}

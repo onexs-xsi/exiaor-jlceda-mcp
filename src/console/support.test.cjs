@@ -84,6 +84,34 @@ test("迟到的预览无法覆盖刷新，离开页面后旧确认不生效", as
   assert.equal(p.calls.length,3);
 });
 
+test("时钟异常时允许明确清空未显示的记录，仍须单独确认", async () => {
+  const p=page({...history,status:"partial",events:[]},{schema:1,status:"ok",removed:1});
+  await p.click("查看记录");
+  assert.match(p.root.textContent,/时钟/);
+  p.answers.push(false,true);
+  await p.click("清空本机记录");
+  assert.match(p.prompts[0].message,/暂时隐藏/);
+  assert.equal(p.calls.length,1);
+  await p.click("清空本机记录");
+  assert.deepEqual(p.calls[1],{op:"support_clear",args:{},confirmed:true});
+});
+
+test("异常报告临时失败后只在再次授权时复用同一编号与摘要", async () => {
+  const failure=Object.assign(Error(),{code:"receiver_unavailable"});
+  const p=page(history,preview("panic-1",panic),failure,ack);
+  await p.click("查看记录");
+  await cls(p.root,"support-event").fire();
+  p.answers.push(true,false,true);
+  await p.click("发送这份报告");
+  assert.match(p.root.textContent,/沿用同一编号/);
+  await p.click("重新确认并发送");
+  assert.equal(p.calls.length,3);
+  await p.click("重新确认并发送");
+  assert.match(p.prompts[2].message,/序号以预览时为准.*未过期/);
+  assert.deepEqual(p.calls[2],p.calls[3]);
+  assert.match(p.root.textContent,/已确认收到/);
+});
+
 test("未确认时保留原编号，不自动重发，也不把错误细节或不同编号当成回执", async () => {
   const failure = Object.assign(Error("private-input"),{code:"report_unconfirmed"});
   const p = page(preview(),failure,{...ack,report_id:"0".repeat(32)});

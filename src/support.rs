@@ -32,24 +32,15 @@ fn hex<const N: usize>(text: &str) -> bool {
             .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
 
-fn payload(target: &str, id: &str) -> Result<Value, Problem> {
-    if !hex::<32>(id) {
+fn panic_index(target: &str) -> Result<usize, Problem> {
+    let Some([index @ b'1'..=b'8']) = target.as_bytes().strip_prefix(b"panic-") else {
         return Err(INVALID);
-    }
-    let (kind, data) = if target == "probe" {
-        ("probe", diagnostics::probe())
-    } else {
-        let Some([index @ b'1'..=b'8']) = target.as_bytes().strip_prefix(b"panic-") else {
-            return Err(INVALID);
-        };
-        let mut history = diagnostics::history();
-        let event = history["events"]
-            .get_mut(usize::from(*index - b'1'))
-            .ok_or(CHANGED)?
-            .take();
-        ("panic", event)
     };
-    Ok(json!({"schema":1, "report_id":id, "kind":kind, "consent":"once", "data":data}))
+    Ok(usize::from(*index - b'1'))
+}
+
+fn payload(kind: &str, id: &str, data: &Value) -> Value {
+    json!({"schema":1, "report_id":id, "kind":kind, "consent":"once", "data":data})
 }
 
 pub(crate) fn preview(target: &str) -> Result<Value, Problem> {
@@ -59,7 +50,13 @@ pub(crate) fn preview(target: &str) -> Result<Value, Problem> {
         message: "Could not create a fresh report ID. Nothing was sent.",
     })?;
     let id = format!("{:032x}", u128::from_be_bytes(nonce));
-    let body = payload(target, &id)?;
+    let body = if target == "probe" {
+        payload("probe", &id, &diagnostics::probe())
+    } else {
+        let index = panic_index(target)?;
+        let history = diagnostics::history();
+        payload("panic", &id, history["events"].get(index).ok_or(CHANGED)?)
+    };
     let sha = digest(body.to_string().as_bytes());
     Ok(
         json!({"destination":DESTINATION, "target":target, "report_id":id, "sha256":sha,
@@ -68,14 +65,38 @@ pub(crate) fn preview(target: &str) -> Result<Value, Problem> {
 }
 
 fn checked(target: &str, id: &str, expected: &str) -> Result<Vec<u8>, Problem> {
-    if !hex::<64>(expected) {
+    if !hex::<32>(id) || !hex::<64>(expected) {
         return Err(INVALID);
     }
-    let bytes = payload(target, id)?.to_string().into_bytes();
-    if bytes.len() > 2048 || digest(&bytes) != expected {
-        return Err(CHANGED);
+    if target == "probe" {
+        return matching_bytes("probe", id, expected, &[diagnostics::probe()]);
     }
-    Ok(bytes)
+    // panic-N selects a row at preview time. New events can move that row
+    // before a manual retry. Only a still-readable, unexpired record that
+    // recreates the exact approved payload with the original ID can match.
+    panic_index(target)?;
+    let history = diagnostics::history();
+    matching_bytes(
+        "panic",
+        id,
+        expected,
+        history["events"].as_array().ok_or(CHANGED)?,
+    )
+}
+
+fn matching_bytes(
+    kind: &str,
+    id: &str,
+    expected: &str,
+    observations: &[Value],
+) -> Result<Vec<u8>, Problem> {
+    for data in observations {
+        let bytes = payload(kind, id, data).to_string().into_bytes();
+        if bytes.len() <= 2048 && digest(&bytes) == expected {
+            return Ok(bytes);
+        }
+    }
+    Err(CHANGED)
 }
 
 // Only a database-acknowledged response is success. Never echo response
@@ -174,6 +195,40 @@ diagnostics  Local technical snapshot or up to 8 Rust panics from the last 14 da
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_retry_can_follow_a_panic_row_but_never_change_the_report() {
+        let id = "2".repeat(32);
+        let selected = json!({"kind":"panic","hour_utc":500000,"site":4});
+        let another = json!({"kind":"panic","hour_utc":500000,"site":5});
+        let original = payload("panic", &id, &selected).to_string().into_bytes();
+        let sha = digest(&original);
+        let events = [another, selected];
+        assert_eq!(
+            matching_bytes("panic", &id, &sha, &events).unwrap(),
+            original
+        );
+        assert_eq!(
+            matching_bytes("panic", &id, &sha, &events[..1]),
+            Err(CHANGED)
+        );
+        assert_eq!(matching_bytes("panic", &id, &sha, &[]), Err(CHANGED));
+        assert_eq!(
+            matching_bytes("panic", &"3".repeat(32), &sha, &events),
+            Err(CHANGED)
+        );
+        assert_eq!(matching_bytes("probe", &id, &sha, &events), Err(CHANGED));
+        let probe = payload("probe", &id, &json!({"storage":"absent"}));
+        assert_eq!(
+            matching_bytes(
+                "probe",
+                &id,
+                &digest(probe.to_string().as_bytes()),
+                &[json!({"storage":"available"})]
+            ),
+            Err(CHANGED)
+        );
+    }
 
     #[test]
     fn submission_is_bound_to_local_content_and_receipt() {
