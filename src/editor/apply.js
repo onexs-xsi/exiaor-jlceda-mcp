@@ -22,7 +22,8 @@ return readPage(async () => {
     const texts = eda.sch_PrimitiveText;
     if(["replace_text","remove_text"].includes(c.kind)){
         const row=await texts.get(c.id);
-        if(row?.primitiveId!==c.id || existingItemIssue(c,{text:row.content,x:row.x,y:row.y,
+        if(row?.primitiveId!==c.id || c.kind==="remove_text" && (!drawingUnlocked(row) || row.parentPrimitiveId) ||
+            existingItemIssue(c,{text:row.content,x:row.x,y:row.y,
             rotation:row.rotation},source) || !await matches() || Date.now()>=query.expires*1000) return reject();
     }
     if(["update_part","remove_part"].includes(c.kind) &&
@@ -43,6 +44,11 @@ return readPage(async () => {
         return !!now && guardSource(now)===query.guard && await matches() &&
             Date.now()<query.expires*1000;
     };
+    let removal;
+    if(c.kind==="remove_part" || c.kind==="remove_text"){
+        removal=await inspectedItemRemoval(c,partBefore,source);
+        if(!removal || !await confirmDispatch()) return reject();
+    }
     switch(c.kind){
         case "replace_part":
             if(query.save!==true) return reject();
@@ -100,7 +106,7 @@ return readPage(async () => {
         if(c.kind==="save_document") return true;
         if(samePageSource(snapshot,source)) return false;
         if(["add_text","replace_text","remove_text","update_part","remove_part"].includes(c.kind) &&
-            !itemEditMatches(c,id,source,snapshot,partBefore)) return false;
+            !itemEditMatches(c,id,source,snapshot,partBefore,removal)) return false;
         if(c.kind==="drawing") return verifyDrawing(c.edit,id,query.drawing_before,snapshot,priorScene);
         if(isPartChange(c)) return verifyPart(c,id,partBefore);
         const rows = (await texts.getAll()).filter(t=>t.primitiveId===id);

@@ -83,6 +83,26 @@ const drawingUnlocked=d=>d && [false,0,null,undefined].includes(d.locked) &&
 const checkedRemoval=d=>["remove_net_port","remove_circle","remove_polygon","remove_rectangle"].includes(d.kind);
 const removalScope=(records,removed)=>({header:records.header,
     lines:records.rows.filter(r=>!removed.has(r.id)).map(r=>r.line)});
+const sameRemovalScope=(a,b)=>!!a && !!b && drawingEqual(a.header,b.header) &&
+    a.lines.length===b.lines.length && a.lines.every((s,i)=>s===b.lines[i]);
+const remainingSourceMatches=(scene,records)=>!!records && sameRemovalScope(scene,removalScope(records,new Set()));
+const wireEditScope=(records,id,wire)=>{
+    const owner=records?.byId.get(id);
+    if(owner?.type!=="WIRE" || !drawingUnlocked(owner.data) || !drawingUnlocked(wire) || wire.parentPrimitiveId ||
+        owner.data.parentId || owner.data.lineGroup || owner.data.partId) return null;
+    const owned=new Set([id]);
+    for(const r of records.rows){
+        const d=r.data;
+        if(d.parentId!==id && d.lineGroup!==id)continue;
+        const segment=r.type==="LINE" && d.lineGroup===id && (!d.parentId || d.parentId===id);
+        const attribute=r.type==="ATTR" && d.parentId===id && !d.lineGroup && typeof d.key==="string" && !!d.key.trim();
+        if(!segment && !attribute || !drawingUnlocked(d) || d.partId || !r.id || records.byId.get(r.id)!==r) return null;
+        owned.add(r.id);
+    }
+    if(records.rows.some(r=>!owned.has(r.id) && [r.data.parentId,r.data.lineGroup,r.data.partId].some(k=>owned.has(k))))
+        return null;
+    return removalScope(records,owned);
+};
 const portRemovalChildren=async(id,row,record,records)=>{
     const d=record.data, api=eda.sch_PrimitiveComponent;
     const m={id,type:"netport",net:row.net,x:row.x,y:row.y,rotation:row.rotation,mirror:row.mirror};
@@ -244,14 +264,19 @@ const inspectDrawing = async d => {
     }
     if(port && !endpoint) return conflict;
     const evidence=wire?pageEvidence(source):null;
+    let scene;
     if(wire){
         const issue=wireSourceIssue(evidence,segments,old?.primitiveId,old?.net);
         if(issue) return {issue};
+        if(old){
+            scene=wireEditScope(drawingRecords(source,true),d.id,old);
+            if(!scene)return conflict;
+        }
     }
     const {issue,contacts}=await drawingContacts(d,segments,parts,evidence);
     if(issue) return {issue};
     const same_net_wires=wires.filter(w=>w!==old && w.net===(d.net??old?.net)).length;
-    return {source,before:{id:old?.primitiveId??null,net:old?.net??null,segments,endpoint,contacts,
+    return {source,scene,before:{id:old?.primitiveId??null,net:old?.net??null,segments,endpoint,contacts,
         same_net_wires,scope:"Active page only. Named nets may affect other sheets."}};
 };
 
@@ -307,6 +332,11 @@ const verifyDrawing = async (d,id,before,source,scene) => {
         const row=found[0];
         if(row && (row.net!==d.net || !drawingEqual(wireKey(wireGroups(row.line)),wireKey(wanted))))
             return false;
+        if(removed || d.kind==="rename_wire"){
+            const records=drawingRecords(source,true);
+            if(!records || !(removed?remainingSourceMatches(scene,records):sameRemovalScope(scene,wireEditScope(records,id,row))))
+                return false;
+        }
         if(rows.some(w=>{
             if(w===row) return false;
             const other=wireGroups(w?.line);
@@ -323,9 +353,7 @@ const verifyDrawing = async (d,id,before,source,scene) => {
     }
     if(checkedRemoval(d)){
         const remaining=drawingRecords(source,true);
-        return found.length===0 && rows.every(r=>connectionText(r?.primitiveId)) && !!scene && !!remaining &&
-            !remaining.byId.has(id) && drawingEqual(scene.header,remaining.header) &&
-            scene.lines.length===remaining.rows.length && scene.lines.every((s,i)=>s===remaining.rows[i].line);
+        return found.length===0 && rows.every(r=>connectionText(r?.primitiveId)) && remainingSourceMatches(scene,remaining);
     }
     if(found.length!==1) return false;
     const row=found[0];

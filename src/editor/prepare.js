@@ -5,6 +5,7 @@ return readPage(async () => {
     if (change.kind === "replace_text" || change.kind === "remove_text") {
         const item = await eda.sch_PrimitiveText.get(change.id);
         if (item?.primitiveId !== change.id) return {issue:"text_missing"};
+        if(change.kind==="remove_text" && (!drawingUnlocked(item) || item.parentPrimitiveId)) return {issue:"item_source_conflict"};
         before = {id:item.primitiveId, text:item.content, x:item.x, y:item.y, rotation:item.rotation};
     }
     if (change.kind==="drawing") {
@@ -28,6 +29,8 @@ return readPage(async () => {
     if(["replace_text","remove_text","update_part","remove_part"].includes(change.kind)){
         const issue=existingItemIssue(change,before,source);
         if(issue) return {issue};
+        if(removesPageItem(change) && (!await inspectedItemRemoval(change,before,source) ||
+            !samePageSource(source,await eda.sys_FileManager.getDocumentSource()))) return {issue:"item_source_conflict"};
     }
     if(change.kind==="drawing" && change.edit.kind==="rename_wire" &&
         change.edit.net===before?.net) return {issue:"no_change"};

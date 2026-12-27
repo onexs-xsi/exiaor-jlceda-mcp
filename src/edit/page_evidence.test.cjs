@@ -341,6 +341,21 @@ function existingWire(change,mutate,more=[]) {
 }
 
 for(const change of oldWireEdits){
+    test(change.edit.kind+" rejects locked ownership and collateral loss even off the selected path",async()=>{
+        for(const [kind,patch] of [["WIRE",{groupId:"group"}],["LINE",{locked:true}],["ATTR",{isLocked:true}],
+            ["WIRE",{parentId:"other"}],["LINE",{parentId:"other"}]]){
+            const f=existingWire(change),q=await f.prepare();
+            Object.assign(f.records.find(r=>r.type===kind).data,patch);
+            assert.ok((await f.inspect()).issue);
+            assert.equal((await f.dispatch(q)).state,"rejected");
+            assert.deepEqual(f.calls,{edit:0,create:0,save:0});
+        }
+        const remote=row("TEXT","far-label",{value:"note",x:900,y:45,rotation:0});
+        const f=existingWire(change,h=>h.records.splice(h.records.indexOf(remote),1),[remote]);
+        const r=await f.dispatch(await f.prepare());
+        assert.equal(r.state,"unknown");
+        assert.deepEqual(f.calls,{edit:1,create:0,save:0});
+    });
     test(change.edit.kind+" requires the original NET, path, owner and every neighboring wire",async()=>{
         const good=existingWire(change), result=await good.dispatch(await good.prepare());
         assert.equal(result.state,"verified");

@@ -38,6 +38,51 @@ const itemField=(r,k,v)=>{
     const rows=r.fields.get(k);
     return rows?.length===1 && rows[0].value===v;
 };
+const removesPageItem=c=>c.kind==="remove_part" || c.kind==="remove_text";
+// A delete may affect the owner and its verified direct attributes only.
+// Keep unrelated source lines in this invocation, outside the public plan.
+const inspectedItemRemoval=async(c,before,source)=>{
+    try{
+        const records=drawingRecords(source,true), target=records?.byId.get(c.id);
+        if(!target || !drawingUnlocked(target.data) || target.data.parentId || target.data.lineGroup) return null;
+        const removed=new Set([c.id]), attrs=new Map();
+        for(const r of records.rows){
+            if(r.data.parentId!==c.id) continue;
+            if(c.kind!=="remove_part" || r.type!=="ATTR" || !r.id || records.byId.get(r.id)!==r ||
+                !drawingUnlocked(r.data) || r.data.lineGroup || r.data.partId) return null;
+            removed.add(r.id);attrs.set(r.id,r.data);
+        }
+        if(records.rows.some(r=>!removed.has(r.id) &&
+            [r.data.parentId,r.data.lineGroup,r.data.partId].some(id=>removed.has(id)))) return null;
+        if(c.kind==="remove_part"){
+            if(target.type!=="COMPONENT" || (target.data.partId??"")!==(before.unit??"")) return null;
+            for(const [key,value] of [["Device",before.device_id],["Symbol",before.symbol_id],
+                ["Unique ID",before.unique_id],["Designator",before.designator]]){
+                const fields=[...attrs.values()].filter(a=>a.key===key);
+                if(typeof value!=="string" || !value.trim() || fields.length!==1 || fields[0].value!==value) return null;
+            }
+            const [placed,children]=await Promise.all([parts.getAll("part",false),eda.sch_PrimitiveAttribute.getAll(c.id)]);
+            if(!Array.isArray(placed) || !Array.isArray(children) || children.length!==attrs.size) return null;
+            const matches=placed.filter(p=>p?.primitiveId===c.id), item=matches[0];
+            if(matches.length!==1 || item.componentType!=="part" || !drawingUnlocked(item) || item.parentPrimitiveId ||
+                item.uniqueId!==before.unique_id || item.designator!==before.designator ||
+                item.component?.uuid!==before.device_id || item.symbol?.uuid!==before.symbol_id ||
+                (item.subPartName??"")!==(before.unit??"") || !partGeometryMatches(target,item)) return null;
+            for(const a of children){
+                if(!a || !attrs.has(a.primitiveId) || attrs.get(a.primitiveId).key!==a.key ||
+                    a.parentPrimitiveId!==c.id || !drawingUnlocked(a))return null;
+                attrs.delete(a.primitiveId);
+            }
+        }else{
+            const all=await eda.sch_PrimitiveText.getAll();
+            if(!Array.isArray(all))return null;
+            const rows=all.filter(p=>p?.primitiveId===c.id), p=rows[0];
+            if(rows.length!==1 || !drawingUnlocked(p) || p.parentPrimitiveId ||
+                !textItemMatches(target,{text:p.content,x:p.x,y:p.y,rotation:p.rotation})) return null;
+        }
+        return removalScope(records,removed);
+    }catch{return null;}
+};
 const partFields=c=>[
     ["Designator",c.designator],["Name",c.name],
     ["Add into BOM",c.bom==null?null:c.bom?"yes":"no"],
@@ -46,12 +91,10 @@ const partFields=c=>[
 ].filter(([,v])=>v!=null);
 const partGeometryMatches=(r,w)=>r.data.x===w.x && r.data.y===-w.y &&
     r.data.rotation===w.rotation && r.data.isMirror===w.mirror;
-const itemEditMatches=(c,id,before,after,oldPart)=>{
-    const rows=drawingRecords(after);
+const itemEditMatches=(c,id,before,after,oldPart,removal)=>{
+    const rows=drawingRecords(after,removesPageItem(c));
     if(!rows) return false;
-    if(c.kind.startsWith("remove_")){
-        return !rows.byId.has(id) && !rows.rows.some(r=>r.data.parentId===id);
-    }
+    if(removesPageItem(c)) return remainingSourceMatches(removal,rows);
     const r=editItem(after,id);
     if(c.kind==="add_text"){
         const prev=drawingRecords(before);

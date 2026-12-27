@@ -52,6 +52,7 @@ const inspectPart = async c => {
     }
     const item=await parts.get(c.id);
     if(item?.primitiveId!==c.id || item.componentType!=="part") return {issue:"part_missing"};
+    if(c.kind==="remove_part" && (!drawingUnlocked(item) || item.parentPrimitiveId)) return {issue:"item_source_conflict"};
     if(c.designator!=null && c.designator!==item.designator &&
         (await parts.getAll(undefined,false)).some(t=>t.primitiveId!==c.id&&t.componentType==="part"&&t.designator===c.designator))
         return {issue:"designator_used"};
@@ -64,6 +65,7 @@ const inspectPart = async c => {
             typeof v!=="string"))return {issue:"property_conflict"};
     return {retained,before:{id:item.primitiveId,name:item.name,designator:item.designator,
         device_id:item.component?.uuid,part:item.supplierId,unit:item.subPartName,
+        ...(c.kind==="remove_part"?{unique_id:item.uniqueId??null,symbol_id:item.symbol?.uuid??null}:{}),
         x:item.x,y:item.y,rotation:item.rotation,mirror:item.mirror,bom:item.addIntoBom,pcb:item.addIntoPcb,
         properties:Object.fromEntries(Object.keys(c.properties??{}).map(k=>[k,item.otherProperty?.[k]??null])),
         pins:pins.map(p=>({id:p.primitiveId,number:p.pinNumber,x:p.x,y:p.y,no_connect:p.noConnected}))}};
