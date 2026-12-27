@@ -392,12 +392,16 @@ function Merge-TomlConfig([string]$Text,[string]$Snippet,[ref]$Aliases) {
     if ($Text -cmatch $comments) {
         return $Text + [Environment]::NewLine + $Snippet
     }
-    # Recognize only the two forms emitted without a parser. Anchor the entire
-    # prefix, so a line inside a multiline TOML value cannot look like a table.
-    $suffix = [Environment]::NewLine + $Snippet
-    if ([string]::Equals($Text,$Snippet) -or
-        ($Text.EndsWith($suffix,[StringComparison]::Ordinal) -and
-         $Text.Substring(0,$Text.Length-$suffix.Length) -cmatch $comments)) {
+    # The console copies LF without a final newline; the Windows script emits
+    # CRLF with one. Compare the entire table after folding only those variants.
+    # A prefix must consist exclusively of blank lines and whole-line comments.
+    $view = $Text.Replace("`r`n","`n")
+    $table = $Snippet.Replace("`r`n","`n")
+    if (!$view.EndsWith("`n",[StringComparison]::Ordinal)) { $view += "`n" }
+    $suffix = "`n" + $table
+    if ([string]::Equals($view,$table,[StringComparison]::Ordinal) -or
+        ($view.EndsWith($suffix,[StringComparison]::Ordinal) -and
+         $view.Substring(0,$view.Length-$suffix.Length) -cmatch $comments)) {
         return $Text
     }
     if (!$Python) { Stop-Setup '检查已有 Codex 配置需要 -Python 指向受信任的 Python 3.11+ 解释器。' }

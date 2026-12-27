@@ -90,7 +90,7 @@ $preview
 
 省略 `-ConfigPath` 仅生成片段。省略 `-Sha256` 不运行服务程序。提供摘要时，脚本先比对程序字节，再执行 `--version` 和 `check`，核对程序名称与两次应答中的版本。`check` 启动同一 exe 的 `serve` 子进程，检查 MCP 初始化、ping、四个工具入口、`eda_read` 读取 `server.info` 以及正常退出。此步骤不连接 EDA，无法证明程序来源或客户端已加载新配置。旧程序若缺少自检或入口，先换成已核实的版本。较新的能力仍需在客户端用 `eda_find` 查询，同一版本号也可能对应不同提交和字节。
 
-全新、空白或仅有整行注释的 Codex 配置可直接使用。用同一服务名和程序路径再次预览时，如果文件仍与脚本直接生成的文本完全一致（可保留原有空白和整行注释前缀），无需 Python 即可识别为 `unchanged`。有其他设置或片段已改动时，请明确指定可信的 [Python 3.11+](https://docs.python.org/3/library/tomllib.html)。脚本通过标准输入把文本交给本机标准库 `tomllib` 校验，不安装 Python 包。没有解释器时可只生成配置片段供人工核对，保留已有配置。手工编辑不生成脚本还原回执。
+全新、空白或仅有整行注释的 Codex 配置可直接使用。用同一服务名和程序路径再次预览时，如果配置仅含中控台复制或脚本生成的原样片段（可有空白和整行注释前缀），无需 Python 即可识别为 `unchanged`。支持 LF、CRLF 及可选的末行换行，原始字节保持不变。有其他设置或片段已改动时，请明确指定可信的 [Python 3.11+](https://docs.python.org/3/library/tomllib.html)。脚本通过标准输入把文本交给本机标准库 `tomllib` 校验，不安装 Python 包。没有解释器时可只生成配置片段供人工核对，保留已有配置。手工编辑不生成脚本还原回执。
 
 ```powershell
 $result = pwsh -NoProfile -File $setup -Client Codex -Executable $exe -Sha256 $sha | ConvertFrom-Json
@@ -126,7 +126,7 @@ $preview
 
 ### 已有服务连不上时先只读检查
 
-用户明确指定配置文件后，可单独运行 `-CheckConfig`。这里只需上面的脚本位置、预期程序绝对路径、客户端类型和配置路径，可以跳过部署预览。脚本只检查指定文件里的目标服务和预期程序是否存在，不搜索其他位置、不执行配置中的命令、不改配置。自定义名称须按原大小写传入。Codex 文件仅有空白、整行注释或脚本生成的原样目标片段时可省去 Python。
+用户明确指定配置文件后，可单独运行 `-CheckConfig`。这里只需上面的脚本位置、预期程序绝对路径、客户端类型和配置路径，可以跳过部署预览。脚本只检查指定文件里的目标服务和预期程序是否存在，不搜索其他位置、不执行配置中的命令、不改配置。自定义名称须按原大小写传入。Codex 文件仅有空白、整行注释或中控台、脚本生成的原样目标片段时可省去 Python。
 
 中控台会按当前选择生成一段独立命令。在经核实的仓库根目录用 PowerShell 7.2+ 运行，按提示在本机提供预期程序和目标文件的完整路径。即使是 AI 帮助完成的接入，也请先核对实际使用的服务配置键和生效范围。中控台不会扫描现有设置或自动运行脚本。
 
@@ -134,7 +134,8 @@ $preview
 $review = @('-CheckConfig', '-Client', $client, '-Executable', $exe, '-ConfigPath', $config)
 # $review += @('-ServiceName', 'eda-review')
 if ($client -eq 'Codex') {
-    $review += @('-Python', (Read-Host '可信 Python 3.11+ 的 python.exe 绝对路径'))
+    $python = Read-Host '可信 Python 3.11+ 的 python.exe 绝对路径（可选）'
+    if ($python) { $review += @('-Python', $python) }
 }
 $answer = pwsh -NoProfile -File $setup @review
 $rc = $LASTEXITCODE

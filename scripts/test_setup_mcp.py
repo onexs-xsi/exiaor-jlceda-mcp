@@ -92,6 +92,18 @@ def check_config(base, pwsh):
     path = root / "config.toml"
     parser_args = ("-Python", sys.executable)
     stub = f'[mcp_servers.{SERVICE}]\ncommand = {json.dumps(str(exe))}\nargs = ["serve"]\n'
+    # Match the console clipboard (LF and no final newline) as well as
+    # the helper's native Windows form. No interpreter or command may run.
+    copied = stub.removesuffix("\n").encode("utf-8")
+    for original in (copied, copied + b"\n", copied.replace(b"\n", b"\r\n"),
+                     b"# kept\r\n\n" + copied):
+        path.write_bytes(original)
+        inspect("Codex", path)
+    path.write_bytes(copied + b"\nenabled = false\n")
+    inspect("Codex", path, malformed=True)
+    inspect("Codex", path, *parser_args, issues=["disabled_setting"])
+    path.write_bytes(b"# commented " + copied)
+    inspect("Codex", path, malformed=True)
     path.write_bytes(stub.replace("\n", os.linesep).encode("utf-8"))
     inspect("Codex", path)
     inspect("Codex", path, *parser_args)
@@ -264,7 +276,16 @@ def exercise(base, pwsh, exe, also_check):
     exact = path.read_bytes()
     assert invoke(*params)["change"] == "unchanged"
     invoke(*undo, "-Apply")
-    for text in (b"enabled = true\r\n" + exact, b"# not a table: " + exact,
+    # Previewing a pasted entry never replaces line endings, adds a newline
+    # or drops the original comment prefix in the plan.
+    copied = exact.replace(b"\r\n", b"\n").removesuffix(b"\n")
+    for text in (copied, b"# keep\r\n" + copied):
+        path.write_bytes(text)
+        preview = invoke(*params)
+        assert preview["change"] == "unchanged"
+        assert preview["before_sha256"] == preview["after_sha256"] == digest(text)
+        assert path.read_bytes() == text
+    for text in (copied + b"\nenabled = false", b"enabled = true\r\n" + exact, b"# not a table: " + exact,
                  b"memo = '''\n# note\r\n" + exact + b"'''\r\n",
                  b"memo = '''\n# note\r\n" + exact):
         path.write_bytes(text)
