@@ -142,14 +142,18 @@ fn verify(value: &Value, target: &Target, before: Window, after: Window) -> Resu
     })
 }
 
-pub(crate) fn executable() -> Result<PathBuf, Problem> {
-    let path = std::env::var_os("EXIAOR_JLCEDA_CLI")
+/// Resolve the configured candidate without probing or starting it.
+pub(crate) fn candidate() -> Option<PathBuf> {
+    std::env::var_os("EXIAOR_JLCEDA_CLI")
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("ProgramFiles")
                 .map(|base| PathBuf::from(base).join("lceda-pro").join("lceda-pro.exe"))
         })
-        .ok_or(UNAVAILABLE)?;
+}
+
+pub(crate) fn executable() -> Result<PathBuf, Problem> {
+    let path = candidate().ok_or(UNAVAILABLE)?;
     if !path.is_absolute() || !path.is_file() {
         return Err(UNAVAILABLE);
     }
@@ -157,7 +161,7 @@ pub(crate) fn executable() -> Result<PathBuf, Problem> {
 }
 
 fn decode(bytes: &[u8]) -> Result<Value, Problem> {
-    let mut reply: Value = serde_json::from_slice(bytes).map_err(|_| INVALID_REPLY)?;
+    let mut reply = crate::json_input::parse(bytes).ok_or(INVALID_REPLY)?;
     match reply["ok"].as_bool() {
         Some(true) => reply.get_mut("value").map(Value::take).ok_or(INVALID_REPLY),
         Some(false) => Err(CLI_FAILED),
@@ -458,5 +462,13 @@ mod tests {
         );
         assert_eq!(decode(br#"{"ok":true}"#), Err(INVALID_REPLY));
         assert_eq!(decode(b"noise"), Err(INVALID_REPLY));
+        assert_eq!(
+            decode(br#"{"ok":false,"ok":true,"value":{}}"#),
+            Err(INVALID_REPLY)
+        );
+        assert_eq!(
+            decode(br#"{"ok":true,"value":{"project_id":"a","project_id":"b"}}"#),
+            Err(INVALID_REPLY)
+        );
     }
 }

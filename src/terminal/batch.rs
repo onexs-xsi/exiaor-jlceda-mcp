@@ -12,7 +12,7 @@ use super::{error, unpack};
 use crate::{
     catalog::Problem,
     json_input::{self, LocalInput, READ_LIMIT, WRITE_LIMIT},
-    mcp::{Execute, Lookup, Search, Server},
+    mcp::{Execute, Lookup, Search, Server, WRITE_UNVERIFIED, unverified_write},
 };
 
 #[derive(Deserialize)]
@@ -90,7 +90,7 @@ async fn execute(
     server: &Server,
     request: Request,
     preview: Option<String>,
-) -> Result<Value, Value> {
+) -> Result<(Value, bool), Value> {
     let writing = matches!(request, Request::Write { .. });
     let result = match request {
         Request::Find { args } => server.eda_find(Parameters(args)),
@@ -101,13 +101,15 @@ async fn execute(
     // Console reserves the same write envelope plus a sequence number, which
     // also leaves enough room for a compact batch submission with CRLF.
     let value = unpack(result, preview.as_deref().map(LocalInput::Console))?;
-    // Navigation and selection can return an inconclusive UI receipt even
-    // though the tool itself completed. A following write must not rely on it.
-    if writing && (value["state"] == "unknown" || value["verified"] == false) {
-        return Err(json!({"code":"batch_write_unverified",
-            "message":"The write may have taken effect. Check the target and current state before any further action. Do not replay the batch."}));
-    }
-    Ok(value)
+    let uncertain = writing && unverified_write(&value);
+    Ok((value, uncertain))
+}
+
+// Keep the receipt on the same result channel as a verified write. Error
+// collectors must not pick up project or document fields from it.
+fn unverified_row(line: u64, value: &Value) -> Value {
+    json!({"line":line,"ok":false,"result":value,
+        "error":{"code":"batch_write_unverified","message":WRITE_UNVERIFIED}})
 }
 
 async fn stream(allow_write: bool) -> io::Result<ExitCode> {
@@ -132,7 +134,14 @@ async fn stream(allow_write: bool) -> io::Result<ExitCode> {
             Err(problem) => Err((ExitCode::from(2), error(problem))),
         };
         match result {
-            Ok(value) => writeln!(output, r#"{{"line":{line},"ok":true,"result":{value}}}"#)?,
+            Ok((value, true)) => {
+                writeln!(output, "{}", unverified_row(line, &value))?;
+                output.flush()?;
+                return Ok(ExitCode::FAILURE);
+            }
+            Ok((value, false)) => {
+                writeln!(output, r#"{{"line":{line},"ok":true,"result":{value}}}"#)?
+            }
             Err((status, problem)) => {
                 writeln!(output, r#"{{"line":{line},"ok":false,"error":{problem}}}"#)?;
                 output.flush()?;
@@ -142,6 +151,18 @@ async fn stream(allow_write: bool) -> io::Result<ExitCode> {
         output.flush()?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[test]
+fn unverified_receipt_never_becomes_an_error_log_payload() {
+    let value = json!({"editor":{"project":"private-value"},"phase":"select",
+        "state":"unknown","verified":false,"dispatched":true,"selection_matches":false});
+    let row = unverified_row(7, &value);
+    assert_eq!(row["line"], 7);
+    assert_eq!(row["ok"], false);
+    assert_eq!(row["result"], value);
+    assert_eq!(row["error"]["code"], "batch_write_unverified");
+    assert!(!row["error"].to_string().contains("private-value"));
 }
 
 pub(super) async fn run(options: &[&str]) -> ExitCode {

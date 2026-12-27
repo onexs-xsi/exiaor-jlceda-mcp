@@ -286,6 +286,18 @@ fn operation(cap: &Capability, args: &Value) -> Option<&'static str> {
     cap.matching_kind(kind).filter(|name| *name == kind)
 }
 
+pub(crate) const WRITE_UNVERIFIED: &str = "The write may have taken effect. Check the receipt and current target. Do not automatically retry or replay the batch.";
+
+/// Only interpret the overall outcome on a write. Fields such as
+/// project_verified on a local cancellation have independent meanings.
+pub(crate) fn unverified_write(value: &Value) -> bool {
+    value["verified"] == false
+        || matches!(
+            value["state"].as_str(),
+            Some("unknown" | "partial" | "save_failed" | "rejected")
+        )
+}
+
 impl Server {
     async fn execute(&self, read: Execute, access: Access) -> CallToolResult {
         let Some(cap) = lookup(&read.id) else {
@@ -306,6 +318,21 @@ impl Server {
             Ok(value) => value,
             Err(err) => return failure(err.code, err.message),
         };
+        self.respond(cap, kind, result)
+    }
+
+    fn respond(
+        &self,
+        cap: &Capability,
+        kind: Option<&'static str>,
+        mut result: Value,
+    ) -> CallToolResult {
+        // An inconclusive receipt still carries evidence the caller needs.
+        // Return it in the usual structured channel, without recording success.
+        if cap.access == Access::Write && unverified_write(&result) {
+            result["warning"] = json!(WRITE_UNVERIFIED);
+            return CallToolResult::structured(result);
+        }
         let response = if self.image_blocks && cap.id == "editor.viewport" {
             viewport_response(result)
         } else {
@@ -344,6 +371,38 @@ impl ServerHandler for Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uncertain_writes_keep_evidence_without_becoming_successful_recent_calls() {
+        let server = Server::default();
+        for (id, kind, phase) in [
+            ("editor.navigate", "open_document", "wait_ready"),
+            ("editor.view", "set_selection", "select"),
+        ] {
+            let receipt = json!({"kind":kind,"phase":phase,"state":"unknown",
+                "verified":false,"dispatched":true,"saved":false});
+            let result = server.respond(lookup(id).unwrap(), Some(kind), receipt);
+            let v = result.structured_content.unwrap();
+            assert_eq!(v["phase"], phase);
+            assert_eq!(v["dispatched"], true);
+            assert_eq!(v["warning"], WRITE_UNVERIFIED);
+        }
+        assert!(server.recent.lock().unwrap().is_empty());
+        assert!(unverified_write(&json!({"state":"unknown"})));
+        assert!(unverified_write(&json!({"verified":false})));
+        assert!(!unverified_write(
+            &json!({"state":"cancelled","project_verified":false})
+        ));
+        assert!(!unverified_write(
+            &json!({"applied":false,"saved":false,"active_restored":true})
+        ));
+        let _ = server.respond(
+            lookup("operation.status").unwrap(),
+            None,
+            json!({"state":"unknown"}),
+        );
+        assert_eq!(server.recent.lock().unwrap()[0].id, "operation.status");
+    }
 
     #[test]
     fn viewport_is_one_image_and_never_repeated_in_text_or_structured_metadata() {

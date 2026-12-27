@@ -3,7 +3,7 @@ mod batch;
 mod output;
 
 use std::{
-    io::{self, Read},
+    io::{self, Read, Write},
     process::ExitCode,
 };
 
@@ -11,7 +11,12 @@ use rmcp::{handler::server::wrapper::Parameters, model::CallToolResult};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::{NAME, catalog::Problem, json_input, mcp::Server};
+use crate::{
+    NAME,
+    catalog::Problem,
+    json_input,
+    mcp::{Server, WRITE_UNVERIFIED, unverified_write},
+};
 
 const USAGE: Problem = Problem {
     code: "invalid_arguments",
@@ -43,8 +48,10 @@ read/write --stdin reads through EOF. Return request and plan_id as compact JSON
 The byte limits include any UTF-8 BOM and trailing newline.
 Prefer --stdin for private arguments. --json may appear in history and process lists.
 Single calls use stdout for results and stderr for errors (1 tool, 2 usage).
+An unverified write keeps its receipt on stdout and exits 1. Do not replay it.
 --output  Save one find/schema/read result to a new absolute .json file (32 MiB).
           For read editor.viewport, .png saves just the image (8 MiB).
+          Use a path outside input and planned project directories.
           Only a file receipt goes to stdout. Protect files with project data.
 
 batch     Send one UTF-8 JSON object per line. Example:
@@ -103,7 +110,10 @@ fn arguments(source: &[&str], limit: usize) -> Result<Value, Problem> {
     json_input::parse(bytes).ok_or(INVALID_INPUT)
 }
 
-async fn dispatch(args: &[&str]) -> Result<CallToolResult, Problem> {
+async fn dispatch(
+    args: &[&str],
+    output: Option<&output::Output<'_>>,
+) -> Result<CallToolResult, Problem> {
     let server = Server::default();
     Ok(match args {
         ["find", query, options @ ..] if !query.starts_with('-') => {
@@ -120,9 +130,17 @@ async fn dispatch(args: &[&str]) -> Result<CallToolResult, Problem> {
             } else {
                 json_input::WRITE_LIMIT
             };
-            let request = parameters(json!({"id":id, "args":arguments(source, limit)?}))?;
+            let input = arguments(source, limit)?;
+            let request = parameters(json!({"id":id, "args":input}))?;
             if reading {
-                server.eda_read(request).await
+                let reply = server.eda_read(request).await;
+                if let Some(output) = output
+                    && reply.is_error != Some(true)
+                    && id.starts_with("file.")
+                {
+                    output.separate_projects(&input)?;
+                }
+                reply
             } else {
                 server.eda_write(request).await
             }
@@ -167,11 +185,15 @@ pub(crate) async fn run(args: &[&str]) -> ExitCode {
             };
         }
     };
-    let result = match dispatch(&args).await {
+    let result = match dispatch(&args, output.as_ref()).await {
         Ok(result) => result,
         Err(err) => {
             eprintln!("{}", error(err));
-            return ExitCode::from(2);
+            return if matches!(err, USAGE | INVALID_INPUT) {
+                ExitCode::from(2)
+            } else {
+                ExitCode::FAILURE
+            };
         }
     };
     let preview = (args.first() == Some(&"read")).then_some(json_input::LocalInput::Terminal);
@@ -179,14 +201,59 @@ pub(crate) async fn run(args: &[&str]) -> ExitCode {
         Some(destination) => destination.save(value).map_err(error),
         None => Ok(value),
     });
-    match response {
-        Ok(value) => {
-            println!("{value}");
-            ExitCode::SUCCESS
+    finish(
+        response,
+        args.first() == Some(&"write"),
+        io::stdout().lock(),
+        io::stderr().lock(),
+    )
+}
+
+fn finish(
+    response: Result<Value, Value>,
+    writing: bool,
+    mut output: impl Write,
+    mut errors: impl Write,
+) -> ExitCode {
+    let delivered = response.and_then(|value| {
+        // Even when a write is uncertain, evidence goes only to stdout.
+        writeln!(output, "{value}").and_then(|_| output.flush()).map_err(|_| {
+            error(Problem {
+                code: "output_interrupted",
+                message: "Could not deliver the result. Check current state before continuing. Do not replay a write.",
+            })
+        })?;
+        if writing && unverified_write(&value) {
+            return Err(error(Problem {
+                code: "write_unverified",
+                message: WRITE_UNVERIFIED,
+            }));
         }
-        Err(problem) => {
-            eprintln!("{problem}");
-            ExitCode::FAILURE
-        }
+        Ok(())
+    });
+    if let Err(failure) = delivered {
+        let _ = writeln!(errors, "{failure}");
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
+}
+
+#[test]
+fn uncertain_write_is_nonzero_with_the_full_receipt_only_on_stdout() {
+    let receipt = json!({"editor":{"project":"private-value"},"state":"unknown",
+        "verified":false,"dispatched":true,"phase":"wait_ready"});
+    let (mut output, mut errors) = (Vec::new(), Vec::new());
+    assert_eq!(
+        finish(Ok(receipt.clone()), true, &mut output, &mut errors),
+        ExitCode::FAILURE
+    );
+    assert_eq!(serde_json::from_slice::<Value>(&output).unwrap(), receipt);
+    let message: Value = serde_json::from_slice(&errors).unwrap();
+    assert_eq!(message["code"], "write_unverified");
+    assert!(!message.to_string().contains("private-value"));
+    assert_eq!(
+        finish(Ok(receipt), false, io::sink(), io::sink()),
+        ExitCode::SUCCESS
+    );
 }

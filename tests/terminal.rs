@@ -350,3 +350,50 @@ fn output_rejects_invalid_targets_and_never_publishes_a_failed_call() {
     assert!(!error.to_string().contains("private-value"));
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn output_cannot_contaminate_either_source_or_take_a_planned_directory_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("输入");
+    let b = dir.path().join("比较");
+    for path in [&a, &b] {
+        std::fs::create_dir_all(path.join("sch")).unwrap();
+        std::fs::write(path.join("root.eprj3"), r#"{"format":"folder"}"#).unwrap();
+    }
+    let read = |id: &str, args: Value, target: &std::path::Path, exit| {
+        invoke(
+            &["read", id, "--output", target.to_str().unwrap(), "--stdin"],
+            &serde_json::to_vec(&args).unwrap(),
+            exit,
+        )
+    };
+    let plan = dir.path().join("新工程.json");
+    for (id, args, path) in [
+        ("file.inspect", json!({"path":a}), a.join("result.json")),
+        (
+            "file.inspect",
+            json!({"path":a.join("root.eprj3")}),
+            a.join("sch/result.json"),
+        ),
+        (
+            "file.diff",
+            json!({"path":a,"other_path":b.join("root.eprj3")}),
+            b.join("result.json"),
+        ),
+        (
+            "file.create_preview",
+            json!({"output_dir":plan,"schematic":"S","pages":[{"title":"A"}]}),
+            plan.clone(),
+        ),
+    ] {
+        assert_eq!(read(id, args, &path, 1)["code"], "invalid_output");
+        assert!(!path.exists());
+    }
+    let outside = dir.path().join("输入结果.json");
+    assert_eq!(
+        read("file.inspect", json!({"path":a}), &outside, 0)["verified"],
+        true
+    );
+    let result: Value = serde_json::from_slice(&std::fs::read(outside).unwrap()).unwrap();
+    assert_eq!(result["project"]["ignored_entries"], 0);
+}

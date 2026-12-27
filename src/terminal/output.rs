@@ -21,6 +21,21 @@ const INVALID_IMAGE: Problem = Problem {
     code: "invalid_viewport",
     message: "Cannot verify the viewport image against its capture metadata. No file published.",
 };
+const PROJECT_PATH: Problem = Problem {
+    code: "invalid_output",
+    message: "Choose a result file outside both input project directories and separate from the planned output directory.",
+};
+
+fn comparable(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        PathBuf::from(path.to_string_lossy().to_lowercase())
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_owned()
+    }
+}
 
 pub(super) struct Output<'a> {
     path: &'a Path,
@@ -57,6 +72,37 @@ impl<'a> Output<'a> {
             resolved,
             extension,
         }))
+    }
+
+    // Only run after a successful file-channel read. Those handlers have
+    // already validated each supplied directory or index and its ancestors.
+    pub(super) fn separate_projects(&self, args: &Value) -> Result<(), Problem> {
+        let file = comparable(&self.resolved);
+        for key in ["path", "other_path"] {
+            let Some(input) = args[key].as_str() else {
+                continue;
+            };
+            let input = Path::new(input).canonicalize().map_err(|_| PROJECT_PATH)?;
+            let root = if input.is_dir() {
+                input.as_path()
+            } else {
+                input.parent().ok_or(PROJECT_PATH)?
+            };
+            if file.starts_with(comparable(root)) {
+                return Err(PROJECT_PATH);
+            }
+        }
+        // A new project directory can itself have a .json suffix. Never
+        // consume that name by publishing the preview there.
+        for planned in [&args["output_dir"], &args["project"]["output_dir"]] {
+            if let Some(name) = planned.as_str() {
+                let target = outputs::local::destination(Path::new(name))?;
+                if file.starts_with(comparable(&target)) {
+                    return Err(PROJECT_PATH);
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn save(self, value: Value) -> Outcome {
