@@ -8,7 +8,10 @@ const {session}=require('./eco_workflow.js');
 const sha='a'.repeat(64),hash='b'.repeat(64);
 const first='board.capture_schematic', review='board.eco_review', preview='board.import_preview', apply='board.import_apply';
 const observe=(s,id,v,a,c)=>s.observe(s.begin(id,a,c),id,v,a,c);
-const next=(s,c,id)=>s.model(c).actions.find(([,d])=>d.id===id)?.[1]?.args;
+function next(s,c,id){
+  const args=s.model(c).actions.find(([,d])=>d.id===id)?.[1]?.args;
+  return args && JSON.parse(JSON.stringify(args));
+}
 function sample(shift=0){
   const captured_at=Math.floor(Date.now()/1000)-4+shift, expires_at=captured_at+900;
   const editor={project:'示例工程',project_id:'project',window_id:sha};
@@ -48,9 +51,10 @@ function sample(shift=0){
   const two={...one,capture_id:'net-'+repeated+'-'+hash,captured_at:repeated,expires_at:repeated+900};
   return {v,a,sc,page,pcb,one,two};
 }
-function started(){
-  const s=session(),x=sample();
+function started(s=session(),captures=null){
+  const x=sample();
   assert.equal(observe(s,first,x.one,x.sc,x.page),true);
+  if(captures)assert.equal(captures.remember(x.one,x.sc),true);
   assert.deepEqual(next(s,x.pcb,review),x.a);
   assert.equal(observe(s,review,x.v,x.a,x.pcb),true);
   return {...x,s};
@@ -96,10 +100,11 @@ test('单件入口只查位号清单。整板基线取自同一首份采集，�
   assert.equal(s.observe(before,review,{...v,tab_id:'other'},a,pcb),false);
   assert.deepEqual(s.model(pcb).actions,[]);
 });
-function pair(){
-  const x=started(),{s,one,two,page,pcb,sc,v,a}=x;
+function pair(owner,captures){
+  const x=started(owner,captures),{s,one,two,page,pcb,sc,v,a}=x;
   assert.deepEqual(next(s,page,first),sc);
   assert.equal(observe(s,first,two,sc,page),true);
+  if(captures)assert.equal(captures.remember(two,sc),true);
   const r={...a,baseline_id:v.baseline_id,expected_snapshot:v.snapshot_id,schematic_recheck_capture_id:two.capture_id};
   assert.deepEqual(next(s,pcb,preview),r);
   assert.equal(r.capture_id,one.capture_id);
@@ -113,10 +118,7 @@ function pair(){
     dispatched:false,simultaneous:false,native_change_set_verified:false,schematic_live_verified:false,summary:v.summary};
   return {...x,r,pre};
 }
-test('双采集严格保留旧网表与新采集号。整板只打开预检表单，未知回执仍按首份采集复核',()=>{
-  const {s,pcb,a,r,pre,v}=pair();
-  assert.equal(observe(s,preview,pre,r,pcb),true);
-  assert.equal(s.model(pcb).actions.length,0);
+function returned({r,pre,v}){
   const args={request:r,plan_id:pre.plan_id};
   const receipt={operation:pre.operation,scope:pre.scope,plan_id:pre.plan_id,board_id:r.board_id,pcb_id:r.pcb_id,
     project_id:r.project_id,window_id:sha,capture_id:r.capture_id,baseline_id:r.baseline_id,
@@ -125,6 +127,13 @@ test('双采集严格保留旧网表与新采集号。整板只打开预检表�
     state:'unknown',phase:'readback',transport_stage:null,dispatched:true,native_returned:true,accepted:null,
     applied:null,force:false,saved:false,verified:false,native_change_set_verified:false,schematic_live_verified:false,
     independent_persistence_verified:false};
+  return {args,receipt};
+}
+test('双采集严格保留旧网表与新采集号。整板只打开预检表单，未知回执仍按首份采集复核',()=>{
+  const {s,pcb,a,r,pre,v}=pair();
+  assert.equal(observe(s,preview,pre,r,pcb),true);
+  assert.equal(s.model(pcb).actions.length,0);
+  const {args,receipt}=returned({r,pre,v});
   assert.equal(observe(s,apply,receipt,args,pcb),true);
   const again={...a,baseline_id:r.baseline_id};
   assert.deepEqual(next(s,pcb,review),again);
@@ -134,6 +143,53 @@ test('双采集严格保留旧网表与新采集号。整板只打开预检表�
   assert.equal(next(s,pcb,preview),undefined);
   assert.match(s.model(pcb).note,/回执/);
 });
+test('已派发的双采集流程用首个采集复核，下一页锁定最新快照，不能再进入导入',()=>{
+  const source=['board_compare','board_eco_review','eco_workflow']
+    .map(name=>readFileSync(join(__dirname,name+'.js'),'utf8')).join('\n');
+  for(const drift of ['none','capture','tab','baseline','plan','expired','same']){
+    const {window}=createDom(source,'eco_workflow.js');
+    window.nativeEco=require('./board_eco_native.js');
+    const {s,pcb,one,two,sc,a,v,pre,r}=pair(window.ecoWorkflow,window.boardCompare);
+    const {receipt,args}=returned({v,pre,r});
+    assert.equal(window.boardCompare.lookup(pcb,v.board_id),two.capture_id);
+    assert.ok(observe(s,preview,pre,r,pcb));
+    if(drift==='plan')receipt.plan_id='1-'+sha;
+    assert.equal(observe(s,apply,receipt,args,pcb),drift!=='plan');
+    const base={...a,baseline_id:v.baseline_id};
+    const after={...v,baseline_created:false,observed_at:two.captured_at+1};
+    const query={...base,limit:1};
+    if(drift!=='same')Object.assign(after,{observation_changed:true,pcb_source_changed:true,
+      snapshot_id:hash,pcb_revision:hash,total:2,next_offset:1,items:[{...v.items[0],transition:'disappeared'}],
+      transitions:{remaining:0,disappeared:1,added:1}});
+    if(drift==='baseline'){
+      query.baseline_id=after.baseline_id='eco-'+v.expires_at+'-'+sha;
+      assert.equal(observe(s,review,after,query,pcb),false);
+    }else assert.equal(observe(s,review,after,query,pcb),true);
+    const choices=(c=pcb)=>JSON.parse(JSON.stringify(window.boardEcoReview.choicesFor(after,query,c).map(([,x])=>x)));
+    const ctx=drift==='tab'?{...pcb,tab_id:'another'}:pcb;
+    if(drift==='capture'){
+      const t=two.captured_at+1;
+      assert.ok(window.boardCompare.remember({...two,capture_id:'net-'+t+'-'+sha,captured_at:t,expires_at:t+900},sc));
+    }
+    if(drift==='expired')after.expires_at=1;
+    if(!['none','same'].includes(drift)){
+      assert.deepEqual(choices(ctx),[]);
+      continue;
+    }
+    const listed=choices();
+    assert.deepEqual(listed[0],{id:review,args:base});
+    assert.equal(next(s,pcb,preview),undefined);
+    if(drift==='same'){assert.equal(listed.length,1);continue;}
+    assert.deepEqual(listed[1],{id:review,args:{...base,offset:1,limit:1,expected_snapshot:after.snapshot_id}});
+    assert.equal(listed.length,2);
+    assert.equal(listed[1].args.capture_id,one.capture_id);
+    assert.deepEqual(JSON.parse(JSON.stringify(next(s,pcb,'operation.status'))),{plan_id:pre.plan_id});
+    const secondPage={...after,offset:1,next_offset:null,items:[{...v.items[0],transition:'added'}]};
+    assert.ok(observe(s,review,secondPage,listed[1].args,pcb));
+    assert.equal(choices().length,0);
+    assert.equal(window.boardEcoReview.choicesFor(secondPage,listed[1].args,pcb).length,1);
+  }
+});
 test('失败、超时、混入其他计划或标签的写回包仅可复核，不带入任何写入',()=>{
   for(const fail of [null,{code:'timeout'},{state:'verified',saved:true}]){
     const {s,pcb,r,pre,a}=pair();
@@ -142,6 +198,27 @@ test('失败、超时、混入其他计划或标签的写回包仅可复核，�
     assert.deepEqual(next(s,pcb,review),{...a,baseline_id:r.baseline_id});
     assert.ok(s.model(pcb).actions.every(([,t])=>[review,'operation.status'].includes(t.id)));
     assert.equal(next(s,pcb,preview),undefined);
+  }
+});
+test('新增端子证据缺口和零器件清单只显示复核提示，不能带入新采集或整板导入',()=>{
+  for(const empty of [true,false]){
+    const {one,sc,page,pcb,v,a}=sample(),s=session();
+    const coverage={...one.coverage,parts:empty?0:1,terminal_observations:empty?0:2};
+    const status=empty?'component_extra_candidate':'component_add_candidate';
+    const summary=v.summary;
+    summary.statuses=v.baseline_summary.statuses={[status]:1};
+    summary.schematic_coverage=coverage;
+    summary.gaps=[empty?'schematic_inventory_empty':'new_component_terminals_unverified'];
+    if(!empty)summary.new_component_terminals={candidates:1,unverified_components:1,missing_inventories:0,
+      empty_inventories:0,pin_observations:2,invalid_numbers:1,duplicate_number_rows:0,
+      unknown_nets:0,explicit_unassigned:0};
+    v.items=[{...v.items[0],status,evidence:{}}];
+    assert.ok(observe(s,first,{...one,coverage},sc,page));
+    assert.ok(observe(s,review,v,a,pcb));
+    assert.match(s.model(pcb).note,empty?/清单为空/:/新增.*端子/);
+    assert.equal(next(s,page,first),undefined);
+    assert.equal(next(s,pcb,preview),undefined);
+    assert.deepEqual(next(s,pcb,review),{...a,baseline_id:v.baseline_id});
   }
 });
 test('同秒令牌、后续换图、清单缺口、期限与派发前换签均不得进整板预检',()=>{

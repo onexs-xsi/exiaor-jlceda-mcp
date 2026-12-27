@@ -56,6 +56,8 @@
       generation++;
       if(step && (id===submit||id===rename)){
         step.dispatched=true;
+        step.pairDispatched=false;
+        step.reviewPage=null;
         if(id===step.preview?.id && args?.plan_id===step.preview.plan_id)step.plan=args.plan_id;
         step.message=uncertain;
       }
@@ -87,6 +89,7 @@
         step.capture_id=v.capture_id;step.issued=v.captured_at;step.expires=v.expires_at;step.last=v.captured_at;
         return true;
       }
+      if(step.dispatched && step.second)return stop('本轮已提交后又采集了原图，请按新采集重新建立基线。');
       if(step.dispatched || !step.ready)return fail(capture,'本次基线只供复核。如需新一轮，请重新开始。');
       if(v.captured_at<=step.baselineAt || v.capture_id===step.capture_id){
         step.message='采集时间须晚于建立基线的那一秒。请稍候再手动采集一次原页。';
@@ -95,6 +98,23 @@
       step.second=v.capture_id; step.secondAt=v.captured_at; step.last=v.captured_at;
       step.message='已取得同页独立采集，原页修订相同。两份网表仍须由服务在预检时核对。';
       return true;
+    }
+    // A second capture replaces the first lookup only for this exact,
+    // confirmed native dispatch. It is never an alternate write credential.
+    function currentPair(c,t){
+      return step?.pairDispatched && live(t) && belongs(c) && pcb(c) && c.tab_id===step.pcbTab &&
+        api().boardCompare?.lookup?.(c,step.board_id,t)===step.second;
+    }
+    const reviewStamp=v=>JSON.stringify([v.snapshot_id,v.pcb_revision,v.observed_at,v.offset,v.next_offset,v.total]);
+    function reviewAccess(v,a,c){
+      if(!step?.dispatched || !step.second || v?.capture_id!==step.capture_id)return null;
+      if(ticket || !currentPair(c,now()) || step.reviewPage!==reviewStamp(v) ||
+          !same(v,step,['board_id','page_id','schematic_id','pcb_id','baseline_id']) ||
+          !same(v.editor,step,project) || !same(a,step,['board_id','capture_id','pcb_id','baseline_id']) ||
+          v.baseline_created!==false || v.tab_id!==step.pcbTab || v.baseline_at!==step.baselineAt ||
+          v.baseline_snapshot_id!==step.snapshot || v.baseline_pcb_revision!==step.boardRevision ||
+          v.schematic_revision!==step.revision || v.expires_at!==step.expires || v.captured_at!==step.issued)return 'blocked';
+      return 'readonly';
     }
     function checked(v,a,c,t){
       if(!api().boardEcoReview?.result(review,v,a) || !text(v.tab_id) || c.tab_id && c.tab_id!==v.tab_id ||
@@ -110,6 +130,9 @@
           step.snapshot!==v.baseline_snapshot_id || step.boardRevision!==v.baseline_pcb_revision)
         return fail(review,restart);
       const s=v.summary;
+      if(step.pairDispatched && (!currentPair(c,t) || a.baseline_id!==step.baseline_id))
+        return stop(restart);
+      step.reviewPage=step.pairDispatched?reviewStamp(v):null;
       step.last=v.observed_at;
       step.preview=null;
       step.changed=v.observation_changed;
@@ -118,13 +141,15 @@
       step.gapCount=s.gaps.length;
       step.subset=s.change_scope.schematic_subset===true;
       step.inventoryOnly=s.gaps.includes('schematic_inventory_only');
+      step.emptyInventory=s.gaps.includes('schematic_inventory_empty');
+      step.incompleteAdditions=s.new_component_terminals?.unverified_components??0;
       const evidence=s.change_scope.terminal_evidence;
       step.ready=!step.dispatched && !v.observation_changed && s.parent_count===1 && !s.gaps.length &&
         s.categories.candidate>0 && !s.categories.ambiguous && !s.categories.unknown &&
         s.change_scope.schematic_subset===false && s.change_scope.pads_part_table_present===true &&
         evidence?.unverified===0 && evidence.incomplete_inventories===0 && evidence.unknown_number_observations===0;
       step.candidates=s.categories.candidate??0;
-      if(!step.ready){step.second=null;step.secondAt=null;}
+      if(!step.ready && !step.dispatched){step.second=null;step.secondAt=null;}
       step.observedAgain=!!step.dispatched;
       step.message=step.dispatched?'已按原始基线重新观察。未见的行仍需核实，回执和保存状态不变。':'';
       return true;
@@ -142,7 +167,7 @@
         v.snapshot_id===step.snapshot && v.summary.categories.candidate===step.candidates &&
         v.summary.total===step.total;
     }
-    function submitted(id,v,a){
+    function submitted(id,v,a,c){
       const p=step.preview,r=a?.request;
       step.preview=null;step.ready=false;
       if(!p || p.expires<=now() || p.id!==id || p.plan_id!==a.plan_id || !r || !same(r,step,['project','project_id','board_id']) ||
@@ -153,6 +178,8 @@
             v.before_revision!==p.revision || v.pcb_revision!==step.boardRevision || v.snapshot_id!==step.snapshot ||
             v.baseline_id!==step.baseline_id || v.schematic_recheck_capture_id!==step.second)
           return fail(id,uncertain);
+        step.pairDispatched=v.dispatched===true && c.tab_id===step.pcbTab &&
+          api().boardCompare?.lookup?.(c,step.board_id,now())===step.second;
         step.message=v.dispatched===false?'原生操作未派发。请先核对计划回执与原板。':
           v.dispatched===true?'已调用原生整板接口。请处理原窗口可能出现的确认，再核对回执与原板。':
           '原生导入是否派发尚不明确。请先检查原生窗口与回执，切勿重试。';
@@ -182,7 +209,7 @@
         if(id===capture)return captured(v,a,c,t);
         if(!step)return stop('本窗口缺少首份采集，请从原理图页开始。');
         if(id===review)return checked(v,a,c,t);
-        if(id===submit||id===rename)return submitted(id,v,a);
+        if(id===submit||id===rename)return submitted(id,v,a,c);
         const whole=id===preview;
         if(!matchesPreview(v,a,whole,t))return fail(id,restart);
         step.preview={id:whole?submit:rename,plan_id:v.plan_id,revision:v.revision,
@@ -223,7 +250,7 @@
       const native={...requested,baseline_id:step.baseline_id,expected_snapshot:step.snapshot,
         schematic_recheck_capture_id:step.second};
       const fresh=api().boardCompare?.lookup?.(base,step.board_id,t);
-      if(fresh && fresh!==(step.second||step.capture_id)){
+      if(fresh && fresh!==(step.second||step.capture_id) || step.pairDispatched && fresh!==step.second){
         stop('本窗口出现了不同的采集，请从活动原理图页重新开始。');
         return show('采集已替换',reason,0,true);
       }
@@ -238,7 +265,7 @@
       if(step.dispatched){
         if(step.plan && source!=='board.import_apply' && source!=='board.eco_apply')
           add('核对原计划回执','operation.status',{plan_id:step.plan});
-        repeat();
+        if(!step.second || currentPair(ctx,t) || !fresh && !step.pairDispatched)repeat();
         if(step.observedAgain)return show('已重新核对原板',step.message,5,true);
         return show('核对原板与回执',(step.message||uncertain)+' '+(pcb(ctx)?
           '先确认原生流程已结束。复核须使用首个原理图采集。':'请回到原 PCB，刷新目录后按原基线对照。'),5,true);
@@ -261,6 +288,8 @@
         repeat();
         if(!step.changed)references();
         const detail=step.changed?'当前板或清单与基线有变化。请重新采集并另建基线。':
+          step.emptyInventory?'原理图器件清单为空。请检查活动原页和采集范围，勿据此删除板上器件。':
+          step.incompleteAdditions?'有 '+step.incompleteAdditions+' 件新增候选的端子未核实。请检查引脚清单、脚号和网络后重新采集。':
           step.inventoryOnly?'单页器件清单已核对。工程内还有其他原理图，当前网表不能独立证明电气范围。可继续核对具体条目。':
           step.subset?'工程含多份原理图，采集仅覆盖可核实的子集。原生整板导入要求全工程仅一份原理图，可含多页。':
           step.gapCount?'存在 '+step.gapCount+' 类证据缺口，整板导入的前提未齐。请查阅复核明细。':
@@ -340,7 +369,7 @@
       host.append(panel);
       return true;
     }
-    return Object.freeze({begin,observe,render,reset,model});
+    return Object.freeze({begin,observe,render,reset,model,reviewAccess});
   }
   if(typeof window!=='undefined')window.ecoWorkflow=session();
   if(typeof module!=='undefined'&&module.exports)module.exports={session};

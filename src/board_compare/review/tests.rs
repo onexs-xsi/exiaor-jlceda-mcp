@@ -33,6 +33,109 @@ fn query() -> EcoReview {
 }
 
 #[test]
+fn additions_are_checked_across_all_pages_before_any_baseline_difference() {
+    let mut live = baseline();
+    live.projection.parts.clear();
+    let pin = |number: Value, net: Value| json!({"kind":"schematic_pin","number":number,"net":net});
+    let part = |id: &str, pins: Value| {
+        json!({
+            "unique_id":id,"designator":id,"uid_in_netlist":true,"identity_conflict":false,
+            "pins_known":true,"pins":pins,"footprint":{"id":"fp","library_id":"project"}
+        })
+    };
+    let mut parts = vec![
+        part(
+            "R1",
+            json!([pin(json!("01"), json!("")), pin(json!("1"), json!("SIG"))]),
+        ),
+        part("R2", json!([pin(json!("1"), json!("SIG"))])),
+    ];
+    let mut req = query();
+    req.paging.offset = 1;
+    let summary = |parts: &[Value], live: &Baseline| {
+        let saved: Captured = serde_json::from_value(json!({
+            "project":"Synthetic","project_id":"p","window_id":"a".repeat(64),"board_id":"logic",
+            "schematic_id":"s","page_id":"page","revision":"c".repeat(64),
+            "observation":{"scope":"project_or_parent_netlist","omitted":0,
+                "parts":parts,"detached":[],"native_digest":"a".repeat(64),
+                "pads_part_table":null,"opaque_part_entries":0}
+        }))
+        .unwrap();
+        assert!(saved.valid() && live.valid());
+        let report = req.report(&saved.observation, &live.projection).unwrap();
+        evidence_summary(&saved, live, 1, &report)
+    };
+    let valid = summary(&parts, &live);
+    assert_eq!(valid["gaps"], json!([]));
+    assert_eq!(valid["new_component_terminals"]["explicit_unassigned"], 1);
+    assert_eq!(valid["new_component_terminals"]["candidates"], 2);
+    assert_eq!(
+        valid["change_scope"]["terminal_evidence"]["number_groups"],
+        0
+    );
+
+    parts.push(part("J1", json!([])));
+    parts.push(part("J2", json!([])));
+    parts[3]["pins_known"] = json!(false);
+    parts.push(part(
+        "J3",
+        json!([
+            pin(json!("1"), json!("N")),
+            pin(json!("1"), json!("N")),
+            pin(Value::Null, json!("N")),
+            pin(json!(" "), json!("N")),
+            pin(json!(" 2"), json!("N"))
+        ]),
+    ));
+    parts.push(part(
+        "J4",
+        json!([pin(json!("1"), Value::Null), pin(json!("2"), json!("  "))]),
+    ));
+    let blocked = summary(&parts, &live);
+    assert_eq!(blocked["statuses"]["component_add_candidate"], 6);
+    assert_eq!(
+        blocked["new_component_terminals"],
+        json!({
+            "candidates":6,"unverified_components":4,"missing_inventories":1,"empty_inventories":1,
+            "pin_observations":10,"invalid_numbers":3,"duplicate_number_rows":1,"unknown_nets":2,
+            "explicit_unassigned":1
+        })
+    );
+    assert!(
+        blocked["gaps"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("new_component_terminals_unverified"))
+    );
+    let empty = summary(&[], &live);
+    assert_eq!(empty["gaps"], json!(["schematic_inventory_empty"]));
+    assert_eq!(empty["new_component_terminals"]["candidates"], 0);
+
+    let mut populated = baseline();
+    populated.projection.parts[0].footprint = Some(
+        serde_json::from_value(
+            json!({"id":"fp","library_id":"project","project_reference_verified":true}),
+        )
+        .unwrap(),
+    );
+    let extra = summary(&[], &populated);
+    assert_eq!(extra["statuses"]["component_extra_candidate"], 1);
+    assert_eq!(extra["gaps"], json!(["schematic_inventory_empty"]));
+
+    // The same zero-pin observation on an already paired part is not a new addition.
+    let mut paired = part("C1", json!([]));
+    paired["unique_id"] = json!("unit");
+    let existing = summary(&[paired], &populated);
+    assert_eq!(existing["new_component_terminals"]["candidates"], 0);
+    assert!(
+        !existing["gaps"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("new_component_terminals_unverified"))
+    );
+}
+
+#[test]
 fn changing_either_side_invalidates_the_continuation() {
     let live = baseline();
     let before = page_snapshot("baseline-a", &live.snapshot_id);

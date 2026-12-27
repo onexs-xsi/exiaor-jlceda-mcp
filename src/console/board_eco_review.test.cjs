@@ -70,6 +70,54 @@ test('原清单可带入无筛选基线，重查位号与原基线预检各自�
   assert.ok(review.result('board.eco_review',old.v,old.a));
   assert.deepEqual(review.choicesFor(old.v,old.a,old.ctx),[]);
 });
+test('新增候选按整表核实端子，明确空网可保留，未知网和缺清单阻断整板预检',()=>{
+  const {v,a,ctx}=sample();
+  const add={candidates:1,unverified_components:0,missing_inventories:0,empty_inventories:0,
+    pin_observations:2,invalid_numbers:0,duplicate_number_rows:0,unknown_nets:0,explicit_unassigned:1};
+  v.summary.statuses=v.baseline_summary.statuses={component_add_candidate:1};
+  v.items=[{...v.items[0],status:'component_add_candidate',pcb_value:null,pcb_designator:null,pcb_unique_id:null,evidence:{}}];
+  const render=()=>review.result('board.eco_review',v,a);
+  const preview=()=>review.choicesFor(v,a,ctx).some(([,r])=>r.id==='board.import_preview');
+  assert.equal(render(),null);
+  v.summary.new_component_terminals=add;
+  assert.match(render().notes.join(' '),/明确空网 1/);
+  assert.equal(preview(),true);
+  const gap='new_component_terminals_unverified';
+  for(const patch of [{missing_inventories:1,pin_observations:0,explicit_unassigned:0},
+      {empty_inventories:1,pin_observations:0,explicit_unassigned:0},{invalid_numbers:1},
+      {duplicate_number_rows:1},{unknown_nets:1}]){
+    v.summary.new_component_terminals={...add,unverified_components:1,...patch};
+    v.summary.gaps=[gap];
+    const m=render();
+    assert.match(m.warnings.join(' '),/新增器件.*端子/);
+    assert.equal(preview(),false);
+    v.summary.gaps=[];
+    assert.equal(render(),null);
+  }
+  v.summary.gaps=[gap];
+  for(const patch of [{candidates:2},{unverified_components:2},{invalid_numbers:0.5},{invalid_numbers:-1},
+      {invalid_numbers:2,duplicate_number_rows:1},{pin_observations:3},{unknown_nets:2},
+      {empty_inventories:1},{pin_observations:0},{explicit_unassigned:3}]){
+    v.summary.new_component_terminals={...add,unverified_components:1,unknown_nets:1,...patch};
+    assert.equal(render(),null);
+  }
+  v.summary.new_component_terminals=add;
+  assert.equal(render(),null);
+});
+
+test('原理图器件清单为零时只给复核和采集范围提示，空清单标记不得与数量矛盾',()=>{
+  const {v,a,ctx}=sample();
+  v.summary.gaps=['schematic_inventory_empty'];
+  assert.equal(review.result('board.eco_review',v,a),null);
+  v.summary.schematic_coverage={...v.summary.schematic_coverage,parts:0,terminal_observations:0};
+  v.summary.statuses=v.baseline_summary.statuses={component_extra_candidate:1};
+  v.items=[{...v.items[0],status:'component_extra_candidate',schematic_value:null,
+    schematic_unique_id:null,schematic_designator:null,evidence:{}}];
+  assert.match(review.result('board.eco_review',v,a).warnings.join(' '),/采集范围/);
+  assert.ok(!review.choicesFor(v,a,ctx).some(([,r])=>r.id==='board.import_preview'));
+  v.summary.gaps=[];
+  assert.equal(review.result('board.eco_review',v,a),null);
+});
 test('工程库定义复核按当前与基线分别计数，跨库器件仍待核实',()=>{
   const {v,a,ctx}=sample();
   const coverage={...v.summary.schematic_coverage,project_definitions_requested:true,project_definitions:1};

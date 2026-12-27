@@ -26,6 +26,19 @@
 
 可选的 `window_id` 要与采集时的窗口相同。首次请求省略 `baseline_id` 和 `expected_snapshot`，从第 0 项开始。返回 `baseline_created:true`、`baseline_id`、`baseline_snapshot_id`、`snapshot_id`。第一次的两个快照相同，明细都是基线行。保留这个基线编号，后续每次都显式传回它。省略会建立另一份基线。
 
+## 空白 PCB 与拟新增器件
+
+空板先核对 PADS 文件中的器件表是否存在。表中没有器件时仍可对照原理图，已识别的新增候选会出现在 `component_add_candidate` 行。板上没有对应器件可供核对，另看 `summary.new_component_terminals`，该统计基于全部新增候选，不受当前页影响。
+
+| 字段 | 怎样核对 |
+|---|---|
+| `candidates`、`unverified_components` | 新增候选件数和其中端子资料不足的件数。一件有多个问题也只计一次。 |
+| `missing_inventories`、`empty_inventories` | 缺少引脚清单和清单为空的器件数。无引脚的机械件请在原理图核实用途。 |
+| `pin_observations`、`invalid_numbers`、`duplicate_number_rows` | 引脚条数、无效编号条数和同一器件的重复编号条数。重复从第二次出现起计，`01` 与 `1` 分开。 |
+| `unknown_nets`、`explicit_unassigned` | 网络资料缺失或只有空白的条数，以及明确空字符串的条数。明确空网可参与清点，实际连接仍须另查。 |
+
+当 `summary.gaps` 包含 `new_component_terminals_unverified` 时，先核实这些引脚再采集。若为 `schematic_inventory_empty`，本次采集没有纳入器件，请检查原理图、父图和采集范围。两种情况均保留当前清单，均不能启动整板导入。
+
 ## 多原理图工程先看哪些项
 
 当 `summary.schematic_coverage.scope` 为 `single_page_parent_inventory_verified` 时，程序已对唯一父图的单页器件和脚号完成独立核对。此时不再将工程中还有其他原理图计为一条器件缺失提示。基线仍保留 `schematic_inventory_only`，因为当前网表没有独立证明跨原理图电气范围。该结果不能用于请求原生整板导入。

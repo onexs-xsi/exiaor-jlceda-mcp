@@ -382,6 +382,85 @@ fn difference(
     ))
 }
 
+// New components have no PCB peers, so they never enter the paired terminal
+// comparison. Inspect only the exact addition candidates of the full report,
+// before the baseline difference is computed or paginated.
+#[derive(Default, Serialize)]
+struct NewComponentTerminals {
+    candidates: usize,
+    unverified_components: usize,
+    missing_inventories: usize,
+    empty_inventories: usize,
+    pin_observations: usize,
+    invalid_numbers: usize,
+    duplicate_number_rows: usize,
+    unknown_nets: usize,
+    explicit_unassigned: usize,
+}
+
+fn new_component_terminals(s: &Observation, report: &Value) -> NewComponentTerminals {
+    use std::collections::BTreeSet;
+    let mut counts = NewComponentTerminals::default();
+    let status = json!(changes::ChangeStatus::ComponentAddCandidate);
+    let mut additions = BTreeSet::new();
+    for row in report["items"].as_array().into_iter().flatten() {
+        if row["status"] == status {
+            counts.candidates += 1;
+            if let Some(uid) = row["schematic_unique_id"].as_str() {
+                additions.insert(uid);
+            }
+        }
+    }
+    counts.unverified_components = counts.candidates;
+    for part in &s.parts {
+        if !part
+            .unique_id
+            .as_deref()
+            .is_some_and(|uid| additions.remove(uid))
+        {
+            continue;
+        }
+        if !part.pins_known {
+            counts.missing_inventories += 1;
+            continue;
+        }
+        if part.pins.is_empty() {
+            // An empty list alone cannot identify an intentionally pinless part.
+            counts.empty_inventories += 1;
+            continue;
+        }
+        let mut numbers = BTreeSet::new();
+        let mut complete = true;
+        counts.pin_observations += part.pins.len();
+        for pin in &part.pins {
+            match pin.number.as_deref() {
+                Some(n) if exact(n) && n.trim() == n => {
+                    if !numbers.insert(n) {
+                        counts.duplicate_number_rows += 1;
+                        complete = false;
+                    }
+                }
+                _ => {
+                    counts.invalid_numbers += 1;
+                    complete = false;
+                }
+            }
+            match pin.net.as_deref() {
+                Some("") => counts.explicit_unassigned += 1,
+                Some(net) if exact(net) => {}
+                _ => {
+                    counts.unknown_nets += 1;
+                    complete = false;
+                }
+            }
+        }
+        if complete {
+            counts.unverified_components -= 1;
+        }
+    }
+    counts
+}
+
 fn evidence_summary(saved: &Captured, live: &Baseline, parents: u64, report: &Value) -> Value {
     let scope = &report["change_scope"];
     let s = &saved.observation;
@@ -392,6 +471,13 @@ fn evidence_summary(saved: &Captured, live: &Baseline, parents: u64, report: &Va
             .unwrap_or(0)
     };
     let mut gaps = Vec::new();
+    let additions = new_component_terminals(s, report);
+    if s.parts.is_empty() {
+        gaps.push("schematic_inventory_empty");
+    }
+    if additions.unverified_components != 0 {
+        gaps.push("new_component_terminals_unverified");
+    }
     if parents != 1 {
         gaps.push("multiple_parent_schematics");
     }
@@ -439,6 +525,7 @@ fn evidence_summary(saved: &Captured, live: &Baseline, parents: u64, report: &Va
     json!({"total":report["total"],"categories":report["unfiltered_category_counts"],
         "statuses":report["unfiltered_status_counts"],"change_scope":scope,
         "parent_count":parents,"schematic_coverage":s.counts(),"pcb_coverage":b.counts(),
+        "new_component_terminals":additions,
         "gaps":gaps,"schematic_live_verified":false,"electrical_verified":false,
         "simultaneous":false,"routed_copper_compared":false,"native_change_set_verified":false})
 }

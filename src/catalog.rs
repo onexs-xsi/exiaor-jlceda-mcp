@@ -1829,7 +1829,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::board_compare::EcoReview>(
             "board.eco_review",
             Channel::Cli,
-            "Record or compare a local ECO baseline on the active PCB from the earlier schematic capture_id in this window and logical board. Omit baseline_id once to create it, then supply the same ID to inspect retained, new and missing evidence. Inherits the capture’s optional project-only footprint definition checks. Use expected_snapshot for continuation. Expires with capture. No native import, edit or save. Missing evidence does not prove resolution.",
+            "Record or compare a local ECO baseline on the active PCB from the earlier schematic capture_id in this window and logical board. Omit baseline_id once to create it, then supply the same ID to inspect retained, new and missing evidence. Reports terminal inventory, duplicate numbers and missing net evidence for prospective additions. Inherits optional project-only footprint checks from the capture. Use expected_snapshot for continuation. Expires with capture. No native import, edit or save. Missing evidence does not prove resolution.",
             "ECO review baseline change evidence 整板复核 整板变更复核 ECO复查 整板基线 工程变更",
             &[
                 "editor",

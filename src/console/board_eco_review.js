@@ -13,10 +13,29 @@
     schematic_omitted:'原理图有未纳入项',pads_part_table_unavailable:'板上器件表未确认',
     opaque_pads_entries:'器件表有不明记录',ambiguous_rows:'存在歧义',unknown_rows:'存在未核实项',
     terminal_inventory_missing:'端子清单不完整',footprint_reference_missing:'缺少封装引用',
+    new_component_terminals_unverified:'新增器件端子未核实',schematic_inventory_empty:'原理图器件清单为空',
     part_identity_unverified:'器件身份或位号待核实'
   };
   const sum=c=>object(c) && Object.values(c).every(count)?Object.values(c).reduce((a,b)=>a+b,0):null;
   const totals=s=>count(s?.total) && s.total===sum(s.categories) && s.total===sum(s.statuses);
+  // The counts describe all candidates, independently of this page.
+  function validAdditions(s){
+    const inventory=s.schematic_coverage,n=s.new_component_terminals,c=s.statuses.component_add_candidate??0;
+    const unresolved=s.gaps.includes('new_component_terminals_unverified');
+    if(!count(inventory?.parts) || !count(inventory.terminal_observations) ||
+        s.gaps.includes('schematic_inventory_empty')!==(inventory.parts===0))return false;
+    if(n===undefined)return c===0 && !unresolved;
+    if(!object(n) || !['candidates','unverified_components','missing_inventories','empty_inventories',
+        'pin_observations','invalid_numbers','duplicate_number_rows','unknown_nets','explicit_unassigned']
+        .every(k=>count(n[k])))return false;
+    const absent=n.missing_inventories+n.empty_inventories, bad=n.invalid_numbers+n.duplicate_number_rows;
+    return c===n.candidates && c<=(s.categories.candidate??0) && c<=inventory.parts &&
+      absent<=n.unverified_components && n.unverified_components<=c &&
+      unresolved===(n.unverified_components>0) && n.pin_observations<=inventory.terminal_observations &&
+      c-absent<=n.pin_observations && (c>absent || n.pin_observations===0) &&
+      bad<=n.pin_observations && n.unknown_nets+n.explicit_unassigned<=n.pin_observations &&
+      (n.unverified_components>absent)===(bad>0 || n.unknown_nets>0);
+  }
   function canPreview(v){
     const s=v.summary,scope=s.change_scope;
     return !v.observation_changed && s.parent_count===1 && s.gaps.length===0 && s.categories.candidate>0 &&
@@ -47,6 +66,7 @@
         s.schematic_live_verified!==false||s.electrical_verified!==false||s.simultaneous!==false||
         s.routed_copper_compared!==false||s.native_change_set_verified!==false||
         !Array.isArray(s.gaps)||s.gaps.some(k=>!Object.hasOwn(gaps,k))||
+        !validAdditions(s)||
         t.remaining+t.added!==s.total||t.remaining+t.disappeared!==b.total||
         v.total!==s.total+t.disappeared||!Array.isArray(v.items)||v.offset!==(a.offset??0)||
         !count(n)||!n||n>100||v.items.length!==Math.max(0,Math.min(n,v.total-v.offset))||
@@ -76,6 +96,16 @@
         '只读清单，未导入或保存。需另核实际布线、封装几何与电气正确性。',
         '基线编号 '+v.baseline_id,'原理图采集与基线有效至 '+new Date(v.expires_at*1000).toLocaleTimeString('zh-CN',{hour12:false})+'。'
       ],warnings:[]};
+    const added=s.new_component_terminals;
+    if(added?.candidates){
+      m.facts.push(['新增器件候选',added.candidates],['端子待核器件',added.unverified_components],
+        ['新增器件脚数',added.pin_observations]);
+      m.notes.push('全部新增器件候选中，缺引脚清单 '+added.missing_inventories+' 件，清单为空 '+added.empty_inventories+
+        ' 件。按脚统计：脚号无效 '+added.invalid_numbers+' 条，同件重号的后续记录 '+added.duplicate_number_rows+
+        ' 条，网名不明 '+added.unknown_nets+' 条，明确空网 '+added.explicit_unassigned+' 条。明确空网不计入网名不明。');
+      if(added.unverified_components)m.warnings.push('请先核对新增器件的引脚清单、原始脚号和网络。候选仍列出，整板导入预检已阻断。');
+    }
+    if(s.gaps.includes('schematic_inventory_empty'))m.warnings.push('请核对目标原理图、活动页和采集范围。清单为空时请勿按缺件处理现有 PCB。');
     list().definitionCoverage(m,s.schematic_coverage,s.pcb_coverage);
     if(!list().appendCoverage(m,s.change_scope,s.statuses))return null;
     const before=b.change_scope.footprint_alias?.project_definition_state;
@@ -111,13 +141,15 @@
         ctx.board_id && ctx.board_id!==v.board_id || ctx.document_id && ctx.document_id!==v.pcb_id||
         ctx.tab_id && ctx.tab_id!==v.tab_id)return [];
     const recent=list().lookup?.(e,v.board_id,now);
-    if(recent && recent!==v.capture_id)return [];
+    const mode=typeof window!=='undefined'?window.ecoWorkflow?.reviewAccess?.(v,a,ctx):null;
+    if(mode==='blocked' || recent && recent!==v.capture_id && mode!=='readonly')return [];
     const binding={project:e.project,project_id:e.project_id,window_id:e.window_id,board_id:v.board_id,
       pcb_id:v.pcb_id,capture_id:v.capture_id};
     const base={...binding,baseline_id:v.baseline_id};
     const next=[['按原基线重新复核',{id:'board.eco_review',args:{...base}}]];
     if(v.next_offset!==null)next.push(['复核下一页',{id:'board.eco_review',args:{...base,
       offset:v.next_offset,limit:a.limit??20,expected_snapshot:v.snapshot_id}}]);
+    if(mode==='readonly')return next;
     // Compare reads a new PCB observation. It cannot consume the review cursor or baseline.
     const lookup=(label,filters)=>next.push([label,{id:'board.compare_netlist',
       args:{...binding,view:'changes',...filters}}]);
