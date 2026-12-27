@@ -58,8 +58,8 @@ const pcbPolygonMatches = (path, vertices) => {
         return x === points[i].x && y === points[i].y;
     }));
 };
-const pcbRectMatches = (path,rect) => pcbPolygonMatches(path,[rect.min,{x:rect.max.x,y:rect.min.y},
-    rect.max,{x:rect.min.x,y:rect.max.y}]);
+const pcbRectVertices = rect => [rect.min,{x:rect.max.x,y:rect.min.y},rect.max,{x:rect.min.x,y:rect.max.y}];
+const pcbRectMatches = (path,rect) => pcbPolygonMatches(path,pcbRectVertices(rect));
 const pcbExplicitRect = path => {
     if (Array.isArray(path) && path.length===1 && Array.isArray(path[0])) path=path[0];
     if (!Array.isArray(path) || path.length>14 || path[2]!=="L") return null;
@@ -700,7 +700,7 @@ const pcbRemovalAgrees = async (category,s,d,item) => {
 };
 
 // The segment test is identical for native getters and serialized LINE records.
-const pcbSegmentSplitRisk = (a,b,p,s) => {
+const pcbSegmentSplitRisk = (a,b,p,s,allowEndpoint=true) => {
     const coords=[...a,...b,...p,...s];
     if (!coords.every(Number.isFinite)) return true;
     const eps=64*Number.EPSILON*Math.max(1,...coords.map(Math.abs));
@@ -716,11 +716,13 @@ const pcbSegmentSplitRisk = (a,b,p,s) => {
     const interior=(t,k)=>Math.abs(k.side(t))<=eps && k.at(t)>eps && k.at(t)<k.length-eps;
     const crosses=(x,y)=>(x>eps&&y < -eps)||(y>eps&&x < -eps);
     return (same(a,p)&&same(b,s)) || (same(a,s)&&same(b,p)) ||
+        (!allowEndpoint && (same(a,p)||same(a,s)||same(b,p)||same(b,s))) ||
         interior(a,other) || interior(b,other) || interior(p,firstAxis) || interior(s,firstAxis) ||
         (crosses(firstAxis.side(p),firstAxis.side(s)) && crosses(other.side(a),other.side(b)));
 };
 const pcbTrackSplitRisk = async (c,source,existing) => {
     const a=[c.start.x,c.start.y],b=[c.end.x,c.end.y];
+    const compatible = n => c.kind==="add_graphic_line" || n===c.net || (n===null && c.net==="");
     try {
         const native=source??await eda.sys_FileManager.getDocumentSource();
         let sourceTarget=0;
@@ -732,7 +734,7 @@ const pcbTrackSplitRisk = async (c,source,existing) => {
                 return d.layerId===existing.layer && sourceTarget===1;
             }
             return Number.isSafeInteger(d?.layerId) && (d.layerId!==c.layer ||
-                !pcbSegmentSplitRisk(a,b,[d.startX,d.startY],[d.endX,d.endY]));
+                !pcbSegmentSplitRisk(a,b,[d.startX,d.startY],[d.endX,d.endY],compatible(d.netName)));
         }) || (existing && sourceTarget!==1)) return true;
         const lines=await eda.pcb_PrimitiveLine.getAll(undefined,c.layer);
         if (!Array.isArray(lines) || !await sameTab()) return true;
@@ -746,10 +748,46 @@ const pcbTrackSplitRisk = async (c,source,existing) => {
                     read.line_width!==existing.line_width || read.locked!==false || !pcbSameSegment(read,existing);
             }
             return !Number.isSafeInteger(layer) || (layer===c.layer && pcbSegmentSplitRisk(a,b,
-                [line.getState_StartX(),line.getState_StartY()],[line.getState_EndX(),line.getState_EndY()]));
+                [line.getState_StartX(),line.getState_StartY()],[line.getState_EndX(),line.getState_EndY()],
+                compatible(c.kind==="add_graphic_line"?null:line.getState_Net?.())));
         });
         return risk || (existing && seen!==1);
     } catch {return true;}
+};
+
+// A direct VIA can be visible in only one inventory. The getter additionally
+// includes vias owned by footprints. Both can occupy the proposed drill center.
+const pcbViaCenterIssue = async (c,source,existing) => {
+    const unknown="pcb_via_centers_unverified",occupied="pcb_via_center_occupied";
+    let collision=false,sourceTarget=0,seen=0;
+    const free=(x,y)=>{
+        if (!Number.isFinite(x)||!Number.isFinite(y)) return false;
+        if (pcbRouteSamePoint(c.at,{x,y})) collision=true;
+        return true;
+    };
+    try {
+        const src=source??await eda.sys_FileManager.getDocumentSource();
+        if (!await sameTab() || !pcbVisitRecords(src,r=>{
+            if (r.header.type!=="VIA") return true;
+            const d=r.body();
+            if (existing && r.header.id===c.id) {
+                sourceTarget++;
+                return sourceTarget===1 && pcbRouteSamePoint(existing.at,{x:d.centerX,y:d.centerY});
+            }
+            return free(d.centerX,d.centerY);
+        },true) || (existing && sourceTarget!==1)) return unknown;
+        if(collision)return occupied;
+        const vias=await eda.pcb_PrimitiveVia.getAll();
+        if (!Array.isArray(vias)||vias.length>20000||!await sameTab()) return unknown;
+        for (const via of vias) {
+            if (existing && via.getState_PrimitiveId()===c.id) {
+                const v=pcbSnapshot("through_via",via);
+                if (++seen>1 || !v || !pcbRouteSamePoint(v.at,existing.at) || v.net!==existing.net ||
+                    v.locked!==false || v.diameter!==existing.diameter || v.hole_diameter!==existing.hole_diameter) return unknown;
+            } else if (!free(via.getState_X(),via.getState_Y())) return unknown;
+        }
+        return existing && seen!==1?unknown:collision?occupied:null;
+    } catch {return unknown;}
 };
 
 const pcbPadHasNoOwner = async id => {
@@ -891,6 +929,10 @@ const inspectChange = async (c, source) => {
     }
     if ((c.kind==="add_track" || c.kind==="modify_track" || c.kind==="add_graphic_line") && await pcbTrackSplitRisk(c,source,before))
         return {issue:"pcb_track_split_risk"};
+    if(c.kind==="add_via" || c.kind==="modify_via"){
+        const issue=await pcbViaCenterIssue(c,source,before);
+        if(issue)return {issue};
+    }
     if (c.kind==="add_graphic_arc") {
         const src=source??await eda.sys_FileManager.getDocumentSource();
         let duplicate=false;
@@ -906,12 +948,13 @@ const inspectChange = async (c, source) => {
             start:{x:p.getState_StartX(),y:p.getState_StartY()},end:{x:p.getState_EndX(),y:p.getState_EndY()},sweep_degrees:p.getState_ArcAngle()})))
             return {issue:"pcb_graphic_exists"};
     }
-    if(c.kind==="add_outline_polygon"){
+    if(["add_outline_polygon","add_outline_rect","resize_outline_rect"].includes(c.kind)){
+        const points=c.kind==="add_outline_polygon"?c.points:pcbRectVertices(c.rect);
         const src=source??await eda.sys_FileManager.getDocumentSource();
         let duplicate=false;
         if(!pcbVisitRecords(src,r=>{
-            if(r.header.type==="POLY"){
-                const d=r.body();if(d.layerId===11 && pcbPolygonMatches(d.path,c.points))duplicate=true;
+            if(r.header.type==="POLY" && !(before && r.header.id===c.id)){
+                const d=r.body();if(d.layerId===11 && pcbPolygonMatches(d.path,points))duplicate=true;
             }
             return true;
         },true)||!await sameTab())return {issue:"pcb_ownership_unverified"};
@@ -919,13 +962,14 @@ const inspectChange = async (c, source) => {
         const existing=await api.getAll(undefined,11);
         if(!Array.isArray(existing)||existing.length>20000||!await sameTab())return {issue:"pcb_ownership_unverified"};
         for(const p of existing){
+            if(before && p.getState_PrimitiveId()===c.id)continue;
             if(p.getState_Layer()!==11)continue;
             const path=p.getState_Polygon().getSource();
-            if(pcbPolygonMatches(path,c.points))return {issue:"pcb_graphic_exists"};
+            if(pcbPolygonMatches(path,points))return {issue:"pcb_graphic_exists"};
             const single=Array.isArray(path)&&path.length===1&&Array.isArray(path[0])?path[0]:path;
-            if(c.points.length===4 && single?.[0]==="R"){
+            if(points.length===4 && single?.[0]==="R"){
                 if(!await sameTab())return {issue:"pcb_changed"};
-                if(await pcbReadPolygon(p,category,path,c.points))return {issue:"pcb_graphic_exists"};
+                if(await pcbReadPolygon(p,category,path,points))return {issue:"pcb_graphic_exists"};
             }
         }
     }

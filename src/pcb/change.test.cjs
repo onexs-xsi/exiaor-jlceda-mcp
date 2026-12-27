@@ -676,9 +676,9 @@ test("a footprint-pad ID collision disallows removal even with a same-ID top-lev
 test("a single segment rejects crossings, T junctions and overlaps while allowing endpoint contact or another layer",async()=>{
     const h=host();
     const change={kind:"add_track",layer:1,net:"",start:{x:0,y:0},end:{x:10,y:0},line_width:1};
-    const line=(a,b,layer=1)=>h.records.set("old",{PrimitiveId:"old",PrimitiveType:"Line",Layer:layer,
+    const line=(a,b,layer=1)=>h.records.set("old",{PrimitiveId:"old",PrimitiveType:"Line",Layer:layer,Net:"",
         StartX:a[0],StartY:a[1],EndX:b[0],EndY:b[1],
-        Source:{...sourceBody("LINE"),layerId:layer,startX:a[0],startY:a[1],endX:b[0],endY:b[1]}});
+        Source:{...sourceBody("LINE"),netName:null,layerId:layer,startX:a[0],startY:a[1],endX:b[0],endY:b[1]}});
     assert.deepEqual(await h.inspectChange(change),{before:null});
     for(const [a,b] of [[[5,-1],[5,1]],[[5,0],[5,1]],[[5,0],[15,0]],[[10,0],[0,0]],[[0,-3],[0,3]]]){
         line(a,b);assert.equal((await h.inspectChange(change)).issue,"pcb_track_split_risk");
@@ -695,6 +695,71 @@ test("through vias respect active stack locks and deliberately unassigned vias n
     assert.deepEqual(await h.inspectChange(change),{before:null});
     h.eda.pcb_Layer.getAllLayers=async()=>[{id:1,type:"SIGNAL",layerStatus:2,locked:true}];
     assert.equal((await h.inspectChange(change)).issue,"pcb_layer_unavailable");
+});
+
+test("shared copper endpoints require the requested net in each available source or getter observation",async()=>{
+    const c={kind:"add_track",net:"N",layer:1,start:{x:0,y:0},end:{x:10,y:0},line_width:1};
+    const h=host();
+    const data=netName=>({...sourceBody("LINE"),netName,startX:10,startY:0,endX:14,endY:4});
+    const peer=net=>state({Layer:1,Net:net,StartX:14,StartY:4,EndX:10,EndY:0});
+    for(const [want,srcNet,getterNet,allowed] of [
+        ["N","N","N",true],["N","other","N",false],["N","N","other",false],
+        ["N",undefined,"N",false],["N","N",undefined,false],["N","n","n",false],
+        ["",null,"",true],["","",null,true],["","",undefined,false],["","N","",false]
+    ]){
+        const source=sourceHead+"\n"+sourceRow("LINE","peer",data(srcNet));
+        h.eda.pcb_PrimitiveLine.getAll=async()=>[peer(getterNet)];
+        assert.equal((await h.inspectChange({...c,net:want},source)).issue,allowed?undefined:"pcb_track_split_risk");
+    }
+    assert.deepEqual(h.writes,[]);
+    const result=await exerciseSave({change:c,mapSource:s=>s.trimEnd()+"\n"+sourceRow("LINE","peer",data("other"))});
+    assert.equal(result.reply.state,"rejected");assert.equal(result.saves,0);assert.deepEqual(result.writes,[]);
+});
+
+test("via center protection includes standalone source and footprint getters but excludes only the via being modified",async()=>{
+    const c=cases[2][0],h=host(),api=h.eda.pcb_PrimitiveVia;
+    const row=(x,y)=>sourceRow("VIA","via",{...sourceBody("VIA"),centerX:x,centerY:y,netName:"different"});
+    assert.equal((await h.inspectChange(c,sourceHead+"\n"+row(at.x,at.y))).issue,"pcb_via_center_occupied");
+    assert.equal((await h.inspectChange(c,sourceHead+"\n"+row(at.x,null))).issue,"pcb_via_centers_unverified");
+    const footprint=(x,y)=>state({PrimitiveId:"ownerlocal",X:x,Y:y});
+    api.getAll=async()=>[footprint(at.x,at.y)];
+    assert.equal((await h.inspectChange(c,sourceHead)).issue,"pcb_via_center_occupied");
+    api.getAll=async()=>[footprint(at.x+.001,at.y)];
+    assert.deepEqual(await h.inspectChange(c,sourceHead),{before:null});
+    assert.deepEqual(h.writes,[]);
+    const f=host(),{id}=await f.applyChange(c,null),source=await f.eda.sys_FileManager.getDocumentSource();
+    const modify={...c,kind:"modify_via",id,diameter:c.diameter+1};
+    assert.equal((await f.inspectChange(modify,source)).before.id,id);
+    const target={x:14,y:12};
+    assert.equal((await f.inspectChange({...modify,at:target},source+row(14,12))).issue,"pcb_via_center_occupied");
+    f.eda.pcb_PrimitiveVia.getAll=async()=>[state(f.records.get(id)),footprint(14,12)];
+    assert.equal((await f.inspectChange({...modify,at:target},source)).issue,"pcb_via_center_occupied");
+    f.eda.pcb_PrimitiveVia.getAll=async()=>[];
+    assert.equal((await f.inspectChange(modify,source)).issue,"pcb_via_centers_unverified");
+    assert.deepEqual(f.writes,["create"]);
+    const result=await exerciseSave({change:c,mapSource:s=>s.trimEnd()+"\n"+row(at.x,at.y)});
+    assert.equal(result.reply.state,"rejected");assert.equal(result.saves,0);assert.deepEqual(result.writes,[]);
+});
+
+test("rectangle add and resize reject an identical board perimeter independently of winding, width or native shorthand",async()=>{
+    const c=cases[0][0],h=host(),api=h.eda.pcb_PrimitivePolyline;
+    const src=(layerId,path)=>sourceHead+"\n"+sourceRow("POLY","peer",{...sourceBody("POLY"),layerId,path,width:2});
+    const reverse=[150,200,"L",150,15,-10,15,-10,200,150,200];
+    assert.equal((await h.inspectChange(c,src(11,[reverse]))).issue,"pcb_graphic_exists");
+    assert.deepEqual(await h.inspectChange(c,src(3,reverse)),{before:null});
+    const shifted={min:{x:-9,y:15},max:{x:151,y:200}};
+    assert.deepEqual(await h.inspectChange({...c,rect:shifted},src(11,reverse)),{before:null});
+    const rectangle={getSource:()=>["R",-10,200,160,185,0,0],getCenter:async()=>({x:70,y:107.5})};
+    api.getAll=async()=>[state({PrimitiveId:"peer",Layer:11,Polygon:rectangle})];
+    assert.equal((await h.inspectChange(c,sourceHead)).issue,"pcb_graphic_exists");
+    assert.deepEqual(h.writes,[]);
+    const f=host(),{id}=await f.applyChange(c,null),source=await f.eda.sys_FileManager.getDocumentSource();
+    const resize={kind:"resize_outline_rect",id,rect:shifted},path=[-9,15,"L",151,15,151,200,-9,200,-9,15];
+    assert.equal((await f.inspectChange(resize,source)).before.id,id);
+    assert.equal((await f.inspectChange(resize,source+sourceRow("POLY","peer",{...sourceBody("POLY"),path}))).issue,"pcb_graphic_exists");
+    assert.deepEqual(f.writes,["create"]);
+    const result=await exerciseSave({change:c,mapSource:s=>s.trimEnd()+"\n"+sourceRow("POLY","peer",sourceBody("POLY"))});
+    assert.equal(result.reply.state,"rejected");assert.equal(result.saves,0);assert.deepEqual(result.writes,[]);
 });
 test("through vias need both unique outer layers and an unlocked active stack on create and remove",async()=>{
     const h=host(),[change,primitive]=cases[2];
@@ -985,7 +1050,7 @@ test("source-only and getter-only crossings, branches and overlaps stop before c
     ]) {
         const src=sourceHead+"\n"+sourceRow("LINE","peer",data(a,b,layerId));
         assert.equal((await h.inspectChange(c,src)).issue,bad?"pcb_track_split_risk":undefined);
-        h.eda.pcb_PrimitiveLine.getAll=async()=>[state({Layer:layerId,StartX:a[0],StartY:a[1],EndX:b[0],EndY:b[1]})];
+        h.eda.pcb_PrimitiveLine.getAll=async()=>[state({Net:"N",Layer:layerId,StartX:a[0],StartY:a[1],EndX:b[0],EndY:b[1]})];
         assert.equal((await h.inspectChange(c,sourceHead)).issue,bad?"pcb_track_split_risk":undefined);
         h.eda.pcb_PrimitiveLine.getAll=async()=>[];
     }

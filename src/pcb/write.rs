@@ -102,7 +102,15 @@ fn host_issue(issue: &str) -> Problem {
         },
         "pcb_track_split_risk" => Problem {
             code: "pcb_track_split_risk",
-            message: "Existing same-layer lines indicate a crossing, T-junction or overlap, or the line inventory could not be verified against both native views. Check pcb.inspect before retrying.",
+            message: "A same-layer line crosses, branches, overlaps, or shares an endpoint without a matching copper net, or the line inventory could not be verified. Check pcb.inspect before retrying.",
+        },
+        "pcb_via_center_occupied" => Problem {
+            code: "pcb_via_center_occupied",
+            message: "Another via already occupies the requested drill center. Inspect standalone and footprint vias before retrying.",
+        },
+        "pcb_via_centers_unverified" => Problem {
+            code: "pcb_via_centers_unverified",
+            message: "The PCB source and native via inventory could not establish whether the requested drill center is free. Inspect the current board before retrying.",
         },
         "pcb_route_uncertain" => Problem {
             code: "pcb_route_uncertain",
