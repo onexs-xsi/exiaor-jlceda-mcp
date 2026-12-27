@@ -50,9 +50,19 @@
 
 只读对照不会改变原回执，也无法独立证明当次请求的执行者、先后顺序或保存结果。核实后返回工作流的起点，核对下一项。每次变更均需新的预览和单独确认。
 
+## 同一个器件既改位号又改网
+
+例如板上 C7 的 01 脚接 A，原理图 C12 的 01 脚接 B，两边器件唯一 ID 相同。在网络候选中看到 `designator_change_pending` 时，当前行的 `eligible` 为假，`change` 为空。
+
+1. 在中控台选择「重查位号 C7」，或在同一板和采集下按 `designator: "C7"`、`change_status: "reference_change_candidate"` 重新读取变更清单。清除原网络筛选、页码和旧的 `expected_snapshot`。
+2. 先核对新的位号候选，如需改号，单独预览、确认并检查位号读回。结果未知时先核查原回执。
+3. 改号读回后，用新位号 C12 重新查询网络候选。原采集过期或原理图已变时先重新采集。仅使用新清单返回的改网资格和参数。
+
 ## 单焊盘改网
 
 用 `change_status: "pin_net_change_candidate"` 找到目标。比如原理图将 U3 的 `01` 脚改为 `SDA`，PCB 仍为 `SCL`。核对该行 `evidence.eco`。保留原编号字符串，`01` 和 `1` 分开匹配。将同一清单的 `pcb_revision` 传给 `expected_pcb_revision`，并照原样带入 `evidence.eco.change`。
+
+`board.compare_netlist.pcb_revision` 供 ECO 清单复核使用，`pcb.inspect.revision` 供 PCB 文档操作使用。两者计算方式不同，同一块板没有修改时也可能不同。重新查询时须在同一种接口内核对修订。
 
 下面为 `board.eco_preview` 的参数示例。实际操作请替换全部示例值，不能将当前值和目标值对调。
 

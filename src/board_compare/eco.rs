@@ -35,6 +35,45 @@ const SCRIPT: &str = concat!(
     include_str!("../editor/board_eco.js")
 );
 
+// A filtered pin list can omit the matching rename row. Only point to that
+// prerequisite when the separate rename passes its full inventory checks.
+// No pad change is inferred for a future designator.
+fn pending_designator(row: &Value, parent: &Observation, pcb: &Observation) -> bool {
+    let (Some(uid), Some(from), Some(to), Some(number)) = (
+        row["schematic_unique_id"].as_str(),
+        row["pcb_designator"].as_str(),
+        row["schematic_designator"].as_str(),
+        row["number"].as_str(),
+    ) else {
+        return false;
+    };
+    let e = &row["evidence"];
+    let assignment = &e["pad_assignment"];
+    let single = |sample: &Value, net: &Value| {
+        net.as_str().is_some_and(exact)
+            && sample["count"] == 1
+            && sample["null_or_unknown_nets"] == 0
+            && sample["other_net_names"] == 0
+            && sample["nets"]
+                .as_array()
+                .is_some_and(|v| v.len() == 1 && v.first() == Some(net))
+    };
+    row["kind"] == "terminal"
+        && row["category"] == "candidate"
+        && row["pcb_unique_id"] == uid
+        && from != to
+        && exact(number)
+        && row["schematic_value"] != row["pcb_value"]
+        && e["matched_by"] == "unique_id_and_exact_pin_number"
+        && assignment["status"] == "agrees"
+        && assignment["number"] == number
+        && assignment["net"] == row["pcb_value"]
+        && single(&e["schematic_pins"], &row["schematic_value"])
+        && single(&e["placed_pads"], &row["pcb_value"])
+        && single(&e["pcb_declarations"], &row["pcb_value"])
+        && eligibility::check(parent, pcb, uid, from, to).is_ok()
+}
+
 pub(super) fn handoff(page: &mut Value, parent: &Observation, pcb: &Observation) {
     let Some(items) = page["items"].as_array_mut() else {
         return;
@@ -45,6 +84,10 @@ pub(super) fn handoff(page: &mut Value, parent: &Observation, pcb: &Observation)
             Some("reference_change_candidate") => eligibility::change(row),
             Some("pin_net_change_candidate") => {
                 let Some(change) = pad_net::change(row) else {
+                    if pending_designator(row, parent, pcb) {
+                        row["evidence"]["eco"] = json!({"eligible":false,
+                            "reason":"designator_change_pending","change":null,"requires_preview":true});
+                    }
                     continue;
                 };
                 Some(change)
@@ -209,7 +252,7 @@ impl EcoPreview {
                 if self.expected_pcb_revision.is_none() || !pad_net::allowed(&self.change) =>
             {
                 Err(invalid(
-                    "Use the current pcb_revision as expected_pcb_revision and supply exact UID, reference, pin number and two distinct named networks. Number and net names are each at most 128 UTF-8 bytes without whitespace, quotes or backslashes.",
+                    "Set expected_pcb_revision to pcb_revision from the same board.compare_netlist changes page and supply exact UID, reference, pin number and two distinct named networks. Number and net names are each at most 128 UTF-8 bytes without whitespace, quotes or backslashes.",
                 ))
             }
             _ => Ok(()),

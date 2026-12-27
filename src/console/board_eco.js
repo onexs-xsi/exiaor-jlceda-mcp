@@ -113,7 +113,8 @@
     netlist_uid_required:'网表未明示唯一标识',
     schematic_identity_or_reference_collision:'原理图身份或位号冲突',
     pcb_identity_or_reference_collision:'PCB 身份或位号冲突',
-    designator_source_unverified:'板源位号未核实', footprint_id_conflict:'同库封装编号不同',
+    designator_source_unverified:'板源位号未核实', footprint_id_conflict:'封装编号不同或无法核实',
+    designator_change_pending:'请先核对位号候选。改号读回后，重新读取变更清单，再检查该焊盘能否改网',
     pads_reference_unverified:'器件表或端子归属未核实',pad_assignment_unverified:'焊盘分配未核实',
     pad_net_format:'器件身份、脚号或网名格式不合规，或新旧网名仅大小写不同',
     identity_unverified:'未取得一致的器件身份',footprint_unobserved:'未取得封装引用',
@@ -180,6 +181,17 @@
       pcb_id:v.pcb_id,capture_id:v.capture_id,expected_pcb_revision:v.pcb_revision,change:next,save:false};
     return request(args)?{id:'board.eco_preview',kind:next.kind,args}:null;
   }
+  // A pending pin can only lead to a fresh read. Its original net filter,
+  // pagination, snapshot and proposed pad assignment cannot be reused.
+  function pendingReference(row){
+    const e=row?.evidence,step=e?.eco;
+    if(row?.kind!=='terminal' || row.status!=='pin_net_change_candidate' || row.category!=='candidate' ||
+        step?.eligible!==false || step.change!==null || step.requires_preview!==true ||
+        step.reason!=='designator_change_pending' || row.schematic_unique_id!==row.pcb_unique_id ||
+        e.matched_by!=='unique_id_and_exact_pin_number' || !exact(row.number))return null;
+    return change({kind:'rename_designator',unique_id:row.pcb_unique_id,from:row.pcb_designator,to:row.schematic_designator})
+      ?row.pcb_designator:null;
+  }
   function attach(host,v,a,choices) {
     if(!host || typeof choices?.current!=='function' || typeof choices.open!=='function' ||
         !Array.isArray(v?.items))return false;
@@ -208,7 +220,17 @@
       group.append(button);
     };
     add(ctx=>reviewTarget(v,a,ctx),'建立整板复核基线','另读当前 PCB 的完整变更清单，清除筛选和页码。需手动读取。');
+    const pending=new Set();
     v.items.forEach((row,i)=>{
+      const ref=pendingReference(row);
+      if(ref && !pending.has(ref) && v.view==='changes' && a.view==='changes'){
+        pending.add(ref);
+        add(ctx=>{
+          const review=reviewTarget(v,a,ctx);
+          return review && pendingReference(v.items[i])===ref ? {id:'board.compare_netlist',
+            args:{...review.args,view:'changes',designator:ref,change_category:'candidate',change_status:'reference_change_candidate'}}:null;
+        },'重查位号 '+ref,'只带入位号筛选，需重新读取当前 PCB。不会提交位号或网络变更。');
+      }
       const c=candidate(row);
       if(!c)return;
       const label=pad(c)?'预检改网 '+c.designator+' · 焊盘 '+c.number:'预检位号 '+c.from+' → '+c.to;

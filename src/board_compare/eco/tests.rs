@@ -46,6 +46,62 @@ fn change_handoff_rechecks_the_full_inventories_even_when_the_conflict_was_filte
 }
 
 #[test]
+fn a_filtered_pin_candidate_explains_a_pending_rename_without_authorizing_either_edit() {
+    let (mut s, mut b) = fixture();
+    for (p, library) in [(&mut s.parts[0], "source"), (&mut b.parts[0], "project")] {
+        p.footprint =
+            Some(serde_json::from_value(json!({"library_id":library,"id":"pkg"})).unwrap());
+    }
+    for (number, net) in [("01", "P"), ("1", "P"), ("2", "Q")] {
+        b.parts[0].pins.extend(
+            serde_json::from_value::<Vec<Pin>>(json!([
+                {"kind":"physical_pad","number":number,"net":net,
+                 "source_assignment":{"status":"agrees","number":number,"net":net}},
+                {"kind":"pads_terminal","number":number,"net":net}
+            ]))
+            .unwrap(),
+        );
+        s.parts[0].pins.push(
+            serde_json::from_value(json!({
+                "kind":"schematic_pin","number":number,"net":if number=="01"{"Q"}else{net}
+            }))
+            .unwrap(),
+        );
+    }
+    let query: Compare = serde_json::from_value(json!({"project":"Demo","project_id":"p",
+        "board_id":"b","pcb_id":"pcb","capture_id":"token","view":"changes","limit":1,
+        "change_status":"pin_net_change_candidate"}))
+    .unwrap();
+    let raw = changes::render(&s, &b, &query);
+    assert_eq!(raw["total"], 1);
+    let mut page = raw.clone();
+    handoff(&mut page, &s, &b);
+    assert_eq!(
+        page["items"][0]["evidence"]["eco"],
+        json!({
+            "eligible":false,"reason":"designator_change_pending","change":null,"requires_preview":true
+        })
+    );
+    let mut incomplete = raw.clone();
+    incomplete["items"][0]["evidence"]["pad_assignment"]["number"] = json!("1");
+    handoff(&mut incomplete, &s, &b);
+    assert!(incomplete["items"][0]["evidence"].get("eco").is_none());
+    b.parts[0].source_reference_agrees = Some(false);
+    let mut unverified = raw;
+    handoff(&mut unverified, &s, &b);
+    assert!(unverified["items"][0]["evidence"].get("eco").is_none());
+    // Only fresh observations with matching references can reach pad eligibility.
+    b.parts[0].source_reference_agrees = Some(true);
+    b.parts[0].designator = Some("C12".into());
+    let mut updated = changes::render(&s, &b, &query);
+    handoff(&mut updated, &s, &b);
+    let handoff = &updated["items"][0]["evidence"]["eco"];
+    assert_eq!(handoff["eligible"], true);
+    assert_eq!(handoff["change"]["kind"], "reassign_pad_net");
+    assert_eq!(handoff["change"]["number"], "01");
+}
+
+#[test]
 fn no_inferred_uid_case_only_name_or_opaque_board_assignment() {
     let (mut s, mut b) = fixture();
     assert!(eligibility::check(&s, &b, "sch-uid", "C7", "C12").is_ok());

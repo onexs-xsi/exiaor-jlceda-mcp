@@ -270,7 +270,7 @@
     expected_snapshot:['复核快照','翻页时填入本次复核的 snapshot_id。开始新一轮复查时留空。']
   });
   add('board.eco_preview',{
-    expected_pcb_revision:['板面修订','改网必填，改号可选。使用同一份变更清单的 pcb_revision，板面变化时停止。'],
+    expected_pcb_revision:['变更清单的板面修订','改网必填，改号可选。取同一份 board.compare_netlist 清单的 pcb_revision。pcb.inspect 的 revision 用于文档核对，两者不可混用。'],
     change:['单项工程变更','使用变更清单中已核实的一个位号候选或单焊盘改网候选。'],
     'change.kind':['操作','rename_designator 修改位号，reassign_pad_net 更改通过接触检查的焊盘的已有网络分配。'],
     'change.unique_id':['器件唯一标识','取自变更清单的器件 Unique ID，须能在双方唯一对应。'],

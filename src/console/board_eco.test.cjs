@@ -88,6 +88,29 @@ test('改网只交接确切 UID、位号和字符串脚号，板上原网到采�
   assert.equal(take(),null);
 });
 
+test('只筛改网时，可按原位号重新查候选，不带旧的网络、页码、快照或执行参数',async()=>{
+  const {row,report,compareArgs,ctx,editor}=padSample();
+  const change_status='pin_net_change_candidate';
+  Object.assign(row,{pcb_designator:'U2',schematic_designator:'U3'});
+  row.evidence.eco={eligible:false,reason:'designator_change_pending',change:null,requires_preview:true};
+  Object.assign(compareArgs,{net:'SCL',offset:0,expected_snapshot:sha,change_status});
+  Object.assign(report,{change_status,items:[row,{...row,number:'02'}],total:2,unfiltered_category_counts:{candidate:2}});
+  assert.equal(eco.target(report,compareArgs,ctx,0),null);
+  const model=compare.result('board.compare_netlist',report,compareArgs);
+  assert.match(model.rows[0][4].join(' '),/先核对位号候选.*重新读取变更清单/);
+  const {window,root}=createDom(input,'board_eco.js'),opened=[];
+  window.boardCompare={...compare,lookup:()=>report.capture_id};
+  const choices={context:ctx,args:compareArgs,current:()=>ctx,open:v=>opened.push(JSON.parse(JSON.stringify(v)))};
+  assert.ok(window.boardEco.attach(root,report,compareArgs,choices));
+  const btn=named(root,'重查位号 U2');
+  await btn.fire();
+  assert.deepEqual(opened,[{id:'board.compare_netlist',args:{...editor,board_id:'b',pcb_id:'pcb',
+    capture_id:report.capture_id,view:'changes',designator:'U2',change_category:'candidate',change_status:'reference_change_candidate'}}]);
+  row.pcb_designator='U4';
+  await btn.fire();
+  assert.equal(opened.length,1);
+});
+
 test('候选交接拒绝冲突支撑、模糊编号、反向网络和不满足条件的提示',()=>{
   for(const mutate of [
     r=>r.pcb_designator='U2',r=>r.schematic_unique_id='x',r=>r.number=1,r=>r.pcb_value='时钟',
