@@ -1,0 +1,370 @@
+//! Read-only interpretation of two bounded observations. Identity collisions stay grouped.
+use super::{ChangeCategory, Compare, Kind, Observation, Part, Pin, Scope, exact};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Default)]
+struct Owners<'a> {
+    sch: Vec<&'a Part>,
+    pcb: Vec<&'a Part>,
+}
+fn named(s: &Option<String>) -> Option<&str> {
+    s.as_deref().filter(|s| exact(s))
+}
+
+// Union by either exact identifier so crossed refs, repeated UIDs and
+// multi-unit aliases form one ambiguous group, never several proposed edits.
+fn groups<'a>(s: &'a Observation, b: &'a Observation) -> Vec<Owners<'a>> {
+    fn root(par: &mut [usize], mut i: usize) -> usize {
+        while i != par[i] {
+            par[i] = par[par[i]];
+            i = par[i];
+        }
+        i
+    }
+    let n = s.parts.len() + b.parts.len();
+    let mut par: Vec<_> = (0..n).collect();
+    let mut seen = BTreeMap::new();
+    for (i, p) in s.parts.iter().chain(&b.parts).enumerate() {
+        for (role, field) in [(0, &p.unique_id), (1, &p.designator)] {
+            if let Some(k) = named(field)
+                && let Some(old) = seen.insert((role, k), i)
+            {
+                let a = root(&mut par, i);
+                let b = root(&mut par, old);
+                par[a.max(b)] = a.min(b);
+            }
+        }
+    }
+    let mut out: BTreeMap<usize, Owners> = BTreeMap::new();
+    for (i, p) in s.parts.iter().chain(&b.parts).enumerate() {
+        let g = out.entry(root(&mut par, i)).or_default();
+        if i < s.parts.len() {
+            g.sch.push(p);
+        } else {
+            g.pcb.push(p);
+        }
+    }
+    out.into_values().collect()
+}
+fn one<'a>(parts: &[&'a Part]) -> Option<&'a Part> {
+    match parts {
+        [p] => Some(p),
+        _ => None,
+    }
+}
+struct Report<'a> {
+    q: &'a Compare,
+    items: Vec<Value>,
+    total: usize,
+    counts: BTreeMap<&'static str, usize>,
+    categories: BTreeMap<&'static str, usize>,
+}
+struct Subject<'a> {
+    sch_ref: Option<&'a str>,
+    pcb_ref: Option<&'a str>,
+    sch_uid: Option<&'a str>,
+    pcb_uid: Option<&'a str>,
+    ref_matches: bool,
+}
+impl<'a> Subject<'a> {
+    fn from(g: &Owners<'a>, filter: Option<&str>) -> Self {
+        let s = one(&g.sch);
+        let b = one(&g.pcb);
+        Self {
+            sch_ref: s.and_then(|p| named(&p.designator)),
+            pcb_ref: b.and_then(|p| named(&p.designator)),
+            sch_uid: s.and_then(|p| named(&p.unique_id)),
+            pcb_uid: b.and_then(|p| named(&p.unique_id)),
+            ref_matches: filter.is_none_or(|f| {
+                g.sch
+                    .iter()
+                    .chain(&g.pcb)
+                    .any(|p| named(&p.designator) == Some(f))
+            }),
+        }
+    }
+}
+impl Report<'_> {
+    fn row(
+        &mut self,
+        id: &Subject,
+        kind: &str,
+        category: &'static str,
+        status: &'static str,
+        num: Option<&str>,
+        net_match: bool,
+        fields: impl FnOnce() -> (Value, Value, Value),
+    ) {
+        *self.counts.entry(status).or_default() += 1;
+        *self.categories.entry(category).or_default() += 1;
+        let category_match = match self.q.change_category {
+            None => true,
+            Some(ChangeCategory::Candidate) => category == "candidate",
+            Some(ChangeCategory::Unknown) => category == "unknown",
+            Some(ChangeCategory::Ambiguous) => category == "ambiguous",
+        };
+        if !category_match || !id.ref_matches || self.q.net.is_some() && !net_match {
+            return;
+        }
+        if self.total >= self.q.paging.offset as usize
+            && self.items.len() < self.q.paging.limit as usize
+        {
+            let (schematic, pcb, evidence) = fields();
+            self.items.push(json!({"kind":kind,"category":category,"status":status,"number":num,
+                "schematic_designator":id.sch_ref,"pcb_designator":id.pcb_ref,"schematic_unique_id":id.sch_uid,"pcb_unique_id":id.pcb_uid,
+                "schematic_value":schematic,"pcb_value":pcb,"evidence":evidence}));
+        }
+        self.total += 1;
+    }
+}
+fn references(ps: &[&Part]) -> Value {
+    json!({"count":ps.len(),"examples":ps.iter().take(4).map(|p|json!({"unique_id":p.unique_id,"designator":p.designator})).collect::<Vec<_>>(),
+        "examples_omitted":ps.len().saturating_sub(4)})
+}
+fn net(p: &Pin) -> Option<&str> {
+    p.net
+        .as_deref()
+        .filter(|v| v.is_empty() || !v.trim().is_empty())
+}
+fn sampled(ps: &[&Pin]) -> Value {
+    let nets: BTreeSet<_> = ps.iter().filter_map(|p| net(p)).collect();
+    json!({"count":ps.len(),"null_or_unknown_nets":ps.iter().filter(|p|net(p).is_none()).count(),
+        "nets":nets.iter().take(4).collect::<Vec<_>>(),"other_net_names":nets.len().saturating_sub(4)})
+}
+fn terminals(out: &mut Report, id: &Subject, s: &Part, b: &Part, opaque_pads: bool) {
+    let mut numbers: BTreeMap<&str, [Vec<&Pin>; 3]> = BTreeMap::new();
+    let mut unknown = [0usize; 3];
+    let mut unknown_filter = false;
+    for p in s.pins.iter().chain(&b.pins) {
+        let side = match p.kind {
+            Kind::SchematicPin => 0,
+            Kind::PhysicalPad => 1,
+            Kind::PadsTerminal => 2,
+            Kind::UnnumberedComponentHole => continue,
+        };
+        if let Some(n) = named(&p.number) {
+            numbers.entry(n).or_default()[side].push(p);
+        } else {
+            unknown[side] += 1;
+            unknown_filter |= out.q.net.as_deref().is_some_and(|v| net(p) == Some(v));
+        }
+    }
+    let incomplete =
+        !s.pins_known || !b.pins_known || unknown.iter().any(|n| *n != 0) || opaque_pads;
+    if incomplete {
+        out.row(id,"terminal","unknown","pin_inventory_incomplete",None,unknown_filter,||
+            (Value::Null,Value::Null,json!({"schematic_inventory":s.pins_known,"pcb_inventory":b.pins_known,
+                "unnumbered_or_unknown":{"schematic":unknown[0],"physical":unknown[1],"pads":unknown[2]},"unassigned_declaration_evidence":opaque_pads})));
+    }
+    for (n, [sch, pads, decl]) in numbers {
+        let hits = out.q.net.as_deref().is_some_and(|v| {
+            sch.iter()
+                .chain(&pads)
+                .chain(&decl)
+                .any(|p| net(p) == Some(v))
+        });
+        let first = |pins: &[&Pin]| pins.first().and_then(|p| net(p)).map(str::to_owned);
+        let (expected, physical, declared) = (first(&sch), first(&pads), first(&decl));
+        let (cat, status) = if sch.len() > 1 || pads.len() > 1 || decl.len() > 1 {
+            ("ambiguous", "pin_number_ambiguous")
+        } else if incomplete {
+            ("unknown", "pin_change_unverified")
+        } else if sch.is_empty() || pads.is_empty() {
+            ("unknown", "pin_or_placed_pad_unobserved")
+        } else if expected.is_none() || physical.is_none() {
+            ("unknown", "pin_net_unknown")
+        } else if physical.as_deref() == Some("") && expected == physical && decl.is_empty() {
+            continue;
+        } else if decl.is_empty() || declared.is_none() {
+            ("unknown", "pcb_declaration_unverified")
+        } else if declared != physical {
+            ("ambiguous", "pcb_net_evidence_conflict")
+        } else if expected == physical {
+            continue;
+        } else {
+            ("candidate", "pin_net_change_candidate")
+        };
+        out.row(id,"terminal",cat,status,Some(n),hits,||(json!(expected),json!(physical),json!({
+            "schematic_pins":sampled(&sch),"placed_pads":sampled(&pads),"pcb_declarations":sampled(&decl),"matched_by":"unique_id_and_exact_pin_number"})));
+    }
+}
+
+pub(super) fn render(s: &Observation, b: &Observation, q: &Compare) -> Value {
+    let mut out = Report {
+        q,
+        items: vec![],
+        total: 0,
+        counts: BTreeMap::new(),
+        categories: BTreeMap::new(),
+    };
+    let subset = s.scope == Scope::LoadedParentUidSubset || s.omitted > 0;
+    let uid_complete = |o: &Observation| {
+        o.parts
+            .iter()
+            .all(|p| !p.identity_conflict && named(&p.unique_id).is_some())
+    };
+    let sch_complete =
+        uid_complete(s) && s.parts.iter().all(|p| p.uid_in_netlist == Some(true)) && !subset;
+    let pcb_complete = uid_complete(b);
+    let global_opaque = b
+        .detached
+        .iter()
+        .any(|d| d.reason == "opaque_terminal" && named(&d.designator).is_none());
+    let uncertain_refs: BTreeSet<_> = b
+        .detached
+        .iter()
+        .filter(|d| {
+            matches!(
+                d.reason.as_str(),
+                "pad_owner_unverified"
+                    | "opaque_terminal"
+                    | "ambiguous_terminal_owner"
+                    | "pads_part_ref_repeated"
+                    | "placement_not_listed_in_part_table"
+            )
+        })
+        .filter_map(|d| named(&d.designator))
+        .collect();
+    let empty = Owners::default();
+    let scope = Subject::from(&empty, q.designator.as_deref());
+    if subset || b.opaque_part_entries > 0 || b.pads_part_table != Some(true) {
+        out.row(&scope,"coverage","unknown","part_scope_incomplete",None,false,||(Value::Null,Value::Null,json!({
+            "schematic_subset":subset,"schematic_omitted":s.omitted,"opaque_pads_part_entries":b.opaque_part_entries,
+            "pads_part_table_present":b.pads_part_table})));
+    }
+    for g in groups(s, b) {
+        let id = Subject::from(&g, q.designator.as_deref());
+        let collision = g.sch.len() > 1
+            || g.pcb.len() > 1
+            || g.sch.iter().chain(&g.pcb).any(|p| p.identity_conflict);
+        let (a, z) = (one(&g.sch), one(&g.pcb));
+        let direct_uid = a.is_some_and(|p| p.uid_in_netlist == Some(true));
+        let pair = !collision
+            && direct_uid
+            && z.is_some()
+            && id.sch_uid.is_some()
+            && id.sch_uid == id.pcb_uid;
+        if !pair {
+            let (category, status) = if collision {
+                ("ambiguous", "component_identity_ambiguous")
+            } else if a.is_some() && z.is_some() {
+                if direct_uid
+                    && id.sch_uid.is_some()
+                    && id.pcb_uid.is_some()
+                    && id.sch_uid != id.pcb_uid
+                {
+                    ("ambiguous", "reference_matches_different_uids")
+                } else {
+                    ("unknown", "uid_pair_unverified")
+                }
+            } else if direct_uid && id.sch_ref.is_some() && id.sch_uid.is_some() && pcb_complete {
+                ("candidate", "component_add_candidate")
+            } else if z.is_some() && id.pcb_ref.is_some() && id.pcb_uid.is_some() && sch_complete {
+                ("candidate", "component_extra_candidate")
+            } else {
+                ("unknown", "component_absence_unverified")
+            };
+            out.row(&id,"component",category,status,None,false,||(references(&g.sch),references(&g.pcb),json!({
+                "opposite_uid_coverage_complete":if a.is_some()&&g.pcb.is_empty(){Some(pcb_complete)}
+                    else if z.is_some()&&g.sch.is_empty(){Some(sch_complete)}else{None},
+                "schematic_uid_in_netlist":a.and_then(|p|p.uid_in_netlist),
+                "intended_pcb_population_verified":false})));
+            continue;
+        }
+        let (a, z) = (a.unwrap(), z.unwrap());
+        if id.sch_ref.is_none() || id.pcb_ref.is_none() || id.sch_ref != id.pcb_ref {
+            let (cat, status) = if id.sch_ref.is_some()
+                && id.pcb_ref.is_some()
+                && z.source_reference_agrees == Some(true)
+            {
+                ("candidate", "reference_change_candidate")
+            } else {
+                ("unknown", "reference_unverified")
+            };
+            out.row(&id,"component",cat,status,None,false,||(json!(id.sch_ref),json!(id.pcb_ref),
+                json!({"matched_by":"unique_id","pcb_source_reference_agrees":z.source_reference_agrees})));
+        }
+        let owners_proven = a
+            .footprint
+            .as_ref()
+            .zip(z.footprint.as_ref())
+            .is_some_and(|(a, b)| {
+                a.project_reference_verified == Some(true)
+                    && b.project_reference_verified == Some(true)
+                    && a.library_id == b.library_id
+            });
+        if !owners_proven || a.footprint != z.footprint {
+            let (cat, status) = match (&a.footprint, &z.footprint) {
+                (Some(_), Some(_)) if owners_proven => {
+                    ("candidate", "footprint_reference_change_candidate")
+                }
+                (Some(a), Some(b)) if a.library_id != b.library_id => {
+                    ("unknown", "footprint_namespace_differs")
+                }
+                (Some(_), Some(_)) => ("unknown", "footprint_owner_unverified"),
+                _ => ("unknown", "footprint_unobserved"),
+            };
+            out.row(&id, "component", cat, status, None, false, || {
+                (
+                    json!(a.footprint),
+                    json!(z.footprint),
+                    json!({
+                "matched_by":"unique_id","geometry_compared":false}),
+                )
+            });
+        }
+        terminals(
+            &mut out,
+            &id,
+            a,
+            z,
+            global_opaque || id.pcb_ref.is_none_or(|r| uncertain_refs.contains(r)),
+        );
+    }
+    for d in &b.detached {
+        if matches!(d.reason.as_str(), "empty_signal" | "unnumbered_board_hole") {
+            continue;
+        }
+        let id = Subject {
+            sch_ref: None,
+            sch_uid: None,
+            pcb_uid: None,
+            pcb_ref: named(&d.designator),
+            ref_matches: q
+                .designator
+                .as_deref()
+                .is_none_or(|v| named(&d.designator) == Some(v)),
+        };
+        let ambiguous = matches!(
+            d.reason.as_str(),
+            "ambiguous_terminal_owner" | "pads_part_ref_repeated"
+        );
+        out.row(
+            &id,
+            "pcb_observation",
+            if ambiguous { "ambiguous" } else { "unknown" },
+            "unassociated_pcb_evidence",
+            named(&d.number),
+            q.net
+                .as_deref()
+                .is_some_and(|v| d.net.as_deref() == Some(v)),
+            || (Value::Null, json!(d.net), json!({"native_reason":d.reason})),
+        );
+    }
+    let end = q.paging.offset as usize + out.items.len();
+    let holes = b
+        .parts
+        .iter()
+        .flat_map(|p| &p.pins)
+        .filter(|p| p.kind == Kind::UnnumberedComponentHole)
+        .count()
+        + b.detached
+            .iter()
+            .filter(|p| p.reason == "unnumbered_board_hole")
+            .count();
+    json!({"total":out.total,"offset":q.paging.offset,"next_offset":(end<out.total).then_some(end),
+        "items":out.items,"unfiltered_status_counts":out.counts,"unfiltered_category_counts":out.categories,
+        "change_scope":{"direction":"schematic_to_pcb","applied":false,"saved":false,"executable":false,
+            "footprint_geometry_compared":false,"unnumbered_mounting_holes_excluded":holes,"routed_copper_compared":false}})
+}

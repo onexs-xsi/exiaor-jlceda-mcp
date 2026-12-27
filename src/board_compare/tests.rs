@@ -186,3 +186,146 @@ fn schema_accepts_the_two_exact_target_shapes() {
         .is_err()
     );
 }
+
+fn change_query() -> Compare {
+    serde_json::from_value(
+        json!({"project":"A","project_id":"p","board_id":"b","pcb_id":"pcb","capture_id":"token",
+        "view":"changes","limit":100}),
+    )
+    .unwrap()
+}
+fn eco_part(schematic: bool, r: &str, u: &str, pins: Value) -> Value {
+    let mut p = part(r, Some(u), pins);
+    if schematic {
+        p["uid_in_netlist"] = json!(true);
+    } else {
+        p["source_reference_agrees"] = json!(true);
+    }
+    p
+}
+#[test]
+fn change_candidates_require_exact_component_identity_and_independent_terminal_evidence() {
+    let mut a = eco_part(
+        true,
+        "U2",
+        "stable",
+        json!([
+            pin("01", "NEW", "schematic_pin"),
+            pin("1", "A", "schematic_pin")
+        ]),
+    );
+    let mut z = eco_part(
+        false,
+        "U1",
+        "stable",
+        json!([
+            pin("01", "OLD", "physical_pad"),
+            pin("01", "OLD", "pads_terminal"),
+            pin("1", "P", "physical_pad"),
+            pin("1", "C", "pads_terminal"),
+            pin("", "", "unnumbered_component_hole")
+        ]),
+    );
+    a["footprint"] = json!({"library_id":"lib","id":"f2","project_reference_verified":true});
+    z["footprint"] = json!({"library_id":"lib","id":"f1","project_reference_verified":true});
+    let s = obs(false, json!([a, eco_part(true, "R1", "plus", json!([]))]));
+    let b = obs(true, json!([z, eco_part(false, "C1", "extra", json!([]))]));
+    assert!(s.valid(false) && b.valid(true));
+    let mut q = change_query();
+    let r = changes::render(&s, &b, &q);
+    for code in [
+        "reference_change_candidate",
+        "footprint_reference_change_candidate",
+        "pin_net_change_candidate",
+        "component_add_candidate",
+        "component_extra_candidate",
+        "pcb_net_evidence_conflict",
+    ] {
+        assert_eq!(r["unfiltered_status_counts"][code], 1, "{code}");
+    }
+    assert_eq!(r["change_scope"]["unnumbered_mounting_holes_excluded"], 1);
+    let saved = r["unfiltered_status_counts"].clone();
+    q.net = Some("OLD".into());
+    q.change_category = Some(ChangeCategory::Candidate);
+    let filtered = changes::render(&s, &b, &q);
+    assert_eq!(filtered["total"], 1);
+    assert_eq!(filtered["items"][0]["number"], "01");
+    assert_eq!(filtered["items"][0]["pcb_value"], "OLD");
+    assert_eq!(filtered["items"][0]["schematic_value"], "NEW");
+    assert_eq!(filtered["unfiltered_status_counts"], saved);
+}
+#[test]
+fn crossed_ids_are_one_ambiguity_and_observational_subsets_never_suggest_removal() {
+    let mut s = obs(
+        false,
+        json!([
+            eco_part(true, "U1", "1", json!([])),
+            eco_part(true, "U2", "2", json!([]))
+        ]),
+    );
+    s.scope = Scope::LoadedParentUidSubset;
+    s.omitted = 2;
+    let b = obs(
+        true,
+        json!([
+            eco_part(false, "U2", "1", json!([])),
+            eco_part(false, "U1", "2", json!([])),
+            eco_part(false, "R1", "r", json!([]))
+        ]),
+    );
+    let mut q = change_query();
+    q.designator = Some("U2".into());
+    let r = changes::render(&s, &b, &q);
+    assert_eq!(r["total"], 1);
+    assert_eq!(r["items"][0]["status"], "component_identity_ambiguous");
+    assert_eq!(r["items"][0]["pcb_value"]["count"], 2);
+    assert_eq!(
+        r["unfiltered_status_counts"]["component_absence_unverified"],
+        1
+    );
+    assert!(r["unfiltered_status_counts"]["component_extra_candidate"].is_null());
+}
+#[test]
+fn foreign_footprint_namespaces_inferred_uids_blank_nets_and_opaque_terminals_are_not_edits() {
+    let mut a = eco_part(
+        true,
+        "P1",
+        "p",
+        json!([
+            pin("1", "  ", "schematic_pin"),
+            pin("2", "NEW", "schematic_pin")
+        ]),
+    );
+    let mut z = eco_part(
+        false,
+        "P1",
+        "p",
+        json!([
+            pin("1", "NET", "physical_pad"),
+            pin("1", "NET", "pads_terminal"),
+            pin("2", "OLD", "physical_pad"),
+            pin("2", "OLD", "pads_terminal")
+        ]),
+    );
+    a["footprint"] = json!({"library_id":"other","id":"symbol"});
+    z["footprint"] = json!({"library_id":"local","id":"symbol"});
+    let mut s = obs(false, json!([a]));
+    let mut b = obs(true, json!([z]));
+    let q = change_query();
+    let r = changes::render(&s, &b, &q);
+    assert_eq!(
+        r["unfiltered_status_counts"]["footprint_namespace_differs"],
+        1
+    );
+    assert_eq!(r["unfiltered_status_counts"]["pin_net_unknown"], 1);
+    b.detached.push(Detached {
+        reason: "opaque_terminal".into(),
+        designator: None,
+        number: None,
+        net: Some("N".into()),
+    });
+    assert!(changes::render(&s, &b, &q)["unfiltered_category_counts"]["candidate"].is_null());
+    s.parts[0].uid_in_netlist = None;
+    let legacy = changes::render(&s, &b, &q);
+    assert_eq!(legacy["unfiltered_status_counts"]["uid_pair_unverified"], 1);
+}

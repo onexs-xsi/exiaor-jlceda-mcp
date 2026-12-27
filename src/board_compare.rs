@@ -1,4 +1,5 @@
 //! Compare two separately acquired native observations of one logical board.
+mod changes;
 mod compare;
 #[cfg(test)]
 mod tests;
@@ -22,6 +23,8 @@ const SCHEMATIC: &str = concat!(
     "\n",
     include_str!("editor/board_compare_common.js"),
     "\n",
+    include_str!("board_compare/footprints.js"),
+    "\n",
     include_str!("editor/board_capture_schematic.js")
 );
 const PCB: &str = concat!(
@@ -34,6 +37,8 @@ const PCB: &str = concat!(
     include_str!("editor/pcb_netlist.js"),
     "\n",
     include_str!("editor/board_compare_common.js"),
+    "\n",
+    include_str!("board_compare/footprints.js"),
     "\n",
     include_str!("editor/board_compare_pcb.js")
 );
@@ -67,6 +72,15 @@ enum View {
     All,
     Components,
     Terminals,
+    /// Review differences as schematic-to-PCB change candidates, ambiguities and unknowns. Never applies changes.
+    Changes,
+}
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum ChangeCategory {
+    Candidate,
+    Ambiguous,
+    Unknown,
 }
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -83,6 +97,8 @@ pub struct Compare {
     designator: Option<String>,
     /// Exact explicit network on either side. Empty selects explicit unassigned net strings.
     net: Option<String>,
+    /// Optional category filter for view=changes only.
+    change_category: Option<ChangeCategory>,
     /// Required for offset > 0. Binds the capture, PCB observation, view and filters.
     expected_snapshot: Option<String>,
     #[serde(flatten)]
@@ -154,6 +170,20 @@ struct Part {
     identity_conflict: bool,
     pins_known: bool,
     pins: Vec<Pin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    footprint: Option<Footprint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    uid_in_netlist: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_reference_agrees: Option<bool>,
+}
+#[derive(Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Footprint {
+    library_id: String,
+    id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project_reference_verified: Option<bool>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -189,6 +219,14 @@ impl Observation {
             && self.parts.iter().all(|p| {
                 maybe(&p.designator)
                     && maybe(&p.unique_id)
+                    && p.footprint
+                        .as_ref()
+                        .is_none_or(|f| exact(&f.library_id) && exact(&f.id))
+                    && (!pcb || p.uid_in_netlist.is_none())
+                    && (pcb || p.source_reference_agrees.is_none())
+                    && (p.uid_in_netlist != Some(true) || p.unique_id.as_deref().is_some_and(exact))
+                    && (p.source_reference_agrees != Some(true)
+                        || p.designator.as_deref().is_some_and(exact))
                     && p.pins.iter().all(|pin| {
                         maybe(&pin.number)
                             && maybe(&pin.net)
@@ -218,7 +256,8 @@ impl Observation {
         json!({"parts":self.parts.len(),"terminal_observations":self.parts.iter().map(|p|p.pins.len()).sum::<usize>(),
             "parts_without_pin_inventory":self.parts.iter().filter(|p|!p.pins_known).count(),
             "detached":self.detached.len(),"omitted_unscoped_parts":self.omitted,"scope":self.scope,
-            "pads_part_table_present":self.pads_part_table,"opaque_part_table_entries":self.opaque_part_entries})
+            "pads_part_table_present":self.pads_part_table,"opaque_part_table_entries":self.opaque_part_entries,
+            "parts_with_footprint_reference":self.parts.iter().filter(|p|p.footprint.is_some()).count()})
     }
 }
 #[derive(Serialize, Deserialize)]
@@ -361,6 +400,7 @@ impl Action for Compare {
                 .as_deref()
                 .is_some_and(|s| !digest(s))
             || self.paging.offset > 0 && self.expected_snapshot.is_none()
+            || self.change_category.is_some() && self.view != View::Changes
         {
             return Err(invalid(
                 "Use an exact PCB and capture, bounded filters and the preceding snapshot_id for continuation.",
@@ -384,7 +424,7 @@ impl Action for Compare {
             &target,
             PCB,
             json!({"board_id":saved.board_id,"page_id":saved.page_id,
-            "schematic_id":saved.schematic_id,"pcb_id":self.pcb_id}),
+            "schematic_id":saved.schematic_id,"pcb_id":self.pcb_id,"include_footprints":self.view==View::Changes}),
         )
         .await?;
         if info.window_id() != saved.window_id {
@@ -397,7 +437,7 @@ impl Action for Compare {
             &saved.page_id,
             Some(&self.pcb_id),
         )?;
-        let signature = sha256(
+        let mut signature = sha256(
             &serde_json::to_vec(&(
                 "board-compare-v1",
                 &self.capture_id,
@@ -410,6 +450,12 @@ impl Action for Compare {
             ))
             .map_err(|_| INVALID_REPLY)?,
         );
+        if self.view == View::Changes {
+            signature = sha256(
+                &serde_json::to_vec(&("changes-v1", signature, &self.change_category))
+                    .map_err(|_| INVALID_REPLY)?,
+            );
+        }
         if self
             .expected_snapshot
             .as_ref()
@@ -420,14 +466,18 @@ impl Action for Compare {
                 message: "The PCB observation, schematic capture, view or exact filters changed. Restart at offset zero.",
             });
         }
-        let result = compare::render(
-            &saved.observation,
-            &pcb,
-            self.view,
-            self.designator.as_deref(),
-            self.net.as_deref(),
-            &self.paging,
-        );
+        let result = if self.view == View::Changes {
+            changes::render(&saved.observation, &pcb, &self)
+        } else {
+            compare::render(
+                &saved.observation,
+                &pcb,
+                self.view,
+                self.designator.as_deref(),
+                self.net.as_deref(),
+                &self.paging,
+            )
+        };
         let now = crate::edit::epoch()?;
         if now < issued || now >= expires {
             return Err(Problem {

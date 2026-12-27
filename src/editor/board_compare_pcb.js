@@ -29,16 +29,24 @@ return readPcb(()=>boardRead(q,"pcb",sameTab,async (_tree,body)=>{
     let total=0;
     for(let i=0;i<list.length;i+=24){
         if(!await sameTab()) boardStop("board_changed");
-        const batch=await Promise.all(list.slice(i,i+24).map(async c=>({
+        const batch=await Promise.all(list.slice(i,i+24).map(async c=>{
+            let footprint=null;
+            if(q.include_footprints===true)try {
+                const fp=c.getState_Footprint?.(),lib=boardRef(fp?.libraryUuid),id=boardRef(fp?.uuid);
+                if(lib && id)footprint={library_id:lib,id};
+            }catch{/* Optional footprint evidence; no library document is opened. */}
+            return {
             id:boardRef(c.getState_PrimitiveId()),ref:boardRef(c.getState_Designator()),
-            uid:boardRef(c.getState_UniqueId()),pads:boardList(await c.getAllPins(),30000)
-        })));
-        for(const {id,ref,uid,pads} of batch){
+            uid:boardRef(c.getState_UniqueId()),pads:boardList(await c.getAllPins(),30000),footprint
+        };}));
+        for(const {id,ref,uid,pads,footprint} of batch){
             if(!id||seen.has(id)||!ids.has(id)) boardBad();
             seen.add(id);
             const sourceRefs=labels.get(id)??[];
             const part={designator:ref,unique_id:uid,
-                identity_conflict:sourceRefs.length>1||sourceRefs.length===1&&sourceRefs[0]!==ref,pins_known:true,pins:[]};
+                identity_conflict:sourceRefs.length>1||sourceRefs.length===1&&sourceRefs[0]!==ref,pins_known:true,pins:[],
+                source_reference_agrees:!!ref && sourceRefs.length===1 && sourceRefs[0]===ref};
+            if(footprint)part.footprint=footprint;
             parts.push(part);boardGroup(refs,ref,part);
             for(const p of pads){
                 boardLimit(++total,30000);
@@ -78,6 +86,7 @@ return readPcb(()=>boardRead(q,"pcb",sameTab,async (_tree,body)=>{
         }
     }
     for(const part of parts) boardSort(part.pins);
+    if(q.include_footprints===true)await boardVerifyFootprints(parts,sameTab);
     return {scope:"active_pcb_pads_and_placements",parts:boardSort(parts),detached:boardSort(detached),
         omitted:0,pads_part_table:partTable,opaque_part_entries:opaqueParts,native_digest:await boardDigest(revision_input)};
 }));

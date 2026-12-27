@@ -1456,8 +1456,8 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::board_compare::Compare>(
             "board.compare_netlist",
             Channel::Cli,
-            "Compare a previous board.capture_schematic observation against the current PCB of the same window, project and board. Check identifiers, references, terminal numbers, native net declarations and placed pads. Use expected_snapshot for continuation. Observations are asynchronous and do not verify routed copper. No tab change, edit or save.",
-            "compare nets schematic pcb board capture_id mismatch connectivity pad pin 对比网表 比较网表 图板一致性 设计一致性 引脚焊盘对照 核对网表 逻辑板 网络差异 原理图和PCB对比 原理图与PCB 一致性检查 网表对照 网表差异",
+            "Compare a previous board.capture_schematic observation against the current PCB of the same window, project and board. Check identifiers, references, terminal numbers, native net declarations and placed pads. Use changes for a read-only change list with verified project footprint references, ambiguous matches and missing evidence. Use expected_snapshot for continuation. Observations are asynchronous and do not verify routed copper. No tab change, edit or save.",
+            "compare nets schematic pcb board capture_id mismatch connectivity pad pin 对比网表 比较网表 图板一致性 设计一致性 引脚焊盘对照 核对网表 逻辑板 网络差异 原理图和PCB对比 原理图与PCB 一致性检查 网表对照 网表差异 changes engineering change order ECO 变更清单 图板变更 位号差异 封装差异 改网候选",
             &[
                 "editor",
                 "board_id",
@@ -1474,6 +1474,8 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "schematic_coverage",
                 "pcb_coverage",
                 "unfiltered_status_counts",
+                "unfiltered_category_counts",
+                "change_scope",
                 "total",
                 "offset",
                 "next_offset",

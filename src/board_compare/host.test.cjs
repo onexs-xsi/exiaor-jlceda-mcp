@@ -6,10 +6,53 @@ const {webcrypto}=require("node:crypto");
 const AsyncFunction=Object.getPrototypeOf(async()=>{}).constructor;
 const build=(...files)=>new AsyncFunction("req","uuid","eda","globalThis",
     files.map(f=>readFileSync(join(__dirname,"../editor",f+".js"),"utf8")).join("\n"));
-const capture=build("page","source_guard","board_compare_common","board_capture_schematic");
-const compare=build("pcb_guard","source_guard","pcb_source","pcb_netlist","board_compare_common","board_compare_pcb");
+const capture=build("page","source_guard","board_compare_common","../board_compare/footprints","board_capture_schematic");
+const compare=build("pcb_guard","source_guard","pcb_source","pcb_netlist","board_compare_common","../board_compare/footprints","board_compare_pcb");
 const input={board_id:"b",schematic_id:"s",page_id:"pg"};
 const scope={crypto:webcrypto,TextEncoder};
+test("only a uniquely identified loaded schematic instance supplies a scoped footprint reference",async()=>{
+    const {e}=scene();
+    const p={componentType:"part",designator:"U1",uniqueId:"id",footprint:{libraryUuid:"system",uuid:"fp",name:"not retained"}};
+    e.sch_PrimitiveComponent.getAll=()=>[p];
+    const r=await capture({input},"project",e,scope);
+    const placed=r.observation.parts[0];
+    assert.deepEqual(placed.footprint,{library_id:"system",id:"fp"});assert.equal(placed.uid_in_netlist,true);
+    assert.doesNotMatch(JSON.stringify(placed),/not retained/);
+    e.sch_PrimitiveComponent.getAll=()=>[];
+    assert.equal((await capture({input},"project",e,scope)).observation.parts[0].footprint,undefined);
+    e.sch_PrimitiveComponent.getAll=()=>[p];
+    e.sch_Netlist.getNetlist=()=>JSON.stringify({projectId:"project",components:{one:{props:{Designator:"U1"},pinInfoMap:{}}}});
+    const derived=(await capture({input},"project",e,scope)).observation.parts[0];
+    assert.equal(derived.unique_id,"id");assert.equal(derived.uid_in_netlist,false);
+    assert.equal(derived.footprint,undefined);
+});
+test("PCB reference collection retains only scoped IDs and detects a changed association",async()=>{
+    const {e}=scene(true),q={input:{...input,pcb_id:"pcb",include_footprints:true}},part=e.pcb_PrimitiveComponent.getAll()[0];
+    e.pcb_PrimitiveComponent.getAll=()=>[part];
+    part.getState_Footprint=()=>({libraryUuid:"project-library",uuid:"local",name:"private extra"});
+    const r=await compare(q,"project",e,scope);
+    assert.deepEqual(r.observation.parts[0].footprint,{library_id:"project-library",id:"local"});
+    assert.doesNotMatch(JSON.stringify(r),/private extra/);
+    let i=0;part.getState_Footprint=()=>({libraryUuid:"lib",uuid:String(++i)});
+    assert.equal((await compare(q,"project",e,scope)).issue,"board_changed");
+});
+test("a project clone can be corroborated only by exact local asset and library UUID, without looking up external libraries",async()=>{
+    const {e}=scene(true),q={input:{...input,pcb_id:"pcb",include_footprints:true}},p=e.pcb_PrimitiveComponent.getAll()[0],requested=[];
+    e.pcb_PrimitiveComponent.getAll=()=>[p];
+    e.lib_LibrariesList={getProjectLibraryUuid:()=>"project-lib"};
+    e.lib_Footprint={get:(id,lib)=>{requested.push([id,lib]);return {uuid:id,libraryUuid:lib};}};
+    p.getState_Footprint=()=>({libraryUuid:"external",uuid:"cloned-id"});
+    let r=await compare(q,"project",e,scope);
+    assert.equal(r.observation.parts[0].footprint.project_reference_verified,undefined);
+    assert.deepEqual(requested,[]);
+    p.getState_Footprint=()=>({libraryUuid:"project-lib",uuid:"cloned-id"});
+    r=await compare(q,"project",e,scope);
+    assert.equal(r.observation.parts[0].footprint.project_reference_verified,true);
+    assert.deepEqual(requested,[["cloned-id","project-lib"],["cloned-id","project-lib"]]);
+    e.lib_Footprint.get=()=>({uuid:"wrong",libraryUuid:"project-lib"});
+    r=await compare(q,"project",e,scope);
+    assert.equal(r.observation.parts[0].footprint.project_reference_verified,undefined);
+});
 const header=(type,id,data)=>JSON.stringify({type,id})+"||"+JSON.stringify(data)+"|";
 const schPart=(designator,uid)=>({props:{Designator:designator,"Unique ID":uid},pinInfoMap:{p:{number:"01",net:"电源"}}});
 function scene(pcb=false){

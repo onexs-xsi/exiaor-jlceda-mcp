@@ -302,6 +302,8 @@
           const capture=window.boardCompare?.lookup(projectArgs,active.parent_id);
           tools.append(button("对照原理图网表","",()=>ui.go("tools",{id:"board.compare_netlist",
             args:{...projectArgs,board_id:active.parent_id,pcb_id:active.id,...(capture?{capture_id:capture}:{})}}),"layers"));
+          if (capture) tools.append(button("查看变更清单","",()=>ui.go("tools",{id:"board.compare_netlist",
+            args:{...projectArgs,board_id:active.parent_id,pcb_id:active.id,capture_id:capture,view:"changes"}}),"layers"));
         } else {
           const board=rows.find(x=>x.kind==="schematic"&&x.id===active.parent_id)?.parent_id;
           tools.append(button("采集网表摘要","",()=>ui.go("tools",{id:"board.capture_schematic",
