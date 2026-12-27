@@ -192,6 +192,31 @@ const wireSourceIssue=(evidence,segments,id=null,net=null,removed=false)=>{
     return status==="occupied"?"wire_conflict":"drawing_unavailable";
 };
 
+// The parent of an ATTR NO_CONNECT is a placement-local pin ID. Match its
+// point against all placements before ruling out another pin with that ID.
+// A retained "no" is usable only when it corroborates the live pin.
+const wirePinConflicts=(marks,pins)=>{
+    const key=(id,x,y)=>JSON.stringify([id,x,y]);
+    const byPoint=new Map(), unresolved=new Set(), orphanPoints=new Set(), seen=new Set(), blocked=new Set();
+    for(const p of pins){
+        const k=key(p.pin_id,p.x,p.y);
+        byPoint.set(k,byPoint.has(k)?null:p);
+    }
+    for(const m of marks){
+        const p=Number.isFinite(m.x) && Number.isFinite(m.y) && byPoint.get(key(m.parentId,m.x,-m.y));
+        if(!p){
+            unresolved.add(m.parentId);
+            if(m.pinId!=null) unresolved.add(m.pinId);
+            if(Number.isFinite(m.x) && Number.isFinite(m.y)) orphanPoints.add(key(null,m.x,-m.y));
+            continue;
+        }
+        if(seen.has(p) || m.value!=="no" || m.pinId!=null && m.pinId!==p.pin_id ||
+            m.pinNumber!=null && m.pinNumber!==p.number) blocked.add(p);
+        seen.add(p);
+    }
+    return p=>blocked.has(p) || unresolved.has(p.pin_id) || orphanPoints.has(key(null,p.x,p.y));
+};
+
 // Repeat the same census on readback. A stale component list can conceal a
 // terminal even when the component's origin is nowhere near the route.
 const drawingContacts=async(d,segments,parts,evidence)=>{
@@ -200,6 +225,8 @@ const drawingContacts=async(d,segments,parts,evidence)=>{
     const unavailable={issue:"drawing_unavailable"};
     if(!port && !evidence?.matchesComponents(parts)) return unavailable;
     const contacts=[];
+    const marked=adding && evidence.pinMarks.length ? [] : null;
+    const touched=[];
     const onPath=(x,y)=>segments.some(s=>drawingCovers(s,x,y));
     const devices=parts.filter(c=>c.componentType==="part");
     if(devices.length>2000 || devices.some(c=>!c.primitiveId)) return unavailable;
@@ -216,8 +243,14 @@ const drawingContacts=async(d,segments,parts,evidence)=>{
                     (typeof p.primitiveId!=="string" || !p.primitiveId.trim() || ids.has(p.primitiveId)))
                     return unavailable;
                 ids.add(p.primitiveId);
+                if(marked) marked.push({pin_id:p.primitiveId,x:p.x,y:p.y,number:String(p.pinNumber??"")});
                 if(!onPath(p.x,p.y)) continue;
                 const component=batch[j].primitiveId;
+                if(marked) touched.push(marked.at(-1));
+                if(adding && evidence.separateMarks.some(m=>
+                    m.x===p.x && m.y===-p.y || m.parentId===component &&
+                    (m.pinId===p.primitiveId || m.pinNumber!=null && m.pinNumber===String(p.pinNumber??""))))
+                    return {issue:"pin_mismatch"};
                 const index=d.points?.findIndex(([x,y])=>x===p.x && y===p.y);
                 if(port || p.noConnected!==false || adding && ((index!==0 && index!==d.points.length-1) ||
                     contacts.some(c=>c.x===p.x && c.y===p.y) ||
@@ -227,6 +260,7 @@ const drawingContacts=async(d,segments,parts,evidence)=>{
             }
         }
     }
+    if(marked && touched.some(wirePinConflicts(evidence.pinMarks,marked))) return {issue:"pin_mismatch"};
     if(adding && (contacts.length!==d.pins.length ||
         !d.pins.every(a=>contacts.some(c=>c.component_id===a.component_id && c.pin_id===a.pin_id))))
         return {issue:"pin_mismatch"};

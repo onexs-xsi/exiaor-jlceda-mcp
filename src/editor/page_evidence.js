@@ -3,6 +3,7 @@
 const pageEvidence = source => {
     if (typeof source!=="string" || !source) return null;
     const components=new Map(), wires=new Set(), spans=new Map(), names=new Map();
+    const pinMarks=[], separateMarks=[];
     const at=new Map(), ids=new Set(), seen=new Set(), owners=new Set();
     const key=(x,y)=>JSON.stringify([x,y]);
     const add=(map,id,value)=>{
@@ -39,6 +40,7 @@ const pageEvidence = source => {
             if(typeof id==="string" && id) seen.add(id);
             if(h.type.startsWith("BUS") || ["_NETLABEL_","NETLABEL","JUNCTION","PORT","NO_CONNECT"].includes(h.type) ||
                 h.type==="ATTR" && d.key==="_NETLABEL_") unmodeledElectrical=true;
+            if(h.type==="NO_CONNECT") separateMarks.push(d);
             if(!["COMPONENT","WIRE","LINE","ATTR"].includes(h.type)) continue;
             if(typeof id!=="string" || !id || ids.has(id)) return null;
             ids.add(id);
@@ -59,9 +61,11 @@ const pageEvidence = source => {
             }
             if(h.type==="ATTR" && d.key==="NET" && d.value!=="" && d.value!==null)
                 add(names,d.parentId,d.value);
+            if(h.type==="ATTR" && d.key==="NO_CONNECT") pinMarks.push(d);
         }
     } catch { return null; }
     return {
+        pinMarks,separateMarks,
         hasId:id=>seen.has(id),
         wireAbsent:id=>!seen.has(id) && !spans.has(id) && !owners.has(id),
         // A device's pins can be far from its placement origin. Check every

@@ -589,6 +589,7 @@ test("one guarded tee keeps both original terminals and stops on lost branch evi
 test("tee rejects unverified endpoints, collisions, another page and stale pin evidence",async()=>{
     for(const alter of [
         f=>f.pins.W[0].noConnected=true, f=>f.pins.W[0].x=7,
+        f=>f.extra.push(row("ATTR","nc",{parentId:"C",key:"NO_CONNECT",value:"yes",x:8,y:-4})),
         f=>f.pins.W.push(vertex("D",5,2)), f=>f.wires.push(run("b",[3,3,6,3],"OTHER")),
         f=>f.wires.push(run("b",[30,0,31,0],"busy")), f=>f.pages.push({...f.pages[0],uuid:"s2"}),
         f=>f.wires[0].line=[2,0,5,0,5,0,10,0]
@@ -734,6 +735,22 @@ function emptyPair(options={}){
     f.wires.length=0;
     return f;
 }
+
+test("a stale getter cannot authorize a route to a pin with a contradictory native mark",async()=>{
+    const mark={parentId:"A",key:"NO_CONNECT",value:"no",x:2,y:0,pinNumber:"1"};
+    for(const fault of [{value:"yes"},{value:null},{x:20},{pinId:"B"},{pinNumber:"01"}]){
+        const f=emptyPair();
+        f.extra.push(row("ATTR","nc",{...mark,...fault}));
+        assert.equal((await f.inspect()).issue,"pin_route_conflict");
+        assert.deepEqual(f.calls,[]);
+    }
+    const f=emptyPair();
+    f.extra.push(row("ATTR","nc",mark));
+    const plan=await f.plan(true);
+    f.onCreate=()=>{mark.value="yes";};
+    assert.equal((await f.apply(plan)).state,"unknown");
+    assert.deepEqual(f.calls,["create"]);
+});
 
 function witnessedMarkerPage(d,type){
     const f=markerPage(d,type);
@@ -1077,6 +1094,30 @@ test("stale geometry blocks dispatch, and a missing mirror or changed pin blocks
         assert.equal(r.confirmed_steps,0);
         assert.deepEqual(g.calls,["U"]);
     }
+});
+
+test("mirror checks explicit geometry identity and requires multi-unit evidence even for identical pins",async()=>{
+    const sample=(names,placed,reported,extra={})=>{
+        const f=reflected(), device=f.eda.lib_Device.get;
+        f.devices[0].subPartName=placed;
+        f.eda.lib_Device.get=async()=>({...await device(),subPartNames:names});
+        f.eda.lib_Symbol.getGeometry=async()=>({uuid:"sym",subPartName:reported,pins:f.local,...extra});
+        return f;
+    };
+    for(const f of [sample(["A"],"A",null),sample(["A"],null,"A"),sample(["A","B"],"B","B")]){
+        const plan=await f.plan();
+        assert.equal((await f.apply(plan)).state,"verified");
+    }
+    for(const f of [sample(["A"],"A","B"),sample(["A","B"],"A","B"),sample(["A","B"],"B",null),
+        sample(["A","A"],"A","A"),sample(["A","B"],null,"A"),
+        sample([],null,null,{uuid:"different"}),sample([],null,null,{libraryUuid:"other"})]){
+        assert.ok((await f.inspect()).issue);
+        assert.deepEqual(f.calls,[]);
+    }
+    const f=sample(["A","B"],"A","A"), plan=await f.plan(true);
+    f.eda.lib_Symbol.getGeometry=async()=>({uuid:"sym",subPartName:"B",pins:f.local});
+    assert.equal((await f.apply(plan)).state,"rejected");
+    assert.deepEqual(f.calls,[]);
 });
 
 function powerLabels(f){

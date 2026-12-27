@@ -55,6 +55,17 @@ test("local pin IDs reused on different components resolve uniquely; an explicit
     assert.equal((await f.inspect(links,["w"])).steps[0].reason,"bound_wire_mismatch");
     assert.deepEqual(f.calls,[]);
 });
+test("pin-owned flags with a shared local ID block just the affected route",async()=>{
+    const f=fixture(), attr={parentId:"local",key:"NO_CONNECT",pinNumber:"01",x:0,y:-5};
+    f.extra.push(f.text("ATTR","nc",{...attr,value:"yes"}));
+    const states=async()=> (await f.inspect()).steps.map(s=>s.status);
+    assert.deepEqual(await states(),["blocked","pending"]);
+    f.extra[0]=f.text("ATTR","nc",{...attr,value:"no"});
+    assert.deepEqual(await states(),["pending","pending"]);
+    f.extra.push(f.text("ATTR","duplicate",{...attr,value:"no"}));
+    assert.deepEqual(await states(),["blocked","pending"]);
+    assert.deepEqual(f.calls,[]);
+});
 test("perpendicular requested paths cross away from all pins; both steps identify each other",async()=>{
     const f=fixture([[0,4],[30,4],[15,-6],[15,11]]);
     const result=await f.inspect();

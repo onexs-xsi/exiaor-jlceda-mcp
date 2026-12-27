@@ -374,6 +374,19 @@ test("source and live component IDs and poses must agree before routing even far
     }
 });
 
+test("direct add_wire checks the native pin mark before dispatch and again before save",async()=>{
+    const attr={parentId:"a",key:"NO_CONNECT",pinId:"a",pinNumber:"1",x:2,y:-3,value:"no"};
+    for(const mark of [row("ATTR","nc",{...attr,value:"yes"}),row("ATTR","nc",{...attr,y:3}),
+        row("NO_CONNECT","nc",{parentId:"left",pinId:"a"})]){
+        const f=fixture(wire,null,[mark]);
+        assert.equal((await f.inspect()).issue,"pin_mismatch");
+        assert.deepEqual(f.calls,{create:0,save:0});
+    }
+    const h=fixture(wire,()=>{attr.value="yes";},[row("ATTR","nc",attr)]);
+    assert.equal((await h.dispatch(await h.prepare())).state,"unknown");
+    assert.deepEqual(h.calls,{create:1,save:0});
+});
+
 test("a successful wire getter cannot hide added components or changed endpoint contacts",async()=>{
     for(const drift of [
         (f,records)=>records.push(component("ghost",200,50)),

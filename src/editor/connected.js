@@ -47,7 +47,7 @@ const connectionScene=async(source,edit,created=null)=>{
     const markerLabelsByOwner=new Map();
     const labels=new Set(renumber?edit.items.map(item=>item.id):[]);
     const labelIds=new Map();
-    const protectedRows=[];
+    const protectedRows=[], pinMarks=[];
     let flagRow=null, pinAttribute=null, relevanceSeen=false;
     const records=drawingRecords(source);
     if(!records) return null;
@@ -76,6 +76,7 @@ const connectionScene=async(source,edit,created=null)=>{
     for(const {type,id,data:d} of records.rows){
         // In current documents the native marker is an ATTR on the placed
         // pin itself. Its coordinates and live flag must agree independently.
+        if(!flag && type==="ATTR" && d.key==="NO_CONNECT") pinMarks.push(d);
         if(flag && type==="ATTR" && d.key==="NO_CONNECT" && d.parentId===edit.pin_id){
             if(flagRow || !drawingUnlocked(d) || !connectionText(id) || !["yes","no"].includes(d.value) ||
                 !Number.isFinite(d.x) || !Number.isFinite(d.y) ||
@@ -273,6 +274,12 @@ const connectionScene=async(source,edit,created=null)=>{
             }
         }
     }
+    if(pinMarks.length){
+        const blocked=wirePinConflicts(pinMarks,pins);
+        // An unrelated pin remains an obstacle but does not prevent checking
+        // another route. Keep conflicts on projected copies of the scene too.
+        for(const p of pins) if(!p.no_connect && blocked(p)) p.mark_conflict=true;
+    }
     pins.sort((a,b)=>connectionOrder({id:a.component_id},{id:b.component_id}) ||
         connectionOrder({id:a.pin_id},{id:b.pin_id}));
     const scene={protectedRows:protectedRows.sort(),devices,pins,markers:markers.sort(connectionOrder),
@@ -372,7 +379,7 @@ const connectionBindings=(scene,wire,retainMarkers=false)=>{
     const ends=connectionEnds(wire.segments);
     if(!ends) return null;
     const pins=scene.pins.filter(p=>connectionHit(wire.segments,p));
-    if(pins.length>2 || pins.some(p=>p.no_connect || !ends.some(e=>connectionPoint(p,e))) ||
+    if(pins.length>2 || pins.some(p=>p.no_connect || p.mark_conflict || !ends.some(e=>connectionPoint(p,e))) ||
         pins.length===2 && connectionPoint(pins[0],pins[1])) return null;
     const markers=scene.markers.filter(m=>connectionHit(wire.segments,m));
     if(markers.length && (!retainMarkers || markers.length>2 ||
@@ -397,11 +404,22 @@ const mirrorEvidence=async(current,part,scene,next)=>{
         ["x","y","mirror","rotation"].some(key=>record[key]!==current[key])) return null;
     const device=await eda.lib_Device.get(current.device_id,library);
     if(device?.uuid!==current.device_id || device.libraryUuid!==library ||
-        device.association?.symbol?.uuid!==symbol.uuid || device.association.symbol.libraryUuid!==library) return null;
-    const units=device.subPartNames??[];
-    if(!Array.isArray(units) || (current.unit? !units.includes(current.unit) : units.length>1)) return null;
-    const unit=current.unit??units[0]??undefined;
+        device.association?.symbol?.uuid!==symbol.uuid || device.association.symbol.libraryUuid!==library ||
+        device.association.symbolUuid && device.association.symbolUuid!==symbol.uuid) return null;
+    const lists=[device.subPartNames??[],device.association.symbol.subPartNames??[]];
+    if(lists.some(names=>!Array.isArray(names) || names.some(s=>typeof s!=="string") ||
+        names.length>1 && (!current.unit || new Set(names).size!==names.length))) return null;
+    const unit=current.unit || lists[0][0] || lists[1][0] || undefined;
+    if(unit && (!connectionText(unit) || lists.some(names=>names.some(Boolean) && !names.includes(unit)))) return null;
     const geometry=await eda.lib_Symbol.getGeometry(symbol.uuid,library,unit);
+    // The default unit can be implicit. A multi-unit result must identify the
+    // chosen unit even if two units have identical pin numbers and positions.
+    const selected=geometry?.subPartName;
+    if(!geometry || geometry.uuid!=null && geometry.uuid!==symbol.uuid ||
+        geometry.libraryUuid!=null && geometry.libraryUuid!==library ||
+        selected!=null && selected!=="" && (!connectionText(selected) || unit && selected!==unit) ||
+        (lists.some(names=>names.length>1) || current.unit && !lists.some(names=>names.includes(current.unit))) &&
+            selected!==unit) return null;
     const pins=scene.pins.filter(p=>p.component_id===current.id), local=geometry?.pins;
     if(!Array.isArray(local) || local.length!==pins.length ||
         new Set(pins.map(p=>p.number)).size!==pins.length) return null;
@@ -424,7 +442,7 @@ const mirrorEvidence=async(current,part,scene,next)=>{
         bindings.push({pin_id:pin.pin_id,number:pin.number,local:point,
             previous:[pin.x,pin.y],expected:[dest.x,dest.y]});
     }
-    return {library_id:library,symbol_id:symbol.uuid,unit:unit??null,pins:bindings};
+    return {library_id:library,symbol_id:symbol.uuid,unit:unit||selected||null,pins:bindings};
 };
 const connectionMove=async(d,scene,next)=>{
     const current=scene.devices.find(p=>p.id===d.id);
@@ -530,7 +548,7 @@ const connectionBranch=(d,scene,next)=>{
     }
     const contacts=scene.pins.filter(p=>connectionHit(legs,p));
     const pin=contacts[0], [u,v]=d.points.at(-1);
-    if(contacts.length!==1 || !connectionPin(pin,d.pin) || pin.no_connect || pin.x!==u || pin.y!==v ||
+    if(contacts.length!==1 || !connectionPin(pin,d.pin) || pin.no_connect || pin.mark_conflict || pin.x!==u || pin.y!==v ||
         !connectionText(pin.number) || scene.pins.filter(p=>p.component_id===pin.component_id &&
         p.number===pin.number).length!==1)return null;
     const expected=wireKey([...wire.segments.filter(s=>s!==tapped),[a,b,x,y],[x,y,c,e],...legs]);
