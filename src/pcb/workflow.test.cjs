@@ -3,7 +3,7 @@ const assert=require("node:assert/strict");
 const {readFileSync}=require("node:fs");
 const {join}=require("node:path");
 const readScript=name=>readFileSync(join(__dirname,"../editor",name),"utf8");
-const scripts=["pcb_guard.js","source_guard.js","pcb_source.js","pcb_change.js","pcb_route_guard.js","pcb_placement.js","pcb_route_constraints.js","pcb_workflow.js"];
+const scripts=["pcb_guard.js","source_guard.js","pcb_source.js","pcb_change.js","pcb_rebuild.js","pcb_route_guard.js","pcb_placement.js","pcb_route_constraints.js","pcb_workflow.js"];
 const AsyncFunction=(async()=>{}).constructor;
 const observe=new AsyncFunction("req","uuid","eda",scripts.map(readScript).join("\n"));
 const getters=values=>Object.fromEntries(Object.entries(values).map(([k,v])=>["getState_"+k,()=>v]));
@@ -300,7 +300,14 @@ test("explicit placement limit checks intermediate and final order; defaults pre
     assert.equal(rotation.state,"blocked");assert.equal(rotation.steps[0].clearance.outline.result,"unverified");
     const outside=await f.placement([{...move("b","U2",50,151),placement_limits:{min_outline_gap_mil:0}}]);
     assert.equal(outside.steps[0].clearance.outline.signed_margin_mil,-6);assert.equal(outside.state,"blocked");
-    delete f.summaries.find(s=>s.primitiveId==="u").bbox;
+    const other=f.summaries.find(s=>s.primitiveId==="u");
+    for(const value of [null,"",false]){
+        other.bbox={left:value,right:19,bottom:-80,top:-30};
+        const unsafe=await f.placement([{...move("a","U1",10,20),placement_limits:{min_component_gap_mil:1}}]);
+        assert.equal(unsafe.state,"blocked");
+        assert.equal(unsafe.steps[0].clearance.phases[0].result,"unverified");
+    }
+    delete other.bbox;
     const missing=await f.placement([{...move("a","U1",10,20),placement_limits:{min_component_gap_mil:1}}]);
     assert.equal(missing.state,"blocked");assert.equal(missing.steps[0].clearance.phases[0].result,"unverified");
 });
@@ -432,4 +439,33 @@ test("placement tolerates native coordinate roundoff for the moved and stationar
     const blocked=await f.placement([change]);
     assert.equal(blocked.state,"blocked");
     assert.equal(blocked.steps[0].clearance.phases[0].unverified,1);
+});
+
+test("grouped poured copper blocks nearby routes on its own layer; only confirmed empty groups are skipped",async()=>{
+    const path=[10,-6,"L",30,-6,30,6,10,6,10,-6],child={id:"island",fill:true,strokeWidth:0,path:[path]};
+    const setup=(empty=false)=>{
+        const f=board(),owner="boundary";
+        f.row("POUR",owner,{layerId:1,netName:"X",path:[path]});
+        f.row("POURED",JSON.stringify(["POURED",owner]),{pourFill:empty?[]:[child]});
+        const fill={id:child.id,fill:true,lineWidth:0,path:{getSource:()=>path}};
+        const native=getters({PrimitiveId:owner,PrimitiveType:"Poured",PourPrimitiveId:owner,Layer:1,PourFills:empty?[]:[fill]});
+        f.eda.pcb_PrimitivePoured=gettersFor([native]);
+        f.summaries.push({type:"Poured",primitiveId:owner,layerId:1,net:"X",bbox:empty?null:{left:10,right:30,bottom:-6,top:6}});
+        return {f,native,fill};
+    };
+    const route=(f,y,layer)=>f.route([{...track(point(0,y),point(50,y),layer),
+        route_constraints:{min_foreign_copper_gap_mil:2}}]);
+    const {f,native,fill}=setup();
+    assert.equal((await route(f,40,1)).state,"ready");
+    assert.equal((await route(f,0,2)).state,"ready");
+    const touching=await route(f,0,1);
+    assert.equal(touching.state,"blocked");
+    assert.deepEqual(touching.steps[0].relations.map(x=>[x.type,x.id,x.layer]),[["Poured","boundary",1]]);
+    assert.equal(touching.steps[0].route_constraints.foreign_copper.state,"unverified");
+    native.getState_PourFills=()=>[{...fill,id:"different"}];
+    assert.equal((await route(f,40,1)).state,"blocked");
+    const empty=setup(true);
+    assert.equal((await route(empty.f,0,1)).state,"ready");
+    empty.native.getState_PourFills=()=>[fill];
+    assert.equal((await route(empty.f,0,1)).state,"blocked");
 });

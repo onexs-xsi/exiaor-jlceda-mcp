@@ -3,7 +3,7 @@
 const pcbPlacementBox=(l,b,r,t)=>[l,b,r,t].every(Number.isFinite) && l<r && b<t?
     {min_x:l,min_y:b,max_x:r,max_y:t}:null;
 const pcbPlacementNativeBox=b=>b?pcbPlacementBox(b.minX,b.minY,b.maxX,b.maxY):null;
-const pcbPlacementSummaryBox=b=>b?pcbPlacementBox(Math.min(b.left,b.right),Math.min(b.top,b.bottom),
+const pcbPlacementSummaryBox=b=>b && [b.left,b.right,b.bottom,b.top].every(Number.isFinite)?pcbPlacementBox(Math.min(b.left,b.right),Math.min(b.top,b.bottom),
     Math.max(b.left,b.right),Math.max(b.top,b.bottom)):null;
 const pcbPlacementProjection=(box,current,change)=>{
     if (!box || !current?.at || !Number.isFinite(current.rotation)) return {box:null,basis:"unavailable",exact:false};

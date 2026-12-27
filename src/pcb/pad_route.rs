@@ -1,5 +1,6 @@
 //! Construct a same-layer route between two explicitly identified component pads.
 mod avoid;
+mod group;
 use super::{
     change::{Point, copper},
     workflow::Route,
@@ -9,6 +10,7 @@ use crate::{
     editor::{self, INVALID_REPLY, Target},
     schematic::invalid,
 };
+pub use group::Group;
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

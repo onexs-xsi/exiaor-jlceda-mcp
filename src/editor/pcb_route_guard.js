@@ -92,13 +92,20 @@ const pcbRouteContact=(a,b,tol)=>{
 };
 
 const pcbRoutingInventory=async(source,net,diagnostics={},strictForeign=false)=>{
+    if (!pcbRouteNamed(net)) return null;
+    return pcbReadRouteInventory(source,names=>names.includes(net) && names.filter(n=>n===net).length===1,
+        diagnostics,strictForeign);
+};
+// Read-only groups validate each requested net against this same native name
+// list. The single-net caller above still requires one exact occurrence.
+const pcbReadRouteInventory=async(source,acceptNames,diagnostics,strictForeign)=>{
   try {
     diagnostics.stage="native_inventory";
-    if (!pcbRouteNamed(net) || !await sameTab() || typeof source!=="string" || source.length>12*1024*1024) return null;
+    if (!await sameTab() || typeof source!=="string" || source.length>12*1024*1024) return null;
     const [layers,names,lines,vias,pads,parts]=await Promise.all([eda.pcb_Layer.getAllLayers(),eda.pcb_Net.getAllNetsName(),
         eda.pcb_PrimitiveLine.getAll(),eda.pcb_PrimitiveVia.getAll(),eda.pcb_PrimitivePad.getAll(),eda.pcb_PrimitiveComponent.getAll()]);
     if (![layers,names,lines,vias,pads,parts].every(Array.isArray) || !await sameTab() ||
-        !names.includes(net) || names.filter(n=>n===net).length!==1 || parts.length>2048 || lines.length+vias.length+pads.length>20000) return null;
+        !acceptNames(names) || parts.length>2048 || lines.length+vias.length+pads.length>20000) return null;
     diagnostics.stage="layers";
     const byLayer=new Map();
     for (const l of layers) {
@@ -180,6 +187,7 @@ const pcbRoutingInventory=async(source,net,diagnostics={},strictForeign=false)=>
             return true;
         }
         const d=r.body(),family=sourceFamilies[t],v={id,type:family,record:t,d};
+        if(t==="POURED" && Object.hasOwn(d,"pourFill"))v.groupHeader=r.header;
         if(typeof id==="string")sourceIds.add(id);
         push(srcByKey,pcbRouteKey(family,id),v);return true;
     },true)) return null;
@@ -324,6 +332,51 @@ const pcbRoutingInventory=async(source,net,diagnostics={},strictForeign=false)=>
         else addPad(p,null);
     }
     for(const x of allPins) if(!emittedPins.has(x)) addPad(x.p,x.owner);
+    // In a grouped POURED record the source key encodes the owner, while the
+    // native Poured ID equals that owner's ID. Bind the complete fill before
+    // removing an empty group or excluding a distant, independently seen fill.
+    const grouped=[];
+    for(const group of srcByKey.values())for(const r of group)if(r.groupHeader)grouped.push(r);
+    if(grouped.length && typeof pcbGroupedFill==="function" && typeof eda.pcb_PrimitivePoured?.getAll==="function"){
+        let listed=null;
+        try{if(await sameTab())listed=await eda.pcb_PrimitivePoured.getAll();}catch{}
+        if(!await sameTab())return null;
+        if(Array.isArray(listed) && listed.length<=30000){
+            const regions=new Map();
+            let complete=true;
+            for(const p of listed){
+                try{
+                    const id=p.getState_PrimitiveId(),owner=p.getState_PourPrimitiveId();
+                    if(!pcbRouteNamed(id)){complete=false;break;}
+                    push(regions,id,p);
+                    if(owner!=null && owner!==id)push(regions,owner,p);
+                }catch{complete=false;break;}
+            }
+            for(const r of complete?grouped:[]){
+                try{
+                    const key=JSON.parse(r.id);
+                    if(!Array.isArray(key) || key.length!==2 || key[0]!=="POURED" || !pcbRouteNamed(key[1]))continue;
+                    const owner=key[1],defs=sourceFor(owner,"Pour"),native=regions.get(owner)??[],sums=summaryFor(owner,"Poured");
+                    if(defs.length!==1 || sourceFor(r.id,"Poured").length!==1 || native.length!==1 || sums.length>1)continue;
+                    const d=defs[0].d,layer=d.layerId,net=d.netName??null;
+                    if(!copperLayer(layer)||d.parentId||d.parentComponentId ||
+                        sums.some(s=>s.layer!==layer || s.owner || s.net!=null && s.net!==net))continue;
+                    const change={id:owner,layer},fill=pcbGroupedFill({header:r.groupHeader},change,r.d);
+                    const checked=pcbFillState(native[0],change);
+                    if(!checked?.grouped || !fill || !pcbDerivedAgrees(checked,fill))continue;
+                    if(checked.fill_count){
+                        const geometry=checked.geometry;
+                        const bounded=pcbRoutePathEnvelope(geometry.path,geometry.width);
+                        const boxes=sums.map(s=>s.bbox).filter(Boolean);
+                        obs.push({kind:"unknown",id:owner,type:"Poured",layer,net,
+                            bbox:bounded?pcbRouteUnion([bounded,...boxes]):null});
+                    }
+                    usedSource.add(r);
+                    for(const s of sums)used.add(s);
+                }catch{/* Unresolved groups retain the ordinary conservative obstacle below. */}
+            }
+        }
+    }
     for(const s of summary) if (!used.has(s) && s.type!=="Pour" && (copperLayer(s.layer)||!Number.isInteger(s.layer)||["Poured","Via"].includes(s.type)))
         obs.push({...s,kind:"unknown",layer:s.type==="Via"?12:s.layer});
     for(const group of srcByKey.values()) for(const r of group) {

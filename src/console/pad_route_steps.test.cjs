@@ -199,3 +199,48 @@ test('图面指定的异网净距连同焊盘所有者进入模板，空值省�
   assert.equal(padRouteFromMap(draft('0'),'x').args[gapKey],0);
   assert.equal(padRouteFromMap(draft('4.5'),'x').args[gapKey],4.5);
 });
+
+function makeGroup(){
+  const {a:single,v:d}=sample();
+  const {net,layer,width_mil,start_pad,end_pad}=single;
+  const pair={net,layer,width_mil,start_pad,end_pad};
+  const other={...pair,net:'M',start_pad:{component_id:'A',pad_id:'Aa'},end_pad:{component_id:'B',pad_id:'Bb'}};
+  const a={...editor,pcb_id:'B',pairs:[pair,other],min_outline_gap_mil:1,[gapKey]:5};
+  const points=d.draft.points,edge={state:'met',requested_gap_mil:1,nominal_gap_mil:2};
+  const gap={state:'met',requested_gap_mil:5,below_minimum:0,unverified_candidates:0,modeled_pairs:1,envelope_exclusions:1};
+  const draft={points,start_pad:{...start_pad,number:'01',at:points[0]},end_pad:{...end_pad,number:'2',at:points.at(-1)},
+    steps:points.slice(1).map(()=>({contact_clear:true,outline:edge,foreign_copper:gap}))};
+  const planning={state:'candidate',method:'bounded_orthogonal_envelopes',reason:null,states_examined:12,drc_run:false};
+  const route=d.route;
+  Object.assign(route.args,{min_outline_gap_mil:1,[gapKey]:5});
+  const v={workflow:'route_group',editor,pcb:{id:'B'},tab:'tab',revision:rev,position_unit:'mil',shared_observation:true,
+    min_outline_gap_mil:1,[gapKey]:5,applied:false,saved:false,drc_run:false,electrical_verified:false,next:null,
+    state:'partial',summary:{requested:2,candidates:1,unresolved:1},items:[
+      {...pair,state:'candidate',index:0,reason:null,prior_indices:[],prior_segments:0,draft,route,planning},
+      {...other,state:'planning_unverified',reason:'endpoint_not_corroborated',index:1,prior_indices:[0],prior_segments:2,
+        draft:null,route:null,planning:null}
+    ]};
+  return {a:structuredClone(a),v:JSON.parse(JSON.stringify(v))};
+}
+
+test('多网试排只能带入对应的只读复核表单，保留同层预留条数和每段净距',()=>{
+  const id='pcb.route_group',{groupRoutes}=require('./pcb_steps.js'),{a,v}=makeGroup();
+  const m=workflowResult(id,v,a);
+  assert.equal(m.rows[1][2][0],'1 条 · 2 段');
+  const next=groupRoutes(id,v,a,a,context);
+  assert.deepEqual(next,[{index:0,route:v.items[0].route}]);
+  assert.ok(Object.isFrozen(next[0].route.args.steps));
+  assert.deepEqual(groupRoutes(id,v,a,{...a,[gapKey]:3},context),[]);
+  assert.deepEqual(groupRoutes(id,v,a,a,{...context,pcb_id:'other'}),[]);
+  for(const mutate of [
+     v=>v.items[1].prior_segments--,v=>v.items[1].prior_indices=[],
+     v=>v.items[0].draft.steps[1].foreign_copper.below_minimum++,
+     v=>v.items[0].draft.points[1].x++,v=>v.items[0].route.args.steps[0].to.x++,
+     v=>v.items[0].route.id='pcb.apply',v=>v.items[0].route.args.save=true,
+     v=>v.summary.candidates++,v=>v.items[1].draft=v.items[0].draft,v=>v.shared_observation=false
+  ]){
+    const copy=structuredClone(v);mutate(copy);
+    assert.equal(workflowResult(id,copy,a),null);
+    assert.deepEqual(groupRoutes(id,copy,a,a,context),[]);
+  }
+});

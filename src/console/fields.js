@@ -30,7 +30,7 @@
 
   // 桌面目标、查询和导出。
   add([pageTools, boardTools, 'editor.info editor.map editor.viewport editor.tabs editor.selection editor.navigate editor.view editor.save_scope editor.review_pages operation.recheck project.documents project.page_preview project.structure_preview parts.search parts.inspect',
-    'schematic.module schematic.connections schematic.preview schematic.export schematic.report pcb.preview pcb.export pcb.route pcb.route_pads pcb.placement pcb.arrange board.capture_schematic board.compare_netlist review.drc_capture parts.compare parts.select parts.binding parts.libraries parts.assets parts.asset'].join(' '), {
+    'schematic.module schematic.connections schematic.preview schematic.export schematic.report pcb.preview pcb.export pcb.route pcb.route_pads pcb.route_group pcb.placement pcb.arrange board.capture_schematic board.compare_netlist review.drc_capture parts.compare parts.select parts.binding parts.libraries parts.assets parts.asset'].join(' '), {
     project: ['桌面工程名称', '填写用户已打开的可见窗口中的完整工程名。重名时带上窗口标识。'],
     window_id: ['窗口标识', '从 editor.windows 或上次核验结果复制完整标识。切换窗口或模式后请重新查询。'],
     project_id: ['桌面工程标识', '使用工程文档目录中的工程 UUID，名称与标识须指向同一工程。']
@@ -38,7 +38,7 @@
   add(pageTools + ' schematic.module schematic.connections schematic.preview schematic.export schematic.report project.page_preview', {
     page_id: ['当前图页标识', '填写桌面当前活动原理图页的 UUID，用于核对操作前的目标。']
   });
-  add(boardTools + ' pcb.preview pcb.export pcb.route pcb.route_pads pcb.placement pcb.arrange', {
+  add(boardTools + ' pcb.preview pcb.export pcb.route pcb.route_pads pcb.route_group pcb.placement pcb.arrange', {
     pcb_id: ['当前 PCB 标识', '使用活动 PCB 文档的 UUID，注意与逻辑板标识区分。']
   });
   add('editor.windows',{project:['完整工程名','只列出与名称完全一致的可见用户窗口，列表不会打开工程。']});
@@ -297,6 +297,11 @@
   });
   add('pcb.route pcb.route_pads', {
     min_foreign_copper_gap_mil:['异网铜最小净距（mil）','可选，填写非负数。逐步核对同层其他网络的当前铜外缘，曲线、焊盘及覆铜按包围范围保守检查。证据不足时停止。仍需原生 DRC。']
+  });
+  add('pcb.route_group',{
+    pairs:['有序焊盘对','填 2 至 8 项，每项指定唯一网络 net、同一铜层 layer、线宽 width_mil，以及两端 start_pad 和 end_pad 的 component_id、pad_id。按输入顺序搜索。'],
+    min_foreign_copper_gap_mil:['异网铜最小净距（mil）','必填非负数。包括靠前的同层候选走线。'],
+    min_outline_gap_mil:['板边最小净距（mil）','必填非负数。按单一闭合直边板框中心线检查。']
   });
   add('pcb.route_pads',{
     path:['路径方向','direct 为直线，x 先横后竖，y 先竖后横。avoid 在同层搜索正交折线，必须填写异网铜净距，板边净距默认 0 mil。'],

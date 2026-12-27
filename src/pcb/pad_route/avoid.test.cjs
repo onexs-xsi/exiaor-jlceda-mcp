@@ -54,7 +54,7 @@ test("all obstacles stay active when only a subset supplies grid coordinates",()
 });
 
 test("the complete native script binds both assembled pad IDs, one closed outline, and the source around the search",async()=>{
-    const scripts=["pcb_guard","source_guard","pcb_source","pcb_change","pcb_route_guard","pcb_placement","pcb_route_constraints","pcb_pad_route_search","pcb_pad_route_avoid"];
+    const scripts=["pcb_guard","source_guard","pcb_source","pcb_change","pcb_rebuild","pcb_route_guard","pcb_placement","pcb_route_constraints","pcb_pad_route_search","pcb_pad_route_avoid"];
     const observe=new (Object.getPrototypeOf(async()=>{}).constructor)("req","uuid","eda",scripts.map(js).join("\n"));
     const groups=[],pins=[],summaries=[],records=[];
     const record=(type,id,data)=>records.push(JSON.stringify({type,id})+"||"+JSON.stringify(data)+"|");

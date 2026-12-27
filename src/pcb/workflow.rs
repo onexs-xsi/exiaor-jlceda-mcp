@@ -24,6 +24,8 @@ const OBSERVE: &str = concat!(
     "\n",
     include_str!("../editor/pcb_change.js"),
     "\n",
+    include_str!("../editor/pcb_rebuild.js"),
+    "\n",
     include_str!("../editor/pcb_route_guard.js"),
     "\n",
     include_str!("../editor/pcb_placement.js"),
@@ -551,7 +553,14 @@ impl Board {
             &self.pcb_id,
             "PCB",
         )?;
-        let next = self.next(mode, &changes, bound, &route_layers, &raw, &revision)?;
+        let next = self.next(
+            mode,
+            &changes,
+            bound,
+            &route_layers,
+            &raw,
+            (&revision, &info.window_id()),
+        )?;
         Ok(
             json!({"editor":info,"pcb":raw["pcb"],"tab":raw["tab"],"revision":revision,"workflow":mode,"state":raw["state"],
             "steps":raw["steps"],"coverage":raw["coverage"],"next":next,
@@ -567,7 +576,7 @@ impl Board {
         bound: &[String],
         route_layers: &[Value],
         raw: &Value,
-        revision: &str,
+        binding: (&str, &str),
     ) -> Result<Value, Problem> {
         let rows = raw["steps"].as_array().ok_or(INVALID_REPLY)?;
         if rows.len() != changes.len()
@@ -645,6 +654,8 @@ impl Board {
                     return Err(INVALID_REPLY);
                 }
                 let mut args = json!(self);
+                let (revision, window_id) = binding;
+                args["window_id"] = json!(window_id);
                 args["save"] = json!(false);
                 args["expected_revision"] = json!(revision);
                 args["change"] = changes[i].clone();
@@ -857,10 +868,11 @@ mod tests {
         let version = "0".repeat(64);
         let proposal = p
             .board
-            .next("placement", &c, &[], &[], &raw, &version)
+            .next("placement", &c, &[], &[], &raw, (&version, &"f".repeat(64)))
             .unwrap();
         assert_eq!(proposal["id"], "pcb.preview");
         assert_eq!(proposal["args"]["expected_revision"], version);
+        assert_eq!(proposal["args"]["window_id"], "f".repeat(64));
         assert_eq!(proposal["args"]["save"], false);
         assert_eq!(proposal["args"]["change"], *r);
         assert!(proposal["args"]["change"].get("placement_limits").is_none());
@@ -881,7 +893,7 @@ mod tests {
         raw["steps"][0]["id"] = json!("wrong");
         assert!(
             p.board
-                .next("placement", &c, &[], &[], &raw, &version)
+                .next("placement", &c, &[], &[], &raw, (&version, &"f".repeat(64)))
                 .is_err()
         );
         let same = args["moves"][0].clone();

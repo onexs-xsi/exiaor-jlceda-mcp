@@ -15,6 +15,8 @@ pub(super) const SCRIPT: &str = concat!(
     "\n",
     include_str!("../../editor/pcb_change.js"),
     "\n",
+    include_str!("../../editor/pcb_rebuild.js"),
+    "\n",
     include_str!("../../editor/pcb_route_guard.js"),
     "\n",
     include_str!("../../editor/pcb_placement.js"),

@@ -6,7 +6,7 @@
 
   // 文字只用于展示。执行入口、参数结构和操作类型以服务返回为准。
   const titles = {
-    'pcb.route_pads':'按焊盘生成走线草稿', 'pcb.route':'核对手动布线路径', 'pcb.placement':'核对摆件清单',
+    'pcb.route_group':'多网络路径试排', 'pcb.route_pads':'按焊盘生成走线草稿', 'pcb.route':'核对手动布线路径', 'pcb.placement':'核对摆件清单',
     'pcb.arrange':'对齐、等距或矩阵摆件',
     'board.capture_schematic':'采集原理图网表摘要',
     'board.compare_netlist':'对照原理图与 PCB 网表',
@@ -1209,7 +1209,7 @@
           const treeContext=id==='project.structure_preview'?moduleContext():null;
           const context = id === 'schematic.module' ? moduleContext() : null;
           const wiringContext = id==='schematic.connections'?moduleContext():null;
-          const padContext=['pcb.route_pads','pcb.arrange'].includes(id)?moduleContext():null;
+          const padContext=['pcb.route_group','pcb.route_pads','pcb.arrange'].includes(id)?moduleContext():null;
           const listContext = ['pcb.route','pcb.placement'].includes(id) ? moduleContext() : null;
           const choiceContext = id === 'file.connections' ? () => ({path:ui.context().path || ''}) :
             id==='editor.save_scope'?pageContext:moduleContext;
@@ -1393,6 +1393,23 @@
                 actions.append(open);
               }else if(response?.state==='ready'){
                 output.prepend(el('p','muted','参数、目标、读取修订或本步证据无法与清单一致核对，请重读并预检。'));
+              }
+              return;
+            }
+            if (padContext && id==='pcb.route_group') {
+              const takeGroup=window.pcbSteps?.groupRoutes;
+              for(const {index,route} of takeGroup?.(id,response,data,data,padContext)??[]){
+                const take=button('复核第 '+(index+1)+' 条 · '+route.args.net.slice(0,28),()=>{
+                  if(!valid()||busy||take.parentNode!==actions)return;
+                  try {
+                    const current=moduleContext();
+                    const selected=takeGroup(id,response,data,readArgs(),current).find(c=>c.index===index);
+                    if(!selected || !sameValues(padContext,current)||!sameValues(route,selected.route))
+                      throw new Error('试排参数或工程已改变，请重新读取。');
+                    detail(route.id,undefined,selected.route.args);
+                  } catch(e){message.textContent=errorText(e);}
+                });
+                actions.append(take);
               }
               return;
             }

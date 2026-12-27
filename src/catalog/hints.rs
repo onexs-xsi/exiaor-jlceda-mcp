@@ -542,6 +542,13 @@ impl Capability {
             | "贴片表与bom核对"
             | "核对贴片表" => &["pcb.assembly_compare"],
             "pcb_arrange" | "pcb摆件" | "对齐、等距或矩阵摆件" => &["pcb.arrange"],
+            "pcb_route_group"
+            | "multi_net_routing"
+            | "多网络布线"
+            | "多网布线"
+            | "多网避障"
+            | "批量避障"
+            | "多网络路径试排" => &["pcb.route_group"],
             "route_around_obstacles" | "pcb避障布线" | "焊盘避障" | "焊盘间避障布线" => {
                 &["pcb.route_pads"]
             }
@@ -896,6 +903,7 @@ mod tests {
             ("核对 PCB、BOM 和贴片表", "pcb.assembly_compare"),
             ("对齐、等距或矩阵摆件", "pcb.arrange"),
             ("焊盘间避障布线", "pcb.route_pads"),
+            ("多网络布线", "pcb.route_group"),
         ] {
             assert_eq!(hits(q), [id], "{q}");
             assert!(focused(q).is_empty(), "{q}");
