@@ -1,6 +1,9 @@
 //! Optional build metadata, never evidence of authenticity.
 //! Share the same bounded representation across the MCP, terminal and UI.
 
+/// Compiled support for the Windows console. Does not inspect the runtime.
+pub(crate) const DESKTOP: bool = cfg!(all(windows, feature = "desktop"));
+
 pub(crate) fn source_revision() -> &'static str {
     revision(option_env!("EXIAOR_SOURCE_REVISION"))
 }

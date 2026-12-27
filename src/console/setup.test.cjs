@@ -113,7 +113,7 @@ test('deployment instructions contain the selected mode and no local data or exe
     assert.equal(prompt,cls(root,'setup-instructions').children[1].textContent);
     assert.deepEqual(prompt.match(/-Client \w+/g),['-Client '+mode]);
     for(const step of ['https://exiaor.onexs.xyz/ai-setup.md','https://github.com/onexs-xsi/exiaor-jlceda-mcp',
-      'scripts/setup-mcp.ps1','-Sha256','-ExpectedConfig','-ExpectedPlan','-Restore','check','server.info','revision','alias_warning','-AllowAdditionalService']) {
+      'scripts/setup-mcp.ps1','-Sha256','-ExpectedConfig','-ExpectedPlan','-Restore','check','server.info','revision','desktop','-WithDesktop','alias_warning','-AllowAdditionalService']) {
       assert.ok(prompt.includes(step),step);
     }
     assert.doesNotMatch(prompt,/示例|private-|D:|Lab's/);

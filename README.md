@@ -4,7 +4,7 @@
 
 通过 Windows 中控台、MCP 客户端或终端，使用嘉立创 EDA 专业版自带的 CLI 核对工程、检查原理图、导出资料和执行预览过的变更。在没有桌面 EDA 的环境中，也可以独立创建、读取和修改 `.eprj3` 目录工程。
 
-第一次使用可按[Windows 便携包快速上手](QUICKSTART.zh-CN.md)完成连接自检、创建单页示例并核对文件指纹。
+首次使用源码时，可按[固定提交构建与接入](docs/ai-setup.md)生成终端和 MCP 程序。需要 Windows 中控台时，在构建命令中加 `-WithDesktop`。已有便携包可按[快速上手](QUICKSTART.zh-CN.md)完成连接自检、创建单页示例并核对文件指纹。请以实际构建支持的命令为准。
 
 ### 按任务查用法
 
@@ -153,7 +153,7 @@ $projectName = Read-Host '输入已打开的完整工程名'
 
 若 `eda_write` 返回回执但未能核实写入结果，MCP 会标记 `isError:true`，并在 `structuredContent` 中保留回执、`warning` 和错误码 `write_unverified`。操作可能已生效，切勿自动重放。请先核对原目标和回执。读取 `operation.status` 成功时，`state:"unknown"` 仅表示原操作结果未明，查询本身仍然成功。
 
-- 查看 MCP 程序自身的名称和版本可直接调用 `eda_read`，参数为 `{"id":"server.info"}`。
+- 查看 MCP 程序自身的名称、版本、提交标记和构建选项可直接调用 `eda_read`，参数为 `{"id":"server.info"}`。其中 `desktop` 表示是否包含 Windows 中控台，不代表 WebView2 或 EDA 正在运行。
 - 查询本次连接成功用过的能力可调用 `eda_find`，参数为 `{"recent":true}`。结果按最近使用时间倒序排列，同一 ID 仅出现一次。
 - 参数定义按需生成并在进程内复用。用 `{"recent":true}` 查看本连接成功用过的能力 ID。支持单项操作的工具还会返回上次成功的 `kind`，可以直接交给 `eda_schema` 查看该动作。加上查询词时按本次查询选择动作。每个能力只保留一项，失败不替换成功记录。
 - 最近使用的列表会返回当前连接的 `recent_revision`。翻页时保留相同筛选条件，把它和 `next_offset` 对应的 `offset` 一起传回。顺序或最近成功的动作已改变、服务已重连时，会返回 `stale_recent`。清除标记，从 `offset:0` 重查即可。中控台会提示并回到第一页。省略标记时按当下顺序读取，普通搜索无需标记。

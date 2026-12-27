@@ -19,6 +19,7 @@ param(
     [Parameter(ParameterSetName='Build', Mandatory)] [switch]$Build,
     [Parameter(ParameterSetName='Build', Mandatory)] [string]$SourceCommit,
     [Parameter(ParameterSetName='Build', Mandatory)] [string]$BuildDir,
+    [Parameter(ParameterSetName='Build')] [switch]$WithDesktop,
     [Parameter(ParameterSetName='Build')] [switch]$AllowCargoFetch
 )
 
@@ -139,8 +140,11 @@ function Test-Stdio([string]$Program) {
         $reply = (Invoke-LocalProbe $Program @('check')) | ConvertFrom-Json -AsHashtable
         $revision = 'unknown'
         if ($reply.ContainsKey('revision')) { $revision = $reply['revision'] }
+        $desktop = $null
+        if ($reply.ContainsKey('desktop')) { $desktop = $reply['desktop'] }
         $date = [datetime]::MinValue
         $valid = $reply.version -is [string] -and [string]::Equals($version,$reply.version) -and
+            (!$reply.ContainsKey('desktop') -or $desktop -is [bool]) -and
             $revision -is [string] -and $revision -cmatch '^(?:[a-f0-9]{12}|unknown)\z' -and
             $reply.protocol -is [string] -and [datetime]::TryParseExact($reply.protocol,'yyyy-MM-dd',
                 [Globalization.CultureInfo]::InvariantCulture,'None',[ref]$date) -and
@@ -149,7 +153,7 @@ function Test-Stdio([string]$Program) {
             [string]::Equals(($reply.entries -join ','),'eda_find,eda_read,eda_schema,eda_write')
     } catch { $valid = $false }
     if (!$valid) { Stop-Setup 'check 无法确认版本一致、stdio 握手、四个入口和正常退出。旧程序可能不支持自检，请核对来源并更新。' }
-    return @{version=$reply.version;revision=$revision;protocol=$reply.protocol;entries=$reply.entries;ping=$true;shutdown=$true}
+    return @{version=$reply.version;revision=$revision;desktop=$desktop;protocol=$reply.protocol;entries=$reply.entries;ping=$true;shutdown=$true}
 }
 
 function Build-Server {
@@ -181,6 +185,10 @@ function Build-Server {
     $start.Environment['EXIAOR_SOURCE_REVISION'] = $head.ToLowerInvariant()
     foreach ($arg in @('build',$mode,'--release','--no-default-features','--target',$triple,
                        '--target-dir',$target,'--bin',$server)) { $start.ArgumentList.Add($arg) }
+    if ($WithDesktop) {
+        $start.ArgumentList.Add('--features')
+        $start.ArgumentList.Add('desktop')
+    }
     $proc = [Diagnostics.Process]::Start($start)
     try {
         $proc.WaitForExit()
@@ -190,10 +198,14 @@ function Build-Server {
     $exe = [IO.Path]::Combine($dir,"$server.exe")
     [IO.File]::Copy([IO.Path]::Combine($target,$triple,'release',"$server.exe"),$exe,$false)
     $receipt = [ordered]@{operation='build';commit=$head;lock_sha256=$lockHash;target=$triple;cargo_mode=$mode
+        desktop=[bool]$WithDesktop
         executable=$exe;sha256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
         check=Test-Stdio $exe}
-    if ($receipt.check.revision -cne 'unknown' -and $receipt.check.revision -cne $head.Substring(0,12)) {
+    if ($receipt.check.revision -cne $head.Substring(0,12)) {
         Stop-Setup '构建所得程序的源码标记与指定提交不一致，请检查本机工具链和构建目录。'
+    }
+    if ($receipt.check.desktop -isnot [bool] -or $receipt.check.desktop -ne $receipt.desktop) {
+        Stop-Setup '无法核对中控台构建选项，请检查本机工具链和构建目录。'
     }
     Write-NewBytes ([IO.Path]::Combine($dir,'origin.json')) ($utf8.GetBytes(($receipt|ConvertTo-Json -Depth 6)))
     return $receipt

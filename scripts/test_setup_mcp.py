@@ -49,14 +49,16 @@ def exercise(base, pwsh, exe, also_check):
     def setup(client, file, *extra):
         return ["-Client", client, "-Executable", binary, "-ConfigPath", file, *extra]
 
-    def revision(program):
+    def build_markers(program):
         probe = subprocess.run([program, "check"], env=env, cwd=home, timeout=30,
                                capture_output=True, encoding="utf-8", check=True)
-        value = json.loads(probe.stdout).get("revision", "unknown")
+        info = json.loads(probe.stdout)
+        value = info.get("revision", "unknown")
         assert value == "unknown" or (len(value) == 12 and all(c in "0123456789abcdef" for c in value))
-        return value
+        assert "desktop" not in info or type(info["desktop"]) is bool
+        return value, info.get("desktop")
 
-    expected_revision = revision(binary)
+    expected_markers = build_markers(binary)
 
     def deploy(params, *, bind=True):
         preview = invoke(*params)
@@ -68,7 +70,7 @@ def exercise(base, pwsh, exe, also_check):
         assert receipt["service"] == preview["service"]
         assert receipt["check"]["entries"] == ["eda_find", "eda_read", "eda_schema", "eda_write"]
         assert receipt["check"]["ping"] and receipt["check"]["shutdown"]
-        assert receipt["check"]["revision"] == expected_revision
+        assert (receipt["check"]["revision"], receipt["check"]["desktop"]) == expected_markers
         assert receipt["plan_id"] == preview["plan_id"]
         assert receipt["applied"] and receipt["after_sha256"] == preview["after_sha256"]
         assert digest(Path(receipt["config_path"]).read_bytes()) == preview["after_sha256"]
@@ -80,7 +82,7 @@ def exercise(base, pwsh, exe, also_check):
         shutil.copyfile(also_check, other)
         verification = invoke("-Client", "Json", "-Executable", other, "-Sha256", digest(other.read_bytes()))
         assert verification["check"]["shutdown"] and not verification["applied"]
-        assert verification["check"]["revision"] == revision(other)
+        assert (verification["check"]["revision"], verification["check"]["desktop"]) == build_markers(other)
         print("Additional stdio check:", verification["check"]["version"], verification["sha256"])
 
     path = home / "服务.json"

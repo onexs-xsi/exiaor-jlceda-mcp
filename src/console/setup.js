@@ -39,13 +39,13 @@
       '请协助我在 Windows 上为'+name+'接入 exiaor-jlceda-mcp（stdio）。'+merge,
       '先确认我授权的操作范围。联网、执行程序、构建和修改配置都需相应授权。不要在对话中展示本机路径、身份、配置内容、凭据或备份。',
       '获准联网后参考 https://exiaor.onexs.xyz/ai-setup.md 。在 https://github.com/onexs-xsi/exiaor-jlceda-mcp 核对可信的完整提交，审阅该提交的 docs/ai-setup.md 和 scripts/setup-mcp.ps1。用 PowerShell 7.2+ 运行本地脚本，禁止直接执行远程响应。',
-      '请我指定固定位置的可信 exe 和目标配置文件。独立核实程序来源和 SHA-256，不能只凭程序自报或本机计算值认定可信。如需构建，另行获准后使用 -Build -SourceCommit 和 -BuildDir，锁定完整提交并选择新目录。不要擅自安装依赖或联网下载。',
+      '请我指定固定位置的可信 exe 和目标配置文件。独立核实程序来源和 SHA-256，不能只凭程序自报或本机计算值认定可信。如需构建，另行获准后使用 -Build -SourceCommit 和 -BuildDir，锁定完整提交并选择新目录。默认包含终端与 MCP，需要中控台时加 -WithDesktop。不要擅自安装依赖或联网下载。',
       '默认沿用脚本中的服务配置键。只有我明确指定了其他键时，才用 -ServiceName 传入该键，保留大小写。这个键仅用于客户端配置，更换后须重新预览。不要在对话里展示自定义键。',
       '先只预览。向脚本传入 -Client '+client+'、-Executable、-Sha256 和 -ConfigPath，不加 -Apply。先核对 check 的真实 stdio 自检及 server.info，再核对目标、服务键、片段和前后摘要。'+
         (client==='Codex'?'新建 Codex 配置、空白文件或只有整行注释时无需 Python。同一服务键与程序路径下，配置仍是脚本生成的原文（可保留原有空白和整行注释前缀）时，也可直接识别为 unchanged。已有其他设置或片段改动过时，需用 -Python 指定可信的 Python 3.11+。没有解释器时仅生成片段供人工核对。':''),
       '保留其他配置。同名异配停止，unchanged 不写。如有 alias_warning，优先沿用原别名。仅在我明确要求保留两份时，带 -AllowAdditionalService 重新预览，并使用该次新计划。仅在我确认本次 create 或 merge 后，关闭会自动写回配置的客户端，用相同参数追加 -ExpectedConfig（本次 before_sha256）、-ExpectedPlan（本次 plan_id）和 -Apply。发生变化或失败时停止，勿自动重试。',
       '妥善保留本地回执与备份。需要回退时先用原 -ConfigPath 和 -Restore（回执中的 restore_token）预览，单独确认后才加 -Apply。',
-      '由我确认客户端信任与权限。重新加载后先只调用 eda_read，参数 {"id":"server.info","args":{}}，对照 check 核实版本与 revision。unknown 表示未声明，提交标记不能替代独立摘要。不要启用自动批准或操作 EDA 工程。'
+      '由我确认客户端信任与权限。重新加载后先只调用 eda_read，参数 {"id":"server.info","args":{}}，对照 check 核实版本、revision 和 desktop。unknown 表示未声明，提交标记不能替代独立摘要。不要启用自动批准或操作 EDA 工程。'
     ].join('\n\n');
   }
 
@@ -126,7 +126,7 @@
       actions.append(button('复制给 AI 的部署说明',()=>{
         if (prompt.isConnected) return copy(prompt,'部署说明');
       },'copy','btn'));
-      content.append(actions,status,preview,element('p','tip','保存配置并重新加载服务后，在客户端调用 eda_read，输入 {"id":"server.info","args":{}} 核对版本与 revision。同版本也可能来自不同提交。'));
+      content.append(actions,status,preview,element('p','tip','保存配置并重新加载服务后，在客户端调用 eda_read，输入 {"id":"server.info","args":{}} 核对版本、revision 和 desktop。本程序含中控台，desktop 应为 true。'));
     }
     draw();
     if (caret) Promise.resolve().then(()=>{

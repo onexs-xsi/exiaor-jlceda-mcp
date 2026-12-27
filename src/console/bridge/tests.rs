@@ -144,7 +144,7 @@ async fn one_server_shares_focus_and_remembers_only_successful_calls() {
         assert_eq!(
             dispatch(&server, &raw).await,
             json!({"seq":seq,"ok":true,"data":{"name":NAME,"version":VERSION,
-                "revision":crate::build_info::source_revision()}})
+                "revision":crate::build_info::source_revision(),"desktop":true}})
         );
     }
     let query = r#"{"seq":5,"op":"find","args":{"recent":true}}"#;

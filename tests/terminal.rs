@@ -95,7 +95,7 @@ fn search_and_schema_use_the_tool_catalog() {
 fn both_input_sources_accept_an_argument_object() {
     let check = invoke(&["check"], b"", 0);
     let expected = json!({"name":env!("CARGO_PKG_NAME"),"version":env!("CARGO_PKG_VERSION"),
-        "revision":check["revision"]});
+        "revision":check["revision"],"desktop":cfg!(all(windows,feature="desktop"))});
     assert_eq!(
         invoke(&["read", "server.info", "--json", "{}"], b"", 0),
         expected

@@ -306,7 +306,7 @@ fn snapshot(candidate: Option<&Path>, root: Option<&Path>) -> Value {
     json!({
         "schema":2,"version":VERSION,"revision":source_revision(),"os":os,"arch":arch,
         "target_env":target_env,"pointer_bits":usize::BITS,
-        "desktop":cfg!(all(windows, feature="desktop")),"debug":cfg!(debug_assertions),
+        "desktop":crate::build_info::DESKTOP,"debug":cfg!(debug_assertions),
         "panic":if cfg!(panic="abort") {"abort"} else {"unwind"},
         "storage":storage::status(root),"cli":if cli {"available"} else {"unavailable"},
         "cli_file_version":cli_file_version,

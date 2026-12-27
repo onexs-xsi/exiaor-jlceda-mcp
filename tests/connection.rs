@@ -65,6 +65,7 @@ async fn check_reports_the_verified_stdio_session_and_clean_shutdown() {
         reply,
         json!({
             "protocol":"2025-11-25","version":env!("CARGO_PKG_VERSION"),"revision":revision,
+            "desktop":cfg!(all(windows,feature="desktop")),
             "entries":["eda_find","eda_read","eda_schema","eda_write"],
             "ping":true,"shutdown":true
         })

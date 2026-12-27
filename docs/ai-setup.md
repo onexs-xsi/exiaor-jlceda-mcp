@@ -37,7 +37,15 @@ $exe = $build.executable
 $sha = $build.sha256
 ```
 
-脚本用 [Git archive](https://git-scm.com/docs/git-archive) 提取匹配的提交，不打包工作区改动。构建目标为 `x86_64-pc-windows-msvc`，使用 `--release --no-default-features`，包含 CLI 和 MCP，无中控台。经校验的提交号只在构建子进程中设置为 `EXIAOR_SOURCE_REVISION`。构建完成后核对 `Cargo.lock`，执行 `check`，在新目录保留源码、可执行文件与 `origin.json`。回执列出提交、锁文件摘要、构建目标、Cargo 模式、exe 摘要和自检结果。
+上例默认构建终端和 MCP。需要图形中控台时，在上面的 `-Build` 命令中加 `-WithDesktop`，例如把生成 `$build` 的一行替换为以下命令。两次构建要用不同的新目录。
+
+```powershell
+$build = pwsh -NoProfile -File $setup -Build -WithDesktop -SourceCommit $revision -BuildDir $dir | ConvertFrom-Json
+```
+
+脚本用 [Git archive](https://git-scm.com/docs/git-archive) 提取匹配的提交，不打包工作区改动。构建目标为 `x86_64-pc-windows-msvc`，使用 `--release --no-default-features`，选中中控台时追加 `--features desktop`。打开界面需要 Microsoft Edge WebView2 运行时。脚本不安装运行时，也不会打开中控台。MCP 启动参数仍为 `serve`。
+
+经校验的提交号只在构建子进程中设置为 `EXIAOR_SOURCE_REVISION`。构建完成后核对 `Cargo.lock`，执行 `check`，在新目录保留源码、可执行文件与 `origin.json`。回执列出提交、锁文件摘要、构建目标、Cargo 模式、`desktop`、exe 摘要和自检结果。新构建必须能核对提交标记和中控台选项。
 
 默认 [Cargo `--frozen`](https://doc.rust-lang.org/cargo/commands/cargo-build.html) 要求锁文件和本地缓存可用。获准联网后，可在上面的构建命令中追加 `-AllowCargoFetch`，改用 `--locked` 获取缺少的依赖，不更新锁文件。失败后保留原目录，重试请选择新目录。构建会运行源码和依赖提供的构建脚本，也会使用本地工具链与配置。离线参数不能替代隔离环境。
 
@@ -118,7 +126,7 @@ $receipt
 
 **保存回执并保护备份。** `backup` 指向的目录可能含有其他服务的完整密钥。不要将其加入版本控制、同步、上传或提交给 AI。若工作区无法满足此条件，使用独立的客户端配置目录或仅生成片段。写入成功后重新加载客户端，由用户完成信任与工具权限确认。通过客户端调用 `eda_read`，参数为 `{"id":"server.info","args":{}}`，确认实际连接的版本。`eda_write` 会出现在服务清单中，不要为此开启自动批准。
 
-对照 `$preview.check.version`、`$preview.check.revision` 和客户端 `server.info` 中的同名字段。若两个程序版本相同，可再比对 `revision` 与可信提交的前 12 位小写十六进制字符。标记不符时请先核对配置路径并重新加载正确的服务。旧程序可能没有 `revision`，脚本将其显示为 `unknown`。这时不能确认提交是否相同。源码标记由构建时声明，不能替代独立的程序摘要和来源核验。
+对照 `$preview.check` 与客户端 `server.info` 中的 `version`、`revision`、`desktop`。同一版本可来自不同提交，同一提交也能构建两种程序。`revision` 应为可信提交的前 12 位小写十六进制字符。`desktop=true` 表示编入了 Windows 中控台，不证明 WebView2 可用或 EDA 已连接。标记不符时请核对配置路径并重新加载正确的服务。旧程序缺失的 `revision` 在脚本里显示为 `unknown`，缺失的 `desktop` 显示为 `null`，这些情况均无法确认对应信息。构建标记不能替代独立的程序摘要和来源核验。
 
 ## 4. 按同一份回执还原
 

@@ -149,7 +149,7 @@ Usage:
   {NAME} serve
   {NAME} inspect --project <name> [--project-id <id>] [--window-id <id>]
 
-check     Start a local serve child and verify stdio, four tools, version and shutdown.
+check     Verify stdio, four tools, version, revision, desktop build flag and shutdown.
           No EDA or external client required. Returns JSON on stdout or errors on stderr.
 serve     Run the MCP server over stdio.
 inspect   Read the editor version and project identity from a user-opened window.
