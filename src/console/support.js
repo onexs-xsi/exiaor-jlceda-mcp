@@ -253,7 +253,7 @@
           return retry?resumeError(reason):show('预览无法核对',reason,true);
         }
         if(retry){restoring=false;restore.open=false;}
-        const label=target==='probe'?'环境报告':retry?'异常报告（原预览第 '+target.slice(6)+' 条）':'第 '+target.slice(6)+' 条异常报告';
+        const label=target==='probe'?'环境报告':retry?'异常报告（已按编号与摘要核对）':'第 '+target.slice(6)+' 条异常报告';
         const scope=target!=='probe'?'序号以预览时为准。即使列表顺序变化，也只发送本机仍保留、未过期且内容与本次预览完全一致的记录。':
           '发送前重新检查本机环境，若报告内容变化，须重新预览。';
         show(label+'预览','下方为完整报告内容。SHA-256 对应发送时的紧凑 JSON。',true);

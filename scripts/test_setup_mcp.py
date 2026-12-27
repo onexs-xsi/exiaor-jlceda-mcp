@@ -42,7 +42,8 @@ def exercise(base, pwsh, exe, also_check):
         assert PRIVATE not in result.stdout + result.stderr
         if blocked:
             assert result.returncode and not result.stdout and json.loads(result.stderr)["error"]
-            return
+            assert home.name not in result.stderr
+            return json.loads(result.stderr)
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)
 
@@ -108,7 +109,16 @@ def exercise(base, pwsh, exe, also_check):
     invoke(*undo, "-Apply", blocked=True)
     assert path.read_bytes() == installed + b" "
     path.write_bytes(installed)
-    assert not invoke(*undo)["applied"] and path.read_bytes() == installed
+    rollback = invoke(*undo)
+    assert not rollback["applied"] and path.read_bytes() == installed
+    # An existing archive blocks replacement. Keep the diagnostic local and path-free.
+    occupied = Path(rollback["backup"]) / "after"
+    with occupied.open("xb") as output:
+        output.write(b"occupied")
+    blocked = invoke(*undo, "-Apply", blocked=True)
+    assert blocked["backup_name"] == occupied.parent.name and "backup" not in blocked
+    assert path.read_bytes() == installed and occupied.read_bytes() == b"occupied"
+    occupied.unlink()
     assert invoke(*undo, "-Apply")["applied"] and path.read_bytes() == original
     path.write_bytes(b'{"key":1,"k\\u0065y":2}')
     invoke(*params, blocked=True)

@@ -353,7 +353,7 @@ else:
 # failed read-back keep the evidence instead of attempting another replacement.
 function Publish-Config([string]$Path,[string]$Folder,[string]$Archive,
                         [string]$Before,[string]$After,[byte[]]$Bytes) {
-    $script:recovery = $Folder
+    $script:recovery = [IO.Path]::GetFileName($Folder)
     $stage = [IO.Path]::Combine($Folder,'pending')
     $save = [IO.Path]::Combine($Folder,$Archive)
     if ((Read-Config $save).hash -ne 'absent') { Stop-Setup '备份位置已使用，请先核对现状。' }
@@ -505,6 +505,7 @@ try {
     $answer | ConvertTo-Json -Depth 6 -Compress
     exit 0
 } catch {
-    [Console]::Error.WriteLine((@{error=$failure;backup=$recovery;line=$_.InvocationInfo.ScriptLineNumber} | ConvertTo-Json -Compress))
+    if ($recovery) { $failure += ' 请在配置文件同级目录查看 backup_name 指定的文件夹。' }
+    [Console]::Error.WriteLine((@{error=$failure;backup_name=$recovery;line=$_.InvocationInfo.ScriptLineNumber} | ConvertTo-Json -Compress))
     exit 1
 }

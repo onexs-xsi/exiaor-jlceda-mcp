@@ -192,7 +192,7 @@ const noSend=p=>assert.equal(findAll(p.root,n=>n.localName==="button" &&
   ["发送这份报告","重新确认并发送"].includes(n.textContent)).length,0);
 
 test("恢复原预览并手动确认重发，不按当前序号重新选择异常", async()=>{
-  const target="panic-1",receipt=retryInfo(target).padEnd(512," ");
+  const target="panic-8",receipt=retryInfo(target).padEnd(512," ");
   const newer={...panic,revision:"abc123def456",site:23};
   const p=page({...history,events:[newer]},preview(target,panic),ack);
   await p.click("查看记录");
@@ -203,11 +203,13 @@ test("恢复原预览并手动确认重发，不按当前序号重新选择异�
   assert.deepEqual(p.calls[1],{op:"support_resume",args:{receipt},confirmed:false});
   assert.equal(p.calls.length,2);
   assert.equal(p.prompts.length,0);
-  assert.match(p.root.textContent,/原预览第 1 条/);
+  assert.match(p.root.textContent,/异常报告（已按编号与摘要核对）/);
+  assert.doesNotMatch(p.root.textContent,/第 8 条/);
   assert.deepEqual(JSON.parse(cls(p.root,"support-json").textContent).data,panic);
   p.answers.push(true);
   await p.click("重新确认并发送");
-  assert.match(p.prompts[0].message,/原预览第 1 条/);
+  assert.match(p.prompts[0].message,/异常报告（已按编号与摘要核对）/);
+  assert.doesNotMatch(p.prompts[0].message,/第 8 条/);
   assert.doesNotMatch(p.prompts[0].message,/abc123def456/);
   assert.deepEqual(p.calls[2],{op:"support_send",args:{report_id,sha256},confirmed:true});
   assert.match(p.root.textContent,/已确认收到/);
