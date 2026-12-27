@@ -104,11 +104,14 @@ test("结构变更的未知新对象与备份图纸分开展示，不列出无�
   Object.assign(status.intent,{save:false,operation:"add_schematic",name:"电源"});
   status.result={state:"partial",verified:false,plan_id:id,operation:"add_schematic",target_id:"fresh",
     target_pcb_id:"unrelated",name:null,pcb_id:"board",page_id:null};
-  const app=await mount({initial:{plan_id:id},status:async()=>status});
+  const active={project:"Demo",project_id:"A",window_id:"1".repeat(64),document_id:"board",pcb_id:"board",page_id:""};
+  const app=await mount({initial:{plan_id:id},status:async()=>status,context:()=>active});
   const details=cls(app.root,"rec-details");
   assert.match(details.textContent,/新建原理图.*部分完成.*备份锚点 · PCB ID.*请求名称.*电源.*待核实对象 ID.*fresh/);
   assert.doesNotMatch(details.textContent,/unrelated|回读名称/);
-  named(details,"对照备份锚点");
+  await named(details,"对照备份锚点").fire();
+  assert.deepEqual(app.links,[["tools",{id:"operation.recheck",args:{
+    project:"Demo",project_id:"A",window_id:active.window_id,document_id:"board",plan_id:id}}]]);
   assert.deepEqual(app.calls,[["read","operation.status",{plan_id:id},false]]);
 });
 
@@ -117,7 +120,7 @@ test("a plan-only handoff never selects an unrelated project or writes on a miss
   assert.deepEqual(app.calls,[["read","operation.status",{plan_id:id},false]]);
   assert.equal(fieldIn(projectForm(app.root)).value,"");
   assert.equal(fieldIn(cls(app.root,"rec-lookup")).value,id);
-  assert.match(cls(app.root,"rec-details").textContent,/本机未查到回执/);
+  assert.match(cls(app.root,"rec-details").textContent,/本机未查到回执.*登记前失效.*不能证明写入未执行.*勿自动重试/);
   assert.deepEqual(app.prompts,[]);
 });
 
@@ -377,6 +380,38 @@ test("换件接收证据只属于同页换件回执，切换目标或取消后�
 
 const selectedSheet={project:'Demo',project_id:'A',window_id:'2'.repeat(64),document_id:'B',
   page_id:'B',schematic_id:'SCH',pcb_id:''};
+test('单文档需激活同一窗口及备份图页，只预填当前文档，不携带其他上下文',async()=>{
+  const status=()=>{
+    const row=receipt(id,'rejected');
+    delete row.intent.pcb_id;
+    Object.assign(row.intent,{page_id:'B',document_type:'page',window_id:selectedSheet.window_id,operation:'add_part'});
+    row.result={state:'rejected',plan_id:id,page_id:'B',verified:false,applied:false,saved:false};
+    return row;
+  };
+  for(const diff of [{page_id:'C',document_id:'C'},{document_id:''},{page_id:'',pcb_id:'B'},
+      {project_id:'X'},{window_id:'a'.repeat(64)},{window_id:''}]){
+    const app=await mount({initial:{plan_id:id},context:()=>({...selectedSheet,...diff}),status});
+    const panel=cls(app.root,'rec-details');
+    assert.match(panel.textContent,/变更已拒绝.*手动激活.*刷新目录/);
+    assert.doesNotMatch(panel.textContent,/对照当前文档/);
+    assert.deepEqual(app.calls,[['read','operation.status',{plan_id:id},false]]);
+  }
+  const ctx={...selectedSheet,path:'unrelated'};
+  let directory={};
+  const app=await mount({initial:{plan_id:id},context:()=>ctx,directory:()=>directory,status});
+  const check=named(app.root,'对照当前文档');
+  ctx.document_id=ctx.page_id='C';
+  await check.fire();
+  ctx.document_id=ctx.page_id='B';
+  directory={};
+  await check.fire();
+  assert.deepEqual(app.links,[]);
+  await lookup(app,id);
+  await named(app.root,'对照当前文档').fire();
+  assert.deepEqual(app.links,[['tools',{id:'operation.recheck',args:{
+    project:'Demo',project_id:'A',window_id:ctx.window_id,document_id:'B',plan_id:id}}]]);
+  assert.deepEqual(app.calls.map(c=>c[1]),['operation.status','operation.status']);
+});
 test('传输观察只说明调用链进度，未绑定的答复不能变成保存或持久化证据',async()=>{
   for(const [stage,label] of [
     ['not_attempted',/进程未能启动/],['no_confirmed_reply',/无法判断保存调用是否执行/],

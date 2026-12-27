@@ -86,6 +86,18 @@ test('a verified file copy hands off only its returned directory and fingerprint
   }
 });
 
+test('a stale desktop plan offers a local lookup without presuming registration or replaying',()=>{
+  const plan_id='123-'+'a'.repeat(64), data={plan_id,request:{project_id:'A',page_id:'p'}};
+  for(const id of ['editor.save','editor.save_pages','project.page_apply','project.structure_apply','schematic.apply','pcb.apply']){
+    const stale=Object.assign(new Error('expired binding'),{code:'stale_plan'});
+    assert.deepEqual(resultTarget(id,data,stale,true),{view:'records',initial:{plan_id}});
+    assert.equal(resultTarget(id,data,stale,false),null);
+    assert.equal(resultTarget(id,data,{...stale,notSent:true},true),null);
+  }
+  for(const id of ['file.apply','operation.cancel','editor.navigate'])
+    assert.equal(resultTarget(id,data,{code:'stale_plan'},true),null);
+});
+
 test('only a matching receipt can open the submitted project history', () => {
   const plan_id = '123-' + 'b'.repeat(64);
   const initial = { plan_id };

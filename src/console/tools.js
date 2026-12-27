@@ -665,6 +665,9 @@
         BigInt(plan.split('-')[0]) > 18446744073709551615n || !object(result)) return null;
     const request = submitted.request;
     const initial = { plan_id: plan };
+    // A stale plan may fail before registration or after a recorded host rejection.
+    const desktop = ['editor.save','editor.save_pages','project.page_apply','project.structure_apply','schematic.apply','pcb.apply'].includes(id);
+    if (desktop && failed && !result.notSent && result.code==='stale_plan') return {view:'records',initial};
     if (id==='editor.save_pages') {
       const ok=failed ? !result.notSent && (!result.code || ['outcome_unknown','save_failed','plan_consumed','cli_timeout'].includes(result.code))
         : pageSave?.receipt(result,submitted);
@@ -675,7 +678,6 @@
         : structure?.receipt(result,submitted);
       return ok ? {view:'records',initial} : null;
     }
-    const desktop = ['editor.save','editor.save_pages','project.page_apply', 'schematic.apply', 'pcb.apply'].includes(id);
     if (failed) {
       if ((!desktop && id !== 'operation.cancel') || result.notSent ||
           !['outcome_unknown', 'save_failed', 'page_partial', 'plan_consumed', 'replacement_rejected',
@@ -1353,10 +1355,12 @@
             const target = resultTarget(id, data, value, failed);
             if (!target) return;
             const files = target.view === 'files';
-            const open = button(files ? '查看新工程' : '查看操作回执', () => {
+            const stale=failed && value?.code==='stale_plan';
+            const open = button(files ? '查看新工程' : stale?'按计划号核对本机状态':'查看操作回执', () => {
               if (valid() && !busy && open.parentNode === actions) ui.go(target.view, target.initial);
             }, 'primary');
             open.title = files ? '读取输出目录并按写出指纹复核，不会打开桌面编辑器。' :
+              stale ? '计划可能在登记前失效，也可能已有拒绝回执。仅读取本机记录，不会再次派发。' :
               '按此次计划编号只读查询本机状态，不会再次派发。';
             actions.append(open);
           }

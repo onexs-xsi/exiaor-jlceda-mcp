@@ -352,10 +352,21 @@
       const {project,project_id,window_id,document_id,page_id,schematic_id,pcb_id}=ui.context()||{};
       return {project,project_id,window_id,document_id,page_id,schematic_id,pcb_id};
     }
+    function currentChoice(check,reply,snapshot) {
+      if(!live() || !details.contains(check))return null;
+      const {scope,detail,history,directory}=snapshot;
+      const now=pageChoice();
+      if(plan.input.value!==reply.plan_id || detail!==detailVersion || history!==historyVersion ||
+          directory!==ui.documents?.() || Object.keys(scope).some(k=>scope[k]!==now[k])){
+        ui.notify('目标、工程历史或计划已变化，请重新选择活动文档并重新查询计划。','error');
+        return null;
+      }
+      return now;
+    }
     function repeatCheck(reply,snapshot) {
       const intent=reply.intent;
       const pages=[intent.page_id,...(intent.related_pages??[]).map(p=>p.id)];
-      const {scope,detail,history,directory}=snapshot;
+      const {scope}=snapshot;
       const eligible=validPlan(reply.plan_id) && pages.length>=2 && pages.length<=12 &&
         new Set(pages).size===pages.length && scope.project && scope.project_id===intent.project_id &&
         /^[a-f0-9]{64}$/.test(scope.window_id) && scope.schematic_id && !scope.pcb_id &&
@@ -372,16 +383,31 @@
       details.append(note(chosen+' · '+scope.page_id+' · '+
         (intent.window_id===scope.window_id?'原窗口':'重连窗口')+' · 只预填核对参数。'));
       const check=button('带入本页只读对照','rec-text-btn','search',()=>{
-        if(!live() || !details.contains(check))return;
-        const now=pageChoice();
-        if(plan.input.value!==reply.plan_id || detail!==detailVersion || history!==historyVersion ||
-            directory!==ui.documents?.() || Object.keys(scope).some(k=>scope[k]!==now[k])){
-          ui.notify('目标、工程历史或计划已变化，请重新选择当前活动页并重新查询计划。','error');
-          return;
-        }
+        const now=currentChoice(check,reply,snapshot);
+        if(!now)return;
         const {project,project_id,window_id,schematic_id,page_id}=now;
         ui.go('tools',{id:'operation.recheck',args:{project,project_id,window_id,
           document_id:page_id,plan_id:reply.plan_id,save_schematic_id:schematic_id}});
+      });
+      details.append(check);
+    }
+
+    function checkDocument(reply,snapshot,structure) {
+      const {intent}=reply, {scope}=snapshot;
+      const matches=intent.page_id
+        ? !intent.pcb_id && !scope.pcb_id && scope.page_id===intent.page_id
+        : !scope.page_id && scope.pcb_id===intent.pcb_id;
+      if(!scope.project || scope.project_id!==intent.project_id || !/^[a-f0-9]{64}$/.test(scope.window_id) ||
+          (intent.window_id && intent.window_id!==scope.window_id) || !matches ||
+          scope.document_id!==(intent.page_id||intent.pcb_id)){
+        details.append(note('请在原工程窗口手动激活上方备份对应的图页或 PCB，在桌面工程页刷新目录后重新查询计划号。','warn'));
+        return;
+      }
+      const check=button(structure?'对照备份锚点':'对照当前文档','rec-text-btn','search',()=>{
+        const now=currentChoice(check,reply,snapshot);
+        if(!now)return;
+        const {project,project_id,window_id,document_id}=now;
+        ui.go('tools',{id:'operation.recheck',args:{project,project_id,window_id,document_id,plan_id:reply.plan_id}});
       });
       details.append(check);
     }
@@ -489,21 +515,8 @@
       details.append(summary,meta);
       const targetDoc=intent.page_id||intent.pcb_id;
       if(reply.backup_verified===true && recovery.revision_matches===true && intent.project_id && targetDoc && reply.state!=="corrupt") {
-        if (grouped) {
-          repeatCheck(reply,snapshot);
-        } else {
-          const check=button(structure?"对照备份锚点":"对照当前文档","rec-text-btn","search",()=>{
-            if(!live() || !details.contains(check) || plan.input.value!==reply.plan_id) return;
-            const ctx=ui.context() || {};
-            if (ctx.project_id!==intent.project_id || !ctx.project || (ctx.window_id && intent.window_id && ctx.window_id!==intent.window_id)) {
-              ui.notify("请先在桌面工程页连接原窗口和工程。","error");return;
-            }
-            const window_id=intent.window_id||ctx.window_id;
-            ui.go("tools",{id:"operation.recheck",args:{project:ctx.project,project_id:intent.project_id,
-              ...(window_id?{window_id}:{}),document_id:targetDoc,plan_id:reply.plan_id}});
-          });
-          details.append(check);
-        }
+        if (grouped) repeatCheck(reply,snapshot);
+        else checkDocument(reply,snapshot,structure);
       }
       if(structure) details.append(note("备份和文档对照只涉及操作前的活动图纸。请另在工程目录核对目标标识、名称与归属。结果不明时不要重复执行。"));
       if (replacement && reply.state === "unknown" && result.source_accepted === true)
@@ -616,7 +629,7 @@
         details.replaceChildren();
         if (error?.code === "no_record") {
           details.append(element("strong","rec-not-found","本机未查到回执"),
-            note("预览不会生成回执。请核对计划号及本机状态目录，仅凭查询结果无法判断其他环境中的执行情况。"));
+            note("预览或登记前失效的计划不会生成回执。未查到记录不能证明写入未执行。请核对计划号、本机状态目录和原目标，勿自动重试。"));
           const timeIssue = cancellationTimeIssue(id);
           details.append(timeIssue ? note(timeIssue) : cancelForm(id,ticket));
         } else details.append(alertBox(error));
