@@ -43,7 +43,7 @@ $sha = $build.sha256
 
 ## 2. 预览并验证 stdio
 
-按实际配置文件的格式选择 `-Client`。所有模式只添加 `exiaor-jlceda-mcp`，`command` 是程序的绝对路径，`args` 是只含 `serve` 的数组。即使路径含空格，也不要在 `command` 的值中再嵌套引号、拼接参数或加上命令解释器。
+按实际配置文件的格式选择 `-Client`。每次只添加一项，默认服务名为 `exiaor-jlceda-mcp`。`command` 是程序的绝对路径，`args` 是只含 `serve` 的数组。即使路径含空格，也不要在 `command` 的值中再嵌套引号、拼接参数或加上命令解释器。
 
 | 客户端模式 | 配置文件 | 使用的服务集合 |
 | --- | --- | --- |
@@ -59,6 +59,8 @@ $sha = $build.sha256
 $client = Read-Host 'Json、VSCode 或 Codex'
 $config = Read-Host '客户端配置文件的绝对路径'
 $options = @('-Client', $client, '-Executable', $exe, '-Sha256', $sha, '-ConfigPath', $config)
+# 仅在用户明确要求以另一个名称接入时，取消下一行注释并确认名称。
+# $options += @('-ServiceName', 'eda-review')
 # 仅在自动合并已含设置的 Codex 配置时，取消下一行注释。
 # $options += @('-Python', (Read-Host '可信 Python 3.11+ 的 python.exe 绝对路径'))
 $preview = pwsh -NoProfile -File $setup @options | ConvertFrom-Json
@@ -68,7 +70,7 @@ $preview
 
 省略 `-ConfigPath` 仅生成片段。省略 `-Sha256` 不运行服务程序。提供摘要时，脚本先比对程序字节，再执行 `--version` 和 `check`，核对程序名称与两次应答中的版本。`check` 启动同一 exe 的 `serve` 子进程，检查 MCP 初始化、ping、四个工具入口、`eda_read` 读取 `server.info` 以及正常退出。此步骤不连接 EDA，无法证明程序来源或客户端已加载新配置。旧程序若缺少自检或入口，先换成已核实的版本。较新的能力仍需在客户端用 `eda_find` 查询，同一版本号也可能对应不同提交和字节。
 
-全新、空白或仅有注释的 Codex 配置可直接使用。自动合并已含设置的 Codex 文件时，明确指定可信的 [Python 3.11+](https://docs.python.org/3/library/tomllib.html)。脚本通过标准输入把文本交给本机标准库 `tomllib` 校验，不安装 Python 包。没有解释器时可只生成配置片段供人工核对，保留已有配置。手工编辑不生成脚本还原回执。
+全新、空白或仅有整行注释的 Codex 配置可直接使用。用同一服务名和程序路径再次预览时，如果文件仍与脚本直接生成的文本完全一致（可保留原有空白和整行注释前缀），无需 Python 即可识别为 `unchanged`。有其他设置或片段已改动时，请明确指定可信的 [Python 3.11+](https://docs.python.org/3/library/tomllib.html)。脚本通过标准输入把文本交给本机标准库 `tomllib` 校验，不安装 Python 包。没有解释器时可只生成配置片段供人工核对，保留已有配置。手工编辑不生成脚本还原回执。
 
 ```powershell
 $result = pwsh -NoProfile -File $setup -Client Codex -Executable $exe -Sha256 $sha | ConvertFrom-Json
@@ -77,6 +79,14 @@ $result.snippet
 ```
 
 普通 JSON 严格解析，VS Code 模式允许注释与末尾逗号。重复键、同名异配、不能安全追加的 TOML 表都会中止。同名配置完全相同时，`change` 为 `unchanged`，无需写入。
+
+### 不同程序并列接入
+
+若要保留原服务并单独核对另一个位置的程序，请先独立核实新程序的来源和摘要，再在上面的预览命令中启用 `-ServiceName eda-review`。例如已有默认服务时，新项在通用 JSON 中为 `mcpServers` 下的 `eda-review`，在 VS Code 中为 `servers` 下的 `eda-review`，在 Codex 中为 `[mcp_servers.eda-review]`。检查预览中的 `service`、`executable` 和 `check`，使用同一组参数和预览标识执行第 3 步。
+
+服务名限 1 至 32 个 ASCII 字母、数字、下划线或连字符，首字符须为字母或数字。脚本保留大小写，拒绝与已有名称仅大小写不同的键，以及 `__proto__`、`constructor`、`prototype`、`toString` 等对象原型保留名。此选项仅用于接入，不改变程序身份、工具名称、构建或还原方式。写入自定义名称必须携带该名称对应的 `-ExpectedPlan`。
+
+服务并列不会自动切换客户端当前使用的程序。加载后请指定服务，分别读取 `server.info` 对照各自的版本和提交标记。**同一项任务只交给其中一个服务执行**，不要向两项重复派发。若客户端无法区分同名工具，请先在客户端停用另一项。
 
 ### 已经用其他名称接入
 
@@ -96,7 +106,7 @@ $preview
 
 ## 3. 明确授权后合并
 
-核对 `config_path`、`snippet`、程序摘要、`check`、`before_sha256` 和 `after_sha256`。首次创建时 `before_sha256` 为 `absent`。`-ExpectedConfig` 只核对修改前的内容。建议同时传入本次预览的 `plan_id`，把客户端类型、两条路径、程序摘要和配置前后摘要一起锁定，避免两个尚未创建或内容相同的文件混用。这个标识只作比对，不能替代用户授权。只在用户确认 `create` 或 `merge` 的目标和内容后执行。
+核对 `config_path`、`service`、`snippet`、程序摘要、`check`、`before_sha256` 和 `after_sha256`。首次创建时 `before_sha256` 为 `absent`。`-ExpectedConfig` 只核对修改前的内容。请同时传入本次预览的 `plan_id`，把客户端类型、服务名、两条路径、程序摘要和配置前后摘要一起锁定，避免不同目标混用。更换脚本版本或参数后请重新预览。这个标识只作比对，不能替代用户授权。只在用户确认 `create` 或 `merge` 的目标和内容后执行。
 
 ```powershell
 $receipt = pwsh -NoProfile -File $setup @options -ExpectedConfig $preview.before_sha256 -ExpectedPlan $preview.plan_id -Apply | ConvertFrom-Json

@@ -5,6 +5,7 @@ param(
     [Parameter(ParameterSetName='Setup', Mandatory)]
     [ValidateSet('Json','VSCode','Codex')] [string]$Client,
     [Parameter(ParameterSetName='Setup', Mandatory)] [string]$Executable,
+    [Parameter(ParameterSetName='Setup')] [string]$ServiceName = 'exiaor-jlceda-mcp',
     [Parameter(ParameterSetName='Setup')] [string]$Sha256,
     [Parameter(ParameterSetName='Setup')] [string]$Python,
     [Parameter(ParameterSetName='Setup')] [string]$ExpectedConfig,
@@ -23,6 +24,7 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+# The service key belongs to the client. The product identity never changes.
 $server = 'exiaor-jlceda-mcp'
 $bindPlan = $PSBoundParameters.ContainsKey('ExpectedPlan')
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
@@ -241,7 +243,7 @@ function Merge-JsonConfig([string]$Text,[string]$Group,[string]$Command,[ref]$Al
         Assert-UniqueJson $root
         $container = $root
         $raw = $root.GetRawText()
-        $key = $server | ConvertTo-Json -Compress
+        $key = $ServiceName | ConvertTo-Json -Compress
         $entry = [ordered]@{command=$Command;args=@('serve')}
         if ($Group -ceq 'servers') { $entry.type = 'stdio' }
         $member = $key + ': ' + ($entry | ConvertTo-Json -Compress)
@@ -256,7 +258,7 @@ function Merge-JsonConfig([string]$Text,[string]$Group,[string]$Command,[ref]$Al
             $insert = $member
             $same = $false
             foreach ($service in $container.EnumerateObject()) {
-                if ($service.Name -ne $server) {
+                if (![string]::Equals($service.Name,$ServiceName,[StringComparison]::OrdinalIgnoreCase)) {
                     if ($null -ne $Aliases -and (Test-AdditionalService $service.Value $Command)) {
                         $Aliases.Value++
                     }
@@ -264,7 +266,7 @@ function Merge-JsonConfig([string]$Text,[string]$Group,[string]$Command,[ref]$Al
                 }
                 $v = $service.Value
                 try {
-                    if ([string]::Equals($service.Name,$server) -and $v.ValueKind -eq 'Object' -and
+                    if ([string]::Equals($service.Name,$ServiceName) -and $v.ValueKind -eq 'Object' -and
                         @($v.EnumerateObject()).Count -eq $entry.Count -and
                         [string]::Equals($v.GetProperty('command').GetString(),$Command) -and
                         $v.GetProperty('args').GetArrayLength() -eq 1 -and
@@ -292,8 +294,17 @@ function Merge-JsonConfig([string]$Text,[string]$Group,[string]$Command,[ref]$Al
 
 function Merge-TomlConfig([string]$Text,[string]$Snippet,[ref]$Aliases) {
     # Empty lines and standalone comments cannot define or close TOML tables.
-    if ($Text -cmatch '\A(?>[ \t]+|\r?\n|#[^\x00-\x08\x0a-\x1f\x7f]*)*\z') {
+    $comments = '\A(?>[ \t]+|\r?\n|#[^\x00-\x08\x0a-\x1f\x7f]*)*\z'
+    if ($Text -cmatch $comments) {
         return $Text + [Environment]::NewLine + $Snippet
+    }
+    # Recognize only the two forms emitted without a parser. Anchor the entire
+    # prefix, so a line inside a multiline TOML value cannot look like a table.
+    $suffix = [Environment]::NewLine + $Snippet
+    if ([string]::Equals($Text,$Snippet) -or
+        ($Text.EndsWith($suffix,[StringComparison]::Ordinal) -and
+         $Text.Substring(0,$Text.Length-$suffix.Length) -cmatch $comments)) {
+        return $Text
     }
     if (!$Python) { Stop-Setup '检查已有 Codex 配置需要 -Python 指向受信任的 Python 3.11+ 解释器。' }
     $interpreter = Get-LocalPath $Python
@@ -306,7 +317,7 @@ conf = tomllib.loads(text)
 want = tomllib.loads(snippet)["mcp_servers"][name]
 group = conf.get("mcp_servers", {})
 if (not isinstance(group, dict) or any(k.casefold() == "mcp_servers" and k != "mcp_servers" for k in conf)
-        or any(k.casefold() == name and k != name for k in group)):
+        or any(k.casefold() == name.casefold() and k != name for k in group)):
     print("conflict")
 else:
     aliases = sum(1 for key, item in group.items()
@@ -318,7 +329,7 @@ else:
     elif tomllib.loads(text + "\n" + snippet)["mcp_servers"][name] == want:
         print("add", aliases)
 '@
-    $payload = ConvertTo-Json -InputObject @($Text,$Snippet,$server) -Compress
+    $payload = ConvertTo-Json -InputObject @($Text,$Snippet,$ServiceName) -Compress
     $status = Invoke-LocalProbe $interpreter @('-I','-B','-S','-c',$code) $payload
     if ($status -cnotmatch '^(same|add) ([0-9]+)\z') { Stop-Setup 'Codex 配置含冲突的服务定义，未覆盖。' }
     $Aliases.Value = [int]$Matches[2]
@@ -369,6 +380,9 @@ function Restore-Config {
 }
 
 function Set-ClientConfig([string]$Program,[string]$Hash) {
+    if ($Apply -and ![string]::Equals($ServiceName,$server) -and !$bindPlan) {
+        Stop-Setup '写入自定义服务名还须指定该名称预览返回的 -ExpectedPlan。'
+    }
     if ($Apply -and (!$ConfigPath -or !$ExpectedConfig -or !$Sha256)) {
         Stop-Setup '合并需要 -ConfigPath、-Sha256 和预览返回的 -ExpectedConfig。'
     }
@@ -393,14 +407,14 @@ function Set-ClientConfig([string]$Program,[string]$Hash) {
         Stop-Setup '配置与预览时不同，请重新核对。'
     }
     if ($Client -eq 'Codex') {
-        $snippet = @("[mcp_servers.$server]",('command = "' + $Program.Replace('\','\\') + '"'),
+        $snippet = @("[mcp_servers.$ServiceName]",('command = "' + $Program.Replace('\','\\') + '"'),
                      'args = ["serve"]','') -join [Environment]::NewLine
     } else {
         $group = if ($Client -eq 'VSCode') { 'servers' } else { 'mcpServers' }
         $snippet = (Merge-JsonConfig '{}' $group $Program) + [Environment]::NewLine
     }
     $aliasCount = 0
-    $result = [ordered]@{operation='setup';client=$Client;service=$server;executable=$Program;sha256=$Hash
+    $result = [ordered]@{operation='setup';client=$Client;service=$ServiceName;executable=$Program;sha256=$Hash
         alias_count=$null;alias_warning=$null;allow_additional_service=[bool]$AllowAdditionalService
         check=$null;snippet=$snippet;config_path=$path;before_sha256=$before.hash
         after_sha256=$null;plan_id=$null;change='snippet';applied=$false}
@@ -429,7 +443,7 @@ function Set-ClientConfig([string]$Program,[string]$Hash) {
         }
         # Keep the original byte precondition and optionally bind the reviewed
         # client, paths and resulting bytes too. Local paths exclude controls.
-        $plan = @('mcp-setup-v1',$Client.ToLowerInvariant(),$path,$Program,$Hash,
+        $plan = @('mcp-setup-v2',$Client.ToLowerInvariant(),$ServiceName,$path,$Program,$Hash,
                   $before.hash,$result.after_sha256) -join [char]10
         if ($AllowAdditionalService) { $plan = @($plan, 'allow-additional-service') -join [char]10 }
         $result.plan_id = Get-ByteHash $utf8.GetBytes($plan)
@@ -438,7 +452,7 @@ function Set-ClientConfig([string]$Program,[string]$Hash) {
         Stop-Setup '仅在发现同一程序的其他别名时使用 -AllowAdditionalService。写入还须指定该次重新预览的 -ExpectedPlan。'
     }
     if ($bindPlan -and ($ExpectedPlan -cnotmatch '^[0-9a-f]{64}\z' -or $ExpectedPlan -cne $result.plan_id)) {
-        Stop-Setup '预览标识与程序、客户端、配置路径或内容不一致，未修改配置。'
+        Stop-Setup '预览标识与程序、客户端、服务名、配置路径或内容不一致，未修改配置。'
     }
     if ($Sha256) { $result.check = Test-Stdio $Program }
     if ($Apply -and $result.change -ne 'unchanged') {
@@ -460,6 +474,13 @@ try {
         'Build'   { Build-Server }
         'Restore' { Restore-Config }
         'Setup' {
+            # A literal TOML key and a plain JSON/JavaScript object member.
+            # A leading underscore is excluded, including __proto__ and legacy accessors.
+            if ($ServiceName -cnotmatch '^[A-Za-z0-9][A-Za-z0-9_-]{0,31}\z' -or
+                $ServiceName -in 'constructor','prototype','toString','toLocaleString','valueOf',
+                                 'hasOwnProperty','isPrototypeOf','propertyIsEnumerable') {
+                Stop-Setup '服务名限 1 至 32 位 ASCII 英文、数字、下划线或连字符，首位须为英文或数字，不能使用原型保留名。'
+            }
             $exe = Get-LocalPath $Executable
             if ([IO.Path]::GetExtension($exe) -ne '.exe') { Stop-Setup '请指定本地 .exe 文件。' }
             $handle = [IO.File]::Open($exe,'Open','Read','Read')

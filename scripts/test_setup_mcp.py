@@ -32,7 +32,7 @@ def exercise(base, pwsh, exe, also_check):
                PSModuleAnalysisCachePath=str(home / "modules"))
     binary = home / "本机 server.exe"
     shutil.copyfile(exe, binary)
-    sha = digest(exe.read_bytes())
+    sha = digest(binary.read_bytes())
 
     def invoke(*args, blocked=False):
         result = subprocess.run(
@@ -65,6 +65,7 @@ def exercise(base, pwsh, exe, also_check):
         extra = ["-ExpectedPlan", preview["plan_id"]] if bind else []
         receipt = invoke(*params, "-ExpectedConfig", preview["before_sha256"],
                          "-Sha256", sha, *extra, "-Apply")
+        assert receipt["service"] == preview["service"]
         assert receipt["check"]["entries"] == ["eda_find", "eda_read", "eda_schema", "eda_write"]
         assert receipt["check"]["ping"] and receipt["check"]["shutdown"]
         assert receipt["check"]["revision"] == expected_revision
@@ -133,8 +134,23 @@ def exercise(base, pwsh, exe, also_check):
     path.write_bytes(comments)
     undo = deploy(setup("Codex", path))
     assert tomllib.loads(path.read_text(encoding="utf-8"))["mcp_servers"][SERVICE] == expected["mcpServers"][SERVICE]
+    assert invoke(*setup("Codex", path))["change"] == "unchanged"
     invoke(*undo, "-Apply")
     assert path.read_bytes() == comments
+    # No interpreter needed for our exact table, never skip parsing an
+    # unrelated setting, a commented header or text inside a TOML string.
+    params = setup("Codex", path, "-ServiceName", "Lab-A")
+    path.unlink()
+    undo = deploy(params)
+    exact = path.read_bytes()
+    assert invoke(*params)["change"] == "unchanged"
+    invoke(*undo, "-Apply")
+    for text in (b"enabled = true\r\n" + exact, b"# not a table: " + exact,
+                 b"memo = '''\n# note\r\n" + exact + b"'''\r\n",
+                 b"memo = '''\n# note\r\n" + exact):
+        path.write_bytes(text)
+        invoke(*params, blocked=True)
+        assert path.read_bytes() == text
     original = ('# 其他服务\n[mcp_servers.keep]\ncommand = "' + PRIVATE + '"\n').encode()
     path.write_bytes(original)
     invoke(*setup("Codex", path), blocked=True)
@@ -183,7 +199,43 @@ def exercise(base, pwsh, exe, also_check):
         assert same["alias_count"] == 1 and same["change"] == "unchanged"
         invoke(*undo, "-Apply")
         assert path.read_bytes() == original
-    print(f"JSON, VS Code, Codex: stdio, revision, aliases, plan binding, merge, refusal, restore OK. Server SHA-256 {sha}")
+    for invalid in ("__proto__", "Constructor", "prototype", "toString", "demo.one",
+                    "hasOwnProperty", "Name]' ", "中文", "x"*33):
+        invoke("-Client", "Json", "-Executable", binary, "-ServiceName", invalid, blocked=True)
+
+    # Different program paths may coexist under distinct names. Test a
+    # second local copy, never run an entry read out of an existing config.
+    peer = home / "对照 server.exe"
+    shutil.copyfile(binary, peer)
+    key = "Lab_2-B"
+    for client, group, filename in (("Json", "mcpServers", "named.json"),
+                                    ("VSCode", "servers", "mcp.json"),
+                                    ("Codex", "mcp_servers", "config.toml")):
+        path = home / filename
+        original = invoke("-Client", client, "-Executable", peer)["snippet"].encode()
+        path.write_bytes(original)
+        args = setup(client, path)
+        if client == "Codex":
+            args += ["-Python", sys.executable]
+        invoke(*args, blocked=True)
+        params = [*args, "-ServiceName", key]
+        preview = invoke(*params)
+        assert preview["service"] == key and preview["alias_count"] == 0
+        apply = ["-Apply", "-ExpectedConfig", digest(original), "-Sha256", sha]
+        invoke(*params, *apply, blocked=True)
+        invoke(*args, "-ServiceName", key.lower(), *apply, "-ExpectedPlan", preview["plan_id"], blocked=True)
+        assert path.read_bytes() == original
+        undo = deploy(params)
+        services = (tomllib if client == "Codex" else json).loads(path.read_text(encoding="utf-8"))[group]
+        assert set(services) == {SERVICE,key}
+        assert services[SERVICE]["command"] == str(peer) and services[key]["command"] == str(binary)
+        assert services[key]["args"] == ["serve"] and (client != "VSCode" or services[key]["type"] == "stdio")
+        assert invoke(*params)["change"] == "unchanged"
+        for other_case in (key.lower(), key.swapcase()):
+            invoke(*args, "-ServiceName", other_case, blocked=True)
+        invoke(*undo, "-Apply")
+        assert path.read_bytes() == original
+    print(f"JSON, VS Code, Codex: stdio, revision, aliases, service names, plan binding, merge, refusal, restore OK. Server SHA-256 {sha}")
 
 
 if __name__ == "__main__":
