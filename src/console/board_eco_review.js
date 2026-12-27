@@ -156,6 +156,8 @@
     const s=v.summary;
     if(s.statuses.reference_change_candidate)
       lookup('重查位号候选',{change_category:'candidate',change_status:'reference_change_candidate'});
+    if(s.statuses.pin_net_change_candidate)
+      lookup('重查单焊盘改网候选',{change_category:'candidate',change_status:'pin_net_change_candidate'});
     if(s.categories.ambiguous)lookup('重查歧义项',{change_category:'ambiguous'});
     if(s.statuses.footprint_namespace_differs)
       lookup('重查跨库封装',{change_category:'unknown',change_status:'footprint_namespace_differs'});

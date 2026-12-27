@@ -1771,8 +1771,8 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::board_compare::EcoPreview>(
             "board.eco_preview",
             Channel::Cli,
-            "Preview one rename_designator on the active PCB from a board.compare_netlist changes row. Use exact board_id, pcb_id, capture_id and change (kind, unique_id, from, to). The earlier schematic capture is not live. Recheck the PCB, unique match, current reference, locks and terminals. No edits or save.",
-            "ECO PCB designator rename reference single schematic update sync 唯一标识 同步位号 单件改号 位号变更 工程变更 预览 PCB 单件改号",
+            "Preview one eligible change on the active PCB from board.compare_netlist view=changes. Use board_id, pcb_id, capture_id and the exact evidence.eco.change. For rename_designator supply unique_id, from and to. For reassign_pad_net also supply the unchanged designator, exact pin number and top-level expected_pcb_revision. Both existing named nets need a separate verified pad and the selected pad must have no native contact reports or detected pad overlaps. Review nearby pads and pours separately. Rechecks the active PCB against a prior schematic capture. No edit, routing or save.",
+            "ECO PCB designator rename reference single schematic update sync reassign_pad_net 单焊盘改网 焊盘网络变更 引脚改网 唯一标识 同步位号 单件改号 位号变更 工程变更 预览 PCB 单件改号",
             &[
                 "editor",
                 "pcb",
@@ -1801,8 +1801,8 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::board_compare::EcoApply>(
             "board.eco_apply",
             Channel::Cli,
-            "Apply one PCB reference rename after confirmation with the exact board.eco_preview request and plan_id. Back up the PCB and recheck target and evidence. Read back the designator and unchanged surrounding records. No schematic edits, network edits, copper, footprint changes or explicit save.",
-            "ECO PCB designator rename reference single schematic update sync 唯一标识 同步位号 单件改号 位号变更 工程变更 写入 PCB 单件改号",
+            "Apply one confirmed PCB reference rename or reassign the logical net of one component pad passing contact checks between existing nets. Pass the exact board.eco_preview request and plan_id. Back up the active PCB and recheck target, locks, evidence and surrounding records. No schematic edits, routing, DRC, footprint edits or explicit save. Check operation.status before any further action if the outcome is unknown.",
+            "ECO PCB designator rename reference single schematic update sync reassign_pad_net 单焊盘改网 焊盘网络变更 引脚改网 唯一标识 同步位号 单件改号 位号变更 工程变更 写入 PCB 单件改号",
             &[
                 "plan_id",
                 "operation",
@@ -1818,6 +1818,11 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "after_revision",
                 "transport_stage",
                 "designator_verified",
+                "pad_net_verified",
+                "pad_id",
+                "number",
+                "net",
+                "contacts",
                 "other_records_unchanged",
                 "schematic_live_verified",
                 "independent_persistence_verified",

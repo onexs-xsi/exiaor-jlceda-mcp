@@ -187,14 +187,15 @@
         nets.push(...detail);
       }
       const assignment=r.evidence?.pad_assignment;
-      if(r.status==='reference_change_candidate' && r.evidence?.eco){
-        const step=r.evidence.eco;
-        const reasons=typeof window==='undefined'?require('./board_eco.js').reasons:window.boardEco?.reasons;
-        const why=reasons && Object.hasOwn(reasons,step.reason)?reasons[step.reason]:'证据不足';
-        nets.push(step.eligible===true && step.requires_preview===true && step.reason===null &&
-          step.change?.unique_id===r.pcb_unique_id && r.schematic_unique_id===r.pcb_unique_id &&
-          step.change.from===r.pcb_designator && step.change.to===r.schematic_designator
-          ? '可逐件预检位号 · 需另行确认':'不能直接带入 · '+why);
+      if(['reference_change_candidate','pin_net_change_candidate'].includes(r.status) && r.evidence?.eco){
+        const step=r.evidence.eco,eco=typeof window==='undefined'?require('./board_eco.js'):window.boardEco;
+        const why=eco?.reasons && Object.hasOwn(eco.reasons,step.reason)?eco.reasons[step.reason]:'证据不足';
+        const selected=eco?.candidate?.(r);
+        if(!selected)nets.push('不能直接带入 · '+why);
+        else if(selected.kind==='reassign_pad_net'){
+          nets.push('可预检单焊盘改网 · 需另行确认','PCB 原网 '+selected.from+' → 原理图目标网 '+selected.to,
+            '接触与锁定须在预检核对，不布线。');
+        }else nets.push('可逐件预检位号 · 需另行确认');
       }
       if(assignment)nets.push('板源 · '+(assignment.net==null?'未取得':assignment.net||'明确无网名'));
       if(r.status==='part_scope_incomplete'){

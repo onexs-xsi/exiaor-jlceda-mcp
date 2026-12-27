@@ -1,9 +1,15 @@
-//! Recompute the expected PCB revision from the backup itself. The exact native
-//! bytes of all peers, including pad assignments, must remain untouched.
+//! Recompute a single selected PCB field change from the backup. Never write the projection.
+mod pad;
 use super::*;
 use crate::json_input::Unique;
 
 pub(crate) const OP: &str = "eco_designator";
+pub(crate) const PAD_OP: &str = "eco_pad_net";
+pub(super) use pad::bind_pad;
+
+pub(crate) fn is_eco(intent: &Value) -> bool {
+    matches!(intent["operation"].as_str(), Some(OP | PAD_OP))
+}
 
 fn record(line: &str) -> Option<(Value, Value, &str)> {
     let mut stream = serde_json::Deserializer::from_str(line).into_iter::<Unique>();
@@ -13,6 +19,32 @@ fn record(line: &str) -> Option<(Value, Value, &str)> {
         .strip_prefix("||")?;
     let value = serde_json::from_str::<Unique>(raw).ok()?.0;
     Some((meta, value, raw))
+}
+
+// record() has already validated the complete object with Unique. Locate
+// only the top-level field, even if its value also occurs in metadata.
+fn token(payload: &str, field: &str) -> Option<std::ops::Range<usize>> {
+    let mut rest = payload.trim_start().strip_prefix('{')?.trim_start();
+    while !rest.starts_with('}') {
+        let mut keys = serde_json::Deserializer::from_str(rest).into_iter::<String>();
+        let name = keys.next()?.ok()?;
+        rest = rest[keys.byte_offset()..]
+            .trim_start()
+            .strip_prefix(':')?
+            .trim_start();
+        let mut values =
+            serde_json::Deserializer::from_str(rest).into_iter::<serde::de::IgnoredAny>();
+        values.next()?.ok()?;
+        if name == field {
+            let start = payload.len() - rest.len();
+            return Some(start..start + values.byte_offset());
+        }
+        rest = rest[values.byte_offset()..]
+            .trim_start()
+            .strip_prefix(',')?
+            .trim_start();
+    }
+    None
 }
 
 // A conservative byte-level patch for comparison only. Never send serialized
@@ -79,14 +111,11 @@ fn expected(
             if label.is_some() || meta["id"] != attr || current != from || data["locked"] != false {
                 return None;
             }
-            // Reference tokens contain only ASCII letters and digits. Accept exactly
-            // one literal occurrence and prove it is the Designator value.
-            let old = format!("\"{from}\"");
-            let mut hits = payload.match_indices(old.as_str());
-            let pos = hits.next()?.0;
-            if hits.next().is_some() {
+            let range = token(payload, "value")?;
+            if payload[range.clone()] != format!("\"{from}\"") {
                 return None;
             }
+            let pos = range.start;
             let mut edited = payload.to_owned();
             edited.replace_range(pos + 1..pos + 1 + from.len(), to);
             let mut wanted = data;
@@ -130,6 +159,13 @@ pub(super) fn bind(
 
 pub(crate) fn valid(intent: &Value) -> bool {
     let m = &intent["eco_manifest"];
+    if intent["operation"] == PAD_OP {
+        return intent["document_type"] == "pcb"
+            && intent["save"] == false
+            && intent.get("pcb_manifest").is_none()
+            && pad::valid(m)
+            && m["expected_revision"] != intent["revision"];
+    }
     let pair = m["from"].as_str().zip(m["to"].as_str());
     intent["operation"] == OP
         && intent["document_type"] == "pcb"
@@ -157,7 +193,16 @@ pub(crate) fn confirmed(intent: &Value, result: &Value) -> bool {
         && result["phase"] == "complete"
         && result["primitive_id"] == m["component_id"]
         && result["after_revision"] == m["expected_revision"]
-        && result["designator_verified"] == true
+        && (if intent["operation"] == PAD_OP {
+            result["pad_net_verified"] == true
+                && result["pad_id"] == m["pad_id"]
+                && result["number"] == m["number"]
+                && result["net"] == m["to"]
+                && result["contacts"] == 0
+                && result.get("designator_verified").is_none()
+        } else {
+            result["designator_verified"] == true
+        })
         && result["other_records_unchanged"] == true
         && result["transport_stage"].is_null()
 }
@@ -167,6 +212,9 @@ pub(crate) fn confirmed(intent: &Value, result: &Value) -> bool {
 pub(crate) fn observe(intent: &Value, backup: &str, live: &str) -> Value {
     let m = &intent["eco_manifest"];
     let stamp = || {
+        if intent["operation"] == PAD_OP {
+            return pad::expected(backup, intent["pcb_id"].as_str()?, m);
+        }
         expected(
             backup,
             intent["pcb_id"].as_str()?,
@@ -181,7 +229,11 @@ pub(crate) fn observe(intent: &Value, backup: &str, live: &str) -> Value {
         return json!({"relation":"unverified","backup_change_bound":false});
     }
     let relation = if m["expected_revision"] == live {
-        "matches_requested_designator_only"
+        if intent["operation"] == PAD_OP {
+            "matches_requested_pad_net_only"
+        } else {
+            "matches_requested_designator_only"
+        }
     } else if intent["revision"] == live {
         "matches_original"
     } else {

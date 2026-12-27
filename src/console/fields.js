@@ -270,12 +270,14 @@
     expected_snapshot:['复核快照','翻页时填入本次复核的 snapshot_id。开始新一轮复查时留空。']
   });
   add('board.eco_preview',{
-    expected_pcb_revision:['板面修订','选填，使用同一份变更清单的 pcb_revision，板面变化时停止。'],
-    change:['单件位号变更','只接受 rename_designator。核对同一器件的唯一标识、当前位号与目标位号。'],
-    'change.kind':['操作','仅修改一个现有 PCB 器件的位号。'],
+    expected_pcb_revision:['板面修订','改网必填，改号可选。使用同一份变更清单的 pcb_revision，板面变化时停止。'],
+    change:['单项工程变更','使用变更清单中已核实的一个位号候选或单焊盘改网候选。'],
+    'change.kind':['操作','rename_designator 修改位号，reassign_pad_net 更改通过接触检查的焊盘的已有网络分配。'],
     'change.unique_id':['器件唯一标识','取自变更清单的器件 Unique ID，须能在双方唯一对应。'],
-    'change.from':['PCB 原位号','PCB 当前精确位号。'],
-    'change.to':['原理图目标位号','在原理图采集中核实的位号，PCB 不能已被其他器件占用。'],
+    'change.designator':['器件位号','改网时填写两侧相同的精确位号。'],
+    'change.number':['原始脚号','按原始字符串填写，保留前导零，须唯一对应到一个器件焊盘。'],
+    'change.from':['PCB 当前值','改号填当前位号，改网填焊盘当前非空网名。'],
+    'change.to':['原理图目标值','改号填尚未占用的位号，改网填已存在且另有已核实焊盘的目标网名。'],
     save:['显式保存','此操作只能填 false 或留空。']
   });
   add('board.import_preview',{

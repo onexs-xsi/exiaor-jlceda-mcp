@@ -89,6 +89,40 @@ test('第二次原页采集只沿用首次明确请求的工程库核对，选�
     assert.equal(next(s,pcb,preview),undefined);
   }
 });
+test('单焊盘与位号各查各的候选。脚号、焊盘标识或网络错配时只提示核对回执',()=>{
+  for(const patch of [{},{pad_id:'item-another'},{number:'1'},{net:'VCC'},{contacts:1},{pad_net_verified:false}]){
+    const s=session(),{one,sc,page,pcb,v,a}=sample();
+    const change={kind:'reassign_pad_net',unique_id:'uid',designator:'C1',number:'01',from:'VCC',to:'GND'};
+    v.baseline_summary.statuses=v.summary.statuses={pin_net_change_candidate:1};
+    Object.assign(v.items[0],{kind:'terminal',status:'pin_net_change_candidate',number:'01',
+      schematic_designator:'C1',pcb_designator:'C1',schematic_value:'GND',pcb_value:'VCC',evidence:{}});
+    assert.ok(observe(s,first,one,sc,page));
+    assert.ok(observe(s,review,v,a,pcb));
+    assert.deepEqual(next(s,pcb,'board.compare_netlist'),{...a,view:'changes',
+      change_category:'candidate',change_status:'pin_net_change_candidate'});
+    const request={...a,expected_pcb_revision:v.pcb_revision,change,save:false};
+    const expires_unix=v.captured_at+200,plan_id=expires_unix+'-'+sha;
+    const pre={request,operation:'eco_pad_net',plan_id,expires_unix,editor:v.editor,pcb:{id:v.pcb_id},tab_id:v.tab_id,
+      revision:hash,pcb_revision:v.pcb_revision,schematic_revision:v.schematic_revision,
+      schematic_id:v.schematic_id,page_id:v.page_id,captured_at:v.captured_at,capture_expires_at:v.expires_at,
+      schematic_scope:'project_or_parent_netlist',schematic_live_verified:false,simultaneous:false,
+      applied:false,saved:false,save_scope:'none',before:{component_id:'item',attribute_id:'label',other_evidence:sha,
+        component_locked:false,attribute_locked:false,designator:'C1',unique_id:'uid',pads:2,
+        pad_id:'item-pad01',number:'01',pad_locked:false,net:'VCC',contacts:0}};
+    assert.ok(observe(s,'board.eco_preview',pre,request,pcb));
+    assert.match(s.model(pcb).note,/焊盘.*DRC/);
+    const receipt={operation:pre.operation,plan_id,state:'verified',phase:'complete',verified:true,accepted:true,
+      change,project_id:pcb.project_id,window_id:pcb.window_id,pcb_id:pcb.pcb_id,primitive_id:'item',
+      saved:false,applied:true,contacts:0,pad_id:'item-pad01',number:'01',net:'GND',pad_net_verified:true,
+      other_records_unchanged:true,transport_stage:null,schematic_live_verified:false,
+      independent_persistence_verified:false,before_revision:hash,after_revision:sha,...patch};
+    const success=Object.keys(patch).length===0;
+    assert.equal(observe(s,'board.eco_apply',receipt,{plan_id,request},pcb),success);
+    assert.match(s.model(pcb).note,success?/焊盘.*未保存.*DRC/:/回执/);
+    assert.deepEqual(next(s,pcb,review),{...a,baseline_id:v.baseline_id});
+    assert.ok(s.model(pcb).actions.every(([,t])=>[review,'operation.status'].includes(t.id)));
+  }
+});
 test('单件入口只查位号清单。整板基线取自同一首份采集，重采集不冒充位号确认',()=>{
   const {s,pcb,a,v}=started();
   assert.deepEqual(next(s,pcb,'board.compare_netlist'),{...a,view:'changes',change_category:'candidate',

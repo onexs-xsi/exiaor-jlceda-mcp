@@ -18,7 +18,7 @@
     'board.eco_review':'整板变更复核',
     'board.compare_netlist':'对照原理图与 PCB 网表',
     'board.import_preview':'预检原生整板导入','board.import_apply':'请求原生整板导入',
-    'board.eco_preview':'预览 PCB 单件改号','board.eco_apply':'写入 PCB 单件改号',
+    'board.eco_preview':'预览 PCB 单项变更','board.eco_apply':'写入 PCB 单项变更',
     'parts.select':'按条件筛选候选器件','parts.binding':'核对符号与封装编号',
     'parts.compare':'比较系统库候选器件',
     'parts.create_preview':'预览自建器件','parts.create_apply':'写入工程库自建器件',
@@ -136,6 +136,7 @@
     add_pour_rect: '添加矩形覆铜', remove: '移除原语', line_width: '修改线宽',
     via_size: '修改过孔尺寸', silk_text: '修改丝印', add_page: '新建图页',
     rename_designator: '核对单件位号',
+    reassign_pad_net: '单焊盘改网',
     rename_page: '重命名图页'
   };
   const labels = {
@@ -266,7 +267,9 @@
     if (id === 'editor.navigate') return '更改桌面 EDA 的活动标签，打开文档时可能增加标签。';
     if (id==='parts.create_apply') return '将在当前工程库创建或续建符号、顶层贴片封装与器件，打开并请求保存待写入的库标签。每一步都可能立即生效。活动页备份无法撤销工程库修改。不会放置或保存图页，部分完成后请先查看回执。';
     if (id==='board.import_apply') return '将向编辑器发送一次非强制的整板导入请求。器件、封装、网络和已有铜都可能变化。只备份当前 PCB，原生界面由你处理，不自动保存。返回值不能证明已完成，务必按原基线复查，勿重复提交。';
-    if (id==='board.eco_apply') return '将只修改所选 PCB 上一个器件的位号。原理图来自较早的采集，确认前请核实是否又有变动。写前备份当前 PCB，读回其它记录，不自动保存。';
+    if (id==='board.eco_apply') return args?.request?.change?.kind==='reassign_pad_net'?
+      '将修改所选 PCB 上一个器件焊盘的网络分配。请核对原始脚号、原网、目标网和原理图是否有新变化。写前备份，写后核实其他记录。不会布线、运行 DRC 或保存。':
+      '将只修改所选 PCB 上一个器件的位号。原理图来自较早的采集，确认前请核实是否又有变动。写前备份当前 PCB，读回其它记录，不自动保存。';
     if (id==='parts.place_apply') return '将在当前图页放置一个已核实的自建器件，核对全部引脚和库关联。写前备份该图页，不自动接线或显式保存。';
     if (id==='parts.link_apply') return '将复用两个已核实的库图形，仅在当前工程库新建器件。操作可能立即生效，图页备份不能撤销器件创建。不会修改原有图形、放置实例或保存图页。';
     if (id === 'project.page_apply' && args?.request?.kind==='reorder_pages') return '将按所列的完整顺序调整图页。';

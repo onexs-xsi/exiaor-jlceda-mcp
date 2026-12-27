@@ -263,7 +263,7 @@ impl Action for Recheck {
         let removal = super::removal::recheck(&base.join(&self.plan_id), &local, &source)?;
         let pcb_evidence =
             super::pcb_evidence::recheck(&base.join(&self.plan_id), &local, &source)?;
-        let eco_evidence = if intent["operation"] == crate::board_compare::eco::evidence::OP {
+        let eco_evidence = if crate::board_compare::eco::evidence::is_eco(intent) {
             let backup = super::records::verified_source(&base.join(&self.plan_id), intent)?;
             crate::board_compare::eco::evidence::observe(intent, &backup, &revision)
         } else {

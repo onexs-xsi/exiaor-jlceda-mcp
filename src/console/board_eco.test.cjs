@@ -37,6 +37,117 @@ function sample(shift=0){
   return {args,editor,compareArgs,report,ctx,preview,row};
 }
 
+
+function padSample(){
+  const example=sample(),{args,report,preview,row}=example;
+  const change={kind:'reassign_pad_net',unique_id:'uid',designator:'U2-A',number:'01',from:'SCL',to:'时钟'};
+  const sampleNet=net=>({count:1,null_or_unknown_nets:0,nets:[net],other_net_names:0});
+  Object.assign(row,{kind:'terminal',status:'pin_net_change_candidate',number:'01',
+    schematic_designator:'U2-A',pcb_designator:'U2-A',schematic_value:change.to,pcb_value:change.from,
+    evidence:{matched_by:'unique_id_and_exact_pin_number',
+      schematic_pins:sampleNet(change.to),placed_pads:sampleNet(change.from),pcb_declarations:sampleNet(change.from),
+      pad_assignment:{status:'agrees',number:'01',net:change.from},
+      eco:{eligible:true,reason:null,change:structuredClone(change),requires_preview:true}}});
+  args.change=change;
+  Object.assign(preview,{operation:'eco_pad_net',request:structuredClone(args)});
+  Object.assign(preview.before,{designator:change.designator,pad_id:'item-pad01',number:'01',net:change.from,
+    pad_locked:false,contacts:0});
+  const submitted={request:preview.request,plan_id:preview.plan_id};
+  const result={operation:preview.operation,state:'verified',phase:'complete',applied:true,accepted:true,
+    change:structuredClone(change),pcb_id:'pcb',project_id:'project',window_id:sha,primitive_id:'item',
+    plan_id:preview.plan_id,verified:true,saved:false,pad_net_verified:true,other_records_unchanged:true,
+    transport_stage:null,schematic_live_verified:false,independent_persistence_verified:false,
+    before_revision:sha,after_revision:hash,pad_id:'item-pad01',number:'01',net:change.to,contacts:0};
+  return {...example,submitted,result};
+}
+
+test('改网只交接确切 UID、位号和字符串脚号，板上原网到采集目标网保持方向',async()=>{
+  const {args,row,report,compareArgs,ctx}=padSample();
+  const expected={id:'board.eco_preview',kind:'reassign_pad_net',args};
+  const take=()=>eco.target(report,compareArgs,ctx,0);
+  assert.deepEqual(take(),expected);
+  assert.equal(take().args.change.number,'01');
+  assert.equal(take().args.expected_pcb_revision,report.pcb_revision);
+  const detail=compare.result('board.compare_netlist',report,compareArgs).rows[0][4].join(' ');
+  assert.match(detail,/单焊盘改网.*SCL.*时钟/);
+  for(const drift of ['none','revision','terminal','window']){
+    const data=structuredClone(report),opened=[];
+    const {window,root}=createDom(input,'board_eco.js');
+    window.boardCompare={...compare,lookup:()=>report.capture_id};
+    const choices={context:ctx,args:compareArgs,current:()=>drift==='window'?{...ctx,window_id:hash}:ctx,
+      open:v=>opened.push(JSON.parse(JSON.stringify(v)))};
+    assert.ok(window.boardEco.attach(root,data,compareArgs,choices));
+    assert.equal(opened.length,0);
+    if(drift==='revision')data.pcb_revision=sha;
+    if(drift==='terminal')data.items[0].number='1';
+    await named(root,'预检改网 U2-A · 焊盘 01').fire();
+    assert.deepEqual(opened,drift==='none'?[expected]:[]);
+  }
+  report.items.push(structuredClone(row));
+  Object.assign(report,{total:2,unfiltered_category_counts:{candidate:2}});
+  assert.equal(take(),null);
+});
+
+test('候选交接拒绝冲突支撑、模糊编号、反向网络和不满足条件的提示',()=>{
+  for(const mutate of [
+    r=>r.pcb_designator='U2',r=>r.schematic_unique_id='x',r=>r.number=1,r=>r.pcb_value='时钟',
+    r=>r.evidence.pcb_declarations.count=2,r=>r.evidence.placed_pads.nets=['E'],
+    r=>r.evidence.schematic_pins.null_or_unknown_nets=1,r=>r.evidence.schematic_pins.other_net_names=1,
+    r=>r.evidence.pad_assignment.status='ambiguous',r=>r.evidence.pad_assignment.net='other',
+    r=>r.evidence.pad_assignment.number='1',r=>r.evidence.matched_by='unique_id',
+    r=>r.evidence.eco.change.number='1',r=>r.evidence.eco.change.designator='other',
+    r=>r.evidence.eco.change.from='时钟',r=>r.evidence.eco.change.to='SCL',r=>r.evidence.eco.change.pad_id='injected',
+    r=>r.evidence.eco.requires_preview=false,r=>r.evidence.eco.eligible=false]){
+    const {row,report,compareArgs,ctx}=padSample();
+    mutate(row);
+    assert.equal(eco.target(report,compareArgs,ctx,0),null,String(mutate));
+  }
+  const {row,report,compareArgs,ctx}=padSample();
+  Object.assign(row.evidence.eco,{eligible:false,change:null,reason:'target_net_anchor_missing'});
+  assert.match(compare.result('board.compare_netlist',report,compareArgs).rows[0][4].join(' '),/目标网.*端/);
+  assert.equal(eco.target(report,compareArgs,ctx,0),null);
+});
+
+test('改网预检精确匹配板修订、锁、原网和接触数，原始名字上限按 UTF-8 字节',()=>{
+  const {args,preview:v}=padSample();
+  const m=eco.preview(v,args);
+  assert.match(m.range,/U2-A.*01.*SCL.*时钟/);
+  assert.match(JSON.stringify(m),/DRC/);
+  assert.match(m.notes.join(' '),/手动确认/);
+  const edit=(patch,request={})=>{
+    const a={...args,...request,change:{...args.change,...patch}};
+    return eco.preview({...v,request:a},a);
+  };
+  assert.ok(edit({to:'界'.repeat(42)+'AB'}));
+  assert.ok(edit({to:'😀'.repeat(32)}));
+  for(const raw of ['',null,1,'a b','x"y','x\\y','a\n','网络　A','data:test','\u0081','\ud800','界'.repeat(43),'😀'.repeat(33)]){
+    assert.equal(edit({to:raw}),null);
+    assert.equal(edit({number:raw}),null);
+  }
+  for(const patch of [{to:'scl'},{from:' '},{number:'1'},{designator:'U2-a'},{unique_id:'x'},
+      {kind:'rename_designator'},{extra:true}])assert.equal(edit(patch),null);
+  assert.equal(edit({},{expected_pcb_revision:null}),null);
+  assert.equal(edit({},{expected_pcb_revision:undefined}),null);
+  for(const patch of [{pad_id:''},{pad_id:v.before.component_id},{pad_id:'other-pad01'},{pads:30001},{pad_locked:true},{net:'时钟'},
+      {contacts:null},{contacts:1},{pads:0},{number:'1'},{attribute_locked:true},{component_locked:true}])
+    assert.equal(eco.preview({...v,before:{...v.before,...patch}},args),null);
+  for(const patch of [{operation:'eco_designator'},{pcb_revision:sha},{saved:true},{applied:true}])
+    assert.equal(eco.preview({...v,...patch},args),null);
+});
+
+test('改网回执只展示已核实的目标脚号与目标网，未知、串单、位号回执均不能代替',()=>{
+  const {result,submitted}=padSample();
+  const m=eco.receipt(result,submitted);
+  assert.match(m.title,/未保存/);
+  assert.match(m.note,/未布线.*DRC/);
+  assert.match(JSON.stringify(m.rows),/pad01.*01.*SCL.*时钟/);
+  for(const patch of [{operation:'eco_designator'},{primitive_id:''},{pad_id:'item'},{pad_id:'other-pad01'},{pad_id:''},
+      {net:'SCL'},{number:'1'},{number:1},{contacts:1},{pad_net_verified:false},{designator_verified:true},
+      {plan_id:'wrong'},{pcb_id:'bad'},{window_id:hash},{project_id:'bad'},{saved:true},
+      {state:'unknown'},{verified:false},{other_records_unchanged:false},{change:{...result.change,to:'x'}}])
+    assert.equal(eco.receipt({...result,...patch},submitted),null);
+});
+
 test('单件位号候选保持同板、同窗口与当前清单修订，只打开预检',()=>{
   const {args,report,ctx,compareArgs}=sample();
   const action={id:'board.eco_preview',kind:'rename_designator',args};

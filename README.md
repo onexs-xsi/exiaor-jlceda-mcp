@@ -660,7 +660,7 @@ $target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
 
 `pcb.inspect` 可查 `pad_links`、`netlist`、`net_objects`、`rules` 和 `component_bounds`。这些观察的续页需带回原来的 `expected_snapshot`。要对照同一逻辑板两侧，先在原理图用 `board.capture_schematic` 取得本机 15 分钟有效的标识，再切换到 PCB 读 `board.compare_netlist`。两次读取独立，网名相同不能证明已经布通。选择 [变更清单](docs/board-change-list.md) 的 `view: "changes"`，可按候选、歧义和证据不足筛选器件、位号、封装引用及引脚网络差异。首次采集加 `check_project_footprints: true`，还可按封装编号复查当前工程库定义，分别显示两侧的覆盖数和跨库器件对的结果。只提供复核依据，不自动执行 ECO。
 
-符合条件的单件位号变更可从[单件 ECO](docs/board-eco.md)进入。先用 `board.eco_preview` 核对同一个 Unique ID 上的原位号和目标位号，再用 `board.eco_apply` 确认改号。写入只涉及当前 PCB 的一个位号，保留未保存状态。
+在[单项 ECO](docs/board-eco.md) 中，可按原理图改一个 PCB 位号，或把一个通过接触预检的器件焊盘改接到板上已有的目标网。选择一条可交接候选，用 `board.eco_preview` 核对身份、现值和目标值，确认后用 `board.eco_apply`。工具不会布线或自动保存。
 
 要复查多项变更，使用 [整板复核](docs/board-eco-review.md) 的 `board.eco_review` 先记录基线，再对照复查。全工程只有一份原理图且证据完整时，可在基线之后回到原标签重新采集，用 [原生整板导入](docs/board-eco-native.md) 的 `board.import_preview` 预检。只有 `board.import_apply` 会请求编辑器导入，原生界面由操作者处理。请求已发送不代表导入完成，请用原基线复查。
 

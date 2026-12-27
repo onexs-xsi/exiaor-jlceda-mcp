@@ -137,6 +137,7 @@
       step.preview=null;
       step.changed=v.observation_changed;
       step.single=!!s.statuses.reference_change_candidate;
+      step.padNet=!!s.statuses.pin_net_change_candidate;
       step.total=s.total;
       step.gapCount=s.gaps.length;
       step.subset=s.change_scope.schematic_subset===true;
@@ -159,8 +160,11 @@
           || v.schematic_revision!==step.revision || v.pcb_revision!==step.boardRevision ||
           v.capture_expires_at!==step.expires || t>=v.expires_unix || v.expires_unix>t+600 ||
           v.request?.capture_id!==step.capture_id || v.request?.pcb_id!==step.pcb_id || v.tab_id!==step.pcbTab)return false;
-      if(!whole)return step.single && !step.changed && !step.second && api().boardEco?.preview(v,a) &&
-        a.expected_pcb_revision===step.boardRevision;
+      if(!whole){
+        const candidates=a.change?.kind==='reassign_pad_net'?step.padNet:step.single;
+        return candidates && !step.changed && !step.second && api().boardEco?.preview(v,a) &&
+          a.expected_pcb_revision===step.boardRevision;
+      }
       return step.ready && !!step.second && api().nativeEco?.preview(v,a) &&
         v.baseline_at===step.baselineAt && v.schematic_rechecked_at===step.secondAt &&
         v.request.schematic_recheck_capture_id===step.second && v.request.baseline_id===step.baseline_id &&
@@ -185,9 +189,12 @@
           '原生导入是否派发尚不明确。请先检查原生窗口与回执，切勿重试。';
       } else {
         if(!api().boardEco?.receipt(v,a)||v.before_revision!==p.revision ||
-            r.change?.unique_id!==p.uid || r.change.from!==p.from || r.change.to!==p.to ||
-            v.primitive_id!==p.component)return fail(id,uncertain);
-        step.message='只读回了一件位号，未请求保存。核对文字间距，再按原基线复核。';
+            r.change?.kind!==p.kind || r.change.unique_id!==p.uid || r.change.from!==p.from || r.change.to!==p.to ||
+            v.primitive_id!==p.component || p.pad && (p.pad!==v.pad_id || r.change.number!==p.number ||
+              r.change.designator!==p.designator || r.expected_pcb_revision!==step.boardRevision))
+          return fail(id,uncertain);
+        step.message=p.pad?'已读回一个焊盘的目标网络，未保存、未布线。请复核飞线和覆铜并运行 DRC，再按原基线核对。':
+          '只读回了一件位号，未请求保存。核对文字间距，再按原基线复核。';
       }
       step.preview=null;
       return true;
@@ -213,6 +220,8 @@
         const whole=id===preview;
         if(!matchesPreview(v,a,whole,t))return fail(id,restart);
         step.preview={id:whole?submit:rename,plan_id:v.plan_id,revision:v.revision,
+          kind:v.request.change?.kind,number:v.request.change?.number,designator:v.request.change?.designator,
+          pad:v.before?.pad_id,
           uid:v.request.change?.unique_id,from:v.request.change?.from,to:v.request.change?.to,
           component:v.before?.component_id,expires:v.expires_unix};
         return true;
@@ -229,7 +238,7 @@
         if(pcb(ctx))return show('从原理图开始','要把原理图变更带到此板，请先在同一编辑器窗口激活原页并刷新目录。');
         if(source!=='project.documents' && source!==capture)add('填写原理图采集',capture,{
           ...pick(ctx,board),page_id:ctx.page_id,schematic_id:ctx.schematic_id});
-        return show('先采集原理图','请核对逻辑板与活动原页，手动采集。后续可逐件改位号，或检查原生整板导入的条件。',1);
+        return show('先采集原理图','请核对逻辑板与活动原页，手动采集。后续可单件改位号、单焊盘改网，或检查原生整板导入的条件。',1);
       }
       if(!live(t)){
         stop(expired);
@@ -277,12 +286,17 @@
         }
         return show('请核对预检结果',step.preview.id===submit?
           '整板导入可能改变器件、位号、网络和已有铜。请核对计划范围，并在原预检页手动决定是否提交。原生界面如有选择，请自行逐项确认。':
+          step.preview.pad?'本次只预检一个焊盘的网络分配。请手动核对器件身份、原始脚号、板上原网和原理图目标网，不自动保存或布线。提交后请运行 DRC。':
           '本次只预检一个现有器件的位号。请在原预检页核对器件身份和新旧位号，另行决定是否提交。',4,true);
       }
       const references=()=>{
-        if(step.single && pcb(ctx) && source!==compare && source!==review)
+        if(!pcb(ctx) || source===compare || source===review)return;
+        if(step.single)
           add('查看逐件位号候选',compare,{...requested,view:'changes',change_category:'candidate',
             change_status:'reference_change_candidate'});
+        if(step.padNet)
+          add('查看单焊盘改网候选',compare,{...requested,view:'changes',change_category:'candidate',
+            change_status:'pin_net_change_candidate'});
       };
       if(!step.ready){
         repeat();
@@ -294,7 +308,7 @@
           step.subset?'工程含多份原理图，采集仅覆盖可核实的子集。原生整板导入要求全工程仅一份原理图，可含多页。':
           step.gapCount?'存在 '+step.gapCount+' 类证据缺口，整板导入的前提未齐。请查阅复核明细。':
           '本次未取得可继续的整板候选。请核对观察范围、端子和封装。';
-        return show('保留清单供核对',detail+(step.single?' 单件位号仍须逐项预检。':''),2,true);
+        return show('保留清单供核对',detail+(step.single||step.padNet?' 单项修改仍须单独预检。':''),2,true);
       }
       if(!step.second){
         if(page(ctx)){
@@ -303,7 +317,7 @@
           return show('复核原理图来源','须读取相同标签上的同一页。保留首份采集作为整板基线。',3);
         }
         references();
-        return show('核对 '+step.candidates+' 项候选','单件只改位号。若要原生整板导入，请先查看完整清单，再切回最初的原理图页并刷新目录。',3);
+        return show('核对 '+step.candidates+' 项候选','单项预检区分一件位号和一个焊盘改网。若要原生整板导入，请先查看完整清单，再切回最初的原理图页并刷新目录。',3);
       }
       if(page(ctx))return show('返回建立基线的 PCB',step.message+' '+handoff,4);
       add('填写整板导入预检',preview,native);

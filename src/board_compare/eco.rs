@@ -1,6 +1,7 @@
-//! One captured schematic designator -> one existing PCB component. No bulk import.
+//! One explicitly selected PCB reference or isolated pin assignment from a captured schematic.
 mod eligibility;
 pub(crate) mod evidence;
+mod pad_net;
 #[cfg(test)]
 mod tests;
 
@@ -24,9 +25,13 @@ const SCRIPT: &str = concat!(
     include_str!("../editor/board_compare_common.js"),
     "\n",
     include_str!("../board_compare/footprints.js"),
+    "\n",
+    include_str!("../editor/board_footprint_definition.js"),
     "\nconst readEcoObservation=async()=>{\n",
     include_str!("../editor/board_compare_pcb.js"),
     "\n};\n",
+    include_str!("../editor/board_eco_pad.js"),
+    "\n",
     include_str!("../editor/board_eco.js")
 );
 
@@ -34,11 +39,18 @@ pub(super) fn handoff(page: &mut Value, parent: &Observation, pcb: &Observation)
     let Some(items) = page["items"].as_array_mut() else {
         return;
     };
+    let mut pads = None;
     for row in items {
-        if row["status"] != "reference_change_candidate" {
-            continue;
-        }
-        let change = eligibility::change(row);
+        let change = match row["status"].as_str() {
+            Some("reference_change_candidate") => eligibility::change(row),
+            Some("pin_net_change_candidate") => {
+                let Some(change) = pad_net::change(row) else {
+                    continue;
+                };
+                Some(change)
+            }
+            _ => continue,
+        };
         let reason = match &change {
             None => Some("identity_unverified"),
             Some(Change::RenameDesignator {
@@ -46,13 +58,17 @@ pub(super) fn handoff(page: &mut Value, parent: &Observation, pcb: &Observation)
                 from,
                 to,
             }) => eligibility::check(parent, pcb, unique_id, from, to).err(),
+            Some(c @ Change::ReassignPadNet { .. }) => pads
+                .get_or_insert_with(|| pad_net::Index::new(parent, pcb))
+                .check(c)
+                .err(),
         };
         row["evidence"]["eco"] = json!({"eligible":reason.is_none(),"reason":reason,
             "change":change.filter(|_|reason.is_none()),"requires_preview":true});
     }
 }
 
-/// Explicitly selected pair from a reference_change_candidate, in PCB -> captured schematic order.
+/// One explicit board-side change, from the present PCB value to the earlier schematic value.
 #[derive(Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Change {
@@ -64,6 +80,39 @@ enum Change {
         /// Unoccupied designator in the captured schematic for this unique ID.
         to: String,
     },
+    /// One isolated component pad only. Both networks must already have a separate verified terminal on the PCB.
+    ReassignPadNet {
+        /// Exact unique ID from both sides of a pin_net_change_candidate.
+        unique_id: String,
+        /// Exact unchanged reference of the same schematic and PCB component.
+        designator: String,
+        /// Exact pin and pad number including leading zeroes. No whitespace, backslashes or quotes.
+        number: String,
+        /// Current nonempty PCB net (at most 128 UTF-8 bytes).
+        from: String,
+        /// Nonempty schematic net already present on the PCB (at most 128 UTF-8 bytes).
+        to: String,
+    },
+}
+
+impl Change {
+    fn operation(&self) -> &'static str {
+        match self {
+            Self::RenameDesignator { .. } => evidence::OP,
+            Self::ReassignPadNet { .. } => evidence::PAD_OP,
+        }
+    }
+
+    fn scope(&self) -> &'static str {
+        match self {
+            Self::RenameDesignator { .. } => {
+                "One designator on an existing PCB placement, from a prior schematic observation. No schematic, footprint, routing or pad reassignment. Check the target, text clearance and any newer schematic edits before confirmation."
+            }
+            Self::ReassignPadNet { .. } => {
+                "Change the logical net of one existing component pad with no reported physical contacts, from an earlier schematic observation. No routing, DRC, component moves, schematic edits or explicit save. Review the original pin number, both nets and any newer schematic edits first."
+            }
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize, schemars::JsonSchema)]
@@ -75,11 +124,11 @@ pub struct EcoPreview {
     pcb_id: String,
     /// Live local token from board.capture_schematic. The schematic is an earlier observation.
     capture_id: String,
-    /// Optional pcb_revision from the exact board.compare_netlist handoff.
+    /// pcb_revision from the exact board.compare_netlist handoff. Required for reassign_pad_net.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 64, max = 64), regex(pattern = "^[a-f0-9]{64}$"))]
     expected_pcb_revision: Option<String>,
-    /// Rename one existing PCB reference. No network, footprint or placement changes.
+    /// Rename one reference or reassign one isolated pad to an existing network. No routing or footprint edits.
     change: Change,
     /// Omit or pass false. Only the in-editor PCB is modified by board.eco_apply.
     #[serde(default)]
@@ -92,7 +141,7 @@ pub struct EcoPreview {
 pub struct EcoApply {
     /// Entire request returned by board.eco_preview, unchanged.
     request: EcoPreview,
-    /// Exact, single-use board.eco_preview plan ID after a human checked the intended rename.
+    /// Exact, single-use board.eco_preview plan ID after a human checked the intended change.
     plan_id: String,
 }
 
@@ -119,6 +168,10 @@ const LIMIT: Problem = Problem {
     code: "eco_readback_limit",
     message: "The bounded ECO needs a PCB backup and an independent observation in one reply. Use a smaller board.",
 };
+const PAD_UNSAFE: Problem = Problem {
+    code: "eco_pad_unverified",
+    message: "Cannot verify an isolated, unlocked component pad with one exact owner, source assignment and two existing networks. Check the original board, physical contacts, PADS, source mapping and exact terminal number.",
+};
 
 impl Snapshot {
     fn check(&self, expiry: u64) -> Result<(), Problem> {
@@ -144,17 +197,23 @@ impl EcoPreview {
                 "Specify the exact active PCB ID, a local schematic capture and save=false. ECO never saves.",
             ));
         }
-        let Change::RenameDesignator {
-            unique_id,
-            from,
-            to,
-        } = &self.change;
-        if !eligibility::allowed(unique_id, from, to) {
-            return Err(invalid(
+        match &self.change {
+            Change::RenameDesignator {
+                unique_id,
+                from,
+                to,
+            } if !eligibility::allowed(unique_id, from, to) => Err(invalid(
                 "Use one exact unique ID and two distinct simple designators: ASCII letters followed by digits. No aliases or automatic numbering.",
-            ));
+            )),
+            Change::ReassignPadNet { .. }
+                if self.expected_pcb_revision.is_none() || !pad_net::allowed(&self.change) =>
+            {
+                Err(invalid(
+                    "Use the current pcb_revision as expected_pcb_revision and supply exact UID, reference, pin number and two distinct named networks. Number and net names are each at most 128 UTF-8 bytes without whitespace, quotes or backslashes.",
+                ))
+            }
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     async fn inspect(&self) -> Result<Snapshot, Problem> {
@@ -174,14 +233,18 @@ impl EcoPreview {
             ));
         }
         target.window_id = Some(saved.window_id.clone());
+        let is_pad = matches!(self.change, Change::ReassignPadNet { .. });
+        let definitions = is_pad && saved.observation.project_definitions_requested;
+        let unsafe_change = if is_pad { PAD_UNSAFE } else { UNSAFE };
         let input = json!({"board_id":saved.board_id,"schematic_id":saved.schematic_id,"page_id":saved.page_id,
+            "check_project_footprints":definitions,
             "pcb_id":self.pcb_id,"change":self.change,"include_footprints":true,"include_pad_assignments":true});
         let (info, mut row) = editor::query(&target, SCRIPT, input.clone()).await?;
         if info.window_id() != saved.window_id {
             return Err(editor::CHANGED);
         }
         match row["issue"].as_str() {
-            Some("eco_target") => return Err(UNSAFE),
+            Some("eco_target") => return Err(unsafe_change),
             Some("eco_size") => return Err(LIMIT),
             _ => {}
         }
@@ -199,12 +262,30 @@ impl EcoPreview {
         {
             return Err(STALE);
         }
-        let Change::RenameDesignator {
-            unique_id,
-            from,
-            to,
-        } = &self.change;
-        if let Err(reason) = eligibility::check(&saved.observation, &pcb, unique_id, from, to) {
+        if pcb.project_definitions_requested != definitions {
+            return Err(INVALID_REPLY);
+        }
+        let (unique_id, reference, eligible) = match &self.change {
+            Change::RenameDesignator {
+                unique_id,
+                from,
+                to,
+            } => (
+                unique_id,
+                from,
+                eligibility::check(&saved.observation, &pcb, unique_id, from, to),
+            ),
+            Change::ReassignPadNet {
+                unique_id,
+                designator,
+                ..
+            } => (
+                unique_id,
+                designator,
+                pad_net::check(&saved.observation, &pcb, &self.change),
+            ),
+        };
+        if let Err(reason) = eligible {
             return Err(Problem {
                 code: "eco_ineligible",
                 message: reason,
@@ -223,15 +304,22 @@ impl EcoPreview {
         let guard = row["guard"].take();
         if !guard.as_str().is_some_and(digest)
             || before["unique_id"] != *unique_id
-            || before["designator"] != *from
+            || before["designator"] != *reference
             || before["component_locked"] != false
             || before["attribute_locked"] != false
             || !before["other_evidence"].as_str().is_some_and(digest)
         {
             return Err(INVALID_REPLY);
         }
-        let manifest =
-            evidence::bind(&source, &self.pcb_id, &before, unique_id, from, to).ok_or(UNSAFE)?;
+        let manifest = match &self.change {
+            Change::RenameDesignator { from, to, .. } => {
+                evidence::bind(&source, &self.pcb_id, &before, unique_id, from, to)
+            }
+            Change::ReassignPadNet { .. } => {
+                evidence::bind_pad(&source, &self.pcb_id, &before, &self.change)
+            }
+        }
+        .ok_or(unsafe_change)?;
         let read = json!({"input":input,"capture_revision":saved.revision,"capture_scope":saved.observation.scope,
             "capture_native_digest":saved.observation.native_digest,"board_observation_sha256":sha256(&serde_json::to_vec(&pcb).map_err(|_|INVALID_REPLY)?)});
         Ok(Snapshot {
@@ -280,12 +368,12 @@ impl Action for EcoPreview {
         Ok(
             json!({"applied":false,"saved":false,"editor":state.info,"pcb":state.pcb,"tab_id":state.tab,
             "request":self,"plan_id":self.sign(&state,expires),"expires_unix":expires,
-            "operation":evidence::OP,"before":state.before,"revision":state.revision,
+            "operation":self.change.operation(),"before":state.before,"revision":state.revision,
             "pcb_revision":state.board_revision,"captured_at":state.issued,"capture_expires_at":state.expires,
             "schematic_revision":state.read["capture_revision"],"schematic_scope":state.read["capture_scope"],
             "schematic_id":state.read["input"]["schematic_id"],"page_id":state.read["input"]["page_id"],
             "schematic_live_verified":false,"simultaneous":false,"save_scope":"none",
-            "scope":"One designator on an existing PCB placement, from a prior schematic observation. No schematic, footprint, routing or pad reassignment. Check the target, text clearance and any newer schematic edits before confirmation."}),
+            "scope":self.change.scope()}),
         )
     }
 }
@@ -309,7 +397,7 @@ impl Action for EcoApply {
             "guard":state.guard,"before":state.before,"revision":state.board_revision});
         lease.begin(
             &state.source,
-            json!({"time_unix":epoch()?,"operation":evidence::OP,"save":false,
+            json!({"time_unix":epoch()?,"operation":req.change.operation(),"save":false,
             "document_type":"pcb","project_id":req.board.project_id,"window_id":target.window_id,
             "tab_id":state.tab,"pcb_id":req.pcb_id,"revision":state.revision,
             "eco_manifest":state.manifest}),
@@ -348,7 +436,13 @@ fn receipt(
     let revision = row["source"]
         .as_str()
         .and_then(|s| document_revision(s, pcb, "PCB").ok());
+    let is_pad = state.manifest.get("pad_id").is_some();
     let verified = transport.is_none()
+        && (!is_pad
+            || (row["pad_id"] == state.manifest["pad_id"]
+                && row["number"] == state.manifest["number"]
+                && row["net"] == state.manifest["to"]
+                && row["contacts"] == 0))
         && phase == "complete"
         && row["state"] == "verified"
         && row["accepted"] == true
@@ -376,10 +470,22 @@ fn receipt(
     } else {
         "unknown"
     };
-    json!({"plan_id":plan,"operation":evidence::OP,"pcb_id":pcb,"state":status,
+    let mut result = json!({"plan_id":plan,"operation":if is_pad {evidence::PAD_OP}else{evidence::OP},"pcb_id":pcb,"state":status,
         "verified":verified,"accepted":row["accepted"].as_bool(),"applied":if verified{Some(true)}else if rejected{Some(false)}else{None},
         "phase":phase,"saved":false,"primitive_id":state.manifest["component_id"],
         "before_revision":state.revision,"after_revision":revision,
-        "transport_stage":transport,"designator_verified":verified,"other_records_unchanged":verified.then_some(true),
-        "schematic_live_verified":false,"independent_persistence_verified":false})
+        "transport_stage":transport,"other_records_unchanged":verified.then_some(true),
+        "schematic_live_verified":false,"independent_persistence_verified":false});
+    if is_pad {
+        result["pad_net_verified"] = json!(verified);
+        result["pad_id"] = state.manifest["pad_id"].clone();
+        result["number"] = state.manifest["number"].clone();
+        if verified {
+            result["net"] = state.manifest["to"].clone();
+            result["contacts"] = json!(0);
+        }
+    } else {
+        result["designator_verified"] = json!(verified);
+    }
+    result
 }

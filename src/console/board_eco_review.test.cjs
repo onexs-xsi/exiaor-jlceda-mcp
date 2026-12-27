@@ -40,6 +40,16 @@ function sample(shift=0){
     offset:0,next_offset:null,simultaneous:false,saved:false,applied:false,resolution_verified:false,schematic_live_verified:false};
   return {ctx,v,a};
 }
+test('原基线只带入精确改网候选筛选，清单行不会直达修改',()=>{
+  const {ctx,v,a}=sample();
+  v.baseline_summary.statuses=v.summary.statuses={pin_net_change_candidate:1};
+  Object.assign(v.items[0],{kind:'terminal',status:'pin_net_change_candidate',number:'01',
+    schematic_designator:'C1',pcb_designator:'C1',schematic_value:'GND',pcb_value:'VCC',evidence:{}});
+  const options=review.choicesFor(v,a,ctx).map(([,act])=>act);
+  assert.deepEqual(options[1],{id:'board.compare_netlist',args:{...a,view:'changes',
+    change_category:'candidate',change_status:'pin_net_change_candidate'}});
+  assert.ok(options.every(x=>!x.id.startsWith('board.eco_preview') && !x.id.endsWith('_apply')));
+});
 test('原清单可带入无筛选基线，重查位号与原基线预检各自绑定',()=>{
   const {ctx,v,a}=sample();
   const report={...v,view:'changes',schematic_coverage:v.summary.schematic_coverage,pcb_coverage:v.summary.pcb_coverage,

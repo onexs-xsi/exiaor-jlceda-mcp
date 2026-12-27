@@ -145,6 +145,121 @@ fn readback_and_live_observation_do_not_widen_the_expected_source_edit() {
 }
 
 #[test]
+fn pad_net_only_is_bound_to_one_physical_instance_and_exact_pad_assignment() {
+    let change = Change::ReassignPadNet {
+        unique_id: "uid".into(),
+        designator: "C7".into(),
+        number: "01".into(),
+        from: "CLK".into(),
+        to: "SDA_2".into(),
+    };
+    let mut request = json!({"project":"demo","project_id":"proj","board_id":"b","pcb_id":"p",
+        "capture_id":format!("net-1-{}","e".repeat(64)),"change":change});
+    let check = |r: &Value| {
+        serde_json::from_value::<EcoPreview>(r.clone())
+            .unwrap()
+            .validate()
+    };
+    assert!(check(&request).is_err());
+    request["expected_pcb_revision"] = json!("a".repeat(64));
+    assert!(check(&request).is_ok());
+    request["save"] = json!(true);
+    assert!(check(&request).is_err());
+    let before = json!({"component_id":"c","attribute_id":"ref","pad_id":"c-pad01","number":"01",
+        "net":"CLK","pad_locked":false,"pads":2,"contacts":0});
+    let line = |net: &str| {
+        format!(
+            r#"{{"type":"PAD_NET","id":"[\"PAD_NET\",\"c\",\"01\",\"-pad01\"]"}}||{{"padNet":"{net}","other":45}}|"#
+        )
+    };
+    let extra = r#"{"type":"PAD_NET","id":["PAD_NET","c",1,"-pad1"]}||{"padNet":"CLK"}|"#;
+    let board = |net: &str| format!("{}\n{}\n{extra}", source("C7"), line(net));
+    let base = board("CLK");
+    let bind = |text: &str, b: &Value| evidence::bind_pad(text, "p", b, &change);
+    let m = bind(&base, &before).unwrap();
+    let revision = |raw: &str| document_revision(raw, "p", "PCB").unwrap();
+    let after = board("SDA_2");
+    assert_eq!(m["expected_revision"], revision(&after));
+    let duplicate = |raw: &str| {
+        raw.replacen(
+            r#""padNet":"#,
+            r#""memo":{"padNet":"CLK"},"label":"CLK", "padNet" : "#,
+            1,
+        )
+    };
+    assert_eq!(
+        bind(&duplicate(&base), &before).unwrap()["expected_revision"],
+        revision(&duplicate(&after))
+    );
+    for field in [r#""C7""#, r#""""#, "null"] {
+        let inline = |raw: &str| {
+            raw.replacen(
+                r#""attrs":{"#,
+                &format!(r#""attrs":{{"Designator":{field},"#),
+                1,
+            )
+        };
+        assert_eq!(
+            bind(&inline(&base), &before).unwrap()["expected_revision"],
+            revision(&inline(&after))
+        );
+    }
+    for raw in [
+        base.replacen(r#""attrs":{"#, r#""attrs":{"Designator":"C8","#, 1),
+        base.replacen(r#""attrs":{"#, r#""attrs":{"Designator":false,"#, 1),
+        base.replace("-pad01", "-other"),
+        base.replace("C7", "C8"),
+        base.replace("uid", "other"),
+        base.replace("CLK", "DIFF"),
+        format!("{base}\n{}", line("CLK")),
+        base.replace("false", "true"),
+        base.replace("\"other\":45", "\"padNet\":\"CLK\""),
+        base.replace("\"-pad1\"", "\"-pad01\""),
+    ] {
+        assert!(bind(&raw, &before).is_none());
+    }
+    for (field, v) in [
+        ("pad_locked", json!(true)),
+        ("contacts", json!(1)),
+        ("number", json!("1")),
+        ("net", json!("other")),
+    ] {
+        let mut b = before.clone();
+        b[field] = v;
+        assert!(bind(&base, &b).is_none());
+    }
+    let intent = json!({"operation":evidence::PAD_OP,"document_type":"pcb","pcb_id":"p","save":false,
+        "revision":revision(&base),"eco_manifest":m});
+    let observe = |raw: &str| evidence::observe(&intent, &base, &revision(raw))["relation"].clone();
+    assert_eq!(observe(&base), "matches_original");
+    assert_eq!(observe(&after), "matches_requested_pad_net_only");
+    assert_eq!(
+        observe(&after.replace("CLK", "SDA_2")),
+        "other_or_additional_edits"
+    );
+    assert_eq!(
+        observe(&after.replace("1.25", "1.26")),
+        "other_or_additional_edits"
+    );
+    let done = json!({"primitive_id":"c","phase":"complete","accepted":true,"applied":true,"saved":false,
+        "pad_net_verified":true,"other_records_unchanged":true,"pad_id":"c-pad01","number":"01",
+        "net":"SDA_2","contacts":0,"after_revision":revision(&after)});
+    assert!(evidence::confirmed(&intent, &done));
+    for field in [
+        "pad_net_verified",
+        "net",
+        "number",
+        "contacts",
+        "pad_id",
+        "other_records_unchanged",
+    ] {
+        let mut bad = done.clone();
+        bad[field] = Value::Null;
+        assert!(!evidence::confirmed(&intent, &bad));
+    }
+}
+
+#[test]
 fn same_request_round_trips_without_enabling_save_import_or_implicit_confirmation() {
     let request = json!({"project":"demo","project_id":"proj","board_id":"b","pcb_id":"pcb","window_id":"d".repeat(64),
         "capture_id":format!("net-1-{}","e".repeat(64)),

@@ -1,7 +1,8 @@
-// Single selectively confirmed board-side designator change. The caller chose an
+// Single selectively confirmed board-side change. The caller chose an
 // earlier schematic observation, not a live editor-wide import.
 return readPcb(async()=>{
     const {unique_id:uid,from,to}=q.change;
+    const padEdit=q.change.kind==="reassign_pad_net",number=q.change.number;
     const dispatch=q.dispatch;
     const rejected=()=>({state:"rejected",phase:"precondition",accepted:false,applied:false,
         verified:false,saved:false});
@@ -25,7 +26,8 @@ return readPcb(async()=>{
             parents[0].uuid===q.schematic_id && parents[0].parentProjectUuid===uuid);
         return tree;
     };
-    const inspect=async(reference,free)=>{
+    const inspect=async(value,free)=>{
+        const reference=padEdit?q.change.designator:value;
         insist(await matches());
         const tree=await ownership();
         const start=await readSource();
@@ -36,7 +38,7 @@ return readPcb(async()=>{
         insist(target.length===1 && target[0].designator===reference && target[0].source_reference_agrees===true &&
             !target[0].identity_conflict && target[0].pins_known===true && o.pads_part_table===true && o.opaque_part_entries===0);
         const designator=s=>boardRef(s)?.trim().toUpperCase();
-        const key=designator(reference), reserved=designator(free);
+        const key=designator(reference), reserved=padEdit?null:designator(free);
         const ids=new Set(),pending=new Set(),attrs=new Set();
         let componentId=null,attributeId=null;
         // Independent serialized owner, UID and attribute checks. A getter UID
@@ -57,7 +59,8 @@ return readPcb(async()=>{
                 insist(boardRef(reported));
                 if(designator(reported)===designator(uid)){
                     insist(reported===uid && !componentId && d.locked===false &&
-                        !Object.hasOwn(d.attrs,"Designator"));
+                        (!Object.hasOwn(d.attrs,"Designator") || padEdit &&
+                            (d.attrs.Designator==null || d.attrs.Designator==="" || d.attrs.Designator===reference)));
                     componentId=id;
                 }
                 pending.add(id);
@@ -94,21 +97,32 @@ return readPcb(async()=>{
             labels[0].getState_PrimitiveLock()===false);
         // All pins, PADS declarations grouped by owner, pad assignments, detached
         // observations and footprint evidence must survive under the new name.
-        const stable={...o,parts:boardSort(o.parts.map(p=>p===target[0]?{...p,designator:null}:p))};
+        let padFields={},stableTarget,report=null,netDigest=null;
+        if(padEdit){
+            const id=ecoPadSourceId(lines,componentId,target[0],number,value);
+            stableTarget=ecoPadProjection(target[0],number,value);
+            netDigest=(await ecoPadLookup(targetItem,id,number,value,free)).nets;
+            report=await ecoPadReport(o,reference,number,value);
+            padFields={pad_id:id,number,net:value,pad_locked:false,contacts:0};
+        }else stableTarget={...target[0],designator:null};
+        const stable={...o,parts:boardSort(o.parts.map(p=>p===target[0]?stableTarget:p))};
         delete stable.native_digest;
-        const other=await boardDigest(JSON.stringify([tree,stable]));
+        const other=await boardDigest(JSON.stringify(padEdit?[tree,stable,report,netDigest]:[tree,stable]));
         const guard=await boardDigest(JSON.stringify([tree,observed.revision,o]));
         insist(await matches());
         const end=await readSource();
         insist(sameNativeSource(start.raw,end.raw,pcb.uuid,"PCB") && end.revision===start.revision &&
             await matches());
-        return {observed,membership:JSON.stringify(tree),source:end.raw,guard,before:{component_id:componentId,
+        return {observed,membership:JSON.stringify(tree),source:end.raw,guard,netDigest,before:{component_id:componentId,
             attribute_id:attributeId,unique_id:uid,designator:reference,component_locked:false,
-            attribute_locked:false,other_evidence:other,pads:target[0].pins.filter(p=>p.kind==="physical_pad").length}};
+            attribute_locked:false,other_evidence:other,pads:target[0].pins.filter(p=>p.kind==="physical_pad").length,...padFields}};
     };
     let phase="precondition", accepted=null;
     const uncertain=()=>({phase,state:"unknown",applied:null,accepted,verified:false,saved:false});
     try {
+        insist(padEdit || q.change.kind==="rename_designator");
+        if(padEdit)insist(from!==to && [from,to,number].every(s=>typeof s==="string" && s.length>0 &&
+            !/[\s"\\\u0000-\u001f\u007f]/u.test(s) && new globalThis.TextEncoder().encode(s).length<=128));
         const before=await inspect(from,to);
         if(!dispatch){
             if(new globalThis.TextEncoder().encode(JSON.stringify([before.observed,before.source])).length>14*1024*1024)
@@ -120,23 +134,53 @@ return readPcb(async()=>{
             !boardObject(dispatch.before) || Object.keys(before.before).length!==Object.keys(dispatch.before).length ||
             Object.entries(before.before).some(([k,v])=>v!==dispatch.before[k])) return rejected();
         const current=await eda.pcb_PrimitiveComponent.get(before.before.component_id);
+        let targetPin=null;
+        if(padEdit){
+            insist(current?.getState_PrimitiveId()===before.before.component_id &&
+                current.getState_UniqueId()===uid && current.getState_Designator()===q.change.designator &&
+                current.getState_PrimitiveLock()===false);
+            const labels=boardList(await eda.pcb_PrimitiveAttribute.getAll(before.before.component_id),4096)
+                .filter(a=>a.getState_Key()==="Designator");
+            insist(labels.length===1 && labels[0].getState_PrimitiveId()===before.before.attribute_id &&
+                labels[0].getState_ParentPrimitiveId()===before.before.component_id &&
+                labels[0].getState_Value()===q.change.designator && labels[0].getState_PrimitiveLock()===false);
+            await ecoPadReport(before.observed.observation,q.change.designator,number,from);
+            const actual=await ecoPadLookup(current,before.before.pad_id,number,from,to);
+            insist(actual.nets===before.netDigest);
+            targetPin=actual.pin;
+            // Contact queries yield to the editor. Take the last sample before
+            // rechecking board membership, source and tab for dispatch.
+            await ecoPadIsolated(targetPin);
+        }
         // Reading components and attributes may yield while board membership changes.
         // The PCB source and active tab can still match after a parent or page move.
         if(before.membership!==JSON.stringify(await ownership()))return rejected();
         const source=await eda.sys_FileManager.getDocumentSource();
-        if(!current || Array.isArray(current) || typeof current.toAsync!=="function" ||
+        if(!current || Array.isArray(current) ||
             !sameNativeSource(before.source,source,pcb.uuid,"PCB") || !await matches())return rejected();
-        const part=current.toAsync();
-        if(part.getState_PrimitiveId()!==dispatch.before.component_id ||
-            part.getState_UniqueId()!==uid || part.getState_Designator()!==from ||
-            part.getState_PrimitiveLock()!==false || typeof part.setState_Designator!=="function" ||
-            typeof part.done!=="function" || !Number.isSafeInteger(dispatch.expires) ||
-            Date.now()>=dispatch.expires*1000)return rejected();
-        phase="mutation";
-        part.setState_Designator(to);
-        const answer=await part.done();
-        if(answer?.getState_PrimitiveId()!==dispatch.before.component_id ||
-            answer.getState_UniqueId()!==uid || answer.getState_Designator()!==to)return uncertain();
+        if(padEdit){
+            const owner=before.before.component_id,id=before.before.pad_id;
+            if(!ecoPadMatches(targetPin,owner,id,number,from))return rejected();
+            const pin=targetPin.toAsync();
+            if(!ecoPadMatches(pin,owner,id,number,from) || current.getState_PrimitiveLock()!==false ||
+                typeof pin.setState_Net!=="function" || typeof pin.done!=="function")return rejected();
+            if(!Number.isSafeInteger(dispatch.expires) || Date.now()>=dispatch.expires*1000)return rejected();
+            phase="mutation";
+            pin.setState_Net(to);
+            if(!ecoPadMatches(await pin.done(),owner,id,number,to))return uncertain();
+        }else{
+            const part=current.toAsync();
+            if(part.getState_PrimitiveId()!==dispatch.before.component_id ||
+                part.getState_UniqueId()!==uid || part.getState_Designator()!==from ||
+                part.getState_PrimitiveLock()!==false || typeof part.setState_Designator!=="function" ||
+                typeof part.done!=="function" || !Number.isSafeInteger(dispatch.expires) ||
+                Date.now()>=dispatch.expires*1000)return rejected();
+            phase="mutation";
+            part.setState_Designator(to);
+            const answer=await part.done();
+            if(answer?.getState_PrimitiveId()!==dispatch.before.component_id ||
+                answer.getState_UniqueId()!==uid || answer.getState_Designator()!==to)return uncertain();
+        }
         accepted=true;phase="readback";
         // Only re-read while native attributes and the PADS export converge.
         // The setter and submission above are never retried.
@@ -147,12 +191,14 @@ return readPcb(async()=>{
             try{after=await inspect(to,from);}catch{continue;}
             const now=after.before;
             if(now.component_id!==before.before.component_id || now.attribute_id!==before.before.attribute_id ||
-                now.other_evidence!==before.before.other_evidence || after.observed.revision===dispatch.revision ||
+                now.other_evidence!==before.before.other_evidence || padEdit && now.pad_id!==before.before.pad_id ||
+                after.observed.revision===dispatch.revision ||
                 !await matches())return uncertain();
             // Rust independently checks the expected single-attribute delta against
             // the exact backed-up native source before making a success receipt.
             return {state:"verified",phase:"complete",tab_id:first.tabId,accepted:true,
-                applied:true,verified:true,saved:false,other_evidence:now.other_evidence,source:after.source};
+                applied:true,verified:true,saved:false,other_evidence:now.other_evidence,source:after.source,
+                ...(padEdit?{pad_id:now.pad_id,number,net:to,contacts:0}:{})};
         }
         return uncertain();
     } catch(e) {

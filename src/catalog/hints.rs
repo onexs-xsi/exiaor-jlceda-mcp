@@ -363,9 +363,13 @@ fn hints(id: &str) -> &'static [Hint] {
         "editor.view" => VIEW,
         "schematic.preview" | "schematic.apply" => SCHEMATIC,
         "pcb.preview" | "pcb.apply" => PCB,
-        "board.eco_preview" | "board.eco_apply" => {
-            &[("rename_designator", "同步位号 单件同步位号 修改pcb位号")]
-        }
+        "board.eco_preview" | "board.eco_apply" => &[
+            ("rename_designator", "同步位号 单件同步位号 修改pcb位号"),
+            (
+                "reassign_pad_net",
+                "单焊盘改网 焊盘网络变更 引脚改网 同步焊盘网络",
+            ),
+        ],
         "file.board_preview" | "file.board_apply" => FILE_BOARD,
         "file.wiring_preview" | "file.wiring" => FILE_WIRES,
         "project.structure_preview" | "project.structure_apply" => STRUCTURE,
@@ -548,6 +552,10 @@ impl Capability {
             }
             "请求原生整板导入" | "import_apply" | "native_eco_import" => {
                 &["board.import_apply"]
+            }
+            "单焊盘改网" | "焊盘网络变更" | "引脚改网" | "同步焊盘网络" | "eco_pad_net"
+            | "reassign_pad_net" => {
+                return Some(focused("reassign_pad_net"));
             }
             "pcb单件改号" | "单件改号" | "位号变更" | "同步位号" | "单件同步位号"
             | "eco_designator" | "修改pcb位号" | "rename_designator" => {
@@ -1001,6 +1009,24 @@ mod tests {
             .filter(|cap| cap.matches(&query))
             .map(|cap| cap.id)
             .collect()
+    }
+
+    #[test]
+    fn eco_tasks_focus_the_correct_preview_and_write_schema() {
+        for (query, kind) in [
+            ("单焊盘改网", "reassign_pad_net"),
+            ("eco_pad_net", "reassign_pad_net"),
+            ("同步位号", "rename_designator"),
+        ] {
+            assert_eq!(
+                focused(query),
+                [("board.eco_apply", kind), ("board.eco_preview", kind)]
+            );
+        }
+        assert_eq!(
+            focused("单焊盘改网预览"),
+            [("board.eco_preview", "reassign_pad_net")]
+        );
     }
 
     #[test]

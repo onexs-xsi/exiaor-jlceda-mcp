@@ -218,7 +218,7 @@ fn valid_intent(intent: &Value) -> bool {
         }
     };
     target
-        && (intent["operation"] != crate::board_compare::eco::evidence::OP
+        && (!crate::board_compare::eco::evidence::is_eco(intent)
             || crate::board_compare::eco::evidence::valid(intent))
         && (!crate::structure::is_operation(intent) || crate::structure::valid_intent(intent))
         && matching_order(intent)
@@ -345,7 +345,7 @@ fn confirmed(intent: &Value, result: &Value) -> bool {
     if intent["operation"] == "place_project_device" {
         return crate::parts::library_place::consistent(intent, result);
     }
-    if intent["operation"] == crate::board_compare::eco::evidence::OP {
+    if crate::board_compare::eco::evidence::is_eco(intent) {
         return crate::board_compare::eco::evidence::confirmed(intent, result);
     }
     if crate::structure::is_operation(intent) {

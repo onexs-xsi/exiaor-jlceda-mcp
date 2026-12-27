@@ -1,4 +1,8 @@
-# 按原理图捕获改一个 PCB 位号
+# 按原理图核对一项 PCB 变更
+
+在 `board.compare_netlist` 的 `view: "changes"` 中，选择一行 `evidence.eco.eligible=true` 的候选。可处理一个位号或一个器件焊盘的网络分配。每次只选一项，使用同一逻辑板的 `board.eco_preview` 和 `board.eco_apply`，不调用原生整板导入。
+
+## 改一个器件位号
 
 已有器件的 PCB 位号与原理图不同，且两边都有相同的唯一 ID 时，可以把指定的原理图位号带到 PCB。例如原理图已从 C7 改到 C12，PCB 仍显示 C7。每次只改一件，只修改桌面编辑器中的活动 PCB，**不保存**。用户需要在编辑器内复查丝印间距和遮挡。
 
@@ -39,13 +43,48 @@
 出现超时、失联、不明确答复、其他记录变化或无法读回时，**不要重试**。用原计划号查 `operation.status`。用户手动核对窗口并激活原板后，可显式调用 `operation.recheck`。其中 `eco_evidence.relation` 可为：
 
 - `matches_requested_designator_only` 表示当前文档版本与按已核实备份推算的单次改号相符。
+- `matches_requested_pad_net_only` 表示当前文档版本与仅修改目标 `PAD_NET` 的 `padNet` 值相符。
 - `matches_original` 表示当前版本与备份相符。
 - `other_or_additional_edits` 表示还存在其他差异，可能含编辑器产生的附带变化。
-- `unverified` 表示备份与预期改号的绑定未能重建。
+- `unverified` 表示备份与预期变更的绑定未能重建。
 
 只读对照不会改变原回执，也无法独立证明当次请求的执行者、先后顺序或保存结果。核实后返回工作流的起点，核对下一项。每次变更均需新的预览和单独确认。
 
-## 何时不能交接
+## 单焊盘改网
+
+用 `change_status: "pin_net_change_candidate"` 找到目标。比如原理图将 U3 的 `01` 脚改为 `SDA`，PCB 仍为 `SCL`。核对该行 `evidence.eco`。保留原编号字符串，`01` 和 `1` 分开匹配。将同一清单的 `pcb_revision` 传给 `expected_pcb_revision`，并照原样带入 `evidence.eco.change`。
+
+下面为 `board.eco_preview` 的参数示例。实际操作请替换全部示例值，不能将当前值和目标值对调。
+
+```json
+{
+  "project": "<工程名>",
+  "project_id": "<工程 UUID>",
+  "window_id": "<原窗口标识>",
+  "board_id": "<逻辑板 UUID>",
+  "pcb_id": "<当前 PCB UUID>",
+  "capture_id": "<采集编号>",
+  "expected_pcb_revision": "<清单中的 pcb_revision>",
+  "save": false,
+  "change": {
+    "kind": "reassign_pad_net",
+    "unique_id": "<器件唯一标识>",
+    "designator": "U3",
+    "number": "01",
+    "from": "SCL",
+    "to": "SDA"
+  }
+}
+```
+
+- 器件须在双方位号、UID、封装编号相同且能唯一定位。启用工程库定义复查时，必须同时读到相同定义。不会改动封装。库标识不同仍须另行核对来源和几何。
+- 脚号与两个网名各限 128 个 UTF-8 字节，不能含空白、双引号、反斜杠或控制符。两个具名网必须已在 PCB 存在。除目标焊盘外，原网和目标网各须有另一个经原生焊盘、源映射和 PADS 声明核实的端子。不会创建或删除网。
+- 预检核对当前板源、组件、位号属性、焊盘锁定状态、精确编号和网名。目标焊盘必须能独立确认归属，且原生接口未报告直接接触。`contacts: 0` 仅代表 `getConnectedPrimitives(false)` 未报告其他直接连接的图元。
+- 工具还会检查共用铜层的同中心焊盘，以及普通矩形、椭圆、长圆焊盘的内切铜盘与居中镀铜圆孔的环形铜面。此检查不完整覆盖矩形角部、偏心孔、自定义铜形或重铺后的覆铜。确认前请在 PCB 中查看邻近焊盘和覆铜，不要只看飞线。
+- 核对 `before.pad_id`、`number`、`net` 和 `contacts`。确认后，将完整 `request` 和对应 `plan_id` 交给 `board.eco_apply`。工具先备份原板，只提交一次焊盘网络更新。原生读回、PADS 和板源须一致，除目标网络值外的板源记录须保持原样。
+- 核对成功回执的 `operation="eco_pad_net"`、`pad_net_verified=true`、`pad_id`、`number` 与 `net`。只更改逻辑网络分配，飞线可能随之改变，不会布线、运行 DRC 或保存。请再次对照本板，检查 DRC，再决定是否保存。回执未定时按上文查询，不能重派发。
+
+## 改号何时不能交接
 
 - 缺少原理图网表明示 UID、只覆盖已加载的部分原理图、UID 或位号冲突、位号来源冲突、目标位号已占用时拒绝。仅按名称匹配或交换两个占用位号都不适用。保守接受 1～16 个 ASCII 字母接 1～12 个数字，拒绝仅大小写不同的改名。
 - 无法把原生位号标签和组件逐一对应、锁定状态不明、原生 PADS 器件表或目标焊盘归属/编号/网络证据不完整时停止。位号变更不会帮用户处理网名差异、走线、封装变更、增删器件或原理图修改。
