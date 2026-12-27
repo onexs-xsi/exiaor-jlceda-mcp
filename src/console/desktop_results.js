@@ -178,6 +178,42 @@
     if(present||remaining||refs||direct||expected==='neighbors_changed')m.warnings.push('请核对当前图页和备份，避免重复删除。');
     return true;
   }
+  function structure(m,operation,r) {
+    if(!['add_board','add_pcb','add_schematic','rename_board','rename_pcb','rename_schematic'].includes(operation)||!obj(r))return false;
+    const origins={intent:'原计划目标',result:'回执中的目标',missing:'缺少标识',conflict:'标识冲突'};
+    const inventory={matches_before:'与操作前相同',matches_recorded_after:'与回执目录相同',
+      differs_from_before:'与操作前不同，无后态可比',differs_from_both:'与前后目录都不同'};
+    const terms={target_missing:'当前目录未见目标',matches_before:'目标和原目录一致',
+      matches_recorded_after:'与回执及所请求的目录变更一致',matches_requested_delta:'只观察到所请求的目录变更',
+      links_changed:'目标归属有变化',name_differs:'名称与请求不同',inventory_changed:'目录另有变化'};
+    const reasons={missing:'没有确切目标标识',conflict:'记录的标识或目录相互矛盾',type_changed:'目标类型不同',
+      reuse:'涉及复用对象',anchor_moved:'锚点归属变化',receipt_conflict:'回执与现场归属不符',
+      after_conflict:'现场和已记录的后态不符',id_existed_before:'新增对象标识在操作前已存在'};
+    if(!own(origins,r.target_id_source)||!own(inventory,r.inventory_relation)||
+       ![r.target_present,r.type_matches,r.reuse_detected,r.matches_requested_name,r.matches_previous_name,
+         r.links_match_recorded,r.added_pages_match,r.anchor_parent_matches,r.isolated_delta]
+         .every(x=>x===null||typeof x==='boolean'))return false;
+    m.facts.push(['目录对照',inventory[r.inventory_relation]],['目标来源',origins[r.target_id_source]]);
+    if(r.relation==='unverified'){
+      if(!own(reasons,r.reason))return false;
+      m.warnings.push('工程结构暂不能核实 · '+reasons[r.reason]);
+    }else{
+      if(!own(terms,r.relation)||r.reason!==null||r.target_id_source!==(operation.startsWith('add_')?'result':'intent')||
+         r.target_present!==(r.relation!=='target_missing'))return false;
+      if(r.target_present&&(r.type_matches!==true||r.reuse_detected!==false||r.anchor_parent_matches===false))return false;
+      if(['matches_recorded_after','matches_requested_delta'].includes(r.relation)&&
+          (r.matches_requested_name!==true||r.isolated_delta!==true||r.links_match_recorded===false||
+          r.relation==='matches_recorded_after'&&(r.inventory_relation!=='matches_recorded_after'||
+            r.links_match_recorded!==true||r.added_pages_match===false)))return false;
+      if(r.relation==='matches_before'&&(r.matches_previous_name!==true||r.inventory_relation!=='matches_before'))return false;
+      m.facts.push(['结构观察',terms[r.relation]]);
+    }
+    m.facts.push(['目标仍在',show(r.target_present)],['名称符合请求',show(r.matches_requested_name)],
+      ['目标关联一致',show(r.links_match_recorded)],['锚点归属一致',show(r.anchor_parent_matches)],
+      ['新增页数一致',show(r.added_pages_match)],['目录仅有所请求的变更',show(r.isolated_delta)]);
+    m.notes.push('目录与下方的锚点图纸分别核对。目录不含图页排序，未切换图纸。');
+    return true;
+  }
   function desktopResult(id,v,args) {
     if (!obj(v) || !obj(args) || v.error || v.issue || v.code || v.ok===false) return null;
     const m=model();
@@ -201,6 +237,7 @@
       m.facts=[['记录状态',show(v.recorded_state)],['原窗口一致',show(v.window_matches)],['标签一致',show(v.tab_matches)]];
       m.subject+=' · '+show(v.document.name);
       m.warnings.push('内容比较无法判定操作是否执行或独立落盘。本次没有重试、恢复或改写回执。');
+      if(v.structure_evidence!=null && !structure(m,v.operation,v.structure_evidence))return null;
       if(v.removal_evidence!=null && !removal(m,v.operation,v.removal_evidence))return null;
       if(v.replacement_evidence!=null){
         const r=v.replacement_evidence;

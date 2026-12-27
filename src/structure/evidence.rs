@@ -2,7 +2,7 @@ use super::*;
 use std::collections::HashSet;
 
 // Canonical host rows: type, ID, name, resolved parent UUID, reuse evidence.
-#[derive(Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub(super) struct Row(
     pub String,
     pub String,
@@ -12,7 +12,7 @@ pub(super) struct Row(
 );
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct Tree(Vec<Row>);
+pub(super) struct Tree(pub(super) Vec<Row>);
 
 impl Tree {
     pub(super) fn parse(value: Value) -> Option<Self> {
@@ -51,6 +51,32 @@ impl Tree {
         )
     }
 
+    pub(super) fn family<'a>(&'a self, target: &'a Row) -> [Option<&'a String>; 3] {
+        let board = if target.0 == "board" {
+            Some(&target.1)
+        } else {
+            target.3.as_ref()
+        };
+        let child = |kind: &str| {
+            self.0
+                .iter()
+                .find(|r| {
+                    r.0 == kind && (r.1 == target.1 || board.is_some() && r.3.as_ref() == board)
+                })
+                .map(|r| &r.1)
+        };
+        [board, child("schematic"), child("pcb")]
+    }
+
+    pub(super) fn anchor_binding(&self, row: &Row) -> String {
+        let board = row
+            .3
+            .as_deref()
+            .and_then(|id| self.get(id))
+            .and_then(|parent| parent.3.as_ref());
+        sha256(json!([row.0, row.1, row.3, board]).to_string().as_bytes())
+    }
+
     pub(super) fn digest(&self) -> String {
         sha256(json!(self).to_string().as_bytes())
     }
@@ -76,19 +102,7 @@ impl Tree {
                 return None;
             }
         }
-        let board = if target.0 == "board" {
-            Some(&target.1)
-        } else {
-            target.3.as_ref()
-        };
-        let child = |kind: &str| {
-            self.0
-                .iter()
-                .find(|r| r.0 == kind && (r.1 == id || board.is_some() && r.3.as_ref() == board))
-                .map(|r| &r.1)
-        };
-        let schematic = child("schematic");
-        let pcb = child("pcb");
+        let [board, schematic, pcb] = self.family(target);
         let mut pages = 0usize;
         if adding {
             if board.is_some_and(|b| before.get(b).is_some())
@@ -122,7 +136,7 @@ fn digest(value: &Value) -> bool {
     })
 }
 
-fn operation(intent: &Value) -> Option<Kind> {
+pub(super) fn operation(intent: &Value) -> Option<Kind> {
     serde_json::from_value(intent["operation"].clone()).ok()
 }
 
@@ -145,6 +159,10 @@ pub(crate) fn valid_intent(intent: &Value) -> bool {
         && intent["save"] == false
         && intent.get("schematic_id").is_none()
         && digest(&intent["inventory_sha256"])
+        && intent.get("anchor_binding_sha256").is_none_or(digest)
+        && intent
+            .get("previous_links_sha256")
+            .is_none_or(|v| !kind.adding() && digest(v))
         && digest(&intent["window_id"])
         && intent["tab_id"].as_str().is_some_and(usable)
         && intent["name"].as_str().is_some_and(valid_name)
@@ -210,6 +228,15 @@ impl Apply {
             "window_id":s.info.window_id(),"tab_id":s.tab,"revision":s.revision,
             "inventory_sha256":s.inventory_sha256,"save":false,"target_id":r.target_id,"name":r.name,
             "previous_name":r.target_id.as_deref().and_then(|id|s.list.get(id)).map(|r|&r.2)});
+        // Hash just the links needed to distinguish a move from unrelated
+        // inventory drift. Do not store neighboring IDs or names.
+        if let Some(anchor) = s.list.get(&r.document_id) {
+            intent["anchor_binding_sha256"] = json!(s.list.anchor_binding(anchor));
+        }
+        if let Some(target) = r.target_id.as_deref().and_then(|id| s.list.get(id)) {
+            intent["previous_links_sha256"] =
+                json!(sha256(json!(s.list.family(target)).to_string().as_bytes()));
+        }
         if s.list.get(&r.document_id).is_some_and(|a| a.0 == "pcb") {
             intent["document_type"] = json!("pcb");
             intent["pcb_id"] = json!(r.document_id);

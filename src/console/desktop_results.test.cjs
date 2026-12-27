@@ -36,3 +36,25 @@ test('contradictory removal evidence cannot render as a clean result',()=>{
   for(const extra of [{operation:'update_part'},{automatic_retry:true},{persistence_verified:true},
     {receipt_modified:true},{backup_verified:false}])assert.equal(compare({},extra),null);
 });
+
+test('a structure recheck keeps directory observations separate from the anchor page',()=>{
+  const row={target_id_source:'result',relation:'matches_recorded_after',reason:null,target_present:true,
+    type_matches:true,reuse_detected:false,matches_requested_name:true,matches_previous_name:null,
+    links_match_recorded:true,added_pages_match:true,anchor_parent_matches:true,isolated_delta:true,
+    inventory_relation:'matches_recorded_after'};
+  const examine=patch=>compare({}, {operation:'add_board',removal_evidence:null,source_relation:'matches_before',
+    structure_evidence:{...row,...patch}});
+  const view=examine({});
+  assert.equal(view.title,'与操作前相同');
+  assert.ok(view.facts.some(([k,v])=>k==='目录对照' && v==='与回执目录相同'));
+  assert.ok(view.notes.some(s=>s.includes('锚点图纸')));
+  for (const change of [{target_id_source:'missing'},{added_pages_match:false},{reuse_detected:true},
+      {matches_requested_name:false},{links_match_recorded:false},{target_present:false},{isolated_delta:false},
+      {inventory_relation:'differs_from_both'}])assert.equal(examine(change),null);
+  const after=examine({inventory_relation:'differs_from_both',relation:'inventory_changed',isolated_delta:false,added_pages_match:false});
+  assert.ok(after.facts.some(pair=>pair[1]==='目录另有变化'));
+  const unknown=examine({relation:'unverified',target_id_source:'missing',target_present:null,type_matches:null,
+    links_match_recorded:null,isolated_delta:null,reuse_detected:null,added_pages_match:null,
+    matches_requested_name:null,reason:'missing',inventory_relation:'differs_from_before'});
+  assert.match(unknown.warnings.join(''),/没有确切目标标识/);
+});

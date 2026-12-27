@@ -151,14 +151,30 @@ impl Action for Recheck {
         let pcb = intent["document_type"] == "pcb";
         let kind = if pcb { "pcb" } else { "page" };
         let result = &local["result"];
+        let tree_operation = crate::structure::is_operation(intent);
         let (info, mut current) = editor::query(
             &target,
-            LIVE,
+            if tree_operation {
+                crate::structure::RECHECK
+            } else {
+                LIVE
+            },
             json!({"kind":kind,"document_id":self.document_id,
             "schematic_id":self.save_schematic_id.as_deref().or(intent["schematic_id"].as_str()),
             "group":group}),
         )
         .await?;
+        if tree_operation
+            && matches!(
+                current["issue"].as_str(),
+                Some("structure_changed" | "structure_ambiguous")
+            )
+        {
+            return Err(Problem {
+                code: "structure_changed",
+                message: "Recheck needs two matching, complete inventories bound to this active drawing. Inspect project.documents before further edits.",
+            });
+        }
         if current["issue"].is_string()
             || current["document"]["id"] != self.document_id
             || current["document"]["kind"] != kind
@@ -197,6 +213,17 @@ impl Action for Recheck {
         let same_tab = selected["tab_id"]
             .as_str()
             .map(|id| current["document"]["tab_id"] == id);
+        let structure = if tree_operation {
+            if intent["window_id"] != info.window_id() || intent["project_id"] != info.project_id {
+                return Err(editor::CHANGED);
+            }
+            Some(
+                crate::structure::recheck::compare(intent, result, current["list"].take())
+                    .ok_or(INVALID_REPLY)?,
+            )
+        } else {
+            None
+        };
         let sheet = match intent["operation"].as_str() {
             Some("save_pages") if group.is_some() => {
                 let order = current["page_order"].as_array().ok_or(INVALID_REPLY)?;
@@ -240,8 +267,9 @@ impl Action for Recheck {
                 message: "The local receipt changed during the comparison. Check operation.status again.",
             });
         }
-        Ok(
-            json!({"plan_id":self.plan_id,"editor":info,"document":current["document"],"operation":intent["operation"],
+        Ok(json!({"plan_id":self.plan_id,
+            "editor":info,"document":current["document"],
+            "operation":intent["operation"],
             "recorded_state":local["state"],"recorded_saved":result["saved"],"backup_verified":true,
             "window_matches":intent["window_id"].as_str().map(|id|info.window_id()==id),
             "tab_matches":same_tab,"before_revision":before,"after_revision":after,
@@ -250,9 +278,9 @@ impl Action for Recheck {
             "item_evidence":intent.get("item_manifest").map(|m|super::observations::compare(m,&source)),
             "replacement_evidence":replacement,
             "removal_evidence":removal,
+            "structure_evidence":structure,
             "observed_at":current["observed_at"],"receipt_modified":false,
-            "automatic_retry":false,"restored":false,"persistence_verified":false}),
-        )
+            "automatic_retry":false,"restored":false,"persistence_verified":false}))
     }
 }
 #[cfg(test)]
@@ -269,6 +297,31 @@ mod tests {
         assert_eq!(relation(&c, &a, &b), "differs_from_both");
         assert_eq!(relation(&b, &a, &Value::Null), "differs_from_before");
     }
+    #[test]
+    fn structural_scope_uses_the_backup_anchor_even_when_the_target_is_also_a_drawing() {
+        let mut q: Recheck = serde_json::from_value(json!({"project":"Demo","project_id":"p",
+            "document_id":"anchor","plan_id":"test"}))
+        .unwrap();
+        let mut local = json!({"state":"unknown","backup_verified":true,"recovery":{"revision_matches":true},
+            "intent":{"project_id":"p","document_type":"pcb","pcb_id":"anchor","operation":"rename_pcb",
+            "target_id":"subject","window_id":"d".repeat(64),"revision":"old"}});
+        assert_eq!(q.target(&local).unwrap().window_id, Some("d".repeat(64)));
+        q.document_id = "subject".into();
+        assert!(matches!(q.target(&local), Err(editor::CHANGED)));
+        q.document_id = "anchor".into();
+        q.window_id = Some("a".repeat(64));
+        assert!(matches!(q.target(&local), Err(editor::CHANGED)));
+        q.window_id = None;
+        q.save_schematic_id = Some("S".into());
+        assert!(matches!(q.target(&local), Err(editor::CHANGED)));
+        q.save_schematic_id = None;
+        local["backup_verified"] = json!(false);
+        assert!(matches!(q.target(&local), Err(NOT_COMPARABLE)));
+        local["backup_verified"] = json!(true);
+        local["recovery"]["revision_matches"] = json!(false);
+        assert!(matches!(q.target(&local), Err(NOT_COMPARABLE)));
+    }
+
     #[test]
     fn untrusted_or_unrelated_records_stop_before_connecting() {
         let mut r = Recheck {

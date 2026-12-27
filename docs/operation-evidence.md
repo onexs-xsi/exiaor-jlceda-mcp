@@ -33,7 +33,9 @@ $reply = $request | ConvertTo-Json -Compress | & $exe read operation.recheck --s
 if ($LASTEXITCODE -ne 0) { throw '未能核实活动文档，请检查错误信息' }
 $live = $reply | ConvertFrom-Json -AsHashtable -Depth 60
 $live | Select-Object recorded_state,recorded_saved,source_relation,tab_matches,observed_at
-if ($null -ne $live.removal_evidence) {
+if ($null -ne $live.structure_evidence) {
+  $live.structure_evidence | Format-List
+} elseif ($null -ne $live.removal_evidence) {
   $live.removal_evidence | Format-List
 } elseif ($null -ne $live.replacement_evidence) {
   $live.replacement_evidence | Format-List
@@ -44,6 +46,28 @@ if ($null -ne $live.removal_evidence) {
   $live.item_evidence.items | Format-Table id,kind,relation,styles,before_observed,content_matches_target -Wrap
 }
 ```
+
+## 新增或改名后核对工程目录
+
+对 `add_board`、`add_schematic`、`add_pcb` 及对应的 `rename_board`、`rename_schematic`、`rename_pcb`，请先手动回到操作前作为备份锚点的活动图页或 PCB。把 `document_id` 设为 `intent.page_id` 或 `intent.pcb_id`，其他参数照上例。复核需要同一工程、原窗口、匹配的备份摘要和修订。两次目录读取须一致，当前文档归属与目录须相符。活动标签或目录读取期间发生变化时，先核对当前窗口和文档。
+
+`source_relation` 比较锚点的图纸正文。改了器件所在逻辑板的名称，图页正文仍可能原样保留。请另看 `structure_evidence`。这里的目录摘要覆盖逻辑板、原理图、PCB 和图页的类型、标识、名称、解析出的父级及复用标记，按标识排序。摘要不检查图页顺序、器件内容或其他图纸的落盘状态。
+
+| `relation` | 当前可以核对的事实 |
+| --- | --- |
+| `matches_recorded_after` | 目标、请求名称、关联结构及完整目录可与当时核实的读取结果逐项对应。 |
+| `matches_requested_delta` | 缺少可核实的操作后目录摘要。目前精确目标及其结构变化符合请求，反向计算可还原操作前的完整目录摘要。 |
+| `matches_before` | 改名前目录摘要与原名均相符。 |
+| `target_missing` | 目录中没有该精确目标 ID。 |
+| `links_changed` | 已记录的父级逻辑板、关联原理图或 PCB 绑定与当前不符。 |
+| `name_differs` | 找到了相同 ID 和类型，当前名称与请求不一致。 |
+| `inventory_changed` | 目标名称相符，目录中还存在超出请求范围或无法分离的差异。 |
+| `unverified` | 查看 `reason`。例如新增回执缺少新对象 ID、身份冲突、类型改变、复用、锚点归属变动或回执证据冲突。 |
+
+- `target_id_source` 取 `intent`（改名）、`result`（新增）、`missing` 或 `conflict`。新增时即使只有一个同名对象，也不会据此选择目标。`target_present` 和 `type_matches` 分别比较身份及类型。`matches_requested_name` 和 `matches_previous_name` 区分请求名称与旧名，按原字符串精确核对。
+- `links_match_recorded` 比较所属逻辑板及同组原理图和 PCB 的身份，`anchor_parent_matches` 比较锚点的父级归属。`reuse_detected` 提示当前关联对象带有复用标记。`added_pages_match` 只比对已核实新增回执中记载的默认页数量。旧记录没有单独的绑定摘要时，仅在其他证据足以核实时给出对应结论。空值表示证据不足或该项不适用。
+- `inventory_relation` 比较整个目录与操作前、已核实操作后的摘要。`isolated_delta` 将改名目标在内存中换回旧名，或排除精确 ID 对应的新增对象及其同组默认文档与图页，再核对操作前摘要。这个比较不修改图纸。新的本机意图只补充归属摘要，无需保存相邻文档名称。
+- 结构复核只观察当前目录，活动文档不会自动切换。核对相同也无法证明差异由该计划产生或宿主已保存。`partial`、`unknown` 及缺结果的原记录保留原样。不要按这些现象重复新增、改名或自动补偿。
 
 ## 重连后核查关联保存
 

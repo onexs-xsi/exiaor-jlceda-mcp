@@ -33,6 +33,14 @@ macro_rules! script {
 
 const PREVIEW: &str = script!("editor/structure_preview.js");
 const APPLY: &str = script!("editor/structure_apply.js");
+pub(crate) const RECHECK: &str = concat!(
+    script!("editor/structure_recheck.js"),
+    "\nreturn observeStructure(async()=>{\n",
+    include_str!("editor/recheck.js"),
+    "\n});"
+);
+
+pub(crate) mod recheck;
 
 #[derive(Deserialize, Serialize, schemars::JsonSchema, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
