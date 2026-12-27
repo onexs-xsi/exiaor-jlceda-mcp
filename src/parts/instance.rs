@@ -189,6 +189,51 @@ fn comparison(data: &Value) -> Result<(Value, Vec<Value>), Problem> {
     ))
 }
 
+fn footprint_evidence(link: &Value, library: &Value) -> bool {
+    let id = |v: &Value| v.as_str().is_some_and(|s| !s.trim().is_empty());
+    let attr = &link["page_attribute"];
+    let page = &attr["id"];
+    let live = &link["reported"]["id"];
+    let (basis, lookup) = match (attr["status"].as_str(), id(page), id(live)) {
+        (Some("present"), true, true) if page == live => ("page_and_getter", Some(page)),
+        (Some("present"), true, true) => ("conflicting", None),
+        (Some("present"), true, false) => ("page_attribute", Some(page)),
+        (Some("empty" | "absent"), false, true) => ("getter_only", Some(live)),
+        (Some("empty" | "absent" | "invalid" | "ambiguous"), false, _) => ("unavailable", None),
+        _ => return false,
+    };
+    if link["association_basis"] != basis
+        || link["lookup_id"] != json!(lookup)
+        || link["id_agreement"] != json!((id(page) && id(live)).then_some(page == live))
+    {
+        return false;
+    }
+    let Some(item) = link.get("project_item") else {
+        return false;
+    };
+    let verified = item.is_object()
+        && lookup.is_some()
+        && lookup == item.get("id")
+        && id(library)
+        && &item["library_id"] == library;
+    if !item.is_null() && !verified {
+        return false;
+    }
+    match (lookup, link["status"].as_str()) {
+        (None, Some("identity_mismatch")) => basis == "conflicting",
+        (None, Some("missing_reference")) => {
+            matches!(attr["status"].as_str(), Some("empty" | "absent"))
+        }
+        (None, Some("invalid_reference")) => {
+            matches!(attr["status"].as_str(), Some("invalid" | "ambiguous"))
+        }
+        (Some(_), Some("project_library_unavailable")) => !id(library),
+        (Some(_), Some("present" | "invalid_geometry")) => verified,
+        (Some(_), Some("unavailable" | "identity_mismatch")) => id(library),
+        _ => false,
+    }
+}
+
 impl Instance {
     fn report(&self, data: Value) -> Outcome {
         if let Some(issue) = data["issue"].as_str() {
@@ -222,6 +267,10 @@ impl Instance {
         if !data["observed_at"].is_string()
             || !data["attributes"].is_array()
             || !data["references"]["device"]["status"].is_string()
+            || !footprint_evidence(
+                &data["references"]["footprint"],
+                &data["project_library_id"],
+            )
         {
             return Err(INVALID_REPLY);
         }

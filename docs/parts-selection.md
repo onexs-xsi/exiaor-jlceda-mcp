@@ -48,4 +48,7 @@
 - `summary` 给出各档数量。按 `matched` 全部必需条件命中、`unknown` 证据不足、`conflict` 至少一项必需条件冲突排列。明确冲突优先于同一器件的缺值。同档按 `preference_matches` 降序，并列保留输入顺序。偏好命中数不改变分档。
 - `items[].candidate_index` 从 0 开始指向原清单。身份核对通过后，逐项的 `requirements`、`preferences` 与请求顺序一致。查看 `observed`、`status`、可选 `tolerance` 和换算后的 `bounds`。上下界采用十进制字符串并附单位。证据不足时查看 `reason`。
 - `identity_verified:false` 时查看 `issue`。器件缺失、供应商料号不一致或显式单元无法唯一确认时，该项只保留请求身份和问题，归入证据不足。请重新从库核对。系统库归属在本次读取前后不一致时整批停止。
+- 只有 `identity_verified:true` 的行附带 `declarations`。例如厂商 `manufacturer`、厂商型号 `model`、供应商 `supplier` 和同库关联封装名 `package`。字段缺失、过长或被安全过滤时保留 `null`。料号以该行核实过的 `expected_part` 为准。根级 `observed_at` 是本次观察时间。
+- `declarations.datasheet` 含 `status`、`url`、`content_read:false`。`declared_https` 表示系统库声明的链接通过与 `parts.inspect` 相同的 HTTPS 域名及格式筛查。无声明为 `not_reported`，被过滤为 `omitted`，这两种的地址都为 `null`。未打开文档、跟随跳转或核对内容适用性。
+- `stock_verified:false` 与 `price_verified:false` 表示此次未核实库存和价格。选型排序只用请求中的参数证据，采购前请另行核对。
 - 结果仅覆盖这次读取的声明和所选几何计数。相同数量不能证明引脚定义、焊盘位置、板上适配或电气等效。库存、价格、手册正文及实际工作条件需要另行核实。

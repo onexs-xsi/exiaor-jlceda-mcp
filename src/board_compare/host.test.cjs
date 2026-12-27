@@ -163,3 +163,31 @@ test("a source designator contradicting the placement getter prevents PADS termi
     assert.deepEqual(r.observation.parts[0].pins.map(p=>p.kind),["physical_pad"]);
     assert.equal(r.observation.detached[0].reason,"ambiguous_terminal_owner");
 });
+
+test("ECO binds the exact source owner and local ID, independently of matching logical pin numbers",async()=>{
+    const {e}=scene(true),base=e.sys_FileManager.getDocumentSource,part=e.pcb_PrimitiveComponent.getAll()[0];
+    const pin=part.getAllPins()[0];pin.getState_PrimitiveId=()=>"cP";
+    part.getAllPins=()=>[pin];e.pcb_PrimitiveComponent.getAll=()=>[part];
+    const via=id=>({getState_PrimitiveId:()=>id});
+    e.pcb_PrimitiveVia={getAll:()=>[via("cV")]};
+    const mapping=(owner,number,local,net)=>header("PAD_NET",JSON.stringify(["PAD_NET",owner,number,local]),{padNet:net});
+    const viaOnly=mapping("c","V","V","GND"),agrees=mapping("c","01","P","电源");
+    const read=async rows=>{
+        e.sys_FileManager.getDocumentSource=()=>[base(),...rows].join("\n");
+        const r=await compare({input:{...input,pcb_id:"pcb",include_pad_assignments:true}},"project",e,scope);
+        assert.equal(r.issue,undefined);
+        const pins=r.observation.parts[0].pins;
+        assert.deepEqual(pins.map(x=>x.kind).sort(),["pads_terminal","physical_pad"]);
+        return pins.find(x=>x.kind==="physical_pad").source_assignment;
+    };
+    assert.deepEqual(await read([agrees,viaOnly]),{status:"agrees",number:"01",net:"电源"});
+    assert.deepEqual(await read([mapping("c","01","P","X")]),{status:"net_conflict",number:"01",net:"X"});
+    assert.equal((await read([mapping("c",1,"P","电源")])).status,"number_conflict");
+    assert.equal((await read([mapping("c","01","other","电源")])).status,"unverified");
+    assert.equal((await read([agrees,agrees])).status,"ambiguous");
+    assert.equal((await read([mapping("c","01","P",null)])).status,"unverified");
+    e.pcb_PrimitiveVia.getAll=()=>[via("cP")];
+    assert.equal((await read([agrees])).status,"ambiguous");
+    delete e.pcb_PrimitiveVia;
+    assert.equal((await read([agrees])).status,"unverified");
+});

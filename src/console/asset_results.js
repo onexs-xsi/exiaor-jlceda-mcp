@@ -171,15 +171,19 @@
         const lookup=r.lookup_id,lib=v.project_library_id,live=r.reported;
         const conflict=r.id_agreement===false || (text(live?.id) && text(attr.id) && attr.id!==live.id);
         const direct=attr.status==='present' && attr.id===lookup;
-        const fallback=attr.status==='absent' && r.reported_library==='project' &&
-          live?.library_id===lib && live?.id===lookup;
+        const observed=type==='footprint' && r.association_basis==='getter_only';
+        const bound=key(lib) && key(lookup) && r.project_item?.library_id===lib && r.project_item?.id===lookup;
+        const fallback=observed?(['empty','absent'].includes(attr.status) && live?.id===lookup && bound):
+          attr.status==='absent' && r.reported_library==='project' && live?.library_id===lib && live?.id===lookup;
+        if(observed)m.notes.push('图页未声明有效封装标识。'+(bound?'实例报告的标识在工程库中可查，仍需复核实际关联。':
+          '仅取得实例报告的标识，未确认工程库对象。'));
         if(conflict) m.warnings.push(types[type]+'的图页记录与现场标识不一致。');
         const identified=type==='device'?v.project_device?.id===lookup:!!s[type==='symbol'?'symbol_pins':'pads'];
         if(!conflict && r.status==='present' && key(lookup) && key(lib) && (direct || fallback) && identified) {
           m.targets[rows.length]={library_id:lib,asset_type:type,id:lookup,view:'summary'};
         }
         rows.push([cell(types[type],references[r.status]),cell(attr.id,attributes[attr.status]),
-          cell(live?.id,reported[r.reported_library]),cell(lookup)]);
+          cell(live?.id,reported[r.reported_library]),cell(lookup,...(observed?[bound?'仅实例报告 · 同标识对象已核实':'仅实例报告']:[]))]);
       }
       return table(m,'实例与工程库',['对象 / 读取状态','图页属性','现场报告 / 库','工程库查询标识'],rows);
     }
@@ -295,7 +299,7 @@
       seen.add(i);
       const first=cell(r.expected_part,r.device_id,...(r.selected_sub_part?[r.selected_sub_part]:[]));
       if (r.identity_verified===false) {
-        if (r.status!=='unknown' || r.preference_matches!==0 || !text(r.issue)) return null;
+        if (r.status!=='unknown' || r.preference_matches!==0 || !text(r.issue) || r.declarations!=null) return null;
         rows.push([first,cell('身份未核实',r.issue),cell('—'),cell('证据不足')]);
         continue;
       }
@@ -306,6 +310,13 @@
       const status=r.requirements.some(x=>x.status==='conflict')?'conflict':
         r.requirements.some(x=>x.status==='unknown')?'unknown':'matched';
       if (status!==r.status) return null;
+      const d=r.declarations, sheets={declared_https:'附手册链接',not_reported:'无手册声明',omitted:'手册链接已过滤'};
+      if (!obj(d) || d.stock_verified!==false || d.price_verified!==false ||
+          d.datasheet?.content_read!==false || !known(sheets,d.datasheet.status))return null;
+      if (text(d.manufacturer) || text(d.model))first.push([d.manufacturer,d.model].filter(text).map(show).join(' · '));
+      if (text(d.package))first.push('封装 '+show(d.package));
+      if (text(d.supplier))first.push('供应商 '+show(d.supplier));
+      first.push(sheets[d.datasheet.status]);
       rows.push([first,render(v.requirements,r.requirements),v.preferences.length?
         [r.preference_matches+' / '+v.preferences.length,...render(v.preferences,r.preferences)]:cell('无偏好条件'),cell(names[r.status])]);
     }

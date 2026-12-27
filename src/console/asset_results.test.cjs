@@ -15,9 +15,12 @@ test('选型对照提交条件，缺失身份或规格时不得展示为符合',
   const c={device_id:'a',expected_part:'C1'},requirements=[{field:'spec',key:'Voltage',op:'gte',value:'5V'}];
   const a={...target,candidates:[c],requirements};
   const r={...c,candidate_index:0,identity_verified:true,status:'unknown',preference_matches:0,
+    declarations:{manufacturer:'制造商',package:'0603',datasheet:{status:'not_reported',content_read:false},
+      stock_verified:false,price_verified:false},
     requirements:[{observed:null,status:'unknown'}],preferences:[]};
   const v={...base,source:'system',library_id:'lib',requirements,preferences:[],items:[r],summary:{matched:0,conflict:0,unknown:1}};
   assert.equal(assetResult('parts.select',v,a).rows[0][3][0],'证据不足');
+  assert.ok(assetResult('parts.select',v,a).rows[0][0].includes('封装 0603'));
   assert.equal(assetResult('parts.select',v,{...a,requirements:[{...requirements[0],value:'2V'}]}),null);
   assert.equal(assetResult('parts.select',{...v,items:[{...r,status:'matched'}],summary:{matched:1,conflict:0,unknown:0}},a),null);
 });

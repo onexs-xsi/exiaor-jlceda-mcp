@@ -200,8 +200,66 @@ fn eco_part(schematic: bool, r: &str, u: &str, pins: Value) -> Value {
         p["uid_in_netlist"] = json!(true);
     } else {
         p["source_reference_agrees"] = json!(true);
+        for pin in p["pins"].as_array_mut().unwrap() {
+            if pin["kind"] == "physical_pad" && pin.get("source_assignment").is_none() {
+                pin["source_assignment"] =
+                    json!({"status":"agrees","number":pin["number"],"net":pin["net"]});
+            }
+        }
     }
     p
+}
+#[test]
+fn eco_source_conflicts_and_missing_evidence_are_local_to_the_affected_pad() {
+    let mut bad = pin("01", "N", "physical_pad");
+    bad["source_assignment"] = json!({"status":"net_conflict","number":"01","net":"SOURCE"});
+    let mut not_bound = pin("2", "N", "physical_pad");
+    not_bound["source_assignment"] = json!({"status":"unverified","number":null,"net":null});
+    let s = obs(
+        false,
+        json!([eco_part(
+            true,
+            "R",
+            "uid",
+            json!([
+                pin("01", "NEW", "schematic_pin"),
+                pin("1", "NEW", "schematic_pin"),
+                pin("2", "NEW", "schematic_pin")
+            ])
+        )]),
+    );
+    let b = obs(
+        true,
+        json!([eco_part(
+            false,
+            "R",
+            "uid",
+            json!([
+                bad,
+                pin("01", "N", "pads_terminal"),
+                pin("1", "N", "physical_pad"),
+                pin("1", "N", "pads_terminal"),
+                not_bound,
+                pin("2", "N", "pads_terminal")
+            ])
+        )]),
+    );
+    assert!(b.valid(true));
+    let mut q = change_query();
+    let all = changes::render(&s, &b, &q);
+    for k in [
+        "pcb_pad_assignment_conflict",
+        "pcb_pad_assignment_unverified",
+        "pin_net_change_candidate",
+    ] {
+        assert_eq!(all["unfiltered_status_counts"][k], 1);
+    }
+    q.net = Some("SOURCE".into());
+    let r = changes::render(&s, &b, &q);
+    assert_eq!(r["total"], 1);
+    assert_eq!(r["items"][0]["category"], "ambiguous");
+    assert_eq!(r["items"][0]["number"], "01");
+    assert_eq!(r["items"][0]["evidence"]["pad_assignment"]["net"], "SOURCE");
 }
 #[test]
 fn change_candidates_require_exact_component_identity_and_independent_terminal_evidence() {

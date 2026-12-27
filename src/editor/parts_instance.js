@@ -105,14 +105,40 @@ return readPage(async () => {
             return {page_attribute:a,reported,reported_library,id_agreement:agrees,lookup_id,status};
         };
         const device=link("Device",c.component),symbol=link("Symbol",c.symbol),footprint=link("Footprint",c.footprint);
+        const a=footprint.page_attribute,liveFootprint=footprint.reported?.id;
+        const fromGetter=["absent","empty"].includes(a.status) && !!liveFootprint;
+        footprint.association_basis=a.status==="present"?(liveFootprint?
+            (footprint.id_agreement?"page_and_getter":"conflicting"):"page_attribute"):
+            fromGetter?"getter_only":"unavailable";
+        footprint.project_item=null;
+        if(fromGetter){
+            footprint.lookup_id=liveFootprint;
+            footprint.status=project_library_id?"unavailable":"project_library_unavailable";
+        }else if(footprint.association_basis==="conflicting"){
+            footprint.lookup_id=null;
+            footprint.status="identity_mismatch";
+        }
         // A getter may pair a project object ID with another library's UUID.
         // Never send that pair to a catalog. Resolve only in this project.
         const get=(ref,fn)=>ref.lookup_id && project_library_id?
             attempt(()=>fn(ref.lookup_id,project_library_id)):null;
+        const readFootprint=async()=>{
+            const id=footprint.lookup_id,lib=project_library_id;
+            if(!id||!lib)return null;
+            const item=await attempt(()=>eda.lib_Footprint.get(id,lib));
+            if(!item)return null;
+            if(item.uuid!==id || item.libraryUuid!==lib){
+                footprint.status="identity_mismatch";
+                return null;
+            }
+            footprint.project_item={id,library_id:lib};
+            if(!await sameTab())return null;
+            return attempt(()=>eda.lib_Footprint.getGeometry(id,lib));
+        };
         const [dev,sym,fp]=await Promise.all([
             get(device,(id,lib)=>eda.lib_Device.get(id,lib)),
             get(symbol,(id,lib)=>eda.lib_Symbol.getGeometry(id,lib,instance.unit??undefined)),
-            get(footprint,(id,lib)=>eda.lib_Footprint.getGeometry(id,lib))
+            readFootprint()
         ]);
         let project_device=null;
         if(dev){

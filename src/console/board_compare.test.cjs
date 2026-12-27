@@ -27,3 +27,12 @@ test('变更清单不接纳可执行标记或跨类别行',()=>{
   assert.equal(result(id,v,{...a,change_category:'unknown'}),null);
   assert.equal(boundReadPage(id,{...a,change_category:'ambiguous'},v),null);
 });
+
+test('源网络冲突与跨库引用均保留，不能据此建议换件',()=>{
+  const r={...v.items[0],category:'ambiguous',status:'pcb_pad_assignment_conflict',
+    evidence:{...v.items[0].evidence,pad_assignment:{status:'net_conflict',net:'OTHER'}}};
+  const m=result(id,{...v,items:[r],unfiltered_category_counts:{ambiguous:2,unknown:1},
+    unfiltered_status_counts:{footprint_namespace_differs:1}},{...a,change_category:'ambiguous'});
+  assert.equal(m.rows[0][4][1],'板源 · OTHER');
+  assert.match(m.notes.join(' '),/尚不能据此判断需要换封装/);
+});

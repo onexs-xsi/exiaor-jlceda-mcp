@@ -81,6 +81,13 @@ test('instance drill-down uses confirmed project lookups, never a library paired
   const select=(i,ctx=req)=>next('parts.instance',req,v,i,ctx);
   assert.deepEqual(select(2),[{id:'parts.asset',args:{...target,library_id,id:'fp',asset_type:'footprint',view:'summary'}}]);
   assert.ok(select(null).some(link=>link.id==='parts.instance' && link.args.view==='numbers'));
+  Object.assign(references.footprint,{association_basis:'getter_only',page_attribute:{id:null,status:'empty'},
+    project_item:{id:'fp',library_id},id_agreement:null});
+  assert.deepEqual(select(null).find(link=>link.id==='parts.binding')?.args,
+    {...target,library_id,symbol_id:'s',footprint_id:'fp'});
+  references.footprint.project_item={id:'fp',library_id:'foreign'};
+  assert.deepEqual(select(2),[]);
+  references.footprint=refs('fp');
   for(const drift of [{page_id:'other'},{pcb_id:'board'}]) assert.deepEqual(select(2,{...req,...drift}),[]);
   v.project_device.id='other';
   assert.deepEqual(select(0),[]);

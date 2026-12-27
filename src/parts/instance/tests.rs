@@ -14,7 +14,9 @@ fn scene() -> Value {
         "project_library_id":"project","observed_at":"now",
         "references":{"device":{"status":"present"},
             "symbol":{"lookup_id":"s","status":"present","id_agreement":true},
-            "footprint":{"lookup_id":"fp","status":"present"}},
+            "footprint":{"lookup_id":"fp","status":"present","association_basis":"page_and_getter",
+                "page_attribute":{"id":"fp","status":"present"},"reported":{"id":"fp"},"id_agreement":true,
+                "project_item":{"id":"fp","library_id":"project"}}},
         "pins":[{"id":"live","number":"01","number_status":"present","x":103,"y":22}],
         "symbol_pins":[{"id":"local","number":"01","number_status":"present","x":2,"y":3}],
         "pads":[{"id":"land","number":"01","number_status":"present"}],
@@ -78,11 +80,32 @@ fn unreadable_geometry_is_distinct_from_empty_and_bad_tab_is_rejected() {
     );
     v["pads"] = Value::Null;
     assert_eq!(report("pads", v.clone()).unwrap_err().code, "invalid_reply");
-    v["references"]["footprint"]["status"] = json!("missing_reference");
+    v["references"]["footprint"] = json!({"status":"missing_reference","association_basis":"unavailable",
+        "page_attribute":{"status":"empty","id":null},"reported":null,"lookup_id":null,"id_agreement":null,"project_item":null});
     assert_eq!(report("pads", v.clone()).unwrap()["available"], false);
     let row = &report("numbers", v.clone()).unwrap()["items"][0];
     assert_eq!(row["status"], "unavailable");
     assert!(row["pads"].is_null());
     v["page"]["id"] = json!("another");
     assert_eq!(report("pins", v).unwrap_err().code, "target_mismatch");
+}
+
+#[test]
+fn getter_only_geometry_requires_a_verified_item_in_the_selected_project_library() {
+    let mut v = scene();
+    let f = &mut v["references"]["footprint"];
+    f["page_attribute"] = json!({"status":"empty","id":null});
+    f["association_basis"] = json!("getter_only");
+    f["id_agreement"] = Value::Null;
+    assert!(report("pads", v.clone()).is_ok());
+    for (key, bad) in [
+        ("project_item", Value::Null),
+        ("project_item", json!({"id":"fp","library_id":"another"})),
+        ("association_basis", json!("page_and_getter")),
+        ("lookup_id", json!("default")),
+    ] {
+        let mut broken = v.clone();
+        broken["references"]["footprint"][key] = bad;
+        assert_eq!(report("pads", broken).unwrap_err().code, "invalid_reply");
+    }
 }

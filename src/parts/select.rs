@@ -174,6 +174,33 @@ fn envelope(nominal: Range, raw: &str) -> Option<Range> {
     })
 }
 
+// Check the fixed handoff again at the transport boundary. No URL is opened.
+fn permitted_link(value: &str) -> bool {
+    let Some((scheme, rest)) = value.split_once("://") else {
+        return false;
+    };
+    let Some((host, _)) = rest.split_once('/') else {
+        return false;
+    };
+    if value.len() > 512
+        || !scheme.eq_ignore_ascii_case("https")
+        || value.contains(['\\', '?', '#'])
+        || value.chars().any(|c| c.is_whitespace() || c.is_control())
+        || !host
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
+    {
+        return false;
+    }
+    let host = host.to_ascii_lowercase();
+    ["lcsc.com", "szlcsc.com", "lceda.cn", "easyeda.com"]
+        .iter()
+        .any(|suffix| {
+            host.strip_suffix(*suffix)
+                .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('.'))
+        })
+}
+
 struct Observation<'a> {
     item: &'a Value,
     specs: BTreeMap<&'a str, &'a Value>,
@@ -191,7 +218,13 @@ impl<'a> Observation<'a> {
         {
             return Err(INVALID_REPLY);
         }
-        for k in ["selected_sub_part", "package", "manufacturer", "model"] {
+        for k in [
+            "selected_sub_part",
+            "package",
+            "manufacturer",
+            "model",
+            "supplier",
+        ] {
             let v = d.get(k).ok_or(INVALID_REPLY)?;
             if !v.is_null() && !v.as_str().is_some_and(|s| text(s, 160)) {
                 return Err(INVALID_REPLY);
@@ -219,6 +252,28 @@ impl<'a> Observation<'a> {
             specs.insert(key.as_str(), scalar(key, row)?);
         }
         Ok(Self { item, specs })
+    }
+
+    // Expose a fixed projection only after checking the library, ID, part and explicit unit.
+    // Do not forward unknown fields in details or the supplied document reference.
+    fn declarations(&self) -> Result<Value, Problem> {
+        let d = &self.item["details"];
+        let sheet = &d["datasheet"];
+        let url = sheet.get("url").ok_or(INVALID_REPLY)?;
+        if sheet["content_read"] != false
+            || !match sheet["status"].as_str() {
+                Some("declared_https") => url.as_str().is_some_and(permitted_link),
+                Some("not_reported" | "omitted") => url.is_null(),
+                _ => false,
+            }
+        {
+            return Err(INVALID_REPLY);
+        }
+        Ok(
+            json!({"manufacturer":d["manufacturer"],"model":d["model"],"supplier":d["supplier"],
+            "package":d["package"],"datasheet":{"status":sheet["status"],"url":url,"content_read":false},
+            "stock_verified":false, "price_verified":false}),
+        )
     }
 
     fn evaluate(&self, rule: &Criterion) -> Value {
@@ -365,6 +420,7 @@ impl Select {
                 };
                 let score = optional.iter().filter(|r| r["status"] == "matched").count();
                 item["identity_verified"] = json!(true);
+                item["declarations"] = observation.declarations()?;
                 item["selected_sub_part"] = row["details"]["selected_sub_part"].clone();
                 item["requirements"] = Value::Array(required);
                 item["preferences"] = Value::Array(optional);

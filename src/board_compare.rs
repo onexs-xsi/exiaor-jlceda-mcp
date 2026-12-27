@@ -161,6 +161,54 @@ struct Pin {
     number: Option<String>,
     net: Option<String>,
     kind: Kind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_assignment: Option<Assignment>,
+}
+#[derive(Deserialize, Serialize, PartialEq, Eq, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum AssignmentStatus {
+    Agrees,
+    OwnerConflict,
+    NumberConflict,
+    NetConflict,
+    Ambiguous,
+    Unverified,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Assignment {
+    status: AssignmentStatus,
+    number: Option<String>,
+    net: Option<String>,
+}
+impl Assignment {
+    fn valid(&self, p: &Pin) -> bool {
+        use AssignmentStatus::*;
+        p.kind == Kind::PhysicalPad
+            && maybe(&self.number)
+            && maybe(&self.net)
+            && match self.status {
+                Agrees => {
+                    self.number.as_deref().is_some_and(exact)
+                        && self.number == p.number
+                        && self
+                            .net
+                            .as_deref()
+                            .is_some_and(|v| v.is_empty() || exact(v))
+                        && self.net == p.net
+                }
+                NumberConflict => {
+                    self.number.is_some() && p.number.is_some() && self.number != p.number
+                }
+                NetConflict => {
+                    self.number == p.number
+                        && self.net.is_some()
+                        && p.net.is_some()
+                        && self.net != p.net
+                }
+                OwnerConflict | Ambiguous | Unverified => true,
+            }
+    }
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -231,6 +279,7 @@ impl Observation {
                         maybe(&pin.number)
                             && maybe(&pin.net)
                             && (pin.kind != Kind::SchematicPin) == pcb
+                            && pin.source_assignment.as_ref().is_none_or(|a| a.valid(pin))
                     })
             })
             && self.detached.iter().all(|d| {
@@ -424,7 +473,8 @@ impl Action for Compare {
             &target,
             PCB,
             json!({"board_id":saved.board_id,"page_id":saved.page_id,
-            "schematic_id":saved.schematic_id,"pcb_id":self.pcb_id,"include_footprints":self.view==View::Changes}),
+            "schematic_id":saved.schematic_id,"pcb_id":self.pcb_id,"include_footprints":self.view==View::Changes,
+            "include_pad_assignments":self.view==View::Changes}),
         )
         .await?;
         if info.window_id() != saved.window_id {

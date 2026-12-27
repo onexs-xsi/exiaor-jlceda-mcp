@@ -1,5 +1,7 @@
 //! Read-only interpretation of two bounded observations. Identity collisions stay grouped.
-use super::{ChangeCategory, Compare, Kind, Observation, Part, Pin, Scope, exact};
+use super::{
+    AssignmentStatus, ChangeCategory, Compare, Kind, Observation, Part, Pin, Scope, exact,
+};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -159,34 +161,55 @@ fn terminals(out: &mut Report, id: &Subject, s: &Part, b: &Part, opaque_pads: bo
     }
     for (n, [sch, pads, decl]) in numbers {
         let hits = out.q.net.as_deref().is_some_and(|v| {
-            sch.iter()
-                .chain(&pads)
-                .chain(&decl)
-                .any(|p| net(p) == Some(v))
+            sch.iter().chain(&pads).chain(&decl).any(|p| {
+                net(p) == Some(v)
+                    || p.source_assignment.as_ref().and_then(|a| a.net.as_deref()) == Some(v)
+            })
         });
         let first = |pins: &[&Pin]| pins.first().and_then(|p| net(p)).map(str::to_owned);
         let (expected, physical, declared) = (first(&sch), first(&pads), first(&decl));
-        let (cat, status) = if sch.len() > 1 || pads.len() > 1 || decl.len() > 1 {
+        let assignment = match pads.as_slice() {
+            [p] => p.source_assignment.as_ref(),
+            _ => None,
+        };
+        let source = assignment.map(|a| a.status);
+        let (cat, status) = if sch.len() > 1
+            || pads.len() > 1
+            || decl.len() > 1
+            || source == Some(AssignmentStatus::Ambiguous)
+        {
             ("ambiguous", "pin_number_ambiguous")
+        } else if matches!(
+            source,
+            Some(
+                AssignmentStatus::OwnerConflict
+                    | AssignmentStatus::NumberConflict
+                    | AssignmentStatus::NetConflict
+            )
+        ) {
+            ("ambiguous", "pcb_pad_assignment_conflict")
         } else if incomplete {
             ("unknown", "pin_change_unverified")
         } else if sch.is_empty() || pads.is_empty() {
             ("unknown", "pin_or_placed_pad_unobserved")
         } else if expected.is_none() || physical.is_none() {
             ("unknown", "pin_net_unknown")
+        } else if declared.is_some() && declared != physical {
+            ("ambiguous", "pcb_net_evidence_conflict")
+        } else if source != Some(AssignmentStatus::Agrees) {
+            ("unknown", "pcb_pad_assignment_unverified")
         } else if physical.as_deref() == Some("") && expected == physical && decl.is_empty() {
             continue;
         } else if decl.is_empty() || declared.is_none() {
             ("unknown", "pcb_declaration_unverified")
-        } else if declared != physical {
-            ("ambiguous", "pcb_net_evidence_conflict")
         } else if expected == physical {
             continue;
         } else {
             ("candidate", "pin_net_change_candidate")
         };
         out.row(id,"terminal",cat,status,Some(n),hits,||(json!(expected),json!(physical),json!({
-            "schematic_pins":sampled(&sch),"placed_pads":sampled(&pads),"pcb_declarations":sampled(&decl),"matched_by":"unique_id_and_exact_pin_number"})));
+            "schematic_pins":sampled(&sch),"placed_pads":sampled(&pads),"pcb_declarations":sampled(&decl),
+            "pad_assignment":assignment,"matched_by":"unique_id_and_exact_pin_number"})));
     }
 }
 

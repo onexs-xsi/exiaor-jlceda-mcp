@@ -32,7 +32,8 @@
     pin_net_change_candidate:'引脚网络差异',part_scope_incomplete:'器件范围不完整',
     component_identity_ambiguous:'器件身份有歧义',reference_matches_different_uids:'同一位号对应不同标识',
     uid_pair_unverified:'身份配对未核实',component_absence_unverified:'缺件证据不足',reference_unverified:'位号未核实',
-    footprint_namespace_differs:'来自不同库',footprint_owner_unverified:'封装库归属未核实',footprint_unobserved:'未读到封装',
+    footprint_namespace_differs:'跨库引用待核实',footprint_owner_unverified:'封装库归属未核实',footprint_unobserved:'未读到封装',
+    pcb_pad_assignment_conflict:'板源与焊盘报告矛盾',pcb_pad_assignment_unverified:'板源焊盘映射未核实',
     pin_inventory_incomplete:'端子清单不完整',pin_number_ambiguous:'端子重号',pin_change_unverified:'缺少完整的端子依据',
     pin_or_placed_pad_unobserved:'未观察到引脚或板上焊盘',pin_net_unknown:'引脚网络未知',
     pcb_declaration_unverified:'板上网络声明未核实',pcb_net_evidence_conflict:'板上声明与实物焊盘不符',
@@ -55,13 +56,25 @@
     m.range='当前筛选 '+v.total+' 项';
     for(const [k,name] of Object.entries(categories))m.facts.push(['全部 · '+name,c[k]??0]);
     m.notes.push('仅供复核，未执行或保存变更。请核对装配意图和封装几何。安装孔单列排除 '+scope.unnumbered_mounting_holes_excluded+' 个。');
-    m.headers=['位号 / 端子','分类与依据','原理图','PCB','板上网络声明'];
+    const cross=v.unfiltered_status_counts?.footprint_namespace_differs;
+    if(count(cross) && cross)m.notes.push('全部记录中有 '+cross+' 项封装报告的库标识不同。尚不能据此判断需要换封装。');
+    m.headers=['位号 / 端子','分类与依据','原理图','PCB','网络声明 / 板源'];
     for (const r of v.items) {
       if (!text(r?.status) || !Object.hasOwn(changes,r.status) || !Object.hasOwn(categories,r.category) ||
           !c[r.category] || a.change_category!=null && a.change_category!==r.category ||
           (r.category==='candidate')!==r.status.endsWith('_candidate')) return null;
       const declaration=r.evidence?.pcb_declarations;
       const nets=Array.isArray(declaration?.nets)?declaration.nets.slice(0,4).map(n=>n||'明确无网名'):[];
+      const assignment=r.evidence?.pad_assignment;
+      if(assignment)nets.push('板源 · '+(assignment.net==null?'未取得':assignment.net||'明确无网名'));
+      if(r.status==='part_scope_incomplete'){
+        const e=r.evidence;
+        if(!e)return null;
+        m.rows.push([lines('范围提示'),lines(categories[r.category],changes[r.status]),
+          lines(e.schematic_subset?'仅核对父图子集':'父图观察','未纳入 '+e.schematic_omitted+' 项'),
+          lines(e.pads_part_table_present?'有器件表':'未确认器件表','不明条目 '+e.opaque_pads_part_entries),lines(null)]);
+        continue;
+      }
       m.rows.push([lines(r.schematic_designator??r.pcb_designator,
         ...(r.schematic_designator && r.pcb_designator && r.schematic_designator!==r.pcb_designator?['板上 '+r.pcb_designator]:[]),
         ...(r.number!=null?['端子 '+r.number]:[])),lines(categories[r.category],changes[r.status]),

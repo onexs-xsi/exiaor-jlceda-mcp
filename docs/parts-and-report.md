@@ -54,6 +54,10 @@ $part.summary
 
 `parts.instance` 只查当前页和工程库。用 `view=pins` 看图页引脚，`symbol_pins` 看当前符号单元的局部引脚，`pads` 看封装局部焊盘，`attributes` 看图页直接属性。前两种坐标单位为 10 mil，封装为 mil，角度为度。`available=false` 表示无法读取，不能当成零个引脚。
 
+图页的 `Footprint` 属性可能为空，但实例 getter 仍报告封装 ID。此时 `references.footprint.association_basis` 为 `getter_only`，原始的 `page_attribute.status` 仍为 `empty` 或 `absent`。工具以实例 ID 和**当前工程库 UUID** 查询封装；返回条目的两个 ID 都匹配才填写 `project_item:{id,library_id}`，然后查询同一工程库的焊盘几何。`status=present` 表示该工程对象及几何均已读回；`getter_only` 表示页属性未证实该关联。仅有条目、未能读取几何时仍能看到 `project_item`，而 `pads` 视图不可用。
+
+页属性和 getter 的 ID 相同显示 `page_and_getter`，仅有非空页属性显示 `page_attribute`，两个非空 ID 冲突显示 `conflicting` 并停止查询该封装，缺失或重复等无法选择时显示 `unavailable`。器件的默认封装另列于 `project_device.footprint`，不会替代实例选择。
+
 `numbers` 按去除首尾空白的编号核对，保留前导零。`one_each` 只表示三处各一项。位置投影仅在姿态和坐标可判定时比较。多个焊盘可以合法共用一个编号。不要凭数量判断连通或装配。
 
 若 `references.symbol.status` 或 `references.footprint.status` 为 `identity_mismatch`，返回的几何与目标对象或工程库身份不一致。`unit_unresolved` 表示无法核实所选符号单元。相应几何会留空，另一侧和图页引脚可独立核对。

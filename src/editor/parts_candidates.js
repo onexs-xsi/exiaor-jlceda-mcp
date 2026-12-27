@@ -65,6 +65,7 @@ const read=async candidate=>{
     if(q.counts) return {details:{
         device_id:item.uuid,part:p.supplierId,selected_sub_part:selected,
         manufacturer:label(p.manufacturer),model:label(p.manufacturerId),
+        supplier:label(p.supplier),datasheet:datasheet(p.otherProperty?.Datasheet),
         package:footprint.id?label(a?.footprint?.name):null,symbol,footprint
     },specs,pins,pads};
     const details={device_id:item.uuid,name:label(item.name),part:p.supplierId,manufacturer:label(p.manufacturer),

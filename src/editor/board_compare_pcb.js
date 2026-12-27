@@ -3,13 +3,21 @@ return readPcb(()=>boardRead(q,"pcb",sameTab,async (_tree,body)=>{
     if(!parsedSource) boardBad();
     boardLimit(parsedSource.length,120000);
     const ids=new Set(),labels=new Map(),detached=[],refs=new Map(),parts=[];
+    const assignments=q.include_pad_assignments===true?pcbPadTerminalIndex():null;
+    const directIds=new Set(),observedPads=[];
+    const optionalText=v=>{try{return boardText(v);}catch{return null;}};
     for(const raw of parsedSource){
         if(!raw.trim()) continue;
         const line=raw.trimEnd(),r=pcbRecord(line);
         if(!r||r.header.type==="DOCHEAD") boardBad();
-        if(!["PAD","COMPONENT","ATTR"].includes(r.header.type)) continue;
+        if(!["PAD","COMPONENT","ATTR"].includes(r.header.type) &&
+            !(assignments && ["PAD_NET","VIA"].includes(r.header.type))) continue;
         const [a,b]=sourceFields(line.slice(0,-1)),head=sourceHeaderObject(a);
-        if(head.type==="COMPONENT"){
+        if(head.type==="PAD_NET"){
+            assignments.add(pcbPadMapping(head.id,sourceHeaderObject(b)));
+        } else if(head.type==="VIA"){
+            directIds.add(head.id);
+        } else if(head.type==="COMPONENT"){
             const id=boardRef(head.id);
             if(!id||ids.has(id)) boardBad();
             ids.add(id);
@@ -18,6 +26,7 @@ return readPcb(()=>boardRead(q,"pcb",sameTab,async (_tree,body)=>{
             if(d.key==="Designator") boardGroup(labels,boardRef(d.parentId),boardRef(d.value));
         } else {
             const d=sourceHeaderObject(b),number=boardNumber(d.num);
+            if(assignments)directIds.add(head.id);
             if([d.parentId,d.parentComponentId].some(v=>v!=null && v!=="")) continue;
             const h=d.hole;
             const round=h?.holeType==="ROUND" && h.width===h.height && Number.isFinite(h.width) && h.width>0;
@@ -51,6 +60,8 @@ return readPcb(()=>boardRead(q,"pcb",sameTab,async (_tree,body)=>{
             for(const p of pads){
                 boardLimit(++total,30000);
                 const number=boardNumber(p.getState_PadNumber()),net=boardText(p.getState_Net());
+                const padId=assignments?optionalText(p.getState_PrimitiveId?.()):null;
+                if(assignments)assignments.register(padId,id,number);
                 if(boardRef(p.getState_ParentComponentPrimitiveId())!==id){
                     part.pins_known=false;
                     detached.push({designator:ref,number,net,reason:"pad_owner_unverified"});continue;
@@ -58,11 +69,38 @@ return readPcb(()=>boardRead(q,"pcb",sameTab,async (_tree,body)=>{
                 const hole=p.getState_Hole(),round=Array.isArray(hole)&&hole[0]==="ROUND"&&
                     (hole.length===2||hole.length===3&&hole[1]===hole[2])&&Number.isFinite(hole[1])&&hole[1]>0;
                 const npth=round&&p.getState_Layer()===12&&p.getState_Metallization()===false;
-                part.pins.push({number,net,kind:npth&&number===""?"unnumbered_component_hole":"physical_pad"});
+                const pin={number,net,kind:npth&&number===""?"unnumbered_component_hole":"physical_pad"};
+                part.pins.push(pin);
+                if(assignments && pin.kind==="physical_pad")observedPads.push({padId,owner:id,pin});
             }
         }
     }
     if(ids.size!==seen.size) boardBad();
+    if(assignments && observedPads.length){
+        if(!await sameTab())boardStop("board_changed");
+        let vias;
+        try{vias=await eda.pcb_PrimitiveVia?.getAll();}catch{}
+        let complete=Array.isArray(vias)&&vias.length<=30000;
+        if(complete)for(const v of vias){
+            const id=optionalText(v?.getState_PrimitiveId?.());
+            if(!id?.trim()){complete=false;break;}
+            assignments.register(id,null,null);
+        }
+        if(!await sameTab())boardStop("board_changed");
+        for(const {padId,owner,pin} of observedPads){
+            const {row,status}=assignments.resolve(padId,owner,pin.number,pin.net);
+            const ambiguous=padId && (assignments.nativeCount(padId)>1 || directIds.has(padId) || ids.has(padId));
+            const number=optionalText(row?.source_number),net=optionalText(row?.source_net);
+            const comparable=number!==null && (net==="" || !!net?.trim()) && (pin.net==="" || !!pin.net?.trim());
+            const reason=ambiguous?"ambiguous":!complete?"unverified":({
+                source_owner_conflict:"owner_conflict",number_conflict:"number_conflict",net_conflict:"net_conflict",
+                number_ambiguous:"ambiguous",source_instance_id_ambiguous:"ambiguous",
+                owner_id_number_net_agree:"agrees"
+            })[status]??"unverified";
+            pin.source_assignment={status:(reason==="agrees"||reason==="net_conflict")&&!comparable ||
+                reason==="number_conflict"&&number===null?"unverified":reason,number,net};
+        }
+    }
     const raw=await eda.pcb_Net.getNetlist("PADS");
     const {rows,partTable,partRefs,opaqueParts,revision_input}=parseBoardPads(raw,boardStop);
     if(partTable){

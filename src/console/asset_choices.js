@@ -63,6 +63,10 @@
         link('选作左侧候选','parts.compare',{left:{device_id:v.asset.id,expected_part:v.items[0].part},view:'summary'});
       } else if(id==='parts.instance'){
         const s=v.summary;
+        const symbol=m.targets.find(x=>x?.asset_type==='symbol'),fp=m.targets.find(x=>x?.asset_type==='footprint');
+        if(symbol && fp && symbol.library_id===fp.library_id && v.references?.footprint?.project_item?.id===fp.id &&
+            v.references.footprint.project_item.library_id===fp.library_id)
+          link('核对工程库编号','parts.binding',{library_id:symbol.library_id,symbol_id:symbol.id,footprint_id:fp.id});
         const options=[
           ['summary','实例摘要',true],['numbers','核对编号',s.pins || s.symbol_pins || s.pads],
           ['pins','图页引脚',s.pins],['symbol_pins','符号引脚',s.symbol_pins],

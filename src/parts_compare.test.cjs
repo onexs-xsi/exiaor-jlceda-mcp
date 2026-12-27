@@ -98,7 +98,7 @@ function selection(){
     return {...f,input,select:()=>select(f.eda,{input})};
 }
 
-test('selection keeps exact system units and row counts, omitting unrelated declarations and datasheets',async()=>{
+test('selection keeps exact system units and row counts, omitting unrelated values',async()=>{
     const f=selection();
     f.d1.association.footprint.name='R0603';
     f.d2.association.footprint={libraryUuid:'other',uuid:'foreign',name:'R0603'};
@@ -108,7 +108,7 @@ test('selection keeps exact system units and row counts, omitting unrelated decl
     assert.deepEqual(out.items.map(x=>[x.details.selected_sub_part,x.pins,x.pads]),[['B',1,1],['A',1,null]]);
     assert.equal(out.items[0].specs[0].value,'100nF');
     assert.equal(out.items[0].specs[1].status,'omitted');
-    assert.doesNotMatch(JSON.stringify(out),/hidden|\.pdf|foreign/);
+    assert.doesNotMatch(JSON.stringify(out),/hidden|foreign/);
     assert.ok(f.calls.every(([_,library])=>library==='system'));
     assert.ok(!f.calls.some(([id])=>id==='d2f'));
 });
@@ -158,4 +158,24 @@ test('a failed exact device lookup does not hide the next candidate or echo an e
     assert.deepEqual(out.items[0],{issue:'device_unavailable'});
     assert.equal(out.items[1].details.device_id,'d2');
     assert.doesNotMatch(JSON.stringify(out),/fixture secret/);
+});
+
+test('selection returns only projected supplier and restricted sheet metadata without extra service calls',async()=>{
+    const f=selection();
+    Object.assign(f.d1.property,{manufacturer:'Maker',manufacturerId:'Model',supplier:'Catalog'});
+    const attrs=f.d2.property.otherProperty;
+    Object.assign(attrs,{Datasheet:'https://datasheet.lcsc.com/demo.pdf?token=hidden',Stock:'hidden',Price:'hidden'});
+    f.input.counts={pins:false,pads:false};
+    const out=await f.select();
+    assert.deepEqual(f.calls,[['d1','system'],['d2','system']]);
+    const [a,b]=out.items;
+    assert.equal(a.details.manufacturer,'Maker');
+    assert.equal(a.details.model,'Model');
+    assert.equal(a.details.supplier,'Catalog');
+    assert.equal(b.details.supplier,null);
+    assert.deepEqual(a.details.datasheet,{status:'declared_https',url:'https://datasheet.lcsc.com/sample.pdf',content_read:false});
+    assert.deepEqual(b.details.datasheet,{status:'omitted',url:null,content_read:false});
+    assert.doesNotMatch(JSON.stringify(out),/hidden|token|Stock|Price/);
+    delete attrs.Datasheet;
+    assert.deepEqual((await f.select()).items[1].details.datasheet,{status:'not_reported',url:null,content_read:false});
 });

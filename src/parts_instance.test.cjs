@@ -33,7 +33,8 @@ function fixture(){
         sch_PrimitiveComponent:{get:async()=>part,getAllPinsByPrimitiveId:async()=>[
             {primitiveId:"p",pinNumber:"01",x:12,y:13,noConnected:false}]},
         lib_LibrariesList:{getProjectLibraryUuid:async()=>"project"},
-        lib_Device:{get:get(device)},lib_Symbol:{getGeometry:get(symbol)},lib_Footprint:{getGeometry:get(footprint)}
+        lib_Device:{get:get(device)},lib_Symbol:{getGeometry:get(symbol)},
+        lib_Footprint:{get:get({uuid:"fp",libraryUuid:"project"}),getGeometry:get(footprint)}
     };
     return {tab,part,attrs,source,device,symbol,footprint,eda,calls,
         read:()=>inspect(eda,{input:{id:"u",page_id:"sheet"}},"project-id")};
@@ -63,6 +64,39 @@ test("missing or ambiguous placement references do not pick a default footprint"
         assert.equal(out.references.footprint.status,duplicate?"invalid_reference":"missing_reference");
         assert.ok(f.calls.every(([id])=>id==="dev" || id==="sym"));
     }
+});
+
+test("an explicitly empty instance field can inspect the getter's exact project object without claiming source agreement",async()=>{
+    const f=fixture();f.attrs[2][1]="";
+    const out=await f.read(),ref=out.references.footprint;
+    assert.equal(ref.page_attribute.status,"empty");assert.equal(ref.id_agreement,null);
+    assert.equal(ref.association_basis,"getter_only");assert.equal(ref.reported_library,"non_project");
+    assert.deepEqual(ref.project_item,{id:"fp",library_id:"project"});
+    assert.equal(ref.status,"present");assert.equal(out.pads.length,2);
+    assert.ok(f.calls.every(([,lib])=>lib==="project"));
+    f.attrs.splice(2,1);
+    assert.equal((await f.read()).references.footprint.association_basis,"getter_only");
+    f.attrs.push(["Footprint","other"]);
+    f.eda.lib_Footprint.get=()=>assert.fail("conflicting IDs cannot select an asset");
+    const conflict=await f.read();
+    assert.equal(conflict.references.footprint.association_basis,"conflicting");
+    assert.equal(conflict.references.footprint.status,"identity_mismatch");assert.equal(conflict.pads,null);
+});
+
+test("the metadata and geometry lookups carry separate project evidence",async()=>{
+    for(const [meta,status] of [[null,"unavailable"],[{uuid:"fp",libraryUuid:"other"},"identity_mismatch"],
+        [{uuid:"other",libraryUuid:"project"},"identity_mismatch"],[{uuid:"fp"},"identity_mismatch"]]){
+        const f=fixture();f.attrs[2][1]=null;let geometry=0;
+        f.eda.lib_Footprint.get=(id,lib)=>{assert.deepEqual([id,lib],["fp","project"]);return meta;};
+        f.eda.lib_Footprint.getGeometry=()=>{geometry++;return f.footprint;};
+        const r=await f.read();assert.equal(r.references.footprint.status,status);
+        assert.equal(geometry,0);assert.equal(r.pads,null);assert.equal(r.references.footprint.project_item,null);
+    }
+    const f=fixture();f.attrs[2][1]="";f.eda.lib_Footprint.getGeometry=()=>undefined;
+    const r=await f.read();assert.equal(r.references.footprint.status,"unavailable");
+    assert.deepEqual(r.references.footprint.project_item,{id:"fp",library_id:"project"});assert.equal(r.pads,null);
+    let n=0;f.eda.lib_Footprint.get=()=>++n===1?{uuid:"fp",libraryUuid:"project"}:undefined;
+    assert.equal((await f.read()).issue,"instance_changed");
 });
 
 test("unavailable library, conflicting IDs and implicit first-unit geometry stay observable",async()=>{

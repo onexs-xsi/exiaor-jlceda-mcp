@@ -14,7 +14,8 @@ fn row(i: usize, tolerance: &str, manufacturer: &str) -> Value {
     json!({
         "details":{"device_id":format!("d{i}"),"part":format!("C{i}"),"selected_sub_part":"A",
             "symbol":{"id":"s","status":"present"},"footprint":{"id":"f","status":"declared"},
-            "package":"R0603","manufacturer":manufacturer,"model":null},
+            "package":"R0603","manufacturer":manufacturer,"model":null,
+            "supplier":"catalog","datasheet":{"status":"not_reported","url":null,"content_read":false}},
         "specs":[{"key":"R","value":"10kΩ","status":"present"},
             {"key":"Tol","value":tolerance,"status":"present"}],
         "pins":2,"pads":null
@@ -138,4 +139,43 @@ fn unsupported_rules_duplicates_and_stale_or_misbound_evidence_fail_closed() {
     assert!(select.report(&data, &keys).is_err());
     data["items"][0] = row(1, "1%", "A");
     assert!(select.report(&data, &keys).is_err());
+}
+
+#[test]
+fn confirmed_identity_is_required_and_only_safe_declarations_cross_the_boundary() {
+    let mut select: Select = serde_json::from_value(request(2)).unwrap();
+    let keys = select.validate().unwrap();
+    let mut original = row(0, "±1%", "A");
+    original["details"]["datasheet"] = json!({"url":"https://datasheet.lcsc.com/example.pdf",
+        "status":"declared_https","content_read":false,"extra":"hidden"});
+    original["details"]["stock"] = json!("hidden");
+    original["details"]["price"] = json!("hidden");
+    let data =
+        library(json!([original,{"issue":"device_changed","details":{"manufacturer":"hidden"}}]));
+    let result = select.report(&data, &keys).unwrap();
+    let declaration = &result["items"][0]["declarations"];
+    assert_eq!(declaration["supplier"], "catalog");
+    assert_eq!(declaration["manufacturer"], "A");
+    assert_eq!(declaration["package"], "R0603");
+    assert!(declaration["model"].is_null());
+    assert_eq!(
+        declaration["datasheet"]["url"],
+        "https://datasheet.lcsc.com/example.pdf"
+    );
+    assert_eq!(declaration["datasheet"]["content_read"], false);
+    assert_eq!(declaration["stock_verified"], false);
+    assert_eq!(declaration["price_verified"], false);
+    assert!(result["items"][1].get("declarations").is_none());
+    assert!(!result.to_string().contains("hidden"));
+    for (key, bad) in [
+        ("status", json!("not_reported")),
+        ("content_read", json!(true)),
+        ("url", json!("https://lcsc.com.invalid/doc.pdf")),
+        ("url", json!("https://lcsc.com/s?key=1")),
+        ("url", json!("file:///link")),
+    ] {
+        let mut changed = data.clone();
+        changed["items"][0]["details"]["datasheet"][key] = bad;
+        assert!(select.report(&changed, &keys).is_err());
+    }
 }
