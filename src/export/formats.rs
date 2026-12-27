@@ -55,7 +55,7 @@ fn pdf(bytes: &[u8]) -> Option<Value> {
     )
 }
 
-fn workbook(bytes: &[u8], proof: &Value) -> Option<Value> {
+pub(crate) fn workbook(bytes: &[u8], proof: &Value) -> Option<Value> {
     // The static host script decodes bounded members and verifies worksheet
     // relationships. Check that the transferred bytes match that inspection.
     let tail = &bytes[bytes.len().saturating_sub(65535 + 22)..];

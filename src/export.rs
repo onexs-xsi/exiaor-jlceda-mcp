@@ -1,5 +1,6 @@
 //! Publish one checked native file. Some host generators may also save edits.
 mod formats;
+pub(crate) use formats::workbook;
 #[cfg(test)]
 mod tests;
 

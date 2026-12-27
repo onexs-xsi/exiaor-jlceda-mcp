@@ -20,7 +20,8 @@ return readPcb(async () => {
         blob = await eda.pcb_ManufactureData.getBomFile("materials", "csv");
         break;
     case "pick_place_csv":
-        blob = await eda.pcb_ManufactureData.getPickAndPlaceFile("placement", "csv", "mm");
+    case "pick_place_xlsx":
+        blob = await eda.pcb_ManufactureData.getPickAndPlaceFile("placement", q.format==="pick_place_xlsx"?"xlsx":"csv", "mm");
         break;
     case "gerber_zip":
         blob = await eda.pcb_ManufactureData.getGerberFile("fabrication", false, "mm", {integerNumber:4, decimalNumber:5},
@@ -47,8 +48,10 @@ return readPcb(async () => {
     const stability={body_equal:true,canonical_header_equal:true,body_utf16_units:before.body.length,
         started_at:started,finished_at:new Date().toISOString(),scope:"active PCB document; excludes volatile client, version and updateTime header fields"};
     if(q.format==="pads_netlist_asc")stability.active_tab_id=first.tabId;
-    if (q.format==="gerber_zip" || q.format==="viewport_png") {
-        try {content=await inspectExportBytes(bytes,q.format);} catch {return {issue:"invalid_file"};}
+    if (q.format==="gerber_zip" || q.format==="viewport_png" || q.format==="pick_place_xlsx") {
+        try {
+            content=q.format==="pick_place_xlsx"?await inspectBomWorkbook(bytes):await inspectExportBytes(bytes,q.format);
+        } catch {return {issue:"invalid_file"};}
         if (!content) return {issue:"invalid_file"};
         if (content.issue) return {issue:content.issue};
     }

@@ -22,6 +22,7 @@
   const formatNames = {
     png:'原理图 PNG', svg:'原理图 SVG', pdf:'原理图 PDF', xlsx:'原生物料 XLSX', csv:'原生物料 CSV', json:'原生网表 JSON',
     viewport_png:'PCB 可视区域 PNG', bom_csv:'PCB 原生物料 CSV', pick_place_csv:'贴装坐标 CSV',
+    pick_place_xlsx:'PCB 原生贴片坐标 XLSX',
     gerber_zip:'Gerber ZIP', pads_netlist_asc:'PCB 原生 PADS 网表 (.asc)', materials_csv:'器件明细 CSV', connections_json:'图页接线证据 JSON'
   };
 
@@ -347,6 +348,18 @@
     if (format==='viewport_png' && c.chunk_crcs_verified===true && c.scanline_filters_verified===true &&
         count(c.width_px) && c.width_px>0 && count(c.height_px) && c.height_px>0)
       return [['当前视口',c.width_px+' × '+c.height_px+' 像素']];
+    if (format==='pick_place_xlsx') {
+      if (c.check!=='xlsx_package_and_sheet_links' || c.member_checksums_verified!==true ||
+          c.workbook_sheet_links_checked!==true || !count(c.zip_entries) || c.zip_entries<5 || c.zip_entries>512 ||
+          !count(c.worksheets) || c.worksheets<1 || c.worksheets>c.zip_entries-4 ||
+          !count(c.uncompressed_bytes) || !c.uncompressed_bytes || c.uncompressed_bytes>96*1024*1024 ||
+          c.coordinate_unit_requested!=='mm' || c.coordinate_units_evidence!=='api_request_only' ||
+          c.coordinate_cells_checked!==false || c.coordinate_origin_checked!==false ||
+          c.component_inventory_compared!==false) return null;
+      return [['坐标单位','请求值为毫米（mm），未核实文件中的实际单位'],
+        ['工作表数',c.worksheets],['压缩包成员数',c.zip_entries],['解压后字节数',c.uncompressed_bytes],
+        ['文件结构','已核对成员校验和及工作簿与工作表的关联']];
+    }
     if (['bom_csv','pick_place_csv'].includes(format)) {
       const placement=format==='pick_place_csv';
       if (c.all_records_parsed!==true || !count(c.data_rows) || !text(c.encoding) ||
@@ -524,7 +537,13 @@
         if (!checked || v.readback_verified!==true || v.source_stability?.body_equal!==true ||
             v.source_stability.canonical_header_equal!==true || !count(v.source_stability.body_utf16_units)) return null;
         rows.push(...checked);
-        if (v.format==='gerber_zip') {
+        if (v.format==='pick_place_xlsx') {
+          if (!/\.xlsx$/i.test(v.output) || v.bytes>10*1024*1024 || !hash(v.editor.window_id) ||
+              v.saved===true || v.error || v.issue || v.ok===false || v.state!=null) return null;
+          rows.push(['导出前后','活动 PCB 源正文及规范化文件头一致']);
+          note='未核查坐标单元格、坐标原点或器件覆盖。使用前请对照板上器件清单并确认实际单位和原点。';
+          tone='warn';
+        } else if (v.format==='gerber_zip') {
           if (!v.format_check.recognized_drill_files) {
             tone='warn';
             note='未识别到钻孔文件。';
@@ -553,11 +572,20 @@
     if ((file||exporting) && !localPath(output)) return null;
     if (exporting && (id==='file.export' ? !localPath(s.path) || !['materials_csv','connections_json'].includes(s.format) :
         !text(s.project) || !text(s.project_id) || (id==='pcb.export' ?
-          !text(s.pcb_id) || !['viewport_png','bom_csv','pick_place_csv','gerber_zip','pads_netlist_asc'].includes(s.format) :
+          !text(s.pcb_id) || !['viewport_png','bom_csv','pick_place_csv','pick_place_xlsx','gerber_zip','pads_netlist_asc'].includes(s.format) :
           !text(s.page_id) || !(id==='schematic.report'?['html','json']:['png','svg','csv','xlsx','pdf','json']).includes(s.format)))) return null;
     const rows=[['返回代码',e.code]];
     if (native || file) rows.push(['请求计划',s.plan_id]);
     if (file || exporting) rows.push(['请求输出位置',output]);
+    if (id==='pcb.export' && s.format==='pick_place_xlsx') {
+      if (s.window_id!=null && !hash(s.window_id) || e.code.startsWith('gerber_') ||
+          ['editor','pcb','format','output','saved','format_check'].some(k=>Object.hasOwn(e,k))) return null;
+      rows.push(['请求格式',formatNames[s.format]],['请求 PCB 标识',s.pcb_id]);
+      if (e.code==='invalid_output') return answer('未完成文件发布',rows,'请指定已有目录中的新 .xlsx 文件，使用本机绝对路径。','warn');
+      if (!/\.xlsx$/i.test(output)) return null;
+      if (e.code==='too_large') return answer('贴片坐标文件未发布',rows,'原生文件超过 10 MiB。','warn');
+      if (e.code==='unexpected_format') return answer('贴片坐标文件未发布',rows,'未能核实原生 XLSX 文件结构或内容。','warn');
+    }
     if (id==='pcb.export' && s.format==='pads_netlist_asc') {
       if ((s.window_id!=null && !hash(s.window_id)) || (e.code!=='invalid_output' && !/\.asc$/i.test(output))) return null;
       if (['editor','pcb','format','output','saved','captured_at_unix_ms','format_check'].some(k=>Object.hasOwn(e,k))) return null;

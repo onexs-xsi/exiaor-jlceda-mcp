@@ -5,7 +5,7 @@ const {join} = require("node:path");
 const {deflateRawSync,deflateSync,crc32}=require("node:zlib");
 const read = name => readFileSync(join(__dirname,"..","editor",name),"utf8");
 const Async = Object.getPrototypeOf(async () => {}).constructor;
-const run = new Async("eda","req","uuid",["pcb_guard.js","source_guard.js","pcb_export.js"].map(read).join("\n"));
+const run = new Async("eda","req","uuid",["pcb_guard.js","source_guard.js","../export/workbook.js","pcb_export.js"].map(read).join("\n"));
 const rawSource='{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"board","version":1}|\n{"type":"CANVAS"}||{}|\n';
 const gerber=Buffer.from("G04 sample*\n%FSLAX45Y45*%\n%MOMM*%\nM02*\n");
 function zip(payload=gerber,method=8,name="layer.gtl",size=payload.length) {
@@ -29,6 +29,19 @@ function archive(members) {
     return Buffer.concat([...locals,entries,end]);
 }
 const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNo+A8AAgIBgG5WixMAAAAASUVORK5CYII=","base64");
+
+function placementWorkbook(sheetTarget="worksheets/sheet1.xml"){
+    const office="http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const pkg="http://schemas.openxmlformats.org/package/2006";
+    const sheet="http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    return archive([
+        ["[Content_Types].xml",`<Types xmlns="${pkg}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`],
+        ["_rels/.rels",`<Relationships xmlns="${pkg}/relationships"><Relationship Id="r1" Type="${office}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+        ["xl/workbook.xml",`<workbook xmlns="${sheet}" xmlns:r="${office}"><sheets><sheet name="贴片坐标" sheetId="1" r:id="p1"/></sheets></workbook>`],
+        ["xl/_rels/workbook.xml.rels",`<Relationships xmlns="${pkg}/relationships"><Relationship Id="p1" Type="${office}/worksheet" Target="${sheetTarget}"/></Relationships>`],
+        ["xl/worksheets/sheet1.xml",`<worksheet xmlns="${sheet}"><sheetData/></worksheet>`]
+    ].map(([name,xml])=>({name,payload:Buffer.from(xml)})));
+}
 
 function fixture(format, overrides = {}) {
     const calls = [];
@@ -72,6 +85,27 @@ test("native revision comparison ignores volatile metadata and rejects actual co
     reads=0;
     const changed=await fixture("bom_csv",{source:async()=>reads++?rawSource.replace("CANVAS","LINE"):rawSource}).invoke();
     assert.equal(changed.issue,"export_revision_changed");assert.equal(changed.encoded,undefined);
+});
+test("placement XLSX comes directly from the mm workbook API and preserves the exact returned bytes",async()=>{
+    const bytes=placementWorkbook(),input={max_bytes:65536};
+    const pick=extra=>fixture("pick_place_xlsx",{input,makeBlob:()=>new Blob([bytes]),...extra});
+    const native=pick(),result=await native.invoke();
+    assert.deepEqual(native.calls,[["placement","placement","xlsx","mm"]]);
+    assert.deepEqual(Buffer.from(result.encoded,"base64"),bytes);
+    assert.equal(result.content.crc32,crc32(bytes));
+    assert.equal(result.content.worksheets,1);
+    assert.equal(result.content.workbook_sheet_links_checked,true);
+    assert.equal(result.content.member_checksums_verified,true);
+    const corrupt=Buffer.from(bytes);corrupt[corrupt.readUInt32LE(corrupt.length-6)+16]^=1;
+    for(const bad of [Buffer.from("Designator,X,Y\nR1,1,2"),zip(),placementWorkbook("worksheets/sheet9.xml"),corrupt]){
+        const rejected=await pick({makeBlob:()=>new Blob([bad])}).invoke();
+        assert.equal(rejected.issue,"invalid_file");assert.equal(rejected.encoded,undefined);
+    }
+    let count=0;
+    const changed=await pick({source:async()=>count++?rawSource.replace("CANVAS","LINE"):rawSource}).invoke();
+    assert.equal(changed.issue,"export_revision_changed");assert.equal(changed.encoded,undefined);
+    const wrong=pick({input:{...input,pcb_id:"another"}});
+    assert.equal((await wrong.invoke()).issue,"pcb_changed");assert.deepEqual(wrong.calls,[]);
 });
 test("real deflate and stored Gerber members require format, terminator, length and CRC",async()=>{
     const check=async bytes=>fixture("gerber_zip",{makeBlob:()=>new Blob([bytes])}).invoke();

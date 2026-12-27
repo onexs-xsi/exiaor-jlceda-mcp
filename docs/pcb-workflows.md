@@ -178,6 +178,18 @@ $graphic = Read-Capability 'pcb.preview' ($pcb + @{
 
 如果调用超时、保存失败或结果不明确，用原 `plan_id` 读取 `operation.status`，再在 `pcb.inspect` 按确切图元 ID 查现场。需要比较备份和当前文档时，可用 `operation.recheck` 提供同一工程、`document_id` 与 `plan_id`。先弄清已发生的操作，避免重复创建。
 
+## 导出当前 PCB 的贴片坐标工作簿
+
+激活目标 PCB，为 `pcb.export` 指定格式 `pick_place_xlsx` 和一个尚不存在的本地 `.xlsx` 文件。需要原生 CSV 时，分别调用 `pick_place_csv` 并指定 `.csv` 文件。两种格式都向桌面请求毫米单位。
+
+```powershell
+$output = Join-Path (Get-Location).ProviderPath 'placement-001.xlsx'
+($pcb + @{format='pick_place_xlsx'; output=$output}) |
+    ConvertTo-Json -Compress | exiaor-jlceda-mcp write pcb.export --stdin
+```
+
+XLSX 保留桌面贴片坐标接口返回的原始字节。工具核对导出前后的活动板和板源、工作簿成员校验和、工作表链接，并从磁盘回读新文件。回执中的 `format_check.coordinate_units_evidence="api_request_only"` 表示毫米来自接口请求。逐格坐标、制造原点及器件是否齐全仍需在交付前复核。
+
 ## 导出当前 PCB 的原生 PADS 网表
 
 在 EDA 中激活目标 PCB，选一个已存在的本地目录，为本次捕获指定尚不存在的 `.asc` 文件。此操作创建本机文件，使用 CLI 的 `write` 入口。

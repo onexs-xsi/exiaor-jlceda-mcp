@@ -25,6 +25,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../editor/pcb_netlist.js"),
     "\n",
+    include_str!("../export/workbook.js"),
+    "\n",
     include_str!("../editor/pcb_export.js")
 );
 const MAX_BYTES: usize = 10 * 1024 * 1024;
@@ -38,6 +40,8 @@ enum Format {
     BomCsv,
     /// Native placement coordinates requested in mm. The receipt distinguishes file declarations from request-only evidence.
     PickPlaceCsv,
+    /// Native pick-and-place workbook requested in mm. Preserve its bytes and check ZIP members and sheet links. Coordinate cells, origin and placement coverage are unverified.
+    PickPlaceXlsx,
     /// Native Gerber ZIP. Request mm, X/Y 4:5 and plated/non-plated drills. Publish only when recognized artwork declares the requested units and precision and recognized drills declare mm. Drill coordinate format and layer-stack completeness are unverified.
     GerberZip,
     /// Active PCB native PADS declarations as a new .asc file. Preserve the first returned string in UTF-8, including any native BOM, line endings and header encoding declaration. Compare a second native read between stable PCB source observations. Does not save the board.
@@ -49,6 +53,7 @@ impl Format {
         match self {
             Self::ViewportPng => "png",
             Self::BomCsv | Self::PickPlaceCsv => "csv",
+            Self::PickPlaceXlsx => "xlsx",
             Self::GerberZip => "zip",
             Self::PadsNetlistAsc => "asc",
         }
@@ -70,6 +75,15 @@ impl Format {
             }
             Self::BomCsv => bom_csv(bytes),
             Self::PickPlaceCsv => csv::validate(bytes, true),
+            Self::PickPlaceXlsx => {
+                let mut check = crate::export::workbook(bytes, content)?;
+                check["workbook_sheet_links_checked"] = json!(true);
+                check["coordinate_unit_requested"] = json!("mm");
+                check["coordinate_units_evidence"] = json!("api_request_only");
+                check["coordinate_cells_checked"] = json!(false);
+                check["coordinate_origin_checked"] = json!(false);
+                Some(check)
+            }
             Self::GerberZip => gerber_zip(bytes, content),
             Self::PadsNetlistAsc => pads::validate(bytes, content),
         }

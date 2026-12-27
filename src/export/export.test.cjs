@@ -127,18 +127,21 @@ test("post-generator byte failures and active-tab drift stay distinct from prefl
     assert.equal(bom.calls.length,1);
 });
 
-function workbook(target="worksheets/sheet1.xml",method=8){
+function workbook(target="worksheets/sheet1.xml",method=8,edit=(_file,xml)=>xml){
+    const pkg="http://schemas.openxmlformats.org/package/2006";
+    const office="http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const sheet="http://schemas.openxmlformats.org/spreadsheetml/2006/main";
     const files=[
-        ["[Content_Types].xml",'<Types><Override ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>'],
-        ["_rels/.rels",'<Relationships><Relationship Target="xl/workbook.xml"/></Relationships>'],
-        ["xl/workbook.xml",'<workbook xmlns:r="urn:relationships"><sheets><sheet name="物料" r:id="r1"/></sheets></workbook>'],
-        ["xl/_rels/workbook.xml.rels",'<Relationships><Relationship Id="r1" Type="urn:types/worksheet" Target="'+target+'"/></Relationships>'],
-        ["xl/worksheets/sheet1.xml","<worksheet><sheetData/></worksheet>"]
+        ["[Content_Types].xml",`<Types xmlns="${pkg}/content-types"><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>`],
+        ["_rels/.rels",`<Relationships xmlns="${pkg}/relationships"><Relationship Id="r1" Type="${office}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+        ["xl/workbook.xml",`<workbook xmlns="${sheet}" xmlns:r="${office}"><sheets><sheet name="物料" sheetId="1" r:id="r1"/></sheets></workbook>`],
+        ["xl/_rels/workbook.xml.rels",`<Relationships xmlns="${pkg}/relationships"><Relationship Id="r1" Type="${office}/worksheet" Target="${target}"/></Relationships>`],
+        ["xl/worksheets/sheet1.xml",`<worksheet xmlns="${sheet}"><sheetData/></worksheet>`]
     ];
     const records=[],directory=[];
     let start=0;
     for(const [path,xml] of files){
-        const name=Buffer.from(path),bytes=Buffer.from(xml);
+        const name=Buffer.from(path),bytes=Buffer.from(edit(path,xml));
         const payload=method===8?deflateRawSync(bytes):bytes;
         const header=Buffer.alloc(30),entry=Buffer.alloc(46);
         header.writeUInt32LE(0x04034b50);
@@ -182,4 +185,45 @@ test("XLSX requires bounded member decoding, valid checksums and a linked worksh
         f.model.bytes=bytes;
         assert.equal((await f.read()).issue,"invalid_file");
     }
+});
+
+test("workbook and sheet relationships must be unique, internal and in the correct XML namespace",async()=>{
+    const f=scene("xlsx","schematic");
+    const rels="xl/_rels/workbook.xml.rels", book="xl/workbook.xml", root="_rels/.rels";
+    const changes=[
+        [root,s=>s.replace(' Target=', ' TargetMode="External" Target=')],
+        [root,s=>s.replace('/officeDocument"', '/image"')],
+        [root,s=>s.replace(' Target=', ' DummyTarget=')],
+        [root,s=>s.replace(' Target=', ' Note=\' Target="xl/workbook.xml"\' Dummy=')],
+        [rels,s=>s.replace(' Target=', ' TargetMode="External" Target=')],
+        [rels,s=>s.replace(' Type=', ' Note=')],
+        [rels,s=>s.replace(' Target=', ' Target="worksheets/sheet1.xml" Target=')],
+        [rels,s=>s.replace(' Id=', ' x:Id=')],
+        [rels,s=>s.replace('<Relationship Id=', '<Relationship Id="r1" Type="other" Target="styles.xml"/><Relationship Id=')],
+        [rels,s=>s.replace('<Relationship Id=', '<![CDATA[<Relationship Id=').replace('/></Relationships>', '/>]]></Relationships>')],
+        [rels,s=>s.replace('<Relationship Id=', '<ext><Relationship Id=').replace('</Relationships>', '</ext></Relationships>')],
+        [book,s=>s.replace(' r:id=', ' wrong:id=').replace('<sheets>', '<sheets xmlns:wrong="urn:other">')],
+        [book,s=>s.replace('<sheet name=', '<other:sheet xmlns:other="urn:other" name=')],
+        ["[Content_Types].xml",s=>s.replace(' PartName=', ' Other=')]
+    ];
+    for(const [file,change] of changes){
+        f.model.bytes=workbook(undefined,0,(path,xml)=>path===file?change(xml):xml);
+        assert.equal((await f.read()).issue,"invalid_file",file);
+    }
+    for(const target of ["../../xl/worksheets/sheet1.xml","//xl/worksheets/sheet1.xml","worksheets/sheet1.xml/.",
+        "worksheets/sheet1.xml#bookmark","https://example.invalid/xl/worksheets/sheet1.xml"]){
+        f.model.bytes=workbook(target);
+        assert.equal((await f.read()).issue,"invalid_file",target);
+    }
+    for(const target of ["/xl/worksheets/sheet1.xml","./worksheets/sheet1.xml","../xl/worksheets/sheet1.xml"]){
+        f.model.bytes=workbook(target,8,(path,xml)=>path===book?xml.replaceAll("r:","rel:").replace("xmlns:r=","xmlns:rel="):
+            path===rels?xml.replace(' Target='," TargetMode = 'Internal' Target=").replace('</Relationships>',
+                '<Relationship Id="help" Type="other" TargetMode="External" Target="https://example.invalid/"/></Relationships>'):xml);
+        assert.equal((await f.read()).content.workbook_sheet_links_checked,true,target);
+    }
+    f.model.bytes=workbook(undefined,0,(path,xml)=>path==="[Content_Types].xml"?
+        xml.replace('Override PartName="/xl/workbook.xml"', 'Default Extension="xml"'):
+        xml.replaceAll("http://schemas.openxmlformats.org/officeDocument/2006/relationships","http://purl.oclc.org/ooxml/officeDocument/relationships")
+            .replaceAll("http://schemas.openxmlformats.org/spreadsheetml/2006/main","http://purl.oclc.org/ooxml/spreadsheetml/main"));
+    assert.equal((await f.read()).content.workbook_sheet_links_checked,true);
 });

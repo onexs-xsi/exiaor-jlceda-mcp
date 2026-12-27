@@ -197,6 +197,8 @@
     if(id==='schematic.report') return '生成原生网表可能同时保存编辑器中待处理的修改。请核对保存范围和报告中的工程信息。';
     if(id==='schematic.export' && (['pdf','svg','json'].includes(args?.format) || args?.format==='png' && args.scope!=null))
       return '该宿主接口可能触发保存，确认已核对 editor.save_scope 中的文档和待保存修改。';
+    if (id === 'pcb.export' && args?.format === 'pick_place_xlsx')
+      return '将当前 PCB 的原生贴片坐标写入新的 .xlsx 文件并读回，不保存 PCB。毫米仅为请求单位。工作簿结构检查不核实实际单位、坐标值、原点或器件是否齐全。';
     if (id === 'pcb.export' && args?.format === 'gerber_zip') {
       return '请求毫米制 Gerber 图形及金属化、非金属化钻孔资料。导出成功也可能没有识别到钻孔文件。';
     }

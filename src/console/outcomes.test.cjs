@@ -9,6 +9,36 @@ const script=readFileSync(join(__dirname,"outcomes.js"),"utf8");
 const digest="a".repeat(64), plan_id="123456-"+digest;
 const editor={project:"示例",project_id:"project",editor_version:"4",mode:"OFFLINE"};
 const apply=request=>({request,plan_id});
+test("PCB 贴片坐标 XLSX 仅带入当前板的导出表单，使用独立扩展名",async()=>{
+  const {window,root}=createDom(readFileSync(join(__dirname,"export_choices.js"),"utf8"),"export_choices.js");
+  const {extension,attach}=window.exportChoices;
+  assert.equal(extension("pcb.export","pick_place_xlsx"),"xlsx");
+  assert.equal(extension("pcb.export","pick_place_csv"),"csv");
+  assert.equal(extension("schematic.export","pick_place_xlsx"),"");
+  const active={id:"b",name:"演示板",tab_id:"tab",active:true,kind:"pcb",schematic_id:null};
+  const args={project:editor.project,project_id:editor.project_id,window_id:digest,document_id:active.id};
+  const context={...args,pcb_id:active.id};
+  const value={editor:{...editor,window_id:digest},active,open_documents:[active],related_documents:[active],
+    after_save:"stay",applied:false,scope_id:digest,revision:digest,other_sources_verified:false,
+    unsaved_changes_known:false,scope_basis:"visible_editing_tabs_and_active_source",same_document_multiple_tabs:false,
+    unresolved_page_tabs:0,unresolved_pcb_tabs:0,isolated:true,can_save:true,all_tabs_identified:true,
+    can_confirm_export_scope:true};
+  const opened=[];
+  assert.ok(attach(root,{},args,value,()=>context,(id,data)=>opened.push([id,structuredClone(data)])));
+  const [option]=findAll(root,n=>n.localName==="option"&&n.textContent==="贴片坐标 XLSX");
+  const [select]=findAll(root,n=>n.localName==="select");
+  const [button]=findAll(root,n=>n.localName==="button");
+  select.value=option.value;
+  await select.fire("change");
+  assert.match(root.textContent,/毫米仅为请求单位/);
+  assert.equal(opened.length,0);
+  await button.fire();
+  assert.deepEqual(opened,[["pcb.export",{project:args.project,project_id:args.project_id,
+    window_id:digest,pcb_id:"b",format:"pick_place_xlsx"}]]);
+  context.pcb_id="changed";
+  await button.fire();
+  assert.equal(opened.length,1);
+});
 function show(id,data,submitted,expected) {
   const {window,root}=createDom(script,"outcomes.js");
   const drawn=window.renderOutcome(root,id,data,submitted);
@@ -18,6 +48,37 @@ function show(id,data,submitted,expected) {
   assert.equal(findAll(root,n=>["a","button","script","img"].includes(n.localName)).length,0);
   return root;
 }
+test("原生贴片工作簿回执只确认包结构、工作表关联和毫米请求",()=>{
+  const s={project:editor.project,project_id:editor.project_id,window_id:digest,pcb_id:"b",
+    format:"pick_place_xlsx",output:drive+"\\out\\贴片.XLSX"};
+  const c={check:"xlsx_package_and_sheet_links",zip_entries:9,worksheets:2,uncompressed_bytes:4200,
+    member_checksums_verified:true,workbook_sheet_links_checked:true,component_inventory_compared:false,
+    coordinate_unit_requested:"mm",coordinate_units_evidence:"api_request_only",coordinate_cells_checked:false,
+    coordinate_origin_checked:false};
+  const v={editor:{...editor,window_id:digest},pcb:{id:s.pcb_id},format:s.format,format_check:c,
+    bytes:2400,sha256:digest,output:s.output,readback_verified:true,source_stability:{body_equal:true,
+      canonical_header_equal:true,body_utf16_units:42,started_at:"2026-01-01T12:00:00.000Z",
+      finished_at:"2026-01-01T12:00:01.000Z",scope:"active PCB document; excludes volatile client, version and updateTime header fields"}};
+  const view=show("pcb.export",v,s,["已写出并读回","原生贴片坐标 XLSX","工作表数2","成员数9","解压后字节数4200",
+    "校验和","请求值为毫米","未核实文件中的实际单位","未核查坐标单元格、坐标原点或器件覆盖",digest]);
+  assert.match(view.children[0].className,/is-warn/);
+  assert.doesNotMatch(view.textContent,/已解析文件记录|文件确认毫米|已保存/);
+  for(const patch of [{check:"placement_headers_and_numeric_coordinates"},{member_checksums_verified:false},
+    {workbook_sheet_links_checked:null},{zip_entries:4},{zip_entries:513},{worksheets:0},{worksheets:6},
+    {uncompressed_bytes:96*1024*1024+1},{coordinate_units_evidence:"file_confirms_mm"},{coordinate_unit_requested:"inch"},
+    {coordinate_cells_checked:true},{coordinate_origin_checked:true},{component_inventory_compared:true}])
+    show("pcb.export",{...v,format_check:{...c,...patch}},s,null);
+  for(const patch of [{editor:{...editor,window_id:"b".repeat(64)}},{pcb:{id:"other"}},{bytes:10*1024*1024+1},
+    {readback_verified:false},{source_stability:{...v.source_stability,body_equal:false}}])
+    show("pcb.export",{...v,...patch},s,null);
+  const output=drive+"\\out\\example.csv";
+  show("pcb.export",{...v,output},{...s,output},null);
+  const err=code=>({code,message:"mock"});
+  show("pcb.export",err("invalid_output"),{...s,output},["新 .xlsx 文件"]);
+  show("pcb.export",err("unexpected_format"),s,["坐标文件未发布","原生 XLSX"]);
+  show("pcb.export",err("verify_failed"),s,["已发布，读回未通过"]);
+  show("pcb.export",err("gerber_unit_mismatch"),s,null);
+});
 test("结构预览、改名回执和创建中断只展示精确目标与备份锚点",()=>{
   const request={project:editor.project,project_id:editor.project_id,window_id:digest,document_id:"p",
     target_id:"b",kind:"rename_board",name:"主板"};

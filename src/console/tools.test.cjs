@@ -152,6 +152,9 @@ test('rule checks and active document changes describe the actual side effects',
   assert.match(impact('add_pour_rect', 'GND', false), /定义.*不重新铺铜/);
   assert.match(impact('add_via', 'GND', true), /顶底信号层.*活动铜层.*未锁定/);
   assert.match(effect('pcb.export',{format:'gerber_zip'}), /非金属化.*没有识别到钻孔文件/);
+  const workbook=effect('pcb.export',{format:'pick_place_xlsx'});
+  assert.match(workbook,/当前 PCB.*新的 \.xlsx 文件并读回.*不保存 PCB/);
+  assert.match(workbook,/毫米仅为请求单位.*不核实实际单位、坐标值、原点或器件是否齐全/);
   assert.match(impact('add_via', '', false), /未分配网络.*不自动保存/);
   assert.doesNotMatch(impact('add_track','GND',true), /未分配网络/);
   const removal = primitive => effect('pcb.apply', {request:{change:{kind:'remove',primitive}}});

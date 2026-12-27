@@ -49,7 +49,7 @@
   ];
   const reports=[['物料核查报告 HTML','html',null,true],['物料核查报告 JSON','json',null,true]];
   const board=[['当前视口 PNG','viewport_png'],['物料 CSV','bom_csv'],['贴片坐标 CSV','pick_place_csv'],
-    ['Gerber ZIP','gerber_zip'],['原生 PADS 网表 .asc（UTF-8）','pads_netlist_asc']];
+    ['贴片坐标 XLSX','pick_place_xlsx'],['Gerber ZIP','gerber_zip'],['原生 PADS 网表 .asc（UTF-8）','pads_netlist_asc']];
 
   function extension(id,format) {
     if(typeof format!=='string') return '';
@@ -92,6 +92,7 @@
       button.disabled=!row || !!row.guarded && (!initial.identified || !check.checked);
       note.textContent=row?.guarded?
         '此原生导出可能保存编辑器中待处理的修改。请核对上方全部 '+initial.total+' 个已识别标签，其中同一原理图已打开 '+initial.related+' 页。其他图页的源内容和待保存状态尚未核实。':
+        row?.format==='pick_place_xlsx'?'请指定新的 .xlsx 文件。毫米仅为请求单位，文件中的坐标、单位、原点和器件覆盖需另行核对。':
         initial.page && !initial.identified?'仍有 '+initial.unresolved+' 个未识别标签。需要保存范围确认的格式暂不可选。':
         '打开表单后填写新的本机输出文件路径。';
     }
