@@ -17,6 +17,7 @@
     'schematic.page': ['summary components wires texts pins nets graphics selection no_connect annotations bbox placement net_markers', 'component_id id designator net properties parent_id key marked bounds margin include_revision'],
     'schematic.netlist': ['summary components pins nets bom findings', 'designator net'],
     'schematic.audit': [null, 'issue id net grid'],
+    'schematic.index':['summary pages parts pins nets wires markers','schematic_id target_page_id designator component_id pin_number net expected_snapshot'],
     'schematic.interfaces': ['summary pages net_names markers designators aliases parts source source_pins source_properties', 'net id designator unique_id target_page repeated_only'],
     'schematic.substitution': ['summary fields pins terminals contacts units', 'id device_id expected_part sub_part pin_number'],
     'pcb.inspect': ['summary layers outline components pads tracks arcs nets vias copper texts pad_links designators netlist net_objects rules component_bounds drawing', 'id layer net designator component_id expected_snapshot rule_type rule_name include_revision'],
@@ -75,6 +76,8 @@
       (a.name == null || text(a.name) && text(r.name) && r.name.toLowerCase().includes(a.name.toLowerCase()));
     if(id==='schematic.page' && v.view==='annotations')return same(a.parent_id,r.parent_id) && optional(a.key,r.key) && optional(a.id,r.id);
     if(id==='schematic.page' && v.view==='no_connect' && !optional(a.marked,r.no_connect))return false;
+    if (id==='schematic.index') return optional(a.target_page_id,v.view==='pages'?r.id:r.page_id) &&
+      ['designator','component_id','pin_number','net'].every(k=>optional(a[k],r[k]));
     if (id === 'schematic.page') return ['id','designator','net','component_id'].every(k => optional(a[k], r[k]));
     if (id === 'pcb.inspect') return ['id','designator','net','layer'].every(k => optional(a[k], r[k]));
     if (id === 'schematic.netlist') return optional(a.designator, r.designator) &&
@@ -183,7 +186,10 @@
     if (id==='parts.instance' && !same(args.id,result.instance?.id)) return null;
     if (id==='parts.asset' && (!same(args.project_id,editor.project_id) || !assetMatches(args,result) ||
         !same(args.id,result.asset?.id) || !optional(args.sub_part,result.asset?.selected_sub_part))) return null;
-    if (id==='project.documents' ||
+    if (id==='schematic.index' && (!same(args.schematic_id,result.schematic?.id) ||
+        !same(args.schematic_id,result.page?.schematic_id) || !text(args.page_id) || !text(args.project_id) ||
+        !hash(editor.window_id) || result.scope?.electrical_connectivity_verified!==false)) return null;
+    if (id==='project.documents' || id==='schematic.index' ||
         id==='pcb.inspect' && ['pad_links','netlist','net_objects','rules','component_bounds'].includes(result.view)) {
       if (!hash(result.snapshot_id) || !optional(args.expected_snapshot,result.snapshot_id)) return null;
       following.expected_snapshot=result.snapshot_id;

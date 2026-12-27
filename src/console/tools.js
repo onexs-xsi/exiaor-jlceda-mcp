@@ -33,6 +33,7 @@
     'schematic.apply': '应用原理图编辑', 'schematic.audit': '审查导线与引脚',
     'schematic.substitution': '核对器件替换', 'schematic.interfaces': '查看跨页接口',
     'schematic.connections':'预检原理图接线清单',
+    'schematic.index':'跨页查找器件、引脚和网络',
     'schematic.module': '逐步预览原理图模块',
     'operation.status': '查询计划状态', 'operation.history': '本机操作历史',
     'operation.cancel': '取消未执行计划', 'parts.search': '搜索系统器件',

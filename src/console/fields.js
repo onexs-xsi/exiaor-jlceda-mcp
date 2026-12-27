@@ -17,7 +17,7 @@
     'pcb.apply': 'pcb.preview', 'file.apply': 'file.preview', 'file.create': 'file.create_preview',
     'file.design': 'file.design_preview', 'file.wiring': 'file.wiring_preview', 'file.board_apply': 'file.board_preview'
   };
-  const pageTools = 'parts.instance schematic.page schematic.netlist schematic.drc schematic.audit schematic.interfaces schematic.substitution';
+  const pageTools = 'parts.instance schematic.page schematic.netlist schematic.drc schematic.audit schematic.interfaces schematic.substitution schematic.index';
   const boardTools = 'pcb.inspect pcb.drc pcb.audit';
   const fileTools = 'file.inspect file.records file.diff file.library file.compare_library file.review file.connections file.board';
   const paged = [pageTools, boardTools, fileTools, 'parts.inspect parts.asset parts.compare board.compare_netlist editor.tabs editor.selection project.documents operation.history'].join(' ');
@@ -129,6 +129,16 @@
     page_id: ['当前图页标识', '用于核对桌面当前页。原生网表可能包含同一原理图的其他页。'],
     designator: ['网表位号', '仅在 components 或 pins 视图按完整位号筛选。'],
     net: ['网表网络名', '仅在 nets 或 pins 视图按原生网表的完整网络名筛选。']
+  });
+  add('schematic.index',{
+    schematic_id:['父原理图标识','取 project.documents 中活动图页所属的原理图 ID。'],
+    target_page_id:['只查这张图页','选填同一父图内的图页 ID。其他页记为未请求，编辑器不会切换标签。'],
+    view:['查询内容','先看 summary 或 pages 的逐页覆盖情况。parts、pins 补查器件详情，nets、wires、markers 分开显示名称、线组和标记。'],
+    designator:['精确位号','仅查器件或引脚时可用。多个分部可能对应同一位号。'],
+    component_id:['器件原语标识','仅查器件或引脚时可用。图页之间可能重号。'],
+    pin_number:['引脚编号','仅用于 pins。按字符串精确匹配，保留前导零。'],
+    net:['网络名','用于网络、线组或标记。名称相同不代表跨页已经电气连通。'],
+    expected_snapshot:['上次索引摘要','续查传入原 snapshot_id。切换视图或筛选条件后从头查询。']
   });
   add('schematic.interfaces', {
     view: ['接口视图', 'source 可只填目标页名，按已加载的组件标识查源数据。source_pins 和 source_properties 需同时指定目标页名及组件标识或位号。'],

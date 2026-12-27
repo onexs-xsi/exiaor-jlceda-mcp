@@ -25,6 +25,7 @@ mod report;
 mod review;
 mod schema;
 mod schematic;
+mod schematic_index;
 mod sheets;
 mod state;
 mod structure;

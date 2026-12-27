@@ -4,6 +4,21 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { model, page } = require('./results.js');
 
+test('跨页摘要列出未取得页，分部和带前导零的引脚仍保留来源',()=>{
+  const source={page:{id:'p',schematic_id:'s'},schematic:{id:'s',name:'模块'},view:'summary',items:[],
+    total:0,offset:0,next_offset:null,scope:{electrical_connectivity_verified:false},
+    coverage:{parent_pages:2,included:1,partial:0,unavailable:1,changed:0,not_requested:0,
+      pages:[{page_id:'p',name:'信号',status:'included'},{page_id:'q',name:'电源',status:'unavailable'}]},
+    counts:{parts:1,wires:1,symbols:0,labels:1}};
+  const result=model('schematic.index',source);
+  assert.equal(result.rows.length,2);
+  assert.ok(result.warnings.length);
+  const items=[{page_id:'p',component_id:'a',unit:'B',designator:'U1',pin_id:'abc',pin_number:'01'}];
+  const pins=model('schematic.index',{...source,view:'pins',total:1,items});
+  assert.equal(pins.rows[0][1][0],'01');
+  assert.equal(pins.rows[0][2][0],'信号');
+});
+
 test('file design and wiring tables forward the actual submission and fail closed without evidence', () => {
   const submitted = { request: { page:'selected' } };
   const payload = { verified: true };

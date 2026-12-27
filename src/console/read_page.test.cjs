@@ -6,6 +6,16 @@ const { boundReadPage } = require('./read_page.js');
 const editor = { project:'Demo', project_id:'pr' };
 const page = { id:'a', schematic_id:'sch' }, pcb = { id:'board' };
 const project = { entry:'sample.eprj3', sha256:'a'.repeat(64) };
+
+test('跨页索引续查固定父图、窗口、页标识和查询摘要',()=>{
+  const args={...editor,page_id:'a',schematic_id:'sch',target_page_id:'b',view:'pins',pin_number:'01',limit:1};
+  const window_id='d'.repeat(64),snapshot_id='c'.repeat(64);
+  const v=rows({page_id:'b',pin_number:'01'},{editor:{...editor,window_id},page,schematic:{id:'sch'},
+    view:'pins',snapshot_id,scope:{electrical_connectivity_verified:false}});
+  check('schematic.index',args,v,{window_id,expected_snapshot:snapshot_id});
+  for(const patch of [{schematic_id:'other'},{target_page_id:'a'},{pin_number:'1'},{expected_snapshot:'a'.repeat(64)}])
+    assert.equal(boundReadPage('schematic.index',{...args,...patch},v),null);
+});
 const rows = (row, extra={}) => ({ items:[row], total:3, offset:0, next_offset:1, ...extra });
 function check(id, args, result, extra={}) {
   const snapshot = structuredClone(args);

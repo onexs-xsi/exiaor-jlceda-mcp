@@ -502,6 +502,8 @@ $target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
 
 ### 跨页查接口和器件归属
 
+要查某个位号或网络出现在哪些页，用 [跨页原理图索引](docs/schematic-index.md) 的 `schematic.index`。提供当前 `page_id` 和父图 `schematic_id`，先看 `pages` 的逐页覆盖，再用 `parts`、`pins`、`nets`、`wires` 或 `markers` 缩小范围。它不会切换标签；跨页同名仍需结合原生网表判断。
+
 调用 `schematic.interfaces`，按当前工程、当前原理图页及其父原理图限定范围。此查询不打开其他标签。示例逐页查找一个位号。
 
 ```json

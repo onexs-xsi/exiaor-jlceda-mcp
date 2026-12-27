@@ -297,7 +297,49 @@
     });
   }
 
+  function schematicIndex(m,v) {
+    const c=v.coverage;
+    if(!text(v.schematic?.id) || v.page?.schematic_id!==v.schematic.id || !Array.isArray(c?.pages) ||
+        c.pages.length!==c.parent_pages || v.scope?.electrical_connectivity_verified!==false ||
+        !counts(m,c,{parent_pages:'图页',included:'已读取',partial:'部分读取',unavailable:'未取得',changed:'读取时变化',not_requested:'未请求'}) ||
+        !counts(m,v.counts,{parts:'器件',wires:'线组',symbols:'网络符号',labels:'网络标签'}))return null;
+    m.subject=[v.editor?.project,v.schematic.name,v.schematic.id].filter(text).map(show).join(' · ');
+    const states={included:'已读取',partial:'部分读取',changed:'读取时变化',unavailable:'未取得',not_requested:'未请求'};
+    const names=new Map();
+    for(const p of c.pages){
+      if(!text(p?.page_id)||names.has(p.page_id)||!has(states,p.status))return null;
+      names.set(p.page_id,p.name??p.page_id);
+    }
+    const owner=r=>cell(names.get(r.page_id),r.page_id);
+    if(c.changed||c.unavailable||c.partial)m.warnings.push('部分图页或器件详情无法核实，请查看图页覆盖情况。');
+    m.notes.push('坐标单位为 10 mil。读取范围为两轴 ±1,000,000。同名网络仍需核对网表。');
+    if(v.view==='summary'||v.view==='pages'){
+      m.title='原理图索引 · 图页覆盖';
+      m.headers=['图页','读取状态','器件 / 线组'];
+      m.rows=(v.view==='summary'?c.pages.slice(0,100):v.items).map(r=>[
+        cell(r.name,r.page_id??r.id),cell(states[r.status],r.reason),cell(r.counts?r.counts.parts+' / '+r.counts.wires:null)]);
+      if(v.view==='summary'){
+        m.range='共 '+c.parent_pages+' 页';
+        if(c.parent_pages>100)m.notes.push('此处仅展示前 100 页，可切换 pages 查看其余图页。');
+      }
+      return m;
+    }
+    if(!v.items.every(r=>names.has(r.page_id)))return null;
+    return table(m,v,{
+      parts:['跨页器件',['位号 / 分部','图页','引脚数 / 器件标识'],['component_id','detail_status'],r=>[
+        cell(r.designator,r.unit,r.component_id),owner(r),cell(r.pin_count,r.device_id,r.detail_status==='observed'?'':r.detail_status)]],
+      pins:['跨页引脚',['位号 / 分部','编号 / 名称','图页'],['component_id','pin_id','pin_number'],r=>[
+        cell(r.designator,r.unit,r.component_id),cell(r.pin_number,r.pin_name,r.pin_id),owner(r)]],
+      nets:['图页网络名称',['网络名','图页','线组 / 标签 / 符号'],['net','same_name_pages'],r=>[
+        cell(r.net,label('同名图页',r.same_name_pages)),owner(r),cell([r.wires,r.labels,r.symbols].join(' / '))]],
+      wires:['跨页线组',['网络名','图页','顶点数'],['id','net'],r=>[cell(r.net,r.id),owner(r),cell(r.point_count)]],
+      markers:['跨页网络标记',['网络名 / 类别','图页','位置 / 父线网名'],['id','type'],r=>[
+        cell(r.net,r.marker_type??r.type,r.id),owner(r),cell(position(r),label('父线',r.wire_net))]]
+    });
+  }
+
   const formatters = {
+    'schematic.index':schematicIndex,
     'parts.inspect': inspectPart, 'parts.search': search, 'schematic.page': schematic,
     'pcb.inspect': pcb, 'file.review': review, 'file.connections': connections
   };
@@ -341,7 +383,7 @@
       m.subject = show(v.project.name);
       if (v.project.conflicts) m.warnings.push('工程有 ' + show(v.project.conflicts) + ' 条冲突。');
     }
-    if (!v.items.length) m.notes.push(v.total ? '当前偏移量已超出结果范围。' : '本次没有返回条目。');
+    if (!v.items.length && v.view!=='summary') m.notes.push(v.total ? '当前偏移量已超出结果范围。' : '本次没有返回条目。');
     return formatters[id](m, v);
   }
 
