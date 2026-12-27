@@ -1064,7 +1064,8 @@
           el('div', 'tool-tags', ...(info.returns || []).map(v => el('span', 'tag mono', v))),
           el('pre', 'mono', pretty(info.inputSchema)));
         const explanation = window.describeTool(id) || info.description;
-        area.replaceChildren(el('div', 'panel tool-about', heading, el('p', 'muted', explanation), source));
+        const about=el('div', 'panel tool-about', heading, el('p', 'muted', explanation), source);
+        area.replaceChildren(about);
 
         const panel = el('div', 'panel tool-input');
         const result = el('div', 'panel tool-result');
@@ -1311,6 +1312,14 @@
           replace(args, false);
           message.textContent = errorText(e);
         }
+        const guide=id.startsWith('board.')?window.ecoWorkflow:null;
+        function showEco(expected) {
+          if(!guide || !valid())return;
+          guide.render(about,{id,context:ui.context,
+            current:()=>valid()&&!busy&&sameValues(expected,readArgs(false))?ui.context():null,
+            open:next=>detail(next.id,'',next.args),notify:ui.notify});
+        }
+        showEco(args);
         if(routeSource&&id==='pcb.route'){
           panel.append(el('p','muted','来源 · '+title(routeSource.source)+' · 板面修订 '+routeSource.revision+'。本次路径复核须与这次试排一致。'),
             button('返回来源重新试排',()=>returnRouteSource(),'tool-link'));
@@ -1447,6 +1456,7 @@
           actions.inert = true;
           message.textContent = '';
           let sent = false;
+          let ecoTicket=null;
           try {
             if (writing) {
               const scope = step && '只提交' + stepLabel(step) +
@@ -1471,7 +1481,13 @@
             actions.replaceChildren();
             output.replaceChildren(el('div', 'empty', reviewing?'正在逐页切换并核对，请勿操作编辑器…':writing ? '已提交写入，正在等待结果…' : '正在读取…'));
             sent = true;
+            ecoTicket=guide?.begin(id,data,ui.context());
             const {value:response, exact} = await ui.call(writing ? 'write' : 'read', payload, writing, true);
+            if(ecoTicket){
+              const matched=guide.observe(ecoTicket,id,valid()&&exact===undefined?response:null,data,ui.context());
+              ecoTicket=null;
+              if(matched && id==='board.capture_schematic')window.boardCompare?.remember(response,data);
+            }
             if (!valid()) return;
             if(reviewing && exact===undefined && sameValues(selected,pageContext()) && sameValues(data,readArgs(false)))
               reviewedPlan=pageSave.review(response,data,selected,group);
@@ -1539,7 +1555,7 @@
               }
               return;
             }
-            if(id==='board.capture_schematic') window.boardCompare?.remember(response,data);
+            if(!guide && id==='board.capture_schematic') window.boardCompare?.remember(response,data);
             if(id==='parts.create_apply'||id==='parts.link_apply'){
               const next=libraryPlace?.target(response,data,ui.context());
               if(next){
@@ -1782,6 +1798,7 @@
           } catch (e) {
             if (valid()) {
               if (e?.notSent) sent = false;
+              if(ecoTicket)guide.observe(ecoTicket,id,e?.code?{code:e.code}:null,data,ui.context());
               output.replaceChildren(el('div', 'tool-error', errorText(e)));
               if (writing || id === 'schematic.drc') {
                 const details = el('div');
@@ -1796,6 +1813,7 @@
           } finally {
             busy = false;
             panel.inert = false;
+            if(sent)showEco(data);
             actions.inert = false;
             back.disabled = false;
             // 每次提交后锁住该页写入口，避免重复提交或盲目重试。

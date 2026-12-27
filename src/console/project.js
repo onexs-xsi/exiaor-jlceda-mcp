@@ -306,7 +306,7 @@
           if (capture) tools.append(button("查看变更清单","",()=>ui.go("tools",{id:"board.compare_netlist",
             args:{...projectArgs,board_id:active.parent_id,pcb_id:active.id,capture_id:capture,view:"changes"}}),"layers"));
         } else {
-          const board=rows.find(x=>x.kind==="schematic"&&x.id===active.parent_id)?.parent_id;
+          const board=ui.context()?.board_id||rows.find(x=>x.kind==="schematic"&&x.id===active.parent_id)?.parent_id;
           tools.append(button("采集网表摘要","",()=>ui.go("tools",{id:"board.capture_schematic",
             args:{...projectArgs,...(board?{board_id:board}:{}),schematic_id:active.parent_id,page_id:active.id}}),"layers"));
         }
@@ -314,6 +314,11 @@
         tools.append(button("选中对象","",()=>ui.go("tools",{id:"editor.selection",args:{...projectArgs,document_id:active.id}}),"search"));
         tools.append(button("保存与导出","",()=>ui.go("tools",{id:"editor.save_scope",args:{...projectArgs,document_id:active.id}}),"file"));
         activeBox.append(text,tools);
+        const ticket=requestVersion;
+        window.ecoWorkflow?.render(activeBox,{id:'project.documents',context:ui.context,
+          current:()=>alive() && ticket===requestVersion && bound() && frame.contains(activeBox) &&
+            ui.context()?.document_id===active.id ? ui.context():null,
+          open:next=>ui.go("tools",next),notify:ui.notify});
       }
       function pageActions({active,items,editor,counts}) {
         if (!numbered(active) || !selectedWindow || !/^[a-f0-9]{64}$/.test(selectedWindow) ||

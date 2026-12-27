@@ -406,11 +406,13 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<project::Documents>(
             "project.documents",
             Channel::Cli,
-            "List boards, schematics, pages and PCBs of one open project by exact name. Counts and the active document ignore filters. Pages have a 1-based page_number within their schematic and schematic_page_count. Unconfirmed board parents are null. Pass snapshot_id as expected_snapshot to bind the window, project, active document, full directory order and filters across pages. No drawing content check or tab change.",
+            "List boards, schematics, pages and PCBs of one open project by exact name. Counts, active document, active_tab_id and active_board_id ignore filters. Unconfirmed links are null. Pages have a 1-based page_number within their schematic and schematic_page_count. Pass snapshot_id as expected_snapshot to bind the window, project, active document and tab, full directory order and filters across pages. No drawing content check or tab change.",
             "documents tree list hierarchy board schematic pages pageid pageuuid page_id documentid documentuuid pcb pcbid pcbuuid pcb_id schematicid schematicuuid schematic_id boardid boarduuid active tab cli current 工程目录 工程文档目录 工程结构 工程文档 图页ID 页面ID 原理图页ID 文档ID 图页UUID 文档UUID 原理图ID 原理图UUID PCBID PCBUUID 逻辑板ID 逻辑板UUID 图页列表 原理图列表 电路板 当前图页 活动文档",
             &[
                 "editor",
                 "active",
+                "active_tab_id",
+                "active_board_id",
                 "counts",
                 "snapshot_id",
                 "total",

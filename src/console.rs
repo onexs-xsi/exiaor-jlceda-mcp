@@ -76,6 +76,7 @@ fn markup() -> String {
         include_str!("console/board_eco_native.js"),
         include_str!("console/board_eco.js"),
         include_str!("console/board_eco_review.js"),
+        include_str!("console/eco_workflow.js"),
         include_str!("console/audit_results.js"),
         include_str!("console/drc_results.js"),
         include_str!("console/drc_archive.js"),
@@ -131,6 +132,7 @@ fn markup() -> String {
         include_str!("console/records.css"),
         include_str!("console/files.css"),
         include_str!("console/project.css"),
+        include_str!("console/eco_workflow.css"),
         include_str!("console/map.css"),
         include_str!("console/support.css"),
     ]

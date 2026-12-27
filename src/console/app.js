@@ -140,13 +140,14 @@
   const context=()=>({
     project:documents?.editor.project||'', project_id:documents?.editor.project_id||'',
     window_id:documents?.editor.window_id||'', document_id:documents?.active?.id||'',
+    tab_id:documents?.active_tab_id||'',
     page_id:documents?.active?.kind==='page'?documents.active.id:'',
-    board_id:documents?.active?.kind==='pcb'?documents.active.parent_id:
-      documents?.items?.find(x=>x?.kind==='schematic' && x.id===documents.active?.parent_id)?.parent_id||'',
+    board_id:documents?.active_board_id||(documents?.active?.kind==='pcb'?documents.active.parent_id:
+      documents?.items?.find(x=>x?.kind==='schematic' && x.id===documents.active?.parent_id)?.parent_id||''),
     schematic_id:documents?.active?.kind==='page'?documents.active.parent_id:'',
     pcb_id:documents?.active?.kind==='pcb'?documents.active.id:'', path:selectedPath
   });
-  function disconnect(){ ++requestId; documents=null; }
+  function disconnect(){ ++requestId; documents=null;window.ecoWorkflow?.reset(); }
   async function connect(project,projectId,windowId) {
     const ticket=++requestId;
     const selection={project,limit:100};
@@ -179,8 +180,8 @@
     }
     // Counts and active always describe the project. A filtered slice must
     // never be shown as the complete first page when the user comes back.
-    const {editor,counts,active}=data;
-    documents=fullFirstPage ? data : {editor,counts,active};
+    const {editor,counts,active,active_board_id,active_tab_id}=data;
+    documents=fullFirstPage ? data : {editor,counts,active,active_board_id,active_tab_id};
   }
   function invalidateDirectory(args){
     if (documents && documents.editor.project_id===args.project_id &&

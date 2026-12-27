@@ -66,6 +66,7 @@ struct Item {
 struct Tree {
     active_id: Option<String>,
     active_kind: Option<Kind>,
+    active_tab_id: Option<String>,
     items: Vec<Item>,
 }
 
@@ -147,13 +148,32 @@ impl Documents {
                 && tree.active_kind == Some(i.kind)
                 && tree.active_id.as_ref() == Some(&i.id)
         });
+        let active_tab_id = active.and(tree.active_tab_id.as_deref());
+        if active_tab_id.is_some_and(|id| {
+            id.trim().is_empty() || id.len() > 512 || id.chars().any(char::is_control)
+        }) {
+            return Err(INVALID_REPLY);
+        }
+        let active_board_id = active.and_then(|row| {
+            let parent = row.parent_id.as_deref()?;
+            if row.kind == Kind::Pcb {
+                Some(parent)
+            } else {
+                tree.items
+                    .iter()
+                    .find(|p| p.kind == Kind::Schematic && p.id == parent)?
+                    .parent_id
+                    .as_deref()
+            }
+        });
         // Bind the returned directory, including off-page rows. This is not
         // a document revision, a claim about drawings or a write token.
         let snapshot = sha256(
             &serde_json::to_vec(&(
-                "project-directory-v1",
+                "project-directory-v2",
                 &info,
                 active,
+                active_tab_id,
                 &tree.items,
                 self.kind,
                 &self.name,
@@ -192,6 +212,7 @@ impl Documents {
         let end = self.offset as usize + rows.len();
         Ok(json!({
             "editor":info,"active":active,"snapshot_id":snapshot,
+            "active_tab_id":active_tab_id,"active_board_id":active_board_id,
             "counts":{"boards":count(Kind::Board),"schematics":count(Kind::Schematic),
                 "pages":count(Kind::Page),"pcbs":count(Kind::Pcb)},
             "total":total,"offset":self.offset,"next_offset":(end<total).then_some(end),"items":rows
@@ -218,6 +239,34 @@ mod tests {
            {"kind":"page","id":"b","name":"P1","parent_id":"s"}
         ]}))
         .unwrap()
+    }
+    #[test]
+    fn active_binding_survives_filters_and_detects_reopened_tabs() {
+        let make = |tab: &str| {
+            serde_json::from_value(json!({
+                "active_id":"a","active_kind":"page","active_tab_id":tab,"items":[
+                    {"kind":"board","id":"board","name":"Board"},
+                    {"kind":"schematic","id":"s","name":"Main","parent_id":"board"},
+                    {"kind":"page","id":"a","name":"P1","parent_id":"s"}
+                ]
+            }))
+            .unwrap()
+        };
+        let mut q: Documents =
+            serde_json::from_value(json!({"project":"Demo","kind":"pcb"})).unwrap();
+        let v = q.render(info(), make("one")).unwrap();
+        assert_eq!(v["total"], 0);
+        assert_eq!(v["active_board_id"], "board");
+        assert_eq!(v["active_tab_id"], "one");
+        q.expected_snapshot = v["snapshot_id"].as_str().map(str::to_owned);
+        assert_eq!(
+            q.render(info(), make("two")).unwrap_err().code,
+            "directory_changed"
+        );
+        assert_eq!(
+            q.render(info(), make(" ")).unwrap_err().code,
+            INVALID_REPLY.code
+        );
     }
     #[test]
     fn same_names_remain_distinct_and_active_is_not_filtered() {
@@ -317,6 +366,7 @@ mod tests {
                 Tree {
                     active_id: None,
                     active_kind: None,
+                    active_tab_id: None,
                     items: Vec::new(),
                 },
             )

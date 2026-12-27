@@ -37,6 +37,7 @@ const active_kind = now?.parentProjectUuid !== uuid ? null :
     now.documentType === 1 ? "page" : now.documentType === 3 ? "pcb" : null;
 return {
     active_kind,active_id:active_kind ? now.uuid ?? null : null,
+    active_tab_id:active_kind && typeof now.tabId==="string" ? now.tabId : null,
     items: [
         ...boards.map(x=>row("board",x,null)),
         ...schematics.map(x=>row("schematic",x,boardId("schematic",x))),
