@@ -402,6 +402,14 @@ impl Request {
                     code: "replacement_geometry",
                     message: "Candidate footprint label or numbered pin positions differ. Review schematic.substitution.",
                 },
+                "replacement_original_units" => Problem {
+                    code: "replacement_original_units",
+                    message: "On a multi-page schematic, the placed original device and its exact symbol must both identify a single unit in the current project or system library. Review its unit and library references before replacing it.",
+                },
+                "replacement_sibling_scope" => Problem {
+                    code: "replacement_sibling_scope",
+                    message: "Cannot exclude another placement of this reference on sibling pages. Check schematic.interfaces for shared designators and Unique IDs, ambiguous page names or unavailable sources. The automatic check supports up to 24 sibling pages.",
+                },
                 "wire_missing" => Problem {
                     code: "wire_missing",
                     message: "No unique native wire with this ID on the active page.",

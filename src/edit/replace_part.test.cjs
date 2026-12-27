@@ -88,9 +88,65 @@ function fixture() {
             config.afterSave?.();
             return !config.unsaved;}}
     };
-    return {...bind(eda,page,"project",f=>f()),counters,config,pins,current,wires,device,symbol,remote,neighbor,devices};
+    return {...bind(eda,page,"project",f=>f()),eda,counters,config,pins,current,wires,device,symbol,remote,neighbor,devices};
 }
 const yes=async()=>true;
+function multiPage(){
+    const ctx=fixture(),{eda,config,current}=ctx,checked=[];
+    config.extraPages=[{uuid:"B",name:"Two",parentSchematicUuid:"sch"},{uuid:"C",name:"Three",parentSchematicUuid:"other"}];
+    current.component.libraryUuid="project-library";
+    current.symbol={uuid:"placed-symbol",libraryUuid:"project-library",name:"R"};
+    const oldDevice={uuid:current.component.uuid,libraryUuid:"project-library",subPartNames:["U"],
+        association:{symbol:{uuid:"placed-symbol",libraryUuid:"project-library"}}};
+    const oldSymbol={...current.symbol,subPartNames:["U"]};
+    const readDevice=eda.lib_Device.get,readSymbol=eda.lib_Symbol.get,readSource=eda.sch_SourcePrimitiveComponent.get;
+    eda.lib_LibrariesList.getProjectLibraryUuid=async()=>"project-library";
+    eda.lib_Device.get=async(id,lib)=>lib==="project-library"&&id===oldDevice.uuid?oldDevice:readDevice(id,lib);
+    eda.lib_Symbol.get=async(id,lib)=>lib==="project-library"&&id===oldSymbol.uuid?oldSymbol:readSymbol(id,lib);
+    eda.sch_SourcePrimitiveComponent.get=async q=>{
+        if(q.primitiveId!=null) return readSource(q);
+        checked.push(q);
+        assert.deepEqual(q,{projectId:"project",schematicName:"Top",pageName:"Two",designator:"R1"});
+        return config.sibling??{ok:false,error:{code:"PRIMITIVE_NOT_FOUND"}};
+    };
+    return {...ctx,oldDevice,oldSymbol,checked};
+}
+
+test("a multi-page replacement checks the exact old library unit and named sources without opening a sibling",async()=>{
+    const ctx=multiPage(),{before}=await ctx.inspectReplacement(change);
+    assert.deepEqual(before.sibling_pages,["B"]);
+    const result=await ctx.replacePart(change,before,yes);
+    assert.equal(result.state,"verified");
+    assert.deepEqual(ctx.counters,{save:1,replace:1});
+    assert.ok(ctx.checked.length>=3);
+});
+test("unloaded sibling units, unresolved sources and conflicting loaded UIDs cannot authorize a replacement",async()=>{
+    for(const [reason,mutate] of [
+        ["replacement_original_units",c=>{c.oldDevice.subPartNames=["U","B"];}],
+        ["replacement_original_units",c=>{c.oldSymbol.subPartNames=["U","B"];}],
+        ["replacement_original_units",c=>{delete c.oldSymbol.subPartNames;}],
+        ["replacement_original_units",c=>{c.oldDevice.association.symbol.uuid="unrelated";}],
+        ["replacement_original_units",c=>{c.current.component.libraryUuid="personal";}],
+        ["replacement_sibling_scope",c=>{c.config.sibling={ok:true,value:{primitiveId:"b",designator:"R1",subPartName:"B"}};}],
+        ["replacement_sibling_scope",c=>{c.config.sibling={ok:false,error:{code:"PAGE_NOT_FOUND"}};}],
+        ["replacement_sibling_scope",c=>{const all=c.eda.sch_PrimitiveComponent.getAll;
+            c.eda.sch_PrimitiveComponent.getAll=async(type,loaded)=>loaded?
+                [...c.devices,{...c.current,primitiveId:"sibling",designator:"R3"}]:all();}]
+    ]){
+        const ctx=multiPage(),{before}=await ctx.inspectReplacement(change);
+        mutate(ctx);
+        assert.equal((await ctx.inspectReplacement(change)).issue,reason);
+        assert.equal((await ctx.replacePart(change,before,yes)).state,"rejected");
+        assert.deepEqual(ctx.counters,{save:0,replace:0});
+    }
+});
+test("a sibling found after native replacement prevents save and dispatch remains single-use",async()=>{
+    const ctx=multiPage(),{before}=await ctx.inspectReplacement(change);
+    ctx.config.afterReplace=()=>{ctx.config.sibling={ok:true,value:{primitiveId:"b",designator:"R1"}};};
+    const result=await ctx.replacePart(change,before,yes);
+    assert.equal(result.state,"unknown");
+    assert.deepEqual(ctx.counters,{save:0,replace:1});
+});
 test("source replacement preserves unique identity, placement, pin numbers and contacts",async()=>{
     const ctx=fixture();
     const {before}=await ctx.inspectReplacement(change);

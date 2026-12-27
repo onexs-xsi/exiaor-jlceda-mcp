@@ -510,13 +510,15 @@ const connectionReroute=(d,scene,next)=>{
 // just the tapped segment. Reject even same-net contacts outside this wire.
 const connectionBranch=(d,scene,next)=>{
     const wire=scene.wires.find(w=>w.id===d.id);
-    if(!wire || wire.net!==d.net || !wire.label || scene.markers.length ||
+    if(!wire || wire.net!==d.net || !wire.label ||
         wire.segments.length+d.points.length>256 ||
         scene.wires.some(w=>w!==wire && w.net.trim().toUpperCase()===d.net.toUpperCase()))return null;
     const prior=connectionBindings(scene,wire);
     if(!prior || prior.pins.length!==2)return null;
     const [x,y]=d.points[0], legs=drawingPath(d.points);
     if(!connectionEnds(legs))return null;
+    if(scene.markers.length && (scene.independentMarkers!==true || scene.markers.some(m=>
+        m.net.toUpperCase()===d.net.toUpperCase() || connectionHit(wire.segments,m) || connectionHit(legs,m)))) return null;
     const hits=wire.segments.filter(s=>drawingCovers(s,x,y));
     if(hits.length!==1)return null;
     const tapped=hits[0], [a,b,c,e]=tapped;
@@ -711,7 +713,8 @@ const commitConnection=async(d,before,matches,save)=>{
     const steps=[];
     const observed=async source=>{
         const current=await connectionScene(source,d);
-        if(!drawingEqual(scene,current)) return false;
+        if(!drawingEqual(scene,current) || d.kind==="branch_wire" && current.markers.length &&
+            current.independentMarkers!==true) return false;
         // A wire change can invalidate native component wrappers, even when
         // the marker fields did not change. Use the most recent readback.
         if(rename && current.netHandles) for(const [key,live] of current.netHandles)

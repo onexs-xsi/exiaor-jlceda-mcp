@@ -1,6 +1,6 @@
 // Reconcile the visible tab with its explicitly addressed native source record.
 // Source writes are asynchronous. Only read operations are polled after dispatch.
-const replacementAddress = async () => {
+const replacementAddress = async (directory=null) => {
     const sch=eda.dmt_Schematic;
     const parents=await sch.getAllSchematicsInfo();
     if(!Array.isArray(parents) || parents.some(s=>!s) || !connectionText(page.parentSchematicUuid) ||
@@ -15,7 +15,54 @@ const replacementAddress = async () => {
         s.parentSchematicUuid===parent.uuid && s.name===page.name);
     if(!connectionText(page.name) || pages.length!==1 || pages[0].uuid!==page.uuid ||
         pages[0].parentProjectUuid!=null && pages[0].parentProjectUuid!==uuid) return null;
+    if(directory){
+        const members=all.filter(p=>p.parentSchematicUuid===parent.uuid);
+        if(members.some(p=>!connectionText(p.uuid) || !connectionText(p.name) ||
+            p.parentProjectUuid!=null && p.parentProjectUuid!==uuid) ||
+            new Set(members.map(p=>p.uuid)).size!==members.length || new Set(members.map(p=>p.name)).size!==members.length)
+            return null;
+        for(const p of members) if(p.uuid!==page.uuid) directory.push({id:p.uuid,name:p.name});
+        directory.sort(connectionOrder);
+    }
     return {projectId:uuid,schematicName:parent.name,pageName:page.name};
+};
+// The batch getter explicitly omits unloaded sheets. Prove that the exact
+// original library device and symbol have at most one unit, then probe the
+// printed designator in each sibling's addressed source (no tab activation).
+const replacementSingleOriginal=async old=>{
+    const p=await parts.get(old.id);
+    if(!p || p.primitiveId!==old.id || p.uniqueId!==old.unique_id || p.designator!==old.designator ||
+        p.component?.uuid!==old.device_id || !connectionText(p.symbol?.uuid)) return false;
+    const refs=[p.component,p.symbol],sys=await eda.lib_LibrariesList.getSystemLibraryUuid();
+    if(!connectionText(sys)) return false;
+    const current=refs.every(r=>r.libraryUuid===sys)?null:await eda.lib_LibrariesList.getProjectLibraryUuid();
+    if(refs.some(r=>!connectionText(r.libraryUuid) || r.libraryUuid!==sys && r.libraryUuid!==current)) return false;
+    const [device,symbol]=await Promise.all([eda.lib_Device.get(p.component.uuid,p.component.libraryUuid),
+        eda.lib_Symbol.get(p.symbol.uuid,p.symbol.libraryUuid)]);
+    if(device?.uuid!==old.device_id || device.libraryUuid!==p.component.libraryUuid ||
+        symbol?.uuid!==p.symbol.uuid || symbol.libraryUuid!==p.symbol.libraryUuid ||
+        device.association?.symbol?.uuid!==symbol.uuid || device.association.symbol.libraryUuid!==symbol.libraryUuid)
+        return false;
+    const lists=[device.subPartNames,symbol.subPartNames];
+    if(lists.some(a=>!Array.isArray(a) || a.length>1 || a.some(n=>typeof n!=="string")))return false;
+    const named=lists.flat().filter(Boolean);
+    return named.length?named.every(n=>n===old.unit):old.unit==null || old.unit==="";
+};
+const replacementSiblings=async(address,directory,old)=>{
+    if(!directory.length) return true;
+    if(directory.length>24) return false;
+    const loaded=await parts.getAll("part",true);
+    if(!Array.isArray(loaded) || loaded.length>50000 || loaded.some(p=>p?.componentType!=="part"))return false;
+    const peers=loaded.filter(p=>p.uniqueId===old.unique_id || p.designator===old.designator);
+    if(peers.length!==1 || peers[0].primitiveId!==old.id || peers[0].uniqueId!==old.unique_id ||
+        peers[0].designator!==old.designator)return false;
+    for(let i=0;i<directory.length;i+=4){
+        const checked=await Promise.all(directory.slice(i,i+4).map(p=>eda.sch_SourcePrimitiveComponent.get({
+            ...address,pageName:p.name,designator:old.designator
+        })));
+        if(checked.some(r=>r?.ok!==false || r.error?.code!=="PRIMITIVE_NOT_FOUND")) return false;
+    }
+    return true;
 };
 const replacementPins = pins => {
     if(!Array.isArray(pins) || !pins.length || pins.length>512) return null;
@@ -149,11 +196,14 @@ const uniqueReplacement=async t=>{
     return false;
 };
 const inspectReplacement = async c => {
-    const address=await replacementAddress();
+    const directory=[],address=await replacementAddress(directory);
     const conflict={issue:"replacement_conflict"};
     if(!address || typeof eda.sch_SourcePrimitiveComponent?.replace!=="function") return conflict;
     const instance=await instanceAt(c.id,address);
     if(!instance || instance.part!==c.current_part || !connectionText(instance.footprint)) return conflict;
+    if(directory.length){
+        if(!await replacementSingleOriginal(instance).catch(()=>false))return {issue:"replacement_original_units"};
+    }
     // Native replace has no unit selector. Never authorize a multi-unit
     // candidate based on a selected unit that only add_part can request.
     const lib=await inspectPart({kind:"add_part",device_id:c.device_id,expected_part:c.expected_part});
@@ -175,8 +225,12 @@ const inspectReplacement = async c => {
     if(!drawingEqual(instance.pins,projected)) return {issue:"replacement_geometry"};
     const evidence=await replacementEvidence(instance);
     if(!evidence) return conflict;
+    const end=[];
+    if(!await replacementSiblings(address,directory,instance).catch(()=>false) ||
+        !drawingEqual(address,await replacementAddress(end)) || !drawingEqual(directory,end))
+        return {issue:"replacement_sibling_scope"};
     const {contacts,routes,proof}=evidence;
-    return {proof,before:{address,instance,candidate:t,contacts,routes,
+    return {proof,before:{address,instance,candidate:t,contacts,routes,sibling_pages:directory.map(p=>p.id),
         scope:"Native asynchronous source replacement. Page geometry and terminals only. The editor may reset instance fields. Check properties, PCB linkage and netlist. All pending edits on this page can be saved."}};
 };
 const replacePart = async (c,before,matches) => {
@@ -193,8 +247,12 @@ const replacePart = async (c,before,matches) => {
     const id=connectionText(reply.value?.primitiveId)?reply.value.primitiveId:null;
     const unclear={state:"unknown",id,source_accepted:true};
     if(!id || reply.value?.designator!==old.designator) return unclear;
+    let scopeLost=false;
     const verify=async()=>{
-        if(!await matches(false) || !drawingEqual(await replacementAddress(),address)) return false;
+        const directory=[];
+        if(!await matches(false)) return false;
+        if(!drawingEqual(await replacementAddress(directory),address) ||
+            !drawingEqual(directory.map(p=>p.id),before.sibling_pages)){scopeLost=true;return false;}
         const after=await instanceAt(id,address);
         if(!after || after.part!==c.expected_part || after.device_id===old.device_id ||
             candidate.unit && after.unit!==candidate.unit ||
@@ -203,8 +261,9 @@ const replacePart = async (c,before,matches) => {
         if(!await verifyPart({kind:"add_part",expected_part:c.expected_part},id,candidate)) return false;
         if(id!==old.id && (await parts.getAll(undefined,false)).some(t=>t.primitiveId===old.id)) return false;
         const evidence=await replacementEvidence(after);
-        return !!evidence && drawingEqual(evidence.contacts,contacts) &&
-            drawingEqual(evidence.proof,test.proof);
+        if(!evidence || !drawingEqual(evidence.contacts,contacts) || !drawingEqual(evidence.proof,test.proof)) return false;
+        scopeLost=!await replacementSiblings(address,directory,after).catch(()=>false);
+        return !scopeLost;
     };
     for(let i=0;i<10;i++){
         if(!await matches(false)) return unclear;
@@ -212,6 +271,7 @@ const replacePart = async (c,before,matches) => {
             const outcome=await finishPageChange({id,verify,matches,save:true});
             return {...outcome,source_accepted:true};
         }
+        if(scopeLost) return unclear;
         if(i<9) await new Promise(resolve=>setTimeout(resolve,300));
     }
     return unclear;

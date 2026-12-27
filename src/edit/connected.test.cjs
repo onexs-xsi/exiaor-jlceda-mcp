@@ -725,21 +725,49 @@ function emptyPair(options={}){
     return f;
 }
 
-test("a separately witnessed flag or port permits an independent pin route; conflicts stop both single and group planning",async()=>{
-    const d={...link,to:{...link.to,pin_id:"B"}};
+function witnessedMarkerPage(d,type){
+    const f=markerPage(d,type);
+    if(type==="netflag")powerLabels(f);
+    else f.eda.sch_PrimitiveAttribute={getAll:async id=>f.extra.filter(r=>r.data.parentId===id).map(r=>
+        ({primitiveId:r.id,parentPrimitiveId:id,key:r.data.key,value:r.data.value}))};
+    f.eda.sch_PrimitiveComponent.get=async id=>{
+        const m=f.devices.find(r=>r.primitiveId===id);
+        if(!m)return null;
+        return Object.fromEntries(Object.entries({PrimitiveId:m.primitiveId,ComponentType:m.componentType,
+            Net:m.net,X:m.x,Y:m.y,Rotation:m.rotation,Mirror:m.mirror}).map(([field,value])=>["getState_"+field,()=>value]));
+    };
+    return f;
+}
+test("tee branches keep a separate witnessed marker and stop on net alias, contact or lost witness",async()=>{
     const make=type=>{
-        const f=markerPage(d,type);
-        if(type==="netflag")powerLabels(f);
-        else f.eda.sch_PrimitiveAttribute={getAll:async id=>f.extra.filter(r=>r.data.parentId===id).map(r=>
-            ({primitiveId:r.id,parentPrimitiveId:id,key:r.data.key,value:r.data.value}))};
-        f.eda.sch_PrimitiveComponent.get=async id=>{
-            const m=f.devices.find(r=>r.primitiveId===id);
-            if(!m)return null;
-            return Object.fromEntries(Object.entries({PrimitiveId:m.primitiveId,ComponentType:m.componentType,
-                Net:m.net,X:m.x,Y:m.y,Rotation:m.rotation,Mirror:m.mirror}).map(([field,value])=>["getState_"+field,()=>value]));
-        };
+        const f=witnessedMarkerPage({...branch,net:"SIG"},type);
+        f.wires[0]=run("a",[2,0,10,0],"SIG");
+        f.devices.push(device("W",9,4));f.pins.W=[vertex("C",8,4)];
         return f;
     };
+    for(const type of ["netport","netflag"]){
+        const f=make(type);
+        f.wires.push(run("remote-wire",[16,0,20,0],f.port.net));
+        assert.equal((await f.apply(await f.plan(true))).state,"verified");
+        assert.deepEqual(f.calls,["a","save"]);
+    }
+    for(const alter of [
+        f=>{f.port.net="sig";f.extra[0].data.value="sig";},
+        f=>{f.port.x=7;f.port.y=0;},f=>{f.port.x=5;f.port.y=2;},
+        f=>{f.extra.push(row("ATTR","alias",{parentId:"mark",key:"Net Alias",value:"X"}));}
+    ]){
+        const f=make("netport");alter(f);
+        assert.equal((await f.inspect()).issue,"connection_conflict");
+        assert.deepEqual(f.calls,[]);
+    }
+    const f=make("netport"),plan=await f.plan(true);
+    f.onWire=w=>{f.eda.sch_PrimitiveAttribute.getAll=async()=>[];return w;};
+    assert.equal((await f.apply(plan)).state,"unknown");
+    assert.deepEqual(f.calls,["a"]);
+});
+test("a separately witnessed flag or port permits an independent pin route; conflicts stop both single and group planning",async()=>{
+    const d={...link,to:{...link.to,pin_id:"B"}};
+    const make=type=>witnessedMarkerPage(d,type);
     const group=new AsyncFunction("eda","req","uuid",["page","source_guard","page_evidence","drawing","connected","connection_plan"].map(load).join("\n"));
     const batch=f=>group(f.eda,{input:{page_id:"sheet",connections:[d],completed_ids:[]}},"project");
     for(const type of ["netport","netflag"]){
