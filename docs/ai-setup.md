@@ -2,11 +2,13 @@
 
 在 Windows 上用 PowerShell 7.2 或更新版本，从已核实来源的仓库根目录运行 [setup-mcp.ps1](../scripts/setup-mcp.ps1)。不需要管理员权限、已启动的 EDA 或已发布的安装包。脚本不安装依赖，不猜测客户端路径，不改工具授权。请先查看本地脚本，不要把远程响应直接交给解释器执行。
 
+运行 MCP、构建 CLI、配置通用 JSON 和 VS Code 均不需要 Python。新建 Codex 配置也可直接完成。只有自动合并已含设置的 Codex 文件需要额外的本机 TOML 解析器。
+
 **给 AI 的操作边界**　先让用户指定要使用的程序来源、客户端和配置路径。没有授权时只生成片段或预览。只在用户已授权的范围内执行程序、构建、联网取依赖、写入或还原配置。授权范围不明时先停在相应步骤。不要把已有配置、凭据、备份或完整本机路径贴进对话。
 
 ## 1. 选择程序
 
-**已有可信的本地 exe**　直接指定准备长期使用的完整路径。先看本地摘要和配置片段。这一步不执行该程序，也不读取客户端配置。
+**已有可信的本地 exe**　直接指定准备长期使用的完整路径，不要从压缩包临时目录或随时会被覆盖的构建目录接入。路径可含中文和空格，在输入提示中可直接粘贴资源管理器复制的路径。脚本会去掉路径外层的一对双引号。先看本地摘要和配置片段。这一步不执行该程序，也不读取客户端配置。
 
 ```powershell
 $setup = (Resolve-Path -LiteralPath '.\scripts\setup-mcp.ps1').Path
@@ -39,7 +41,7 @@ $sha = $build.sha256
 
 ## 2. 预览并验证 stdio
 
-按实际配置文件的格式选择 `-Client`。所有模式只添加 `exiaor-jlceda-mcp`，可执行路径和参数分开，唯一参数是 `serve`。
+按实际配置文件的格式选择 `-Client`。所有模式只添加 `exiaor-jlceda-mcp`，`command` 是程序的绝对路径，`args` 是只含 `serve` 的数组。即使路径含空格，也不要在 `command` 的值中再嵌套引号、拼接参数或加上命令解释器。
 
 | 客户端模式 | 配置文件 | 使用的服务集合 |
 | --- | --- | --- |
@@ -47,30 +49,39 @@ $sha = $build.sha256
 | `VSCode` | [VS Code 管理的 mcp.json](https://code.visualstudio.com/docs/agents/reference/mcp-configuration)，例如工作区 `.vscode/mcp.json` | `servers`，每项带 `"type":"stdio"` |
 | `Codex` | [Codex 的 config.toml](https://developers.openai.com/codex/mcp/) | `[mcp_servers.exiaor-jlceda-mcp]` |
 
+不能只看扩展名选择模式。VS Code 工作区请用 `-Client VSCode` 指向 `.vscode\mcp.json`。通用 JSON 的 `mcpServers` 配置放在该文件中不会被按 VS Code 服务加载。
+
 在第一步使用的同一个 PowerShell 窗口中继续。关闭会自动写回配置的客户端。目标必须是本地盘的绝对路径，父目录须已存在。脚本拒绝链接、重解析点、设备路径、路径变量和网络盘。配置限 UTF-8，合并前后各不超过 4 MiB。
 
 ```powershell
 $client = Read-Host 'Json、VSCode 或 Codex'
 $config = Read-Host '客户端配置文件的绝对路径'
 $options = @('-Client', $client, '-Executable', $exe, '-Sha256', $sha, '-ConfigPath', $config)
-if ($client -eq 'Codex' -and (Test-Path -LiteralPath $config -PathType Leaf)) {
-    $options += @('-Python', (Read-Host '可信 Python 3.11+ 的 python.exe 绝对路径'))
-}
+# 仅在自动合并已含设置的 Codex 配置时，取消下一行注释。
+# $options += @('-Python', (Read-Host '可信 Python 3.11+ 的 python.exe 绝对路径'))
 $preview = pwsh -NoProfile -File $setup @options | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0 -or !$preview.check.shutdown) { throw '未通过预览和自检' }
 $preview
 ```
 
-省略 `-ConfigPath` 仅生成片段。省略 `-Sha256` 不运行服务程序。提供摘要时，脚本先比对程序字节，再执行 `check`。它启动同一 exe 的 `serve` 子进程，检查 MCP 初始化、ping、四个工具入口、`eda_read` 读取 `server.info` 以及正常退出。此步骤不连接 EDA，也不能证明外部客户端已经加载新配置。
+省略 `-ConfigPath` 仅生成片段。省略 `-Sha256` 不运行服务程序。提供摘要时，脚本先比对程序字节，再执行 `--version` 和 `check`，核对程序名称与两次应答中的版本。`check` 启动同一 exe 的 `serve` 子进程，检查 MCP 初始化、ping、四个工具入口、`eda_read` 读取 `server.info` 以及正常退出。此步骤不连接 EDA，无法证明程序来源或客户端已加载新配置。旧程序若缺少自检或入口，先换成已核实的版本。较新的能力仍需在客户端用 `eda_find` 查询，同一版本号也可能对应不同提交和字节。
 
-已有 Codex 文件需要明确指定受信任的 [Python 3.11+](https://docs.python.org/3/library/tomllib.html)。脚本通过标准输入把文本交给本机标准库 `tomllib` 校验，不安装 Python 包。生成片段和全新 Codex 文件不需要 Python。普通 JSON 严格解析，VS Code 模式允许注释与末尾逗号。重复键、同名异配、不能安全追加的 TOML 表都会中止。同名配置完全相同时，`change` 为 `unchanged`，无需写入。
+全新、空白或仅有注释的 Codex 配置可直接使用。自动合并已含设置的 Codex 文件时，明确指定可信的 [Python 3.11+](https://docs.python.org/3/library/tomllib.html)。脚本通过标准输入把文本交给本机标准库 `tomllib` 校验，不安装 Python 包。没有解释器时可只生成配置片段供人工核对，保留已有配置。手工编辑不生成脚本还原回执。
+
+```powershell
+$result = pwsh -NoProfile -File $setup -Client Codex -Executable $exe -Sha256 $sha | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw '未通过自检' }
+$result.snippet
+```
+
+普通 JSON 严格解析，VS Code 模式允许注释与末尾逗号。重复键、同名异配、不能安全追加的 TOML 表都会中止。同名配置完全相同时，`change` 为 `unchanged`，无需写入。
 
 ## 3. 明确授权后合并
 
-核对 `config_path`、`snippet`、程序摘要、`check`、`before_sha256` 和 `after_sha256`。首次创建时 `before_sha256` 为 `absent`。只在用户确认 `create` 或 `merge` 的目标和内容后执行。
+核对 `config_path`、`snippet`、程序摘要、`check`、`before_sha256` 和 `after_sha256`。首次创建时 `before_sha256` 为 `absent`。`-ExpectedConfig` 只核对修改前的内容。建议同时传入本次预览的 `plan_id`，把客户端类型、两条路径、程序摘要和配置前后摘要一起锁定，避免两个尚未创建或内容相同的文件混用。这个标识只作比对，不能替代用户授权。只在用户确认 `create` 或 `merge` 的目标和内容后执行。
 
 ```powershell
-$receipt = pwsh -NoProfile -File $setup @options -ExpectedConfig $preview.before_sha256 -Apply | ConvertFrom-Json
+$receipt = pwsh -NoProfile -File $setup @options -ExpectedConfig $preview.before_sha256 -ExpectedPlan $preview.plan_id -Apply | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0) { throw '请先核对配置和备份，不要直接重试' }
 $receipt
 ```

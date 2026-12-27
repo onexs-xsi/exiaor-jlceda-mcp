@@ -8,6 +8,7 @@ param(
     [Parameter(ParameterSetName='Setup')] [string]$Sha256,
     [Parameter(ParameterSetName='Setup')] [string]$Python,
     [Parameter(ParameterSetName='Setup')] [string]$ExpectedConfig,
+    [Parameter(ParameterSetName='Setup')] [string]$ExpectedPlan,
     [Parameter(ParameterSetName='Setup')]
     [Parameter(ParameterSetName='Restore', Mandatory)] [string]$ConfigPath,
     [Parameter(ParameterSetName='Setup')]
@@ -22,6 +23,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $server = 'exiaor-jlceda-mcp'
+$bindPlan = $PSBoundParameters.ContainsKey('ExpectedPlan')
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 $failure = '无法完成本机部署，请核对路径、权限和输入。'
 $recovery = $null
@@ -37,7 +39,12 @@ function Get-ByteHash([byte[]]$Bytes) {
 
 # Only accept literal paths on local drives. Inspect ancestors as well as the leaf.
 function Get-LocalPath([string]$Path, [switch]$MayCreate, [switch]$Directory) {
+    # Explorer's Copy as path surrounds a literal path with one pair of quotes.
+    if ($Path.Length -gt 1 -and $Path[0] -ceq '"' -and $Path[-1] -ceq '"') {
+        $Path = $Path.Substring(1,$Path.Length-2)
+    }
     $p = $Path.Replace('/', '\')
+    if ($Directory -and $p.EndsWith('\')) { $p = $p.Substring(0,$p.Length-1) }
     if ($p -notmatch '^[A-Za-z]:\\[^\\]' -or $p.Substring(3) -match '[:*?"<>|\p{Cc}]' -or
         $p -match '\$\{|%[^%\\]+%' -or [IO.Path]::GetFullPath($p) -cne $p -or
         [IO.DriveInfo]::new($p.Substring(0,3)).DriveType -notin 'Fixed','Removable') {
@@ -114,14 +121,28 @@ function Invoke-LocalProbe([string]$Program,[string[]]$Arguments,[string]$Data='
 }
 
 function Test-Stdio([string]$Program) {
-    $reply = (Invoke-LocalProbe $Program @('check')) | ConvertFrom-Json -AsHashtable
-    if ($reply.ping -isnot [bool] -or !$reply.ping -or $reply.shutdown -isnot [bool] -or !$reply.shutdown -or
-        $reply.version -isnot [string] -or $reply.version -cnotmatch '^\d+\.\d+\.\d+([.-][A-Za-z0-9.-]+)?\z' -or
-        $reply.protocol -isnot [string] -or $reply.protocol -cnotmatch '^\d{4}-\d{2}-\d{2}\z' -or
-        $reply.entries -isnot [array] -or $reply.entries.Length -ne 4 -or
-        ($reply.entries -join ',') -cne 'eda_find,eda_read,eda_schema,eda_write') {
-        Stop-Setup 'check 未确认预期版本、stdio 握手、四个入口和正常退出。'
+    # Compatibility checks only. Trust is established separately before execution.
+    $identity = Invoke-LocalProbe $Program @('--version')
+    if (!$identity.StartsWith("$server ",[StringComparison]::Ordinal)) {
+        Stop-Setup '--version 返回的程序名称不匹配，请核对所选文件。'
     }
+    $version = $identity.Substring($server.Length + 1)
+    $parsed = $null
+    if ($version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.+-]+)?\z' -or
+        ![semver]::TryParse($version,[ref]$parsed)) {
+        Stop-Setup '--version 未返回有效版本号。'
+    }
+    try {
+        $reply = (Invoke-LocalProbe $Program @('check')) | ConvertFrom-Json -AsHashtable
+        $date = [datetime]::MinValue
+        $valid = $reply.version -is [string] -and [string]::Equals($version,$reply.version) -and
+            $reply.protocol -is [string] -and [datetime]::TryParseExact($reply.protocol,'yyyy-MM-dd',
+                [Globalization.CultureInfo]::InvariantCulture,'None',[ref]$date) -and
+            $reply.ping -is [bool] -and $reply.ping -and $reply.shutdown -is [bool] -and $reply.shutdown -and
+            $reply.entries -is [array] -and $reply.entries.Length -eq 4 -and
+            [string]::Equals(($reply.entries -join ','),'eda_find,eda_read,eda_schema,eda_write')
+    } catch { $valid = $false }
+    if (!$valid) { Stop-Setup 'check 无法确认版本一致、stdio 握手、四个入口和正常退出。旧程序可能不支持自检，请核对来源并更新。' }
     return @{version=$reply.version;protocol=$reply.protocol;entries=$reply.entries;ping=$true;shutdown=$true}
 }
 
@@ -215,12 +236,12 @@ function Merge-JsonConfig([string]$Text,[string]$Group,[string]$Command) {
                 if ($service.Name -ne $server) { continue }
                 $v = $service.Value
                 try {
-                    if ($service.Name -ceq $server -and $v.ValueKind -eq 'Object' -and
+                    if ([string]::Equals($service.Name,$server) -and $v.ValueKind -eq 'Object' -and
                         @($v.EnumerateObject()).Count -eq $entry.Count -and
                         [string]::Equals($v.GetProperty('command').GetString(),$Command) -and
                         $v.GetProperty('args').GetArrayLength() -eq 1 -and
-                        $v.GetProperty('args')[0].GetString() -ceq 'serve' -and
-                        ($Group -cne 'servers' -or $v.GetProperty('type').GetString() -ceq 'stdio')) {
+                        [string]::Equals($v.GetProperty('args')[0].GetString(),'serve') -and
+                        ($Group -cne 'servers' -or [string]::Equals($v.GetProperty('type').GetString(),'stdio'))) {
                         return $Text
                     }
                 } catch { }
@@ -240,6 +261,10 @@ function Merge-JsonConfig([string]$Text,[string]$Group,[string]$Command) {
 }
 
 function Merge-TomlConfig([string]$Text,[string]$Snippet) {
+    # Empty lines and standalone comments cannot define or close TOML tables.
+    if ($Text -cmatch '\A(?>[ \t]+|\r?\n|#[^\x00-\x08\x0a-\x1f\x7f]*)*\z') {
+        return $Text + [Environment]::NewLine + $Snippet
+    }
     if (!$Python) { Stop-Setup '检查已有 Codex 配置需要 -Python 指向受信任的 Python 3.11+ 解释器。' }
     $interpreter = Get-LocalPath $Python
     if ([IO.Path]::GetFileName($interpreter) -ne 'python.exe') { Stop-Setup '请指定 python.exe。' }
@@ -318,6 +343,9 @@ function Set-ClientConfig([string]$Program,[string]$Hash) {
     $path = $null
     if ($ConfigPath) {
         $path = Get-LocalPath $ConfigPath -MayCreate
+        if ($Client -eq 'Json' -and [IO.Path]::GetFileName([IO.Path]::GetDirectoryName($path)) -eq '.vscode') {
+            Stop-Setup 'VS Code 工作区请用 -Client VSCode 并指定 .vscode\mcp.json。'
+        }
         if (($Client -eq 'Json' -and [IO.Path]::GetExtension($path) -ne '.json') -or
             ($Client -eq 'VSCode' -and [IO.Path]::GetFileName($path) -ne 'mcp.json') -or
             ($Client -eq 'Codex' -and [IO.Path]::GetFileName($path) -ne 'config.toml')) {
@@ -325,7 +353,9 @@ function Set-ClientConfig([string]$Program,[string]$Hash) {
         }
         $before = Read-Config $path
     }
-    if ($ExpectedConfig -and $ExpectedConfig -ne $before.hash) { Stop-Setup '配置与预览时不同，请重新核对。' }
+    if ($ExpectedConfig -and ($ExpectedConfig -notmatch '^(absent|[a-f0-9]{64})\z' -or $ExpectedConfig -ne $before.hash)) {
+        Stop-Setup '配置与预览时不同，请重新核对。'
+    }
     if ($Client -eq 'Codex') {
         $snippet = @("[mcp_servers.$server]",('command = "' + $Program.Replace('\','\\') + '"'),
                      'args = ["serve"]','') -join [Environment]::NewLine
@@ -335,7 +365,7 @@ function Set-ClientConfig([string]$Program,[string]$Hash) {
     }
     $result = [ordered]@{operation='setup';client=$Client;service=$server;executable=$Program;sha256=$Hash
         check=$null;snippet=$snippet;config_path=$path;before_sha256=$before.hash
-        after_sha256=$null;change='snippet';applied=$false}
+        after_sha256=$null;plan_id=$null;change='snippet';applied=$false}
     if ($path) {
         if ($before.hash -eq 'absent') { $next = $snippet; $result.change = 'create' }
         else {
@@ -350,7 +380,15 @@ function Set-ClientConfig([string]$Program,[string]$Hash) {
         $bytes = $utf8.GetBytes($next)
         if ($bytes.Length -gt 4MB) { Stop-Setup '合并后配置超过 4 MiB，未修改。' }
         $result.after_sha256 = Get-ByteHash $bytes
+        # Keep the original byte precondition and optionally bind the reviewed
+        # client, paths and resulting bytes too. Local paths exclude controls.
+        $plan = @('mcp-setup-v1',$Client.ToLowerInvariant(),$path,$Program,$Hash,
+                  $before.hash,$result.after_sha256) -join [char]10
+        $result.plan_id = Get-ByteHash $utf8.GetBytes($plan)
         if ($result.after_sha256 -ceq $before.hash) { $result.change = 'unchanged' }
+    }
+    if ($bindPlan -and ($ExpectedPlan -cnotmatch '^[0-9a-f]{64}\z' -or $ExpectedPlan -cne $result.plan_id)) {
+        Stop-Setup '预览标识与程序、客户端、配置路径或内容不一致，未修改配置。'
     }
     if ($Sha256) { $result.check = Test-Stdio $Program }
     if ($Apply -and $result.change -ne 'unchanged') {
