@@ -125,7 +125,7 @@
 
   function saveDocument(v,s) {
     const r=s.request;
-    const actions={stay:['save_active','当前文档已保存并读回'],close:['save_close','已保存并关闭目标标签'],
+    const actions={stay:['save_active','宿主已确认保存，当前内容读回一致'],close:['save_close','宿主已确认保存并关闭目标标签'],
       reopen:['save_reopen','已重开文档，读回内容一致']};
     if (!obj(r) || !Object.hasOwn(actions,r.after_save) || !text(r.project_id) || !text(r.project) ||
         !plan(s.plan_id) || v.plan_id!==s.plan_id || !hash(v.scope_id) || !hash(v.before_revision) ||
@@ -174,6 +174,7 @@
     if(!req || !plan(s.plan_id)||s.plan_id!==v.plan_id || v.operation!=='save_pages' ||
        !matching(req.document_id,v.page_id) || !hash(req.scope_id) || v.scope_id!==req.scope_id ||
        v.state!=='verified'||v.verified!==true||v.saved!==true ||v.host_accepted!==true ||
+       v.dispatched!==true||v.transport_error!=null||
        v.phase!=='complete'||v.active_restored!==true||v.independent_persistence_verified!==false ||
        !Array.isArray(req.page_ids) || req.page_ids[0]!==v.page_id || req.page_ids.length!==v.verified_pages ||
        req.page_ids.length<2 || req.page_ids.length>12 || !req.page_ids.every(text) ||

@@ -16,6 +16,10 @@ const VISIT: &str = concat!(
     "\n",
     include_str!("../group_save.js")
 );
+const REPLY_LIMIT: Problem = Problem {
+    code: "page_reply_too_large",
+    message: "All page sources, guards and escaped UTF-8 reply metadata must fit in 15 MiB. No save was requested. Inspect the open tabs and use the editor for this group.",
+};
 const INTERRUPTED: Problem = Problem {
     code: "page_review_interrupted",
     message: "Could not confirm all open sibling pages. Check editor.tabs and the active selection. No save was requested during review.",
@@ -169,6 +173,9 @@ impl ReviewPages {
         let (_, mut raw) = invoke_bound(target, VISIT, q, Some(&scene.info))
             .await
             .map_err(|_| INTERRUPTED)?;
+        if raw["phase"] == "reply_limit" && raw["dispatched"] == false && raw["saved"] == false {
+            return Err(REPLY_LIMIT);
+        }
         if raw["state"] != "reviewed"
             || raw["phase"] != "complete"
             || raw["dispatched"] != false
@@ -286,6 +293,7 @@ impl Action for SavePages {
         lease.finish(&receipt)?;
         match state {
             "verified" => Ok(receipt),
+            "rejected" if raw["phase"] == "reply_limit" => Err(REPLY_LIMIT),
             "rejected" => Err(STALE),
             "save_failed" => Err(Problem {
                 code: "save_failed",

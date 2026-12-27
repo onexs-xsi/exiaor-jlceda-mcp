@@ -9,6 +9,16 @@ let phase="start",saved=false,dispatched=false;
 // A previous visit is not evidence of the active focus after a later native
 // call. Only a successful final binding check can confirm restoration.
 const response=(state,extra={})=>({state,phase,saved,dispatched,active_restored:null,...extra});
+// editor::run caps the complete CLI response at 16 MiB. Measure the UTF-8
+// JSON for all returned source, guards, identifiers and metadata together.
+// Reserve another MiB for the external envelope and serializer overhead.
+const fitsReply=(pages,source)=>{
+    const data={...response("verified"),phase:"complete",saved:true,dispatched:true,
+        active_restored:true,pages,source};
+    const json=JSON.stringify({editor_version:version,project:friendlyName,project_id:uuid,data});
+    const budget=15*1024*1024;
+    return json.length<=budget && new TextEncoder().encode(json).byteLength<=budget;
+};
 const sameTable=(a,b)=>{
     if(!a||!b||a.unbound.length||b.unbound.length)return false;
     const mapping=s=>s.items.map(({kind,id,name,schematic_id,tab_id})=>[kind,id,name,schematic_id,tab_id]);
@@ -71,16 +81,22 @@ const visit=async(checks)=>{
     }
     if(!restored || samples.length!==rows.length || checks && samples.length!==checks.length ||
         !await confirmSaveBinding(origin,true))return null;
-    return samples;
+    const source=await eda.sys_FileManager.getDocumentSource();
+    if(!source || guardSource(source,main,"SCH_PAGE")!==origin.guard || !await sameActive(first.focus))return null;
+    if(!fitsReply(samples,source)){
+        phase=dispatched?"readback_limit":"reply_limit";
+        return null;
+    }
+    return {pages:samples,source};
 };
 
 try {
     if(request.mode==="review") {
         phase="review";
-        const pages=await visit(null);
-        if (!pages || expires())return response("interrupted");
+        const checked=await visit(null);
+        if (!checked || expires())return response("interrupted");
         phase="complete";
-        return response("reviewed",{pages,active_restored:true});
+        return response("reviewed",{pages:checked.pages,active_restored:true});
     }
     phase="precondition";
     if(request.mode!=="save" || !Array.isArray(request.checks) ||
@@ -92,13 +108,10 @@ try {
     if(ok!==true)return response("unknown");
     saved=true;
     phase="readback";
-    const pages=await visit(request.checks);
-    if(!pages)return response("unknown");
-    const source=await eda.sys_FileManager.getDocumentSource();
-    if(!source || guardSource(source,main,"SCH_PAGE")!==origin.guard || !await confirmSaveBinding(origin,true))
-        return response("unknown");
+    const readback=await visit(request.checks);
+    if(!readback || !await confirmSaveBinding(origin,true))return response("unknown");
     phase="complete";
-    return response("verified",{pages,source,active_restored:true});
+    return response("verified",{...readback,active_restored:true});
 } catch {
     return response(dispatched?"unknown":"interrupted");
 }

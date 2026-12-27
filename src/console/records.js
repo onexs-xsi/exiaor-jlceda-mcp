@@ -57,6 +57,7 @@
     unconfirmed: "缺少可核对的摘要", not_applicable: "本次操作不涉及备份",
   };
   const phases = {
+    reply_limit:"派发前回执容量检查",readback_limit:"保存后读回容量检查",review:"关联页核对",
     before_close:"关闭前核对",close:"关闭",closed_readback:"关闭后核对",reopen:"重开",wait_reopen:"等待就绪",reopen_readback:"重开读回",
     precondition: "执行前检查", mutation: "修改", readback: "读回", document_delta: "文档差异核对",
     before_save: "保存前检查", save: "保存", after_save: "保存后读回", saved_readback: "保存后读回", complete: "完成",
@@ -343,7 +344,47 @@
       currentPlan = "";highlight();
       details.replaceChildren();detailStatus.textContent = "";details.setAttribute("aria-busy", "false");
     });
-    function receipt(reply) {
+    // Only the current user selection can identify a page after reconnecting.
+    // Never infer that the companion sheets are also active, saved or restored.
+    function pageChoice() {
+      const {project,project_id,window_id,document_id,page_id,schematic_id,pcb_id}=ui.context()||{};
+      return {project,project_id,window_id,document_id,page_id,schematic_id,pcb_id};
+    }
+    function repeatCheck(reply,snapshot) {
+      const intent=reply.intent;
+      const pages=[intent.page_id,...(intent.related_pages??[]).map(p=>p.id)];
+      const {scope,detail,history,directory}=snapshot;
+      const eligible=validPlan(reply.plan_id) && pages.length>=2 && pages.length<=12 &&
+        new Set(pages).size===pages.length && scope.project && scope.project_id===intent.project_id &&
+        /^[a-f0-9]{64}$/.test(scope.window_id) && scope.schematic_id && !scope.pcb_id &&
+        (!intent.save_schematic_id || scope.schematic_id===intent.save_schematic_id) &&
+        scope.page_id && scope.page_id===scope.document_id && pages.includes(scope.page_id) &&
+        (!project || project===scope.project_id);
+      details.append(note('请在桌面工程页核实当前窗口、父原理图与活动页。每次仅读取选中的一页，其他页须分别对照。'));
+      if(!intent.save_schematic_id)details.append(note('这份早期记录缺少父原理图 ID。只能核对当前各页的归属，原归属缺少证据。','warn'));
+      if(!eligible){
+        details.append(note('请在编辑器中选中清单内的图页，在中控台刷新目标后重新查询计划号。','warn'));
+        return;
+      }
+      const chosen=scope.page_id===intent.page_id?'原活动页':'关联页 '+pages.indexOf(scope.page_id);
+      details.append(note(chosen+' · '+scope.page_id+' · '+
+        (intent.window_id===scope.window_id?'原窗口':'重连窗口')+' · 只预填核对参数。'));
+      const check=button('带入本页只读对照','rec-text-btn','search',()=>{
+        if(!live() || !details.contains(check))return;
+        const now=pageChoice();
+        if(plan.input.value!==reply.plan_id || detail!==detailVersion || history!==historyVersion ||
+            directory!==ui.documents?.() || Object.keys(scope).some(k=>scope[k]!==now[k])){
+          ui.notify('目标、工程历史或计划已变化，请重新选择当前活动页并重新查询计划。','error');
+          return;
+        }
+        const {project,project_id,window_id,schematic_id,page_id}=now;
+        ui.go('tools',{id:'operation.recheck',args:{project,project_id,window_id,
+          document_id:page_id,plan_id:reply.plan_id,save_schematic_id:schematic_id}});
+      });
+      details.append(check);
+    }
+
+    function receipt(reply,snapshot) {
       const intent = reply.intent || {}, result = reply.result || {}, recovery = reply.recovery || {};
       const summary = element("div", "rec-result-head");
       summary.append(element("strong", "", reply.state === "cancelled" ? "取消桌面计划" : opName(intent.operation || result.operation)),badge(reply.state));
@@ -382,14 +423,39 @@
       }
       if (result.phase) dataRow(meta, "执行阶段", valueOf(phases, result.phase, result.phase));
       if (typeof intent.save === "boolean") dataRow(meta, "请求保存", boolText(intent.save));
-      if (reply.state !== "cancelled" && reply.result) {
+      const grouped=intent.operation==='save_pages';
+      const nativeSave=grouped||['save_active','save_close','save_reopen'].includes(intent.operation);
+      if (nativeSave) {
+        const accepted=result.saved===true && result.host_accepted===true &&
+          (!grouped || result.dispatched===true && result.transport_error==null) &&
+          result.operation===intent.operation && result.state===reply.state && result.before_revision===intent.revision &&
+          result.scope_id && result.scope_id===intent.scope_id && (intent.page_id||intent.pcb_id)===(result.page_id||result.pcb_id);
+        if(grouped) {
+          dataRow(meta,'原理图 ID',intent.save_schematic_id,true);
+          dataRow(meta,'原窗口标识',intent.window_id,true);
+          for(const [i,row] of (intent.related_pages??[]).entries())
+            dataRow(meta,'关联页 '+(i+1)+' ID',row.id,true);
+          dataRow(meta,'已进入原生保存调用',boolText(result.dispatched));
+          dataRow(meta,'原活动页已恢复',boolText(result.active_restored));
+        }
+        dataRow(meta,'宿主确认保存',accepted?'是':result.saved===false&&result.host_accepted===false?'否':'未核实');
+        if (result.phase==='reply_limit' && result.dispatched===false)
+          details.append(note('关联页和活动页的预计回执过大，执行前已停止。请在桌面编辑器内核实保存。','warn'));
+        if (result.phase==='readback_limit' && result.dispatched===true)
+          details.append(note('保存调用后的完整读回超出容量，未能核实全部图页。请逐页检查，勿自动重试。','warn'));
+        if (result.transport_error)
+          details.append(note('桌面链路未完成核验，保存结果未知。请核对当前工程和各页内容，勿自动重试。','warn'));
+        if (recovery.missing_save_field)
+          details.append(note('回执缺少核验字段 '+recovery.missing_save_field+'，无法确认保存和读回。请保留原记录。','warn'));
+        details.append(note('宿主确认与当时的内容读回不能证明磁盘已持久化或云端已同步。'));
+      } else if (reply.state !== "cancelled" && reply.result) {
         for (const [key,name] of [["accepted","宿主已接受"],["applied","变更已应用"],["saved",replacement ? "宿主报告保存成功" : "已保存"]])
           if (Object.hasOwn(result,key)) dataRow(meta, name, boolText(result[key]));
       }
       if (intent.project_id && project && intent.project_id !== project)
         details.append(note("该计划的工程 ID 与左侧历史筛选不同。请核对下方工程信息。","warn"));
       if (Array.isArray(result.primitive_ids)) dataRow(meta,"已读回图元",result.primitive_ids.join("、"),true);
-      if (Number.isSafeInteger(result.verified_pages)) dataRow(meta,"已核对图页数",String(result.verified_pages));
+      if (reply.state==="verified" && result.verified===true && Number.isSafeInteger(result.verified_pages)) dataRow(meta,"已核对图页数",String(result.verified_pages));
       if (Number.isSafeInteger(result.planned_steps)) dataRow(meta,"已核实步骤",
         (Number.isSafeInteger(result.confirmed_steps)?result.confirmed_steps:"待查")+" / "+result.planned_steps);
       if (typeof result.closed==="boolean") dataRow(meta,"已关闭目标标签",boolText(result.closed));
@@ -399,18 +465,22 @@
       if(Array.isArray(intent.previous_order))dataRow(meta,"原图页次序",intent.previous_order.join(" → "),true);
       details.append(summary,meta);
       const targetDoc=intent.page_id||intent.pcb_id;
-      if(reply.backup_verified && recovery.revision_matches===true && intent.project_id && targetDoc && reply.state!=="corrupt") {
-        const check=button(structure?"对照备份锚点":"对照当前文档","rec-text-btn","search",()=>{
-          if(!live() || !details.contains(check) || plan.input.value!==reply.plan_id) return;
-          const ctx=ui.context() || {};
-          if (ctx.project_id!==intent.project_id || !ctx.project || (ctx.window_id && intent.window_id && ctx.window_id!==intent.window_id)) {
-            ui.notify("请先在桌面工程页连接原窗口和工程。","error");return;
-          }
-          const window_id=intent.window_id||ctx.window_id;
-          ui.go("tools",{id:"operation.recheck",args:{project:ctx.project,project_id:intent.project_id,
-            ...(window_id?{window_id}:{}),document_id:targetDoc,plan_id:reply.plan_id}});
-        });
-        details.append(check);
+      if(reply.backup_verified===true && recovery.revision_matches===true && intent.project_id && targetDoc && reply.state!=="corrupt") {
+        if (grouped) {
+          repeatCheck(reply,snapshot);
+        } else {
+          const check=button(structure?"对照备份锚点":"对照当前文档","rec-text-btn","search",()=>{
+            if(!live() || !details.contains(check) || plan.input.value!==reply.plan_id) return;
+            const ctx=ui.context() || {};
+            if (ctx.project_id!==intent.project_id || !ctx.project || (ctx.window_id && intent.window_id && ctx.window_id!==intent.window_id)) {
+              ui.notify("请先在桌面工程页连接原窗口和工程。","error");return;
+            }
+            const window_id=intent.window_id||ctx.window_id;
+            ui.go("tools",{id:"operation.recheck",args:{project:ctx.project,project_id:intent.project_id,
+              ...(window_id?{window_id}:{}),document_id:targetDoc,plan_id:reply.plan_id}});
+          });
+          details.append(check);
+        }
       }
       if(structure) details.append(note("备份和文档对照只涉及操作前的活动图纸。请另在工程目录核对目标标识、名称与归属。结果不明时不要重复执行。"));
       if (replacement && reply.state === "unknown" && result.source_accepted === true)
@@ -501,6 +571,7 @@
     }
     async function lookup(id) {
       const ticket = ++detailVersion;
+      const snapshot={detail:ticket,history:historyVersion,scope:pageChoice(),directory:ui.documents?.()};
       currentPlan = validPlan(id) ? id : "";highlight();
       details.replaceChildren();details.setAttribute("aria-busy","false");
       if (!validPlan(id)) {
@@ -515,7 +586,7 @@
         if (!live() || ticket !== detailVersion) return;
         if (reply?.plan_id !== id || (reply.result != null && reply.result.plan_id !== id) ||
             typeof reply.state !== "string") throw new Error("回执与查询的计划号不一致。");
-        details.replaceChildren();receipt(reply);
+        details.replaceChildren();receipt(reply,snapshot);
         detailStatus.textContent = stateOf(reply.state)[0];
       } catch (error) {
         if (!live() || ticket !== detailVersion) return;

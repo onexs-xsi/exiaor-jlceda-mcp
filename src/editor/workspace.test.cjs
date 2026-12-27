@@ -205,6 +205,37 @@ test('canvas observations expose incomplete families and reject changes during c
     assert.deepEqual(state.actions,[]);
 });
 
+test('a group whose individually valid escaped pages overflow the UTF-8 reply budget never dispatches save',async()=>{
+    const h=fixture(),visit=saving('group_save');
+    h.state.tabs.push(h.make('B'));
+    const unit=1024*1024;
+    const values={A:'测'.repeat(7*unit/2),B:'\\'.repeat(3*unit/2)};
+    const read=h.eda.sys_FileManager.getDocumentSource;
+    h.eda.sys_FileManager.getDocumentSource=async()=>{
+        h.state.value=values[h.state.active];
+        return read();
+    };
+    const huge=values.A;
+    values.A='ok';
+    const scene=await h.call(scope,{document_id:'A'});
+    const small=await h.call(visit,{mode:'review',binding:scene.binding,page_ids:['A','B'],expires:Date.now()/1000+120});
+    assert.equal(small.state,'reviewed');
+    const checks=small.pages.map(({id,tab_id,guard})=>({id,tab_id,guard}));
+    values.A=huge;
+    const {binding}=await h.call(scope,{document_id:'A'});
+    const input={mode:'review',page_ids:['A','B'],binding,expires:Date.now()/1000+120};
+    const checked=await h.call(visit,input);
+    assert.equal(checked.phase,'reply_limit');
+    assert.equal(checked.dispatched,false);
+    assert.equal(checked.pages,undefined);
+    const stopped=await h.call(visit,{...input,mode:'save',checks});
+    assert.equal(stopped.phase,'reply_limit');
+    assert.equal(stopped.dispatched,false);
+    assert.equal(stopped.saved,false);
+    assert.equal(h.state.active,'A');
+    assert.ok(h.state.actions.every(([op])=>op==='activate'));
+});
+
 test('sibling visits return to the starting tab and a later revision invalidates the whole save',async()=>{
     const visit=saving('group_save'),h=fixture();
     h.state.tabs.push(h.make('B'));

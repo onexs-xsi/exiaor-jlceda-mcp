@@ -24,6 +24,7 @@ function sample(){
     expires_unix:500,plan_id:'500-'+digest('e'),applied:false,saved:false,active_restored:true,sequential:true};
   const saved={plan_id:checked.plan_id,operation:'save_pages',page_id:'a',state:'verified',phase:'complete',
     before_revision:initial.revision,after_revision:initial.revision,scope_id:request.scope_id,
+    dispatched:true,transport_error:null,
     host_accepted:true,verified:true,saved:true,active_restored:true,verified_pages:3,independent_persistence_verified:false};
   return {args,ctx,initial,checked,saved};
 }
@@ -84,7 +85,8 @@ test('逐页回读必须对应原窗口、页序、原活动页修订与单个�
     assert.equal(canSend(visit,visit.id,visit.args,next,now),false);
     assert.equal(canSend(save,save.id,save.args,next,now),false);
   }
-  for(const patch of [{active_restored:false},{saved:false},{verified_pages:2},{page_id:'c'},
+  for(const patch of [{dispatched:false},{dispatched:undefined},{transport_error:'cli_timeout'},
+    {active_restored:false},{saved:false},{verified_pages:2},{page_id:'c'},
     {before_revision:digest('5'),after_revision:digest('5')},{scope_id:digest('e')},{independent_persistence_verified:true}])
     assert.equal(receipt({...saved,...patch},save.args,save),false);
 });

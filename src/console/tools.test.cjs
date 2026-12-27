@@ -405,6 +405,7 @@ test('多页核对与保存分别确认，取消任一确认都不派发。读�
   const review={editor,active_restored:true,saved:false,applied:false,sequential:true,request,plan_id,
     scope_id,expires_unix:600,pages:[{id:'p',tab_id:'tp',revision},{id:'q',tab_id:'tq',revision}]};
   const saved={plan_id,scope_id,verified_pages:2,operation:'save_pages',page_id:'p',saved:true,
+    dispatched:true,transport_error:null,
     state:'verified',verified:true,phase:'complete',active_restored:true,host_accepted:true,
     independent_persistence_verified:false,before_revision:revision,after_revision:revision};
   const stages={'editor.save_scope':[input,scope],'editor.review_pages':[review_request,review],

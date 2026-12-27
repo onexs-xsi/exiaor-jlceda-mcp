@@ -29,12 +29,12 @@ function cancelled(plan_id) {
     recovery:{backup:"not_applicable",revision_matches:null,host_checked:false,automatic_retry:false,restored:false},backup_verified:false};
 }
 async function mount({project="",initial={},status=noRecord,index=({project_id,offset})=>history(project_id,offset),
-  confirm=()=>false,cancel=()=>{throw new Error("unexpected cancellation");},clock}={}) {
+  confirm=()=>false,cancel=()=>{throw new Error("unexpected cancellation");},clock,context,directory}={}) {
   const dom = createDom(clock ? "Date.now = () => window.testTime();\n"+source : source,"records.js");
   if (clock) dom.window.testTime=clock;
-  const calls=[],prompts=[],notices=[];
+  const calls=[],prompts=[],notices=[],links=[];
   const ui = {
-    icon:()=>"<svg></svg>",context:()=>({project_id:project}),go:()=>{},
+    icon:()=>"<svg></svg>",documents:directory,context:context??(()=>({project_id:project})),go:(...args)=>links.push(JSON.parse(JSON.stringify(args))),
     notify:(...msg)=>notices.push(msg),
     confirm:(...msg)=>{prompts.push(msg);return confirm();},
     async call(op,packet,confirmed) {
@@ -48,7 +48,7 @@ async function mount({project="",initial={},status=noRecord,index=({project_id,o
   };
   dom.window.renderRecords(dom.root,ui,initial);
   await settle();
-  return {...dom,calls,prompts,notices};
+  return {...dom,calls,prompts,notices,links};
 }
 const fieldIn = form=>one(form,n=>n.localName==="input","form input");
 const projectForm = root=>one(root,n=>n.localName==="form" &&
@@ -373,6 +373,75 @@ test("换件接收证据只属于同页换件回执，切换目标或取消后�
   }
   assert.match(detail(),/已取消 · 未派发/);
   assert.deepEqual(writes(app),[]);
+});
+
+const selectedSheet={project:'Demo',project_id:'A',window_id:'2'.repeat(64),document_id:'B',
+  page_id:'B',schematic_id:'SCH',pcb_id:''};
+function groupReport(old=false) {
+  const data=receipt(id,'unknown');
+  data.intent={project_id:'A',page_id:'A',window_id:'1'.repeat(64),operation:'save_pages',save:true,
+    revision:'3'.repeat(64),scope_id:'4'.repeat(64),related_pages:[{id:'B',tab_id:'tabB'}],
+    ...(old?{}:{save_schematic_id:'SCH'})};
+  data.result={plan_id:id,state:'unknown',operation:'save_pages',page_id:'A',saved:null,
+    before_revision:data.intent.revision,verified:false,host_accepted:false,scope_id:data.intent.scope_id,
+    dispatched:null,active_restored:null,transport_error:'cli_timeout',independent_persistence_verified:false};
+  return data;
+}
+
+test('重连后仅预填当前选中的已备份页，旧回执明确父图证据边界',async()=>{
+  for(const old of [false,true])for(const idPage of ['A','B']){
+    const ctx={...selectedSheet,page_id:idPage,document_id:idPage};
+    const app=await mount({project:'A',initial:{project_id:'A',plan_id:id},status:()=>groupReport(old),context:()=>ctx});
+    const panel=cls(app.root,'rec-details');
+    assert.match(panel.textContent,/宿主确认保存未核实/);
+    assert.match(panel.textContent,/保存结果未知/);
+    assert.equal(panel.textContent.includes('早期记录'),old);
+    assert.doesNotMatch(panel.textContent,/已保存是/);
+    await named(panel,'带入本页只读对照').fire();
+    const {project,project_id,window_id,schematic_id}=ctx;
+    assert.deepEqual(app.links,[['tools',{id:'operation.recheck',args:{
+      project,project_id,window_id,document_id:idPage,plan_id:id,save_schematic_id:schematic_id}}]]);
+    assert.equal(app.calls.length,2);
+    assert.deepEqual(writes(app),[]);
+  }
+});
+
+test('wrong project, parent, page, stale query and changed selection never supply an operation recheck',async()=>{
+  const foreign=[{project_id:'C'},{window_id:''},{schematic_id:'other'},{document_id:'other'},
+    {page_id:'C',document_id:'C'},{pcb_id:'pcb'},{page_id:''}];
+  for(const patch of foreign){
+    const ctx={...selectedSheet,...patch};
+    const app=await mount({initial:{plan_id:id},status:()=>groupReport(),context:()=>ctx});
+    assert.doesNotMatch(app.root.textContent,/带入本页只读对照/);
+  }
+  for(const drift of ['window_id','schematic_id','page_id','project_id','refresh','directory','form']){
+    let directory={};
+    const ctx={...selectedSheet};
+    const app=await mount({project:'A',initial:{project_id:'A',plan_id:id},status:()=>groupReport(),context:()=>ctx,directory:()=>directory});
+    const check=named(app.root,'带入本页只读对照');
+    if(drift==='refresh')await named(app.root,'刷新工程历史').fire();
+    else if(drift==='directory')directory={};
+    else if(drift==='form'){
+      await lookup(app,other);
+      assert.equal(check.isConnected,false);
+      assert.deepEqual(app.links,[]);
+      continue;
+    }
+    else ctx[drift]='changed';
+    await check.fire();
+    assert.deepEqual(app.links,[]);
+    assert.deepEqual(writes(app),[]);
+  }
+});
+
+test('incomplete local evidence never appears as saved or an editor acknowledgement',async()=>{
+  const reply=groupReport();
+  reply.result=null;
+  reply.recovery.missing_save_field='dispatched';
+  const app=await mount({initial:{plan_id:id},status:()=>reply});
+  const panel=cls(app.root,'rec-details');
+  assert.match(panel.textContent,/回执缺少核验字段 dispatched/);
+  assert.doesNotMatch(panel.textContent,/已保存是|宿主确认保存是|执行时已核实/);
 });
 
 test("native rejection labels do not claim the request was never dispatched",async()=>{

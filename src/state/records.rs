@@ -217,6 +217,44 @@ fn valid_intent(intent: &Value) -> bool {
         && digest(&intent["backup_sha256"])
 }
 
+// Keep a legacy receipt readable without treating omitted observations as
+// proof. A contradictory response is handled separately as corrupt.
+fn missing_save_evidence(intent: &Value, result: &Value) -> Option<&'static str> {
+    if result["state"] != "verified" {
+        return None;
+    }
+    let fields: &[&str] = if intent["operation"] == "save_pages" {
+        &[
+            "dispatched",
+            "transport_error",
+            "active_restored",
+            "verified_pages",
+        ]
+    } else if save_only(intent) {
+        &[
+            "active_tab_after",
+            "source_verified_before_close",
+            "closed",
+            "reopened",
+        ]
+    } else {
+        return None;
+    };
+    fields
+        .iter()
+        .copied()
+        .chain([
+            "verified",
+            "host_accepted",
+            "saved",
+            "after_revision",
+            "phase",
+            "scope_id",
+            "independent_persistence_verified",
+        ])
+        .find(|key| result.get(*key).is_none())
+}
+
 fn confirmed(intent: &Value, result: &Value) -> bool {
     if result["verified"] != true {
         return false;
@@ -244,7 +282,9 @@ fn confirmed(intent: &Value, result: &Value) -> bool {
     }
     if intent["operation"] == "save_pages" {
         let n = intent["related_pages"].as_array().map_or(0, Vec::len) + 1;
-        return result["saved"] == true
+        return result["dispatched"] == true
+            && result["transport_error"].is_null()
+            && result["saved"] == true
             && result["host_accepted"] == true
             && result["phase"] == "complete"
             && result["scope_id"] == intent["scope_id"]
@@ -263,6 +303,12 @@ fn confirmed(intent: &Value, result: &Value) -> bool {
             && result["host_accepted"] == true
             && result["closed"] == close
             && result["reopened"] == reopen
+            && match intent["operation"].as_str() {
+                Some("save_active") => result["active_tab_after"] == intent["tab_id"],
+                Some("save_close") => result["active_tab_after"].is_null(),
+                Some("save_reopen") => text(&result["active_tab_after"]),
+                _ => false,
+            }
             && result["phase"] == "complete"
             && result["scope_id"] == intent["scope_id"]
             && result["source_verified_before_close"] == true
@@ -290,9 +336,22 @@ fn result_state(id: &str, intent: &Value, result: &Value) -> &'static str {
     {
         return "corrupt";
     }
+    if intent["operation"] == "save_pages"
+        && (result["saved"] == true
+            && (result["dispatched"] == false
+                || result["host_accepted"] == false
+                || !result["transport_error"].is_null())
+            || result["host_accepted"] == true && result["saved"] != true
+            || !result["transport_error"].is_null() && result["state"] != "unknown"
+            || result["state"] == "save_failed" && result["dispatched"] != true
+            || result["state"] == "rejected" && result["dispatched"] != false)
+    {
+        return "corrupt";
+    }
     let sheet = intent["schematic_id"].is_string();
     let pcb = intent["document_type"] == "pcb";
     match result["state"].as_str() {
+        Some("verified") if missing_save_evidence(intent, result).is_some() => "unknown",
         Some("verified") if confirmed(intent, result) => "verified",
         Some("partial")
             if crate::structure::is_operation(intent)
@@ -445,7 +504,16 @@ pub(super) fn status(base: &Path, id: &str) -> Outcome {
     let (backup, revision_matches) = check_backup(&dir, &intent)?;
     // Never echo untrusted or contradictory receipt fields as a successful
     // outcome. The record still exists and remains single-use.
-    let result = if state == "corrupt" {
+    let mut advice = recovery(state, backup, revision_matches);
+    let missing = if state == "unknown" {
+        missing_save_evidence(&intent, &result)
+    } else {
+        None
+    };
+    if let Some(field) = missing {
+        advice["missing_save_field"] = json!(field);
+    }
+    let result = if state == "corrupt" || missing.is_some() {
         Value::Null
     } else {
         result
@@ -457,7 +525,7 @@ pub(super) fn status(base: &Path, id: &str) -> Outcome {
     };
     Ok(
         json!({"plan_id":id,"record":dir,"backup_verified":backup=="verified",
-        "intent":intent,"result":result,"state":state,"recovery":recovery(state,backup,revision_matches)}),
+        "intent":intent,"result":result,"state":state,"recovery":advice}),
     )
 }
 
@@ -513,7 +581,17 @@ impl History {
                 if intent["project_id"] != self.project_id {
                     continue;
                 }
-                let backup_present = matches!(check(&dir.join("before.txt"), false), Ok(true));
+                let backup_present = matches!(check(&dir.join("before.txt"), false), Ok(true))
+                    && (intent["operation"] != "save_pages"
+                        || related_pages(&intent)
+                            && intent["related_pages"].as_array().is_some_and(|pages| {
+                                (0..pages.len()).all(|i| {
+                                    matches!(
+                                        check(&dir.join(format!("related-{i}.txt")), false),
+                                        Ok(true)
+                                    )
+                                })
+                            }));
                 incomplete |= !backup_present;
                 let result = metadata(&dir, "result.json");
                 let (state, receipt) = match result {
@@ -551,5 +629,101 @@ impl History {
 impl Action for History {
     async fn run(self) -> Outcome {
         self.read(&root()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn group() -> (Value, Value) {
+        let digest = "a".repeat(64);
+        let intent = json!({"operation":"save_pages","time_unix":1,"project_id":"P","save":true,
+            "page_id":"A","scope_id":digest,"tab_id":"main","revision":digest,
+            "backup_sha256":digest,"window_id":digest,
+            "related_pages":[{"id":"B","tab_id":"sibling","revision":digest,"backup_sha256":digest}]});
+        let result = json!({"state":"verified","operation":"save_pages","page_id":"A","phase":"complete",
+            "plan_id":"plan","scope_id":digest,"before_revision":digest,"after_revision":digest,
+            "verified":true,"host_accepted":true,"saved":true,"dispatched":true,"transport_error":null,
+            "active_restored":true,"independent_persistence_verified":false,"verified_pages":2});
+        (intent, result)
+    }
+
+    #[test]
+    fn group_save_requires_both_transport_and_host_evidence() {
+        let (mut intent, result) = group();
+        // Older intents lack the parent UUID, but can still identify their receipt.
+        assert_eq!(result_state("plan", &intent, &result), "verified");
+        intent["save_schematic_id"] = json!("S");
+        assert_eq!(result_state("plan", &intent, &result), "verified");
+        for (key, value) in [
+            ("transport_error", json!("cli_timeout")),
+            ("dispatched", json!(false)),
+            ("verified_pages", json!(1)),
+            ("active_restored", json!(false)),
+            ("host_accepted", json!(false)),
+            ("independent_persistence_verified", json!(true)),
+            ("scope_id", json!("different")),
+            ("after_revision", json!("different")),
+        ] {
+            let mut changed = result.clone();
+            changed[key] = value;
+            assert_eq!(result_state("plan", &intent, &changed), "corrupt", "{key}");
+        }
+        for key in [
+            "dispatched",
+            "transport_error",
+            "host_accepted",
+            "active_restored",
+            "verified_pages",
+        ] {
+            let mut older = result.clone();
+            older.as_object_mut().unwrap().remove(key);
+            assert_eq!(result_state("plan", &intent, &older), "unknown");
+            assert_eq!(missing_save_evidence(&intent, &older), Some(key));
+        }
+        let mut unknown = result;
+        unknown["verified"] = json!(false);
+        unknown["state"] = json!("unknown");
+        unknown["phase"] = json!("readback");
+        unknown["active_restored"] = Value::Null;
+        unknown["verified_pages"] = Value::Null;
+        assert_eq!(result_state("plan", &intent, &unknown), "unknown");
+    }
+
+    #[test]
+    fn single_document_save_requires_the_tab_evidence_for_the_selected_action() {
+        let (mut intent, mut receipt) = group();
+        intent.as_object_mut().unwrap().remove("related_pages");
+        let fields = receipt.as_object_mut().unwrap();
+        for key in [
+            "verified_pages",
+            "dispatched",
+            "transport_error",
+            "active_restored",
+        ] {
+            fields.remove(key);
+        }
+        receipt["source_verified_before_close"] = json!(true);
+        for (op, closed, reopened, tab) in [
+            ("save_active", false, false, json!("main")),
+            ("save_close", true, false, Value::Null),
+            ("save_reopen", true, true, json!("new")),
+        ] {
+            intent["operation"] = json!(op);
+            receipt["operation"] = json!(op);
+            receipt["closed"] = json!(closed);
+            receipt["reopened"] = json!(reopened);
+            receipt["active_tab_after"] = tab;
+            assert_eq!(result_state("plan", &intent, &receipt), "verified");
+            receipt["active_tab_after"] = if reopened {
+                Value::Null
+            } else {
+                json!("different")
+            };
+            assert_eq!(result_state("plan", &intent, &receipt), "corrupt");
+            receipt.as_object_mut().unwrap().remove("active_tab_after");
+            assert_eq!(result_state("plan", &intent, &receipt), "unknown");
+        }
     }
 }
