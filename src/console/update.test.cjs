@@ -19,8 +19,9 @@ async function open(approve,pendingStage){
     calls.push({op,args,confirmed});
     if(op==='update_status')return {...info,sha256:'b'.repeat(64)};
     if(op==='update_inspect')return {
-      verified:true,staged:false,activated:false,manifest_sha256:args.sha256,manifest:args.manifest,destination:args.dest,
-      plan_id:'f'.repeat(64),current:{...info,sha256:'b'.repeat(64)},candidate:{name:info.name,version:'1.1.0',program:{sha256:'d'.repeat(64)}}
+      verified:true,staged:false,activated:false,candidate_executed:false,manifest_sha256:args.sha256,manifest:args.manifest,destination:args.dest,
+      plan_id:'f'.repeat(64),current:{...info,sha256:'b'.repeat(64)},candidate:{name:info.name,version:'1.1.0',revision:'1'.repeat(40),
+        desktop:true,target:'x86_64-pc-windows-msvc',program:{sha256:'d'.repeat(64)}}
     };
     assert.equal(op,'update_stage');
     assert.equal(confirmed,true);
@@ -40,6 +41,8 @@ async function open(approve,pendingStage){
   await named(root,'预览升级').fire();
   assert.equal(calls[0].args.sha256,'a'.repeat(64));
   assert.equal(stage.disabled,false);
+  assert.match(root.textContent,/当前运行版本 1\.0\.0 → 候选清单声明版本 1\.1\.0/);
+  assert.match(root.textContent,/未运行候选程序，尚未核实程序自报版本/);
   return {root,calls,fields,stage,messages};
 }
 

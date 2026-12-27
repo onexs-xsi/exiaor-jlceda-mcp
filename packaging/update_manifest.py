@@ -45,10 +45,27 @@ def unique(rows):
     return fields
 
 
+def windows_drive_type(root):
+    import ctypes
+    from ctypes import wintypes
+
+    query = ctypes.WinDLL("kernel32").GetDriveTypeW
+    query.argtypes = [wintypes.LPCWSTR]
+    query.restype = wintypes.UINT
+    return query(root)
+
+
+def check_windows_drive(folder):
+    drive = folder.drive.removeprefix("\\\\?\\")
+    check(re.fullmatch("[A-Za-z]:", drive), "仅接受本地盘符")
+    # Removable, fixed and RAM disk. Other types include network and unknown.
+    check(windows_drive_type(drive + "\\") in (2, 3, 6), "请选择可核实的本地磁盘，不能使用映射网络盘")
+
+
 def prepare(folder, revision, expected):
     check(folder.is_absolute() and ".." not in folder.parts, "需使用本地绝对路径")
     if os.name == "nt":
-        check(bool(re.fullmatch("[A-Za-z]:", folder.drive)), "仅接受本地盘符")
+        check_windows_drive(folder)
     for parent in reversed([folder, *folder.parents]):
         plain(parent, directory=True)
     check(set(p.name for p in folder.iterdir()) == {PROGRAM, INVENTORY, NOTICES},

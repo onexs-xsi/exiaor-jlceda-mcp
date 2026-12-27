@@ -70,11 +70,12 @@
         const r=await call('update_inspect',args);
         if(!panel.isConnected || JSON.stringify(args)!==JSON.stringify(values())){invalidate();return;}
         const info=currentInfo();
-        if(r?.verified!==true || r.staged!==false || r.activated!==false ||
+        if(r?.verified!==true || r.staged!==false || r.activated!==false || r.candidate_executed!==false ||
             r.manifest_sha256!==args.sha256 || r.manifest!==args.manifest || r.destination!==args.dest ||
             !digest(r.plan_id)|| !digest(r.current?.sha256) || !digest(r.candidate?.program?.sha256) ||
-            r.current?.version!==info?.version || r.candidate.name!==info?.name)throw Error();
-        review.textContent=['当前 '+r.current.version+' → 候选 '+r.candidate.version,
+            r.current?.version!==info?.version || r.candidate.name!==info?.name || typeof r.candidate.version!=='string')throw Error();
+        review.textContent=['当前运行版本 '+r.current.version+' → 候选清单声明版本 '+r.candidate.version,
+          '未运行候选程序，尚未核实程序自报版本。',
           r.candidate.target+' · '+(r.candidate.desktop?'含中控台':'仅终端'),
           '提交 '+r.candidate.revision,'候选程序 SHA-256 '+r.candidate.program.sha256,
           '清单 SHA-256 '+args.sha256,'新目录 '+args.dest].join('\n');

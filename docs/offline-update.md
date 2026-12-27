@@ -1,6 +1,6 @@
 # 在本机核验并暂存升级包
 
-Windows x64 MSVC 版本可在中控台的「客户端接入 → 版本与升级」中核对当前程序。终端可运行 `exiaor-jlceda-mcp update status` 查看版本、构建提交标记、桌面功能和本机可执行文件的 SHA-256。提交标记可能为 `unknown`。当前程序、本机 MCP 客户端实际启动的服务和嘉立创 EDA 是三个独立的核对对象。可在相应客户端读取 `server.info` 核对运行中的服务。
+Windows x64 MSVC 版本可在中控台的「客户端接入 → 版本与升级」中核对当前程序。终端也可通过当前程序的完整路径运行 `update status`，查看版本、构建提交标记、桌面功能和可执行文件的 SHA-256。提交标记可能为 `unknown`。可在对应 MCP 客户端读取 `server.info`，核对它实际启动的服务。
 
 ## 准备输入
 
@@ -14,23 +14,44 @@ Windows x64 MSVC 版本可在中控台的「客户端接入 → 版本与升级�
 
 ## 先预览，另行确认
 
-在中控台输入清单和新目录的绝对路径以及清单摘要，选择「预览升级」。核对当前版本、候选版本、提交、程序摘要和目录后才可选择「暂存到新目录」。修改输入会清除原预览。
+在中控台输入清单和新目录的绝对路径以及清单摘要，选择「预览升级」。核对当前运行版本、候选清单声明版本、提交、程序摘要和目录后才可选择「暂存到新目录」。此时未运行候选程序，尚未核实其自报版本。修改输入会清除原预览。
 
-PowerShell 7 可使用同一组参数。先运行以下命令查看结果。
+在同一个 PowerShell 7 窗口中操作。先选定已核实、正在使用的程序。部署时即使没有将它加入 `PATH`，带空格的完整路径也可以直接调用。若请 AI 协助，可指定只检查这份当前程序与本地升级包。旧程序若不支持 `update status`，请在此停止，无需启动候选程序。
+
+```powershell
+$currentExe = (Read-Host '当前已核实程序的本机绝对路径').Trim('"')
+if ($currentExe -notmatch '^[A-Za-z]:[\\/]' -or [IO.Path]::GetExtension($currentExe) -ine '.exe') {
+    throw '请选择本机盘符上正在使用的 exe 完整路径'
+}
+$drive = [IO.DriveInfo]::new($currentExe.Substring(0, 3))
+if ($drive.DriveType.ToString() -notin @('Removable', 'Fixed', 'Ram') -or -not (Test-Path -LiteralPath $currentExe -PathType Leaf)) {
+    throw '当前程序需位于本机可核实的磁盘'
+}
+$statusJson = & $currentExe update status
+if ($LASTEXITCODE -ne 0) { throw '当前程序未能核对版本，请停止' }
+$status = $statusJson | ConvertFrom-Json -ErrorAction Stop
+if ($status.name -ne 'exiaor-jlceda-mcp' -or $status.staging_supported -ne $true -or $status.sha256 -cnotmatch '^[a-f0-9]{64}$') {
+    throw '当前程序没有返回可核实的离线暂存能力，请停止'
+}
+$status | Select-Object name,version,revision,desktop,sha256
+```
+
+确认上一步显示的是预期版本与程序摘要，再使用同一 `$currentExe` 预览升级包。
 
 ```powershell
 $manifest = Read-Host 'update.json 的本机绝对路径'
 $hash = (Read-Host '来自独立可信来源的清单 SHA-256').Trim().ToLowerInvariant()
 $dest = Read-Host '未使用的新目录绝对路径'
 $package = @('--manifest', $manifest, '--sha256', $hash, '--dest', $dest)
-exiaor-jlceda-mcp update inspect @package
+& $currentExe update inspect @package
+if ($LASTEXITCODE -ne 0) { throw '升级包预览失败，请停止' }
 ```
 
 只有核对完成并决定暂存后，才执行第二条命令。输入上一条结果中的完整 `plan_id`。
 
 ```powershell
 $plan = Read-Host '已核对的完整计划 ID'
-exiaor-jlceda-mcp update stage @package --expect-plan $plan
+& $currentExe update stage @package --expect-plan $plan
 ```
 
 只接受高于当前程序的三段数字版本。程序摘要须不同，平台和桌面功能须一致。预览会核对清单结构、本项目标识、文件长度与摘要、Windows x64 可执行文件头和交付声明的构建信息。它不能保证新程序运行正常，也不判断远程版本或其他进程是否空闲。
@@ -45,7 +66,7 @@ exiaor-jlceda-mcp update stage @package --expect-plan $plan
 
 ## 维护者生成清单
 
-先按 [Windows x64 分发材料](../README.md#windows-x64-分发材料) 生成同一次构建的许可与成分清单。将它们和已核实的程序放到仅含这三个文件的新目录。使用对应提交下的维护脚本，传入从构建记录独立核实的完整提交和程序 SHA-256。脚本不运行程序。
+先按 [Windows x64 分发材料](../README.md#windows-x64-分发材料) 生成同一次构建的许可与成分清单。维护者应从同一构建记录核对完整提交、版本、目标平台、桌面功能和当次生成的 exe SHA-256，并确认待打包 exe 的字节与该摘要相符。将三件文件放到新的本地普通目录，使用对应提交下的维护脚本生成清单。脚本不会运行程序读取其自报版本。
 
 ```powershell
 $folder = Read-Host '三件交付文件的本机目录绝对路径'
