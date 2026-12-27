@@ -74,7 +74,8 @@ fn input_requires_bounded_distinct_named_pairs_and_both_explicit_gaps() {
 fn only_a_read_route_with_exact_pair_scope_and_both_gaps_is_returned() {
     let (group, raw) = fixture();
     let window = "f".repeat(64);
-    let result = group.listed(&raw, &window).unwrap();
+    let revision = "c".repeat(64);
+    let result = group.listed(&raw, &window, &revision).unwrap();
     assert_eq!(result["state"], "candidates");
     for (i, p) in group.pairs.iter().enumerate() {
         let handoff = &result["items"][i]["route"];
@@ -84,6 +85,7 @@ fn only_a_read_route_with_exact_pair_scope_and_both_gaps_is_returned() {
         assert_eq!(args["end_pad"], json!(p.end_pad));
         assert_eq!(args["net"], p.net);
         assert_eq!(args["window_id"], window);
+        assert_eq!(args["expected_revision"], revision);
         assert_eq!(args["line_width"], p.width_mil);
         assert_eq!(args["min_foreign_copper_gap_mil"], 3.);
         assert_eq!(args["min_outline_gap_mil"], 1.);
@@ -110,7 +112,7 @@ fn silent_evidence_loss_and_wrong_prior_rows_invalidate_every_handoff() {
     ] {
         let mut altered = raw.clone();
         *altered["items"][1].pointer_mut(pointer).unwrap() = value;
-        assert!(group.listed(&altered, "w").is_err(), "{pointer}");
+        assert!(group.listed(&altered, "w", "r").is_err(), "{pointer}");
     }
 }
 
@@ -147,7 +149,7 @@ fn a_later_single_layer_pair_must_account_for_the_prior_track_and_through_via() 
             .to_vec(),
     );
     raw["items"][1]["prior_vias"] = json!(1);
-    let report = group.listed(&raw, "w").unwrap();
+    let report = group.listed(&raw, "w", "r").unwrap();
     assert_eq!(
         report["items"][0]["route"]["args"]["steps"][1],
         json!({"kind":"via","to_layer":2,"diameter":16.0,"hole_diameter":8.0})
@@ -165,7 +167,7 @@ fn a_later_single_layer_pair_must_account_for_the_prior_track_and_through_via() 
     ] {
         let mut broken = raw.clone();
         *broken.pointer_mut(ptr).unwrap() = wrong;
-        assert!(group.listed(&broken, "w").is_err(), "{ptr}");
+        assert!(group.listed(&broken, "w", "r").is_err(), "{ptr}");
     }
 }
 
@@ -176,13 +178,13 @@ fn unresolved_rows_offer_no_route_and_cannot_appear_as_reservations() {
     first["planning"] = Value::Null;
     first["state"] = json!("planning_unverified");
     first["reason"] = json!("net_not_unique_or_missing");
-    assert!(group.listed(&raw, "w").is_err());
+    assert!(group.listed(&raw, "w", "r").is_err());
     raw["items"][0]["points"] = Value::Null;
     raw["items"][0]["steps"] = Value::Null;
-    assert!(group.listed(&raw, "w").is_err());
+    assert!(group.listed(&raw, "w", "r").is_err());
     raw["items"][1]["prior_indices"] = json!([]);
     raw["items"][1]["prior_segments"] = json!(0);
-    let report = group.listed(&raw, "w").unwrap();
+    let report = group.listed(&raw, "w", "r").unwrap();
     assert_eq!(report["state"], "partial");
     assert!(report["items"][0]["route"].is_null());
     assert!(report["items"][0]["draft"].is_null());

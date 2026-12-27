@@ -118,6 +118,20 @@ const pcbRouteAnchorCheck=(a,inventory,net)=>{
 // Bound the requested copper edge against the current observation. Envelopes
 // can exclude a candidate, but their intersection cannot prove a pad or a
 // curved/filled primitive's actual copper edge. Never measure that box as copper.
+const pcbParallelStripClear=(o,target,a,b,w,g)=>{
+    const strip=o.parallel_strip;
+    if(!strip||!o.trusted||o.kind!=="line"||target.kind!=="line"||!a||!b||w===null||g===null||
+        a[strip.axis]!==b[strip.axis])return false;
+    const center=pcbRouteGrid(o.a[strip.axis]),width=pcbRouteGrid(o.width);
+    if(center===null||width===null)return false;
+    const t=a[strip.axis],sign=t>=center?1n:-1n;
+    // Doubled units also represent half-grid copper edges. Both independent
+    // bounds must meet the threshold, without a floating-point allowance.
+    const edge=pcbRouteGrid(2*(sign>0n?strip.high:strip.low));
+    if(edge===null)return false;
+    const metal=2n*sign*(t-center)-width-w,box=sign*(2n*t-edge)-w;
+    return metal>0n&&box>0n&&metal>=2n*g&&box>=2n*g;
+};
 const pcbForeignCopper=(c,inventory,gap)=>{
     const target=pcbRouteProposed(c),examples=[];
     let modeled_pairs=0,envelope_exclusions=0,below_minimum=0,unverified_candidates=0;
@@ -147,6 +161,10 @@ const pcbForeignCopper=(c,inventory,gap)=>{
             }
             if(o.kind!=="line" && o.kind!=="via"){
                 issue(o,"possible_copper_in_envelope");
+                continue;
+            }
+            if(!o.clearance_geometry_verified&&pcbRouteNamed(o.net)&&pcbParallelStripClear(o,target,a,b,w,g)){
+                envelope_exclusions++;
                 continue;
             }
             if(!o.trusted || !o.clearance_geometry_verified || !pcbRouteNamed(o.net)){

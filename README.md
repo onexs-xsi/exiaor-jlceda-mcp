@@ -656,6 +656,8 @@ $target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
 
 为差分对准备两条路径时，可用 [双线路径预检](docs/pcb-route-pair.md) 的 `pcb.route_pair` 同时检查平面长度差、两线铜距、同层平行覆盖和换层顺序。给出 `length_tuning` 可在指定直线段试算局部 U 型补长。确认板面未变后逐条进入 `pcb.route`。长度比较不含孔壁，不据此判断时延或阻抗。
 
+同层有 3 至 8 对同序焊盘时，用 [总线扇出](docs/pcb-route-bundle.md) 的 `pcb.route_bundle` 比较正交或 45° 路径。可指定折转位置，检查所有线路对的铜边净距。每次仅交接一条到 `pcb.route`，沿用板面修订。已有线段需带回真实图元 ID 复查。
+
 `pcb.inspect` 可查 `pad_links`、`netlist`、`net_objects`、`rules` 和 `component_bounds`。这些观察的续页需带回原来的 `expected_snapshot`。要对照同一逻辑板两侧，先在原理图用 `board.capture_schematic` 取得本机 15 分钟有效的标识，再切换到 PCB 读 `board.compare_netlist`。两次读取独立，网名相同不能证明已经布通。选择 [变更清单](docs/board-change-list.md) 的 `view: "changes"`，可按候选、歧义和证据不足筛选器件、位号、封装引用及引脚网络差异。只提供复核依据，不自动执行 ECO。
 
 符合条件的单件位号变更可从[单件 ECO](docs/board-eco.md)进入。先用 `board.eco_preview` 核对同一个 Unique ID 上的原位号和目标位号，再用 `board.eco_apply` 确认改号。写入只涉及当前 PCB 的一个位号，保留未保存状态。

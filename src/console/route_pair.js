@@ -128,7 +128,7 @@
       clear&&=r.all_steps_corroborated;
       if(!full&&!next){
         const args={project:a.project,project_id:a.project_id,pcb_id:a.pcb_id,window_id:v.editor.window_id,
-          net:l.net,layer:l.layer,line_width:l.line_width,start:l.start,start_pad:l.start_pad,end_pad:l.end_pad,
+          expected_revision:v.revision,net:l.net,layer:l.layer,line_width:l.line_width,start:l.start,start_pad:l.start_pad,end_pad:l.end_pad,
           steps:path,min_outline_gap_mil:a.min_outline_gap_mil,min_foreign_copper_gap_mil:a.min_foreign_copper_gap_mil};
         if(prefix.length)args.completed_ids=prefix;
         next={id:'pcb.route',lane_index:i,expected_revision:v.revision,args};
@@ -187,8 +187,10 @@
   function bind(source,v,submitted,current,context,index=null){
     if(!obj(context)||context.page_id||!same(submitted,current)||!hash(v?.revision)||!text(v.tab))return null;
     let route;
-    if(source==='pcb.route_pair'){
-      const next=target(source,v,submitted,current,context);
+    if(source==='pcb.route_pair'||source==='pcb.route_bundle'){
+      const resolver=source==='pcb.route_pair'?target:
+        (typeof window==='undefined'?require('./route_bundle.js'):window.routeBundle)?.target;
+      const next=resolver?.(source,v,submitted,current,context);
       if(!next||next.lane_index!==index||next.expected_revision!==v.revision)return null;
       route=next;
     }else{
@@ -197,7 +199,7 @@
       else if(source==='pcb.route_pads'&&index===null)route=steps?.padRouteTarget(source,v,submitted,current,context);
       else return null;
     }
-    if(route?.id!=='pcb.route'||!hash(route.args?.window_id)||route.args.window_id!==v.editor?.window_id||
+    if(route?.id!=='pcb.route'||route.args?.expected_revision!==v.revision||!hash(route.args.window_id)||route.args.window_id!==v.editor?.window_id||
       route.args.project!==v.editor.project||route.args.project_id!==v.editor.project_id||route.args.pcb_id!==v.pcb?.id||
       context.project_id!==route.args.project_id||context.pcb_id!==route.args.pcb_id||
       context.project&&context.project!==route.args.project||context.window_id&&context.window_id!==route.args.window_id)return null;
@@ -221,8 +223,9 @@
       const prefix=binding.args.completed_ids??[],now=resumed.completed_ids;
       if(!Array.isArray(now)||now.length!==prefix.length+1||!same(prefix,now.slice(0,-1))||
         !text(now.at(-1))||new Set(now).size!==now.length||now.length>binding.args.steps.length||
-        !same({...binding.args,completed_ids:now},resumed))return null;
-      if(binding.source==='pcb.route_pair'){
+        !hash(resumed.expected_revision)||resumed.expected_revision===binding.revision||
+        !same({...binding.args,completed_ids:now,expected_revision:resumed.expected_revision},resumed))return null;
+      if(binding.source==='pcb.route_pair'||binding.source==='pcb.route_bundle'){
         const lane=args.lanes[binding.index];
         if(!lane||!same(lane.completed_ids??[],prefix))return null;
         lane.completed_ids=[...now];

@@ -11,6 +11,7 @@
 
   // 文字只用于展示。执行入口、参数结构和操作类型以服务返回为准。
   const titles = {
+    'pcb.route_bundle':'总线路径试排',
     'pcb.route_pair':'核对双线长度与间距', 'pcb.route_group':'多网络路径试排', 'pcb.route_pads':'按焊盘生成走线草稿', 'pcb.route':'核对手动布线路径', 'pcb.placement':'核对摆件清单',
     'pcb.arrange':'对齐、等距或矩阵摆件',
     'board.capture_schematic':'采集原理图网表摘要',
@@ -1374,7 +1375,7 @@
           const treeContext=id==='project.structure_preview'?moduleContext():null;
           const context = id === 'schematic.module' ? moduleContext() : null;
           const wiringContext = id==='schematic.connections'?moduleContext():null;
-          const padContext=['pcb.route_pair','pcb.route_group','pcb.route_pads','pcb.arrange'].includes(id)?moduleContext():null;
+          const padContext=['pcb.route_bundle','pcb.route_pair','pcb.route_group','pcb.route_pads','pcb.arrange'].includes(id)?moduleContext():null;
           const listContext = ['pcb.route','pcb.placement'].includes(id) ? moduleContext() : null;
           const choiceContext = id === 'file.connections' ? () => ({path:ui.context().path || ''}) :
             id==='editor.save_scope'?pageContext:id.startsWith('board.')?boardContext:moduleContext;
@@ -1616,10 +1617,11 @@
               output.prepend(el('p','tool-error',staleRoute));
               return;
             }
-            if (padContext && (id==='pcb.route_group'||id==='pcb.route_pair')) {
-              const paired=id==='pcb.route_pair';
+            if (padContext && ['pcb.route_group','pcb.route_pair','pcb.route_bundle'].includes(id)) {
+              const paired=id!=='pcb.route_group';
+              const planner=id==='pcb.route_bundle'?window.routeBundle:window.routePair;
               const takeGroup=window.pcbSteps?.groupRoutes;
-              const pair=paired?window.routePair?.target(id,response,data,data,padContext):null;
+              const pair=paired?planner?.target(id,response,data,data,padContext):null;
               const routes=paired?(pair?[{index:pair.lane_index,route:pair}]:[]):takeGroup?.(id,response,data,data,padContext)??[];
               for(const {index,route} of routes){
                 const take=button('复核第 '+(index+1)+' 条 · '+route.args.net.slice(0,28),()=>{

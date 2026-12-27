@@ -137,6 +137,11 @@ fn only_bound_prefixes_can_advance_the_second_lane_changes_suppress_the_handoff(
     q.lanes[0].completed_ids = vec!["first-line".into()];
     assert_eq!(run(&q)["next"]["lane_index"], 1);
     assert_eq!(run(&q)["next"]["id"], "pcb.route");
+    let result = run(&q);
+    assert_eq!(
+        result["next"]["args"]["expected_revision"],
+        result["revision"]
+    );
     let mut lost_pad = observed(&q, 1);
     lost_pad["steps"][0]["route_constraints"]["end_pad"]["source_local_id"] =
         json!("not-the-instance");

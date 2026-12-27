@@ -19,7 +19,7 @@ function sample(){
   const steps=points.slice(1).map((end,i)=>({index:i,kind:'add_track',status:'pending',from_layer:1,to_layer:1,net:'N',
     geometry:{start:points[i],end,line_width:6},bound_id:null,matching_ids:[],relations:[],relation_count:0,
     route_constraints:{requested:requests,...endpoints,met:true}}));
-  const args={...editor,pcb_id:'B',start_pad:a.start_pad,end_pad:a.end_pad,net:'N',layer:1,line_width:6,start:points[0],
+  const args={...editor,expected_revision:rev,pcb_id:'B',start_pad:a.start_pad,end_pad:a.end_pad,net:'N',layer:1,line_width:6,start:points[0],
     steps:points.slice(1).map(to=>({kind:'track',to}))};
   const v={workflow:'route_pads',editor,pcb:{id:'B'},tab:'tab',revision:rev,position_unit:'mil',path:'x',net:'N',layer:1,width_mil:6,
     state:'ready',coverage:{manufacturing_clearance_checked:false,explicit_prefix:0},electrical_verified:false,applied:false,saved:false,
@@ -60,7 +60,7 @@ test('altered endpoint, direction, gap, inspection state or extra handoff fields
   const changes=[
     v=>{v.endpoints.start_pad.source_local_id='other';},
     v=>{v.route.args.steps[0]={kind:'track',to:{x:3,y:-5}};},
-    v=>{v.route.args.min_outline_gap_mil=10;},
+    v=>{v.route.args.min_outline_gap_mil=10;},v=>{delete v.route.args.expected_revision;},
     v=>{v.route.args.completed_ids=['unrequested'];},
     v=>{v.next.args.change.line_width=12;},
     v=>{v.saved=true;},
@@ -73,7 +73,11 @@ test('altered endpoint, direction, gap, inspection state or extra handoff fields
   }
 });
 test('map conversion respects the selected shape, exact owners, and the original standalone-pad workflow',()=>{
-  const {a,v}=sample(),fromMap=padRouteFromMap(v.route,'x');
+  const {a,v}=sample();
+  // A checked route must not be converted back to an unbound map draft.
+  assert.equal(padRouteFromMap(v.route,'x'),null);
+  delete v.route.args.expected_revision;
+  const fromMap=padRouteFromMap(v.route,'x');
   assert.deepEqual(fromMap,{id,args:{...a,window_id:editor.window_id}});
   assert.equal(padRouteFromMap(v.route,'y'),null);
   const horizontal=structuredClone(v.route);
@@ -353,7 +357,7 @@ test('焊盘和组候选进入单线路由必须与同一来源修订一致，�
     for(const [scope,args,response] of [[context,b.args,{...observed,revision:'8'.repeat(64)}],
       [context,b.args,{...observed,tab:'other'}],[{...context,page_id:'page'},b.args,observed],
       [context,{...b.args,line_width:99},observed]])assert.equal(matches(b,scope,args,response),false);
-    assert.deepEqual(sourceForm(b,context,{...b.args,completed_ids:['actual-line']}),{id:name,args:a});
+    assert.deepEqual(sourceForm(b,context,{...b.args,expected_revision:'c'.repeat(64),completed_ids:['actual-line']}),{id:name,args:a});
     assert.equal(sourceForm(b,{...context,window_id:'9'.repeat(64)}),null);
     assert.equal(bind(name,v,a,a,{...context,pcb_id:''},index),null);
     assert.equal(bind(name,v,a,a,{...context,project_id:''},index),null);

@@ -313,7 +313,7 @@ impl Action for Draft {
         let start = observation(&raw, "start_pad", &self.start_pad)?;
         let end = observation(&raw, "end_pad", &self.end_pad)?;
         let window_id = info.window_id();
-        let (points, args) = if let Some(m) = &self.multilayer {
+        let (points, mut args) = if let Some(m) = &self.multilayer {
             let (points, steps) = m.path(&raw, self.layer, start.at, end.at)?;
             (points, self.route_steps(&window_id, start.at, &steps))
         } else {
@@ -394,6 +394,7 @@ impl Action for Draft {
                 result["draft"]["vertices"] = raw["vertices"].clone();
             }
             if self.permits_gap_handoff(steps) {
+                args["expected_revision"] = review["revision"].clone();
                 result["route"] = json!({"id":"pcb.route","args":args});
                 result["next"] = review["next"].clone();
             }

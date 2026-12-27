@@ -23,6 +23,42 @@ const pcbRoutePadEnvelope=d=>{
     const radius=Math.hypot(shape.width,shape.height)/2+Math.hypot(d.padOffsetX,d.padOffsetY);
     return pcbRouteBox(d.centerX,d.centerY,d.centerX,d.centerY,radius);
 };
+// A centered solid pad reaches the end of its major axis at every rotation.
+// Confirm its dimensions against its native bounds, not a search envelope.
+const pcbRoutePadSpan=(shape,source,box,rotation)=>{
+    if(!Array.isArray(shape)||!box)return null;
+    const [type,rawWidth,rawHeight,corner]=shape;
+    const rect=type==="RECT";
+    if(!["RECT","ELLIPSE","OVAL"].includes(type)||
+        !(shape.length===3 || rect&&shape.length===4&&Number.isFinite(corner)&&corner>=0)||
+        ![rawWidth,rawHeight].every(n=>Number.isFinite(n)&&n>0))return null;
+    let w=rawWidth,h=rawHeight;
+    if(source){
+        if(source.padType!==type||![source.width,source.height].every(n=>Number.isFinite(n)&&n>0)||
+            !pcbRouteNumeric(h,source.height)||!pcbRouteNumeric(w,source.width)&&
+            !(type==="ELLIPSE"&&source.width===source.height&&pcbMixedEllipseWidth(w,source.width)))return null;
+        w=source.width;h=source.height;
+    }
+    if(corner!=null&&corner>Math.min(w,h)/2)return null;
+    const dx=box.r-box.l,dy=box.t-box.b;
+    // Subtracting absolute board coordinates can introduce a few ulps.
+    const eps=Math.min(1e-8,16*Number.EPSILON*Math.max(1,w,h,...Object.values(box).map(Math.abs)));
+    const close=(a,b)=>Number.isFinite(a)&&Number.isFinite(b)&&Math.abs(a-b)<=eps;
+    const bounds=(x,y)=>close(dx,x)&&close(dy,y);
+    if(!bounds(w,h)&&!bounds(h,w)){
+        if(!Number.isFinite(rotation))return null;
+        const t=(rotation%360)*Math.PI/180,c=Math.abs(Math.cos(t)),s=Math.abs(Math.sin(t));
+        if(type==="ELLIPSE"){
+            if(!bounds(Math.hypot(w*c,h*s),Math.hypot(w*s,h*c)))return null;
+        }else{
+            const r=rect?corner:Math.min(w,h)/2;
+            if(r==null||!bounds((w-2*r)*c+(h-2*r)*s+2*r,(w-2*r)*s+(h-2*r)*c+2*r))return null;
+        }
+    }
+    // Ignore rectangular corners. The major-axis diameter is supported even
+    // when the source has no independent corner-radius measurement.
+    return Math.max(w,h);
+};
 // A control-point hull bounds explicit straight and cubic paths. Rectangles
 // use a conservative radius valid for any anchor orientation/rotation.
 const pcbRoutePathEnvelope=(raw,width)=>{
@@ -292,16 +328,27 @@ const pcbReadRouteInventory=async(source,acceptNames,diagnostics,strictForeign)=
         const conflict=direct&&!pcbRoutePlausibleBox(track,spatial.bbox);
         if (direct || embedded)used.add(sums[0]);
         if (direct)usedSource.add(raw);
-        let clearanceBox=null,verified=false;
+        let clearanceBox=null,verified=false,parallelStrip=null;
         if(strictForeign && track){
             const sourceShape=direct?sourceStroke(raw):null;
             clearanceBox=pcbRouteUnion([track.bbox,...(sourceShape?[sourceShape.bbox]:[]),...(!conflict&&spatial?.bbox?[spatial.bbox]:[])]);
             verified=!conflict && clearanceBox && ["l","r","b","t"].every(k=>pcbRouteNumeric(clearanceBox[k],track.bbox[k])) &&
                 (direct?pcbRouteStrokeEqual(track,sourceShape):!!embedded);
+            // A longitudinal endpoint discrepancy cannot move a parallel
+            // track's transverse edge. Keep the independent spatial extent
+            // for an exact one-axis exclusion in the clearance check.
+            if(direct&&!conflict&&type==="Line"&&spatial.bbox&&track.width===sourceShape.width&&
+                !pcbRouteStrokeEqual(track,sourceShape)){
+                for(const [axis,lo,hi] of [["x","l","r"],["y","b","t"]]){
+                    if([track.b,sourceShape.a,sourceShape.b].every(p=>p[axis]===track.a[axis])){
+                        parallelStrip={axis,low:spatial.bbox[lo],high:spatial.bbox[hi]};break;
+                    }
+                }
+            }
         }
         if(conflict)obs.push({...spatial,kind:"unknown",source_or_native_conflict:true});
         obs.push(track?{...track,type,owner:embedded?owner:null,trusted:!!(direct&&!conflict||embedded),
-            clearance_bbox:clearanceBox,clearance_geometry_verified:!!verified,
+            clearance_bbox:clearanceBox,clearance_geometry_verified:!!verified,parallel_strip:parallelStrip,
             direct_unlocked:!!direct && !conflict && pcbStandaloneUnlocked(raw.d) && p.getState_PrimitiveLock()===false}:
             {kind:"unknown",id,type,layer,net:n,bbox:pcbRouteUnion(sums.map(s=>s.bbox))});
     };
@@ -339,9 +386,17 @@ const pcbReadRouteInventory=async(source,acceptNames,diagnostics,strictForeign)=
             pcbRouteNumeric(center.x,nativeBox.l+(nativeBox.r-nativeBox.l)/2) &&
             pcbRouteNumeric(center.y,nativeBox.b+(nativeBox.t-nativeBox.b)/2) &&
             (owner || (src.d.hole==null && src.d.defaultPad?.padType===shape[0]));
+        let span=null;
+        if(anchoredCenter){
+            const ref=owner?null:src.d.defaultPad;
+            span=pcbRoutePadSpan(shape,ref,nativeBox,null);
+            if(span===null && typeof p.getState_Rotation==="function"){
+                try{span=pcbRoutePadSpan(shape,ref,nativeBox,p.getState_Rotation());}catch{}
+            }
+        }
         obs.push({kind:"pad",type:"Pad",id,owner,layer,net:n,number,center,bbox,trusted,
             source_local_id:link?.row?.source_local_id??null,
-            verified_center:!!anchoredCenter});
+            verified_center:!!anchoredCenter,confirmed_copper_span:span});
     };
     for(const p of pads) {
         if(representedPads.has(p))continue;
@@ -479,7 +534,11 @@ const pcbRouteReview=(c,inventory,ignore=null)=>{
             }
         } else if (o.kind==="pad") {
             const same=o.trusted && o.net===target.net && atPadGetter && o.verified_center;
-            add(o,same?(target.kind==="via"?"same_net_via_at_solid_pad_center":"same_net_solid_pad_center"):
+            const ring=same && target.kind==="via";
+            if(ring&&!(Number.isFinite(o.confirmed_copper_span)&&
+                Math.min(target.width,o.confirmed_copper_span)>target.hole+2*tol))
+                add(o,"via_pad_annulus_contact_unproven",true);
+            else add(o,same?(ring?"same_net_via_at_solid_pad_center":"same_net_solid_pad_center"):
                 !o.trusted?"unverified_pad_in_envelope":o.net!==target.net?"other_net_pad_in_envelope":
                 "pad_copper_contact_unproven",!same);
         } else if(o.source_or_native_conflict)add(o,"source_or_native_conflict",true);

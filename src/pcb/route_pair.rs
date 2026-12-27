@@ -97,7 +97,7 @@ fn named(v: &str) -> bool {
     !v.trim().is_empty() && v.len() <= 512 && !v.chars().any(char::is_control)
 }
 
-fn bound_pad(r: &Value, p: &PadRef, net: &str) -> bool {
+pub(super) fn bound_pad(r: &Value, p: &PadRef, net: &str) -> bool {
     let Some(owner) = p.component_id.as_deref() else {
         return false;
     };
@@ -111,6 +111,18 @@ fn bound_pad(r: &Value, p: &PadRef, net: &str) -> bool {
             .as_str()
             .filter(|id| named(id))
             .is_some_and(|local| p.pad_id.strip_prefix(owner) == Some(local))
+}
+
+/// Nominal geometry for two explicit paths. This does not read the active board.
+pub(super) fn geometry_only(args: Value) -> Outcome {
+    let mut request: Inspect = serde_json::from_value(args).map_err(|_| INVALID_REPLY)?;
+    if request.template.is_some() || request.length_tuning.is_some() {
+        return Err(invalid(
+            "Two explicit polyline paths are required for a geometry-only comparison.",
+        ));
+    }
+    request.prepare()?;
+    geometry::review(&request)
 }
 
 impl Inspect {
@@ -281,8 +293,10 @@ impl Inspect {
             };
             all_clear &= clear;
             if clear && next.is_none() && l.completed_ids.len() < rows.len() {
+                let mut args = self.args(l, Some(window));
+                args["expected_revision"] = a["revision"].clone();
                 next = Some(
-                    json!({"id":"pcb.route","lane_index":i,"expected_revision":a["revision"],"args":self.args(l,Some(window))}),
+                    json!({"id":"pcb.route","lane_index":i,"expected_revision":a["revision"],"args":args}),
                 );
             }
             let issues:Vec<_>=rows.iter().filter_map(|s|{

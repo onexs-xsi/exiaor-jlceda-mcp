@@ -35,7 +35,7 @@
 
   // 桌面目标、查询和导出。
   add([pageTools, boardTools, 'editor.info editor.map editor.viewport editor.tabs editor.selection editor.navigate editor.view editor.save_scope editor.review_pages operation.recheck project.documents project.page_preview project.structure_preview parts.search parts.inspect parts.create_preview parts.creation_status parts.placement_status parts.place_preview parts.link_preview',
-    'schematic.module schematic.connections schematic.substitution_batch schematic.preview schematic.export schematic.report pcb.preview pcb.export pcb.route pcb.route_pads pcb.route_group pcb.route_pair pcb.placement pcb.arrange board.capture_schematic board.compare_netlist board.eco_review board.import_preview board.eco_preview review.drc_capture parts.compare parts.select parts.binding parts.libraries parts.assets parts.asset'].join(' '), {
+    'schematic.module schematic.connections schematic.substitution_batch schematic.preview schematic.export schematic.report pcb.preview pcb.export pcb.route pcb.route_pads pcb.route_group pcb.route_pair pcb.route_bundle pcb.placement pcb.arrange board.capture_schematic board.compare_netlist board.eco_review board.import_preview board.eco_preview review.drc_capture parts.compare parts.select parts.binding parts.libraries parts.assets parts.asset'].join(' '), {
     project: ['桌面工程名称', '填写用户已打开的可见窗口中的完整工程名。重名时带上窗口标识。'],
     window_id: ['窗口标识', '从 editor.windows 或上次核验结果复制完整标识。切换窗口或模式后请重新查询。'],
     project_id: ['桌面工程标识', '使用工程文档目录中的工程 UUID，名称与标识须指向同一工程。']
@@ -43,7 +43,7 @@
   add(pageTools + ' schematic.module schematic.connections schematic.substitution_batch schematic.preview schematic.export schematic.report project.page_preview parts.create_preview parts.creation_status parts.placement_status parts.place_preview parts.link_preview', {
     page_id: ['当前图页标识', '填写桌面当前活动原理图页的 UUID，用于核对操作前的目标。']
   });
-  add(boardTools + ' pcb.preview pcb.export pcb.route pcb.route_pads pcb.route_group pcb.route_pair pcb.placement pcb.arrange', {
+  add(boardTools + ' pcb.preview pcb.export pcb.route pcb.route_pads pcb.route_group pcb.route_pair pcb.route_bundle pcb.placement pcb.arrange', {
     pcb_id: ['当前 PCB 标识', '使用活动 PCB 文档的 UUID，注意与逻辑板标识区分。']
   });
   add('editor.windows',{project:['完整工程名','只列出与名称完全一致的可见用户窗口，列表不会打开工程。']});
@@ -369,6 +369,16 @@
   add('pcb.route pcb.route_pads', {
     min_foreign_copper_gap_mil:['异网铜最小净距（mil）','可选，填写非负数。逐步核对同层其他网络的当前铜外缘，曲线、焊盘及覆铜按包围范围保守检查。证据不足时停止。仍需原生 DRC。']
   });
+  add('pcb.route_bundle',{
+    lanes:['同序焊盘对','按横向位置递增或递减排列 3 至 8 对。每项填 net、line_width、焊盘中心 start 和 end（x、y，mil）、start_pad 和 end_pad（component_id、完整 pad_id）。完成前缀按顺序填写 completed_ids。'],
+    layer:['共用信号层','填写所有焊盘所在的同一个信号层编号。只生成直线段。'],
+    axis:['前进主轴','填 x 或 y，各对焊盘须沿主轴同向前进，另一轴的顺序保持不变。'],
+    bend:['折转方式','orthogonal 使用直角折线，diagonal45 使用 45° 斜段。'],
+    station_choice:['折转位置','选填。沿前进方向在公共区间取 middle、first_quarter 或 last_quarter。未指定时依次比较三个位置。已有走线须逐段复核原几何。'],
+    min_lane_gap_mil:['组内最小铜边净距（mil）','与异网净距取较大值，核对所有线路对。'],
+    min_foreign_copper_gap_mil:['异网铜最小净距（mil）','同时核对当前板面已有的异网铜。'],
+    min_outline_gap_mil:['板边最小净距（mil）','按直边闭合板框中心线核对。']
+  });
   add('pcb.route_pair',{
     lanes:['两条路径','填两个不同的网名和四个实例焊盘。各行给出 net、layer、line_width、start、start_pad、end_pad 和 steps。已核实的图元标识可按顺序填入 completed_ids。'],
     template:['平移模板','同层平移时可以省略 steps 并提供 kind 和两点 ends。direct 为直线，x 先横后竖，y 先竖后横。'],
@@ -403,6 +413,7 @@
     'end_pad.pad_id':['终点焊盘标识','使用目标实例焊盘完整 ID。']
   });
   add('pcb.route', {
+    expected_revision:['预期板面修订','保留试排返回的原始修订。板面改变后重新读取来源，再按实物编号核对已完成的线段。'],
     start:['路径起点','起点用 {"x":10,"y":20}，单位 mil。'],
     'start.x':['起点 X 坐标','板级绝对坐标，单位 mil。'],
     'start.y':['起点 Y 坐标','板级绝对坐标，单位 mil。'],

@@ -19,7 +19,7 @@ function fixture(){
     lanes:lanes.map((l,index)=>({index,net:l.net,start_pad:l.start_pad,end_pad:l.end_pad,state:'ready',steps:1,
       requested_path:{start:l.start,layer:l.layer,line_width:l.line_width,steps:l.steps},issues:[],bound_prefix:0,all_steps_corroborated:true})),
     next:{id:'pcb.route',lane_index:0,expected_revision:revision,
-      args:{...context,...lanes[0],min_foreign_copper_gap_mil:4,min_outline_gap_mil:1}}};
+      args:{...context,...lanes[0],expected_revision:revision,min_foreign_copper_gap_mil:4,min_outline_gap_mil:1}}};
   return structuredClone({args,value});
 }
 test('explicit and translated template inputs reconstruct the same one-line read form',()=>{
@@ -34,7 +34,7 @@ test('explicit and translated template inputs reconstruct the same one-line read
 });
 test('disputed layers, bounds, phase or writable targets cannot yield an action',()=>{
   for(const change of [
-    v=>v.next.id='pcb.preview',v=>v.next.expected_revision='d'.repeat(64),v=>v.next.args.save=true,
+    v=>v.next.id='pcb.preview',v=>v.next.expected_revision='d'.repeat(64),v=>delete v.next.args.expected_revision,v=>v.next.args.save=true,
     v=>v.next.lane_index=1,v=>v.lanes[0].bound_prefix=1,v=>v.pair.layers.transitions[0].push([1,2]),
     v=>v.pair.spacing.violations=1,v=>v.drc_run=true
   ]){
@@ -57,7 +57,8 @@ test('来源绑定同时复核窗口、标签、修订和原参数，只将已�
   assert.equal(matches(binding,{...context,pcb_id:'else'},binding.args),false);
   assert.equal(matches(binding,context,{...binding.args,line_width:10}),false);
   assert.equal(matches(structuredClone(binding),context,binding.args),false);
-  const next=sourceForm(binding,context,{...binding.args,completed_ids:['exact']});
+  assert.equal(sourceForm(binding,context,{...binding.args,completed_ids:['exact']}),null);
+  const next=sourceForm(binding,context,{...binding.args,expected_revision:'c'.repeat(64),completed_ids:['exact']});
   assert.equal(next.id,id);assert.deepEqual(next.args.lanes[0].completed_ids,['exact']);
   assert.equal(next.args.lanes[1].completed_ids,undefined);
   assert.equal(sourceForm(binding,context,{...binding.args,net:'N',completed_ids:['exact']}),null);

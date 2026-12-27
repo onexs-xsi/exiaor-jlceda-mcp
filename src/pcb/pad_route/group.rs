@@ -155,7 +155,7 @@ impl Group {
         Ok(())
     }
 
-    fn listed(&self, raw: &Value, window_id: &str) -> Outcome {
+    fn listed(&self, raw: &Value, window_id: &str, revision: &str) -> Outcome {
         let rows = raw["items"].as_array().ok_or(INVALID_REPLY)?;
         if rows.len() != self.pairs.len() {
             return Err(INVALID_REPLY);
@@ -198,7 +198,7 @@ impl Group {
                 let start = observation(row, "start_pad", &pair.start_pad)?;
                 let end = observation(row, "end_pad", &pair.end_pad)?;
                 let plan = self.plan(pair);
-                let (points, args) = if let Some(m) = &pair.multilayer {
+                let (points, mut args) = if let Some(m) = &pair.multilayer {
                     let (points, actions) = m.path(row, pair.layer, start.at, end.at)?;
                     (points, plan.route_steps(window_id, start.at, &actions))
                 } else {
@@ -240,6 +240,7 @@ impl Group {
                     })
                     .collect();
                 self.verify_evidence(&row["steps"], &counts)?;
+                args["expected_revision"] = json!(revision);
                 serde_json::from_value::<Route>(args.clone()).map_err(|_| INVALID_REPLY)?;
                 item["route"] = json!({"id":"pcb.route","args":args});
                 item["draft"] = json!({"points":points,"steps":row["steps"],
@@ -335,7 +336,7 @@ impl Action for Group {
             &self.pcb_id,
             "PCB",
         )?;
-        let mut result = self.listed(&raw, &info.window_id())?;
+        let mut result = self.listed(&raw, &info.window_id(), &revision)?;
         result["workflow"] = json!("route_group");
         result["editor"] = json!(info);
         result["pcb"] = raw["pcb"].clone();

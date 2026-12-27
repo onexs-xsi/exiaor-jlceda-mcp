@@ -244,7 +244,8 @@
         ![a.project,a.project_id,a.pcb_id].every(precise) || a.project!==v.editor?.project ||
         a.project_id!==v.editor.project_id || a.pcb_id!==v.pcb?.id || !hash(v.editor.window_id) ||
         a.window_id!=null && v.editor.window_id!==a.window_id || v.workflow!==(route?'route':'placement') ||
-        !hash(v.revision) || !precise(v.tab) || v.applied!==false || v.saved!==false || v.electrical_verified!==false ||
+        !hash(v.revision) || route&&a.expected_revision!=null&&a.expected_revision!==v.revision ||
+        !precise(v.tab) || v.applied!==false || v.saved!==false || v.electrical_verified!==false ||
         !Array.isArray(v.steps) || !v.steps.length || !Object.hasOwn(title,v.state) ||
         (padDraft?v.position_unit!=='mil':v.units?.position!=='mil' || v.units.rotation!=='degree')) return null;
     const facts=route?path(a,v):positions(a,v);
@@ -258,7 +259,7 @@
     if (state==='ready') {
       if(route && first!==(a.completed_ids?.length??0))return null;
       const {project,project_id,pcb_id}=a;
-      const proposed={project,project_id,pcb_id,...(a.window_id?{window_id:a.window_id}:{}),
+      const proposed={project,project_id,pcb_id,window_id:v.editor.window_id,
         save:false,expected_revision:v.revision,change:facts.changes[first]};
       if(!same(v.next,{id:'pcb.preview',index:first,args:proposed}))return null;
       args={...proposed,window_id:v.editor.window_id};
@@ -336,6 +337,7 @@
       const prefix=a.completed_ids??=[];
       if(prefix.length!==step.workflow.index || prefix.includes(v.primitive_id))return null;
       prefix.push(v.primitive_id);
+      if(a.expected_revision!=null)a.expected_revision=v.after_revision;
     } else if(v.primitive_id!==a.moves[step.workflow.index].id)return null;
     return a;
   }
@@ -410,7 +412,7 @@
     }
     return drills.size===plan.vias_used?steps:null;
   }
-  function groupCandidate(a,pair,row,window_id,prior) {
+  function groupCandidate(a,pair,row,window_id,revision,prior) {
     const d=row.draft,points=d?.points,plan=row.planning;
     const c=pair.multilayer;
     if((c?!layerPlan(plan,c,true):plan?.method!=='bounded_orthogonal_envelopes')||plan.state!=='candidate'||row.reason!==null||
@@ -436,7 +438,7 @@
          gap.modeled_pairs+gap.envelope_exclusions<priorCount||gap.modeled_pairs+gap.envelope_exclusions>30000)return null;
       layer=to;
     }
-    const route={id:'pcb.route',args:{project:a.project,project_id:a.project_id,pcb_id:a.pcb_id,window_id,
+    const route={id:'pcb.route',args:{project:a.project,project_id:a.project_id,pcb_id:a.pcb_id,window_id,expected_revision:revision,
       net:pair.net,layer:pair.layer,line_width:pair.width_mil,start_pad:pair.start_pad,end_pad:pair.end_pad,
       start:points[0],steps,
       min_outline_gap_mil:a.min_outline_gap_mil,[copperGap]:a[copperGap]}};
@@ -469,7 +471,7 @@
       if(!same(r.prior_indices,priorIndices)||r.prior_segments!==prior.length-priorVias||r.prior_vias!==priorVias)return null;
       let status;
       if(r.state==='candidate'){
-        const route=groupCandidate(a,p,r,v.editor.window_id,prior);
+        const route=groupCandidate(a,p,r,v.editor.window_id,v.revision,prior);
         if(!route)return null;
         candidates.push({index:i,route});
         const viaDetails=[];
@@ -568,7 +570,7 @@
     const steps=search?candidateSteps(v.draft,a.layer,c,plan):points.slice(1).map(to=>({kind:'track',to}));
     if(!steps||!same(points[0],start)||!same(points.at(-1),end))return null;
     const args={project:a.project,project_id:a.project_id,pcb_id:a.pcb_id,window_id:v.editor.window_id,
-      layer:a.layer,line_width:a.width_mil,start,net:a.net,start_pad:a.start_pad,end_pad:a.end_pad,
+      expected_revision:v.revision,layer:a.layer,line_width:a.width_mil,start,net:a.net,start_pad:a.start_pad,end_pad:a.end_pad,
       steps};
     if(search||a.min_outline_gap_mil!=null)args.min_outline_gap_mil=a.min_outline_gap_mil??0;
     const handoff={id:'pcb.route',args};

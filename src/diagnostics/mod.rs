@@ -182,6 +182,8 @@ fn classify(file: &str, line: u32) -> (Module, u16) {
         | "pcb/pad_route/group.rs"
         | "pcb/pad_route/multilayer.rs"
         | "pcb/route_pair.rs"
+        | "pcb/route_bundle.rs"
+        | "pcb/route_bundle/plan.rs"
         | "pcb/route_pair/geometry.rs"
         | "pcb/route_pair/tuning.rs"
         | "board_compare.rs"

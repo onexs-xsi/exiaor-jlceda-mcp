@@ -67,6 +67,9 @@ enum Step {
 pub struct Route {
     #[serde(flatten)]
     board: Board,
+    /// PCB source revision from a route handoff. Re-read the original group if the board has changed.
+    #[schemars(length(min = 64, max = 64), regex(pattern = "^[a-f0-9]{64}$"))]
+    expected_revision: Option<String>,
     /// Exact, existing named net on the selected board.
     net: String,
     /// Absolute starting coordinates in mil.
@@ -386,6 +389,15 @@ fn checked(change: Value) -> Result<Value, Problem> {
 }
 impl Route {
     fn changes(&self) -> Result<Vec<Value>, Problem> {
+        if self
+            .expected_revision
+            .as_deref()
+            .is_some_and(|r| !super::pcb_digest(r))
+        {
+            return Err(invalid(
+                "expected_revision must be a 64-character lowercase hexadecimal PCB source digest.",
+            ));
+        }
         let n = self.steps.len();
         if !(1..=32).contains(&n)
             || self.completed_ids.len() > n
@@ -492,6 +504,7 @@ impl Board {
         changes: Vec<Value>,
         bound: &[String],
         route_layers: Vec<Value>,
+        expected_revision: Option<&str>,
     ) -> Outcome {
         if !exact(&self.project) || !exact(&self.project_id) || !exact(&self.pcb_id) {
             return Err(invalid(
@@ -553,6 +566,7 @@ impl Board {
             &self.pcb_id,
             "PCB",
         )?;
+        match_route_revision(expected_revision, &revision)?;
         let next = self.next(
             mode,
             &changes,
@@ -689,6 +703,13 @@ impl Board {
         Ok(next)
     }
 }
+fn match_route_revision(expected: Option<&str>, observed: &str) -> Result<(), Problem> {
+    if expected.is_some_and(|expected| expected != observed) {
+        Err(crate::edit::STALE)
+    } else {
+        Ok(())
+    }
+}
 impl Action for Route {
     async fn run(self) -> Outcome {
         let changes = self.changes()?;
@@ -705,14 +726,20 @@ impl Action for Route {
             })
             .collect();
         self.board
-            .observe("route", changes, &self.completed_ids, route_layers)
+            .observe(
+                "route",
+                changes,
+                &self.completed_ids,
+                route_layers,
+                self.expected_revision.as_deref(),
+            )
             .await
     }
 }
 impl Action for Placement {
     async fn run(self) -> Outcome {
         self.board
-            .observe("placement", self.changes()?, &[], Vec::new())
+            .observe("placement", self.changes()?, &[], Vec::new(), None)
             .await
     }
 }
@@ -724,6 +751,27 @@ mod tests {
         json!({"project":"board","project_id":"project","pcb_id":"pcb","layer":1,"net":"G",
         "line_width":6,"start":{"x":0,"y":0},"steps":[{"kind":"track","to":{"x":10,"y":0}},
         {"kind":"via","to_layer":2,"hole_diameter":6,"diameter":12},{"kind":"track","to":{"x":30,"y":30}}]})
+    }
+    #[test]
+    fn pinned_routes_require_the_same_whole_board_revision() {
+        let first = "a".repeat(64);
+        let after_other_lane_changed = "b".repeat(64);
+        assert!(match_route_revision(None, &after_other_lane_changed).is_ok());
+        assert!(match_route_revision(Some(&first), &first).is_ok());
+        assert_eq!(
+            match_route_revision(Some(&first), &after_other_lane_changed)
+                .unwrap_err()
+                .code,
+            "stale_plan"
+        );
+        let mut a = input();
+        a["expected_revision"] = json!("A".repeat(64));
+        assert!(
+            serde_json::from_value::<Route>(a)
+                .unwrap()
+                .changes()
+                .is_err()
+        );
     }
     #[test]
     fn each_segment_carries_the_explicit_layer_and_starts_at_the_preceding_point() {

@@ -525,6 +525,7 @@
     if (id === 'editor.map') return globalThis.nativeMap?.observe(v,submitted)?.model ?? null;
     if (id === 'file.board') return globalThis.boardResult?.(id, v) ?? null;
     if (id==='pcb.route_pair') return globalThis.routePair?.result(id,v,submitted) ?? null;
+    if (id==='pcb.route_bundle') return globalThis.routeBundle?.result(id,v,submitted) ?? null;
     if (['pcb.arrange','pcb.route_pads','pcb.route_group','pcb.route','pcb.placement'].includes(id)) return globalThis.pcbSteps?.workflowResult(id,v,submitted) ?? null;
     if (id === 'pcb.audit') return globalThis.auditResult?.(id, v) ?? null;
     if (id==='review.drc_compare') return globalThis.drcArchive?.compare(v,submitted)??null;

@@ -190,6 +190,56 @@ function routedPart(f,id,pins=[]){
     f.row("COMPONENT",id,{layerId:1,positionX:0,positionY:0});
 }
 
+test("a concentric via must reach corroborated pad copper outside the drill, including on an intermediate layer",async()=>{
+    const f=board(),at=point(20,20),change={...via(at),diameter:20,hole_diameter:12};
+    let shape=["ELLIPSE",8,8],angle=0;
+    const pad=getters({PrimitiveId:"Ux",ParentComponentPrimitiveId:"U",Layer:1,Net:"G",X:20,Y:20,
+        PadNumber:"1",Hole:null,PadType:0,SpecialPad:[]});
+    pad.getState_Pad=()=>shape;pad.getState_Rotation=()=>angle;
+    routedPart(f,"U",[pad]);f.row("PAD_NET",["PAD_NET","U","1","x"],{padNet:"G"});
+    const summary={type:"ComponentPad",primitiveId:"Ux",componentId:"U",net:"G",layerId:1};
+    f.summaries.push(summary);
+    const size=(w,h)=>summary.bbox={left:20-w/2,right:20+w/2,top:20+h/2,bottom:20-h/2};
+    for(const d of [8,12,16]){
+        shape=["ELLIPSE",d,d];size(d,d);
+        const report=await f.route([change]);
+        assert.equal(report.state,d===16?"ready":"blocked");
+        assert.equal(report.steps[0].relations[0].relation,d===16?
+            "same_net_via_at_solid_pad_center":"via_pad_annulus_contact_unproven");
+    }
+    // A long narrow solid pad reaches the ring even when its short side does not.
+    shape=["OVAL",18,4];angle=45;
+    const projected=4+14/Math.sqrt(2);size(projected,projected);
+    assert.equal((await f.route([change])).state,"ready");
+    size(8,8);
+    assert.equal((await f.route([change])).state,"blocked");
+    assert.equal((await f.route([track(at,point(80,20))])).state,"ready");
+    // The requested top-bottom tracks can be absent; every signal layer occupied by a through via still counts.
+    shape=["ELLIPSE",8,8];size(8,8);summary.layerId=15;pad.getState_Layer=()=>15;
+    const layers=f.eda.pcb_Layer.getAllLayers;
+    f.eda.pcb_Layer.getAllLayers=async()=>[...await layers(),{id:15,type:"SIGNAL",locked:false,layerStatus:1}];
+    const report=await f.route([track(point(0,20),at),change,track(at,point(40,20),2)]);
+    assert.equal(report.state,"blocked");
+    assert.equal(report.steps[1].relations[0].relation,"via_pad_annulus_contact_unproven");
+});
+
+test("board pad dimensions and the live native shape must still agree immediately before dispatch",async()=>{
+    const f=board(),at=point(10,10),change={...via(at),diameter:12,hole_diameter:6};
+    f.pad("P",10,10);
+    const load=op=>new AsyncFunction("req","uuid","eda","version","friendlyName",
+        [...scripts.slice(0,-1),op].map(readScript).join("\n"));
+    f.eda.dmt_Project={getCurrentProjectInfo:async()=>({uuid:"p",friendlyName:"Fixture"})};
+    const q={pcb_id:"b",change,save:false};
+    let writes=0;f.eda.pcb_PrimitiveVia.create=async()=>{writes++;};
+    const prepare=load("pcb_prepare.js"),before=await prepare({input:q},"p",f.eda,"v","Fixture");
+    assert.equal(typeof before.guard,"string");
+    f.pads[0].getState_Pad=()=>["RECT",16,16];
+    assert.equal((await prepare({input:q},"p",f.eda,"v","Fixture")).issue,"pcb_route_uncertain");
+    const actual=await load("pcb_apply.js")({input:{...q,before:before.before,guard:before.guard,tab:before.tab,
+        version:"v",expires:Math.floor(Date.now()/1000)+30}},"p",f.eda,"v","Fixture");
+    assert.equal(actual.state,"rejected");assert.equal(writes,0);
+});
+
 test("ordinary routes require independent evidence for contact at the reported pad center",async()=>{
     const f=board(),start=point(9,4.5),c={...track(start,point(60,4.5)),line_width:1};
     const id="Ulocal",pad=getters({PrimitiveId:id,ParentComponentPrimitiveId:"U",Layer:1,Net:"G",X:9,Y:4.5,
@@ -349,6 +399,30 @@ test("requested foreign-copper gap uses both stroke radii, allows equality and c
     assert.equal((await bottom.route([limited(c,7)])).state,"ready");
     r=await bottom.route([limited(via(point(25,0)),3)]);
     assert.equal(r.state,"blocked");assert.equal(r.steps[0].route_constraints.foreign_copper.examples[0].nominal_gap_mil,2);
+});
+
+test("parallel tracks keep an exact transverse gap when only the foreign longitudinal endpoint differs",async()=>{
+    for(const vertical of [false,true]){
+        const p=(along,across)=>vertical?point(across,along):point(along,across);
+        const f=board(),end=p(100+1e-13,0);
+        f.line("first-lane",0,0,end.x,end.y,"X");
+        f.lines[0][vertical?"getState_EndY":"getState_EndX"]=()=>100;
+        const observe=async(from,to,gap)=>{
+            const r=await f.route([{...track(from,to),route_constraints:{min_foreign_copper_gap_mil:gap}}]);
+            return r.steps[0].route_constraints.foreign_copper;
+        };
+        for(const side of [-10,10]){
+            const e=await observe(p(0,side),p(100,side),6);
+            assert.equal(e.state,"met");assert.equal(e.envelope_exclusions,1);assert.equal(e.modeled_pairs,0);
+            assert.notEqual((await observe(p(0,side),p(100,side),6.001)).state,"met");
+        }
+        assert.notEqual((await observe(p(0,10),p(100,9.999),6)).state,"met");
+        const edge=vertical?"right":"top";f.summaries[0].bbox[edge]=2.001;
+        assert.notEqual((await observe(p(0,10),p(100,10),6)).state,"met");
+        f.summaries[0].bbox[edge]=2;
+        f.lines[0][vertical?"getState_StartX":"getState_StartY"]=()=>4e-16;
+        assert.notEqual((await observe(p(0,10),p(100,10),6)).state,"met");
+    }
 });
 
 test("missing component inventory and curved or disagreeing spatial observations cannot release a strict route",async()=>{

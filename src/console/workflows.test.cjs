@@ -57,6 +57,10 @@ test('a constrained route carries one reviewed step, requires its full evidence 
     next:{id:'pcb.preview',index:0,args}};
   const step=route.target('pcb.route',v,a,a,target);
   assert.ok(step);
+  const omitted={...a};delete omitted.window_id;
+  assert.deepEqual(route.target('pcb.route',v,omitted,omitted,target).args,args);
+  const stale={...a,expected_revision:'4'.repeat(64)};
+  assert.equal(route.target('pcb.route',v,stale,stale,target),null);
   const plan_id='1090-'+revision,preview={request:args,plan_id,editor,revision,expires_unix:1090,applied:false};
   const reviewed=route.apply(step,target,preview,{id:'pcb.apply',args:{request:args,plan_id}},1000);
   assert.ok(reviewed);
@@ -64,6 +68,11 @@ test('a constrained route carries one reviewed step, requires its full evidence 
     pcb_id:'D',primitive_id:'track',operation:'add_track',before_revision:revision,after_revision:'3'.repeat(64),
     source_delta:{initialized_unassigned_net:false,removed_unused_unassigned_net:false,sequential_tickets:true}};
   assert.deepEqual(route.resume(reviewed,reviewed.args,value).completed_ids,['track']);
+  assert.equal(route.resume(reviewed,reviewed.args,value).expected_revision,undefined);
+  const pinned={...a,expected_revision:revision};
+  const pinnedStep=route.target('pcb.route',v,pinned,pinned,target);
+  const pinnedReview=route.apply(pinnedStep,target,preview,{id:'pcb.apply',args:{request:args,plan_id}},1000);
+  assert.equal(route.resume(pinnedReview,pinnedReview.args,value).expected_revision,value.after_revision);
   assert.equal(route.resume(reviewed,reviewed.args,{...value,verified:false}),null);
   constraints.start_pad.observed_net='GND';
   assert.equal(route.target('pcb.route',v,a,a,target),null);

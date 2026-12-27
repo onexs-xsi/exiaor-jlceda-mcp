@@ -85,6 +85,7 @@ fn markup() -> String {
         include_str!("console/connections.js"),
         include_str!("console/pcb_steps.js"),
         include_str!("console/route_pair.js"),
+        include_str!("console/route_bundle.js"),
         include_str!("console/schematic_audit.js"),
         include_str!("console/schematic_drc.js"),
         include_str!("console/read_page.js"),
