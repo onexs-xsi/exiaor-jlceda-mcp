@@ -112,7 +112,41 @@ fn unverified_row(line: u64, value: &Value) -> Value {
         "error":{"code":"batch_write_unverified","message":WRITE_UNVERIFIED}})
 }
 
-async fn stream(allow_write: bool) -> io::Result<ExitCode> {
+// A partially delivered result may already correspond to a dispatched
+// write. Keep the affected line number, never the raw error or packet.
+fn interrupted(line: u64, stream: &'static str) -> Value {
+    let message = if stream == "stdin" {
+        "Input interrupted before dispatch of this line. Earlier operations may have run. Do not replay the batch."
+    } else {
+        "Could not deliver this reply. Check this operation and any destination files before continuing. Do not replay the batch."
+    };
+    json!({"code":"batch_io_error","stream":stream,"line":line,"message":message})
+}
+
+fn emit(
+    mut output: impl Write,
+    line: u64,
+    result: Result<(Value, bool), (ExitCode, Value)>,
+) -> io::Result<Option<ExitCode>> {
+    let stop = match result {
+        Ok((value, true)) => {
+            writeln!(output, "{}", unverified_row(line, &value))?;
+            Some(ExitCode::FAILURE)
+        }
+        Ok((value, false)) => {
+            writeln!(output, r#"{{"line":{line},"ok":true,"result":{value}}}"#)?;
+            None
+        }
+        Err((status, problem)) => {
+            writeln!(output, r#"{{"line":{line},"ok":false,"error":{problem}}}"#)?;
+            Some(status)
+        }
+    };
+    output.flush()?;
+    Ok(stop)
+}
+
+async fn stream(allow_write: bool) -> Result<ExitCode, Value> {
     let server = Server::default();
     let input = io::stdin();
     let mut output = BufWriter::new(io::stdout());
@@ -123,7 +157,8 @@ async fn stream(allow_write: bool) -> io::Result<ExitCode> {
         let n = input
             .lock()
             .take(limit as u64 + 1)
-            .read_until(b'\n', &mut bytes)?;
+            .read_until(b'\n', &mut bytes)
+            .map_err(|_| interrupted(line, "stdin"))?;
         if n == 0 {
             break;
         }
@@ -133,24 +168,41 @@ async fn stream(allow_write: bool) -> io::Result<ExitCode> {
                 .map_err(|problem| (ExitCode::FAILURE, problem)),
             Err(problem) => Err((ExitCode::from(2), error(problem))),
         };
-        match result {
-            Ok((value, true)) => {
-                writeln!(output, "{}", unverified_row(line, &value))?;
-                output.flush()?;
-                return Ok(ExitCode::FAILURE);
-            }
-            Ok((value, false)) => {
-                writeln!(output, r#"{{"line":{line},"ok":true,"result":{value}}}"#)?
-            }
-            Err((status, problem)) => {
-                writeln!(output, r#"{{"line":{line},"ok":false,"error":{problem}}}"#)?;
-                output.flush()?;
-                return Ok(status);
-            }
+        if let Some(stop) =
+            emit(&mut output, line, result).map_err(|_| interrupted(line, "stdout"))?
+        {
+            return Ok(stop);
         }
-        output.flush()?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[test]
+fn batch_flush_failure_identifies_the_affected_line_but_never_repeats_the_receipt() {
+    struct Broken;
+    impl Write for Broken {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::other("private name"))
+        }
+    }
+    let value = json!({"editor":{"project":"private project"}});
+    for outcome in [
+        Ok((value.clone(), false)),
+        Ok((value.clone(), true)),
+        Err((ExitCode::FAILURE, value)),
+    ] {
+        assert!(emit(Broken, 4, outcome).is_err());
+    }
+    for stream in ["stdin", "stdout"] {
+        let diagnostic = interrupted(4, stream);
+        assert_eq!(diagnostic["stream"], stream);
+        assert_eq!(diagnostic["line"], 4);
+        assert_eq!(diagnostic["code"], "batch_io_error");
+        assert!(!diagnostic.to_string().contains("private"));
+    }
 }
 
 #[test]
@@ -170,16 +222,16 @@ pub(super) async fn run(options: &[&str]) -> ExitCode {
         ["--stdin"] => false,
         ["--stdin", "--allow-write"] | ["--allow-write", "--stdin"] => true,
         _ => {
-            eprintln!(
+            let _ = writeln!(
+                io::stderr(),
                 "{}",
                 json!({"code":"invalid_arguments","message":"Use batch --stdin [--allow-write]."})
             );
             return ExitCode::from(2);
         }
     };
-    stream(allow_write).await.unwrap_or_else(|_| {
-        let _ = writeln!(io::stderr(), "{}", json!({"code":"batch_io_error",
-            "message":"Input or output interrupted. Check outstanding operations before continuing. Do not replay the batch."}));
+    stream(allow_write).await.unwrap_or_else(|issue| {
+        let _ = writeln!(io::stderr(), "{issue}");
         ExitCode::FAILURE
     })
 }

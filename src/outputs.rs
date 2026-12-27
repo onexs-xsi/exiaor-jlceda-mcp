@@ -37,6 +37,11 @@ const VERIFY_FAILED: Problem = Problem {
 };
 
 pub fn check_file(path: &Path, extension: &str) -> Result<PathBuf, Problem> {
+    // Path::file_name normalizes a trailing slash away on Unix. Do not turn
+    // a directory spelling into a file by joining its final component.
+    if path.as_os_str().as_encoded_bytes().ends_with(b"/") {
+        return Err(INVALID_PATH);
+    }
     if !path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
@@ -95,6 +100,15 @@ mod tests {
         assert_eq!(check_file(&result, "csv"), Err(EXISTS));
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     }
+    #[test]
+    fn a_directory_spelling_never_reserves_its_leaf_as_an_output_file() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("result.json");
+        let supplied = format!("{}/", file.display());
+        assert_eq!(check_file(Path::new(&supplied), "json"), Err(INVALID_PATH));
+        assert!(!file.exists());
+    }
+
     #[test]
     fn checks_extension_and_rejects_relative_paths() {
         let dir = tempfile::tempdir().unwrap();

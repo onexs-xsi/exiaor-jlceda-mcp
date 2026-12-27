@@ -89,15 +89,25 @@ fn search(query: &str, mut options: &[&str]) -> Result<Parameters<crate::mcp::Se
     parameters(request)
 }
 
+const INPUT_FAULT: Problem = Problem {
+    code: "input_interrupted",
+    message: "Input stream interrupted. No call dispatched. Inspect the input source before retrying.",
+};
+
+fn read_input(reader: impl Read, limit: usize) -> Result<Vec<u8>, Problem> {
+    let mut buffer = Vec::new();
+    reader
+        .take(limit as u64 + 1)
+        .read_to_end(&mut buffer)
+        .map_err(|_| INPUT_FAULT)?;
+    Ok(buffer)
+}
+
 fn arguments(source: &[&str], limit: usize) -> Result<Value, Problem> {
-    let mut input = Vec::new();
+    let input;
     let bytes = match source {
         ["--stdin"] => {
-            io::stdin()
-                .lock()
-                .take(limit as u64 + 1)
-                .read_to_end(&mut input)
-                .map_err(|_| INVALID_INPUT)?;
+            input = read_input(io::stdin().lock(), limit)?;
             input.as_slice()
         }
         ["--json", object] => object.as_bytes(),
@@ -177,7 +187,7 @@ pub(crate) async fn run(args: &[&str]) -> ExitCode {
     let output = match output::Output::extract(&mut args) {
         Ok(destination) => destination,
         Err(problem) => {
-            eprintln!("{}", error(problem));
+            let _ = writeln!(io::stderr().lock(), "{}", error(problem));
             return if problem == USAGE {
                 ExitCode::from(2)
             } else {
@@ -188,7 +198,7 @@ pub(crate) async fn run(args: &[&str]) -> ExitCode {
     let result = match dispatch(&args, output.as_ref()).await {
         Ok(result) => result,
         Err(err) => {
-            eprintln!("{}", error(err));
+            let _ = writeln!(io::stderr().lock(), "{}", error(err));
             return if matches!(err, USAGE | INVALID_INPUT) {
                 ExitCode::from(2)
             } else {
@@ -237,6 +247,21 @@ fn finish(
     } else {
         ExitCode::SUCCESS
     }
+}
+
+#[test]
+fn input_interruption_is_not_bad_json_or_a_source_of_private_output() {
+    struct Broken;
+    impl Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("private path"))
+        }
+    }
+    let err = read_input(Broken, json_input::WRITE_LIMIT).unwrap_err();
+    assert_ne!(err, INVALID_INPUT);
+    assert_eq!(err.code, "input_interrupted");
+    assert!(!error(err).to_string().contains("private"));
+    assert_eq!(read_input(b"abcdef".as_slice(), 3).unwrap(), b"abcd");
 }
 
 #[test]
