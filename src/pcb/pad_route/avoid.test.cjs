@@ -45,6 +45,21 @@ test("a full-width barrier blocks; confirmed opposite-layer obstacles do not",()
     assert.equal(search(config,inventory([box("wall",45,0,65,80)]),outline,start,end).planning.state,"no_candidate");
     assert.deepEqual(search(config,inventory([box("wall",45,0,65,80,2)]),outline,start,end).points,[start,end]);
 });
+test("a same-net stub uses only the shared endpoint; the router must leave the occupied direction",()=>{
+    const a={x:10,y:10},b={x:80,y:10};
+    const stub={kind:"line",type:"Line",id:"stub",net:"N",layer:1,trusted:true,a,b:{x:30,y:10},
+        width:2,hole:0,bbox:{l:9,r:31,b:9,t:11}};
+    const pad={kind:"pad",type:"Pad",id:"Ap",owner:"A",net:"N",layer:1,trusted:true,verified_center:true,
+        center:a,bbox:{l:6,r:14,b:6,t:14}};
+    const inv=inventory([pad,stub]),r=search(config,inv,outline,a,b);
+    assert.equal(r.planning.state,"candidate",JSON.stringify(r.planning));
+    assert.ok(r.points.length>=4);
+    assert.ok(r.points[1].x===a.x||r.points[1].x<a.x);
+    for(let i=1;i<r.points.length;i++)assert.equal(functions.pcbRouteReview({kind:"add_track",net:"N",layer:1,
+        line_width:2,start:r.points[i-1],end:r.points[i]},inv).blocked,false);
+    assert.equal(search(config,inventory([{...stub,b,bbox:{l:9,r:81,b:9,t:11}}]),outline,a,b).points,null);
+    assert.equal(search(config,inventory([stub,box("short",8,8,12,12)]),outline,a,b).points,null);
+});
 test("all obstacles stay active when only a subset supplies grid coordinates",()=>{
     const clutter=Array.from({length:85},(_,i)=>box("small"+i,12+i,3,12.1+i,5));
     clutter.push(box("wall",47.3,0,48.2,80));

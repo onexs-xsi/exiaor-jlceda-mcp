@@ -605,6 +605,9 @@ impl Capability {
             | "贴片表与bom核对"
             | "核对贴片表" => &["pcb.assembly_compare"],
             "pcb_arrange" | "pcb摆件" | "对齐、等距或矩阵摆件" => &["pcb.arrange"],
+            "pcb_route_pair" | "differential_pair" | "matched_length" | "差分走线" | "差分对"
+            | "差分布线" | "差分对布线" | "等长布线" | "双线间距" | "等长调节" | "蛇形补长"
+            | "双线路径" | "成对走线" => &["pcb.route_pair"],
             "pcb_route_group"
             | "multi_net_routing"
             | "多网络布线"
@@ -996,6 +999,8 @@ mod tests {
             ("多层避障", "pcb.route_pads"),
             ("多网络跨层布线", "pcb.route_group"),
             ("多网络布线", "pcb.route_group"),
+            ("差分对布线", "pcb.route_pair"),
+            ("蛇形补长", "pcb.route_pair"),
             ("批量换料预检", "schematic.substitution_batch"),
         ] {
             assert_eq!(hits(q), [id], "{q}");

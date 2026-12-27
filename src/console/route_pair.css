@@ -1,0 +1,38 @@
+.pairplot {
+  margin: 1rem 0;
+  padding: .8rem 1rem;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+}
+.pairplot figcaption { font-weight: 650; }
+.pairplot .pairplot-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+  margin: .55rem 0;
+}
+.pairplot .lane-0 { color: #005a88; }
+.pairplot .lane-1 { color: #994100; }
+.pairplot .pairplot-toggle { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.pairplot .pairplot-toggle[aria-pressed="false"] { text-decoration: line-through; color: var(--muted); }
+.pairplot .pairplot-controls label { font-size: .85rem; color: var(--muted); }
+.pairplot .pairplot-controls select { width: auto; }
+.pairplot svg { display: block; width: 100%; max-height: 22rem; background: var(--canvas); border-radius: .4rem; }
+.pairplot line, .pairplot polyline, .pairplot circle, .pairplot rect {
+  stroke: currentColor;
+  stroke-width: 2;
+  fill: none;
+}
+.pairplot .pairplot-track { stroke-width: 2.8; }
+.pairplot .lane-1 .pairplot-track { stroke-dasharray: 7 4; }
+.pairplot .pairplot-arrow { stroke-linejoin: round; stroke-linecap: round; }
+.pairplot .pairplot-tuned { stroke-width: 9; opacity: .2; }
+.pairplot .pairplot-end, .pairplot .pairplot-via { fill: var(--paper); }
+.pairplot p { margin: .35rem 0 0; color: var(--muted); font-size: .82rem; overflow-wrap: anywhere; }
+.pairplot .pairplot-warning { color: var(--danger); font-weight: 600; }
+@media (forced-colors: active) {
+  .pairplot .pairplot-track, .pairplot .pairplot-arrow, .pairplot .pairplot-end, .pairplot .pairplot-via { stroke: CanvasText; }
+}

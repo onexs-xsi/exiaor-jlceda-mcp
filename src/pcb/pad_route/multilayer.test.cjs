@@ -60,3 +60,16 @@ test("a verified same-layer solution does not require drill evidence or consume 
     assert.equal(r.planning.vias_used,0);
     assert.deepEqual(r.vertices,[{...a,layer:1},{...b,layer:1}]);
 });
+test("same-net pad fanout retains the terminal stroke as a barrier in the multilayer grid",()=>{
+    const stem={kind:"line",type:"Line",net:"N",id:"connected",trusted:true,layer:1,width:2,hole:0,
+        a,b:{x:50,y:a.y},bbox:{l:a.x-1,r:51,b:a.y-1,t:a.y+1}};
+    const inv=inventory([stem]),r=search(request,inv,bound,a,b);
+    assert.equal(r.planning.state,"candidate",JSON.stringify(r.planning));
+    assert.equal(r.planning.vias_used,0);
+    assert.ok(r.vertices.length>=4);
+    assert.ok(r.vertices[1].x===a.x||r.vertices[1].x<a.x);
+    for(let i=1;i<r.vertices.length;i++){
+        const {layer,...from}=r.vertices[i-1],{x,y}=r.vertices[i];
+        assert.equal(review({kind:"add_track",net:"N",layer,line_width:2,start:from,end:{x,y}},inv).blocked,false);
+    }
+});

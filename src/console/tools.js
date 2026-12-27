@@ -7,7 +7,7 @@
 
   // 文字只用于展示。执行入口、参数结构和操作类型以服务返回为准。
   const titles = {
-    'pcb.route_group':'多网络路径试排', 'pcb.route_pads':'按焊盘生成走线草稿', 'pcb.route':'核对手动布线路径', 'pcb.placement':'核对摆件清单',
+    'pcb.route_pair':'核对双线长度与间距', 'pcb.route_group':'多网络路径试排', 'pcb.route_pads':'按焊盘生成走线草稿', 'pcb.route':'核对手动布线路径', 'pcb.placement':'核对摆件清单',
     'pcb.arrange':'对齐、等距或矩阵摆件',
     'board.capture_schematic':'采集原理图网表摘要',
     'board.compare_netlist':'对照原理图与 PCB 网表',
@@ -247,7 +247,7 @@
     }
     if (id === 'editor.view' && args?.change?.kind==='set_selection') return '将替换当前选中集合，现有选择可能先被清空。';
     if (id === 'editor.navigate') return '更改桌面 EDA 的活动标签，打开文档时可能增加标签。';
-    if (id==='parts.create_apply') return '将在当前工程库依次新建符号、顶层贴片封装与器件。每一步都可能立即生效。活动页备份无法撤销工程库修改。不会放置或保存图页，部分完成后请先查看回执。';
+    if (id==='parts.create_apply') return '将在当前工程库创建或续建符号、顶层贴片封装与器件，打开并请求保存待写入的库标签。每一步都可能立即生效。活动页备份无法撤销工程库修改。不会放置或保存图页，部分完成后请先查看回执。';
     if (id === 'project.page_apply' && args?.request?.kind==='reorder_pages') return '将按所列的完整顺序调整图页。';
     if (id==='project.structure_apply') {
       const r=args?.request;
@@ -953,8 +953,26 @@
         if (!valid()) return;
         const { writing, kinds, active, args, contextKeys, planned } = prepare(id, kind, full, info, seed, ui.context());
         const step = binding?.step, flow=binding?.flow, group=binding?.pages;
+        const routeSource=binding?.routeSource;
+        const staleRoute='无法核对来源工程、窗口、板面修订或路径参数。请返回来源重新试排。';
+        function checkRouteSource(data){
+          if(!routeSource)return;
+          const pending=flow??step?.workflow;
+          const direct=id==='pcb.route'&&!writing&&info.channel==='cli';
+          const linked=(id==='pcb.preview'&&flow&&!writing||id==='pcb.apply'&&step&&writing)&&
+            pending?.id==='pcb.route'&&pending.args?.expected_revision===routeSource.revision;
+          if((!direct&&!linked)||!window.routePair?.matches(routeSource,moduleContext(),direct?data:pending.template))
+            throw new Error(staleRoute);
+        }
+        function returnRouteSource(resumed){
+          if(!valid()||busy)return;
+          const form=window.routePair?.sourceForm(routeSource,moduleContext(),resumed);
+          if(!form)return ui.notify(staleRoute,'error');
+          detail(form.id,'',form.args);
+        }
         const origin=binding?.origin;
         function checkOrigin(data) {
+          checkRouteSource(data);
           if(!origin)return;
           if(writing && origin.connection && (!origin.plan||!sameValues(origin.plan,data)))
             throw new Error('计划号或写入请求已改变，请从接线清单重新预检。');
@@ -1039,7 +1057,9 @@
           raw.readOnly=true;
           panel.append(el('h3','','PCB 清单第 '+(flow.index+1)+' 步 · 只读预览'),
             el('p','muted','参数来自刚才读取的板和步骤。完成预览后仍需单独确认写入。'),
-            button('返回清单',()=>{if(valid()&&!busy)openList(flow);},'tool-link'));
+            button(routeSource?'返回来源重新试排':'返回清单',()=>{
+              if(valid()&&!busy)routeSource?returnRouteSource():openList(flow);
+            },'tool-link'));
         }
         if (group) {
           raw.readOnly=true;
@@ -1053,8 +1073,8 @@
           const label = stepLabel(step);
           panel.append(el('h3', '', label), el('pre', 'mono', pretty(step.preview.step)));
           panel.append(el('p', 'muted', step.workflow?'只会提交本步，其他步骤未提交。返回清单不会撤销本计划。':'本步参数只读。返回模板可重新核对，原计划不会自动取消。'),
-            button(step.workflow?'返回清单':'返回原模板', () => {
-              if (valid() && !busy) step.workflow?openList(step.workflow):openTemplate(step.template);
+            button(routeSource?'返回来源重新试排':step.workflow?'返回清单':'返回原模板', () => {
+              if (valid() && !busy) routeSource?returnRouteSource():step.workflow?openList(step.workflow):openTemplate(step.template);
             }, 'tool-link'));
         }
         if (!step && !flow && kinds.length) {
@@ -1255,6 +1275,10 @@
           replace(args, false);
           message.textContent = errorText(e);
         }
+        if(routeSource&&id==='pcb.route'){
+          panel.append(el('p','muted','来源 · '+title(routeSource.source)+' · 板面修订 '+routeSource.revision+'。本次路径复核须与这次试排一致。'),
+            button('返回来源重新试排',()=>returnRouteSource(),'tool-link'));
+        }
         if(id==='schematic.connections'){
           panel.append(el('p','muted','只读 · 每条手填唯一网名与走向。from、to 各含器件 ID、局部引脚 ID 和原样编号。'+
             '位置单位 10 mil。completed_ids 仅登记已核实、从第 0 条连续完成的导线。'));
@@ -1305,7 +1329,7 @@
           const treeContext=id==='project.structure_preview'?moduleContext():null;
           const context = id === 'schematic.module' ? moduleContext() : null;
           const wiringContext = id==='schematic.connections'?moduleContext():null;
-          const padContext=['pcb.route_group','pcb.route_pads','pcb.arrange'].includes(id)?moduleContext():null;
+          const padContext=['pcb.route_pair','pcb.route_group','pcb.route_pads','pcb.arrange'].includes(id)?moduleContext():null;
           const listContext = ['pcb.route','pcb.placement'].includes(id) ? moduleContext() : null;
           const choiceContext = id === 'file.connections' ? () => ({path:ui.context().path || ''}) :
             id==='editor.save_scope'?pageContext:moduleContext;
@@ -1431,6 +1455,14 @@
             const content = exact ?? pretty(response);
             const rawResult = el('pre', 'mono', content);
             const summary = el('div');
+            if(routeSource&&(id==='pcb.route'&&(exact!==undefined||
+              !window.routePair?.matches(routeSource,moduleContext(),readArgs(false),response))||
+              id==='pcb.preview'&&(exact!==undefined||response?.revision!==routeSource.revision||
+                !window.routePair?.matches(routeSource,moduleContext(),flow.template)||!sameValues(readArgs(false),data)))){
+              output.replaceChildren(el('p','tool-error',staleRoute),
+                el('details','tool-original',el('summary','','查看本次原始结果'),rawResult));
+              return;
+            }
             if (exact !== undefined) {
               output.replaceChildren(el('p', 'muted', '结果包含超出界面精确表示范围的整数。保留原始 JSON，停用概览和自动填参。'), rawResult);
             } else if (summarize(summary, response)) {
@@ -1511,17 +1543,26 @@
               }
               return;
             }
-            if (padContext && id==='pcb.route_group') {
+            if (padContext && id!=='pcb.arrange' &&
+                (padContext.project_id!==data.project_id || padContext.pcb_id!==data.pcb_id ||
+                 !sameValues(padContext,moduleContext()) || !sameValues(readArgs(false),data))) {
+              output.prepend(el('p','tool-error',staleRoute));
+              return;
+            }
+            if (padContext && (id==='pcb.route_group'||id==='pcb.route_pair')) {
+              const paired=id==='pcb.route_pair';
               const takeGroup=window.pcbSteps?.groupRoutes;
-              for(const {index,route} of takeGroup?.(id,response,data,data,padContext)??[]){
+              const pair=paired?window.routePair?.target(id,response,data,data,padContext):null;
+              const routes=paired?(pair?[{index:pair.lane_index,route:pair}]:[]):takeGroup?.(id,response,data,data,padContext)??[];
+              for(const {index,route} of routes){
                 const take=button('复核第 '+(index+1)+' 条 · '+route.args.net.slice(0,28),()=>{
                   if(!valid()||busy||take.parentNode!==actions)return;
                   try {
                     const current=moduleContext();
-                    const selected=takeGroup(id,response,data,readArgs(),current).find(c=>c.index===index);
-                    if(!selected || !sameValues(padContext,current)||!sameValues(route,selected.route))
+                    const source=window.routePair?.bind(id,response,data,readArgs(),current,index);
+                    if(!source || !sameValues(padContext,current)||!sameValues(route.args,source.args))
                       throw new Error('试排参数或工程已改变，请重新读取。');
-                    detail(route.id,undefined,selected.route.args);
+                    detail('pcb.route','',source.args,undefined,{routeSource:source});
                   } catch(e){message.textContent=errorText(e);}
                 });
                 actions.append(take);
@@ -1538,7 +1579,12 @@
                     const route=takeDraft(id,response,data,readArgs(),moduleContext());
                     if(!route || !sameValues(padContext,moduleContext()) || !sameValues(data,readArgs()))
                       throw new Error('草稿参数或工程已改变，请重新读取。');
-                    detail(route.id,undefined,route.args);
+                    if(arrange)detail(route.id,undefined,route.args);
+                    else{
+                      const source=window.routePair?.bind(id,response,data,readArgs(),moduleContext());
+                      if(!source||!sameValues(source.args,route.args))throw new Error(staleRoute);
+                      detail('pcb.route','',source.args,undefined,{routeSource:source});
+                    }
                   } catch(e){message.textContent=errorText(e);}
                 },'primary');
                 actions.append(take);
@@ -1553,7 +1599,9 @@
                   try {
                     if(!sameValues(listContext,moduleContext()) || !sameValues(readArgs(),data))
                       throw new Error('清单或工程已改变，请重新读取。');
-                    detail('pcb.preview',proposed.kind,proposed.args,undefined,{flow:proposed,context:listContext});
+                    if(routeSource&&(!window.routePair.matches(routeSource,moduleContext(),readArgs(),response)||
+                      proposed.args.expected_revision!==routeSource.revision))throw new Error(staleRoute);
+                    detail('pcb.preview',proposed.kind,proposed.args,undefined,{flow:proposed,context:listContext,routeSource});
                   } catch(e){message.textContent=errorText(e);}
                 },'primary');
                 actions.append(take);
@@ -1566,8 +1614,10 @@
                 output.prepend(el('p','muted','无法核对写入结果，请先复核本步回执与原板。'));
                 return;
               }
-              const resume=button('带回清单复查',()=>{
-                if (valid() && !busy && resume.parentNode===actions) openList(step.workflow,next);
+              const resume=button(routeSource?'带回来源重新预检':'带回清单复查',()=>{
+                if (!valid() || busy || resume.parentNode!==actions)return;
+                if(routeSource)returnRouteSource(next);
+                else openList(step.workflow,next);
               },'primary');
               actions.append(resume);
               return;
@@ -1648,7 +1698,7 @@
                   } else if (flow) {
                     const nextStep=window.pcbSteps.apply(flow,moduleContext(),response,next,Date.now()/1000);
                     if (!nextStep || !sameValues(moduleContext(),binding.context)) throw new Error('PCB 清单与预览信息不符，请回到清单重新读取。');
-                    detail(next.id, kind, next.args, undefined,{step:nextStep,context:binding.context});
+                    detail(next.id, kind, next.args, undefined,{step:nextStep,context:binding.context,routeSource});
                   } else detail(next.id, kind, next.args,undefined,origin?{origin}:undefined);
                 } catch (e) { message.textContent = errorText(e); }
               }));
@@ -1743,6 +1793,11 @@
             button('返回接线清单',()=>openList({id:'schematic.connections'},window.connections.original(binding.origin.connection))) :
           binding?.origin ? button('返回工具列表',()=>list(true)) :
           binding?.pages ? button('重新检查保存范围',()=>detail('editor.save_scope')) :
+          binding?.routeSource ? button('回到来源重新试排',()=>{
+            const form=window.routePair?.sourceForm(binding.routeSource,moduleContext());
+            if(form)detail(form.id,'',form.args);
+            else list(true);
+          }) :
           binding?.flow || binding?.step?.workflow ? button('返回清单',()=>openList(binding.flow??binding.step.workflow)) :
           binding ? button('返回原模板', () => openTemplate(binding.step.template)) :
             button(kind ? '查看完整参数' : '重新获取参数', () => detail(id, '', seed))));

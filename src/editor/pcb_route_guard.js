@@ -63,6 +63,23 @@ const pcbRouteStrokeEqual=(a,b)=>a && b && a.kind===b.kind && a.layer===b.layer 
 const pcbRouteSourceAgrees=(a,b)=>a && b && a.kind===b.kind && a.layer===b.layer && a.net===b.net &&
     pcbRouteNumeric(a.width,b.width) && pcbRouteNumeric(a.hole,b.hole) &&
     ((pcbRouteSamePoint(a.a,b.a)&&pcbRouteSamePoint(a.b,b.b)) || (pcbRouteSamePoint(a.a,b.b)&&pcbRouteSamePoint(a.b,b.a)));
+// An independent search envelope is sometimes tighter than the full stroke.
+// Permit the centerline, round caps, and square-cap projections. A box far
+// outside those extents cannot independently identify this same stroke.
+const pcbRoutePlausibleBox=(s,box)=>{
+    if(!box)return true;
+    const le=(a,b)=>a<=b||pcbRouteNumeric(a,b);
+    if(s.kind==="via"){
+        return pcbRouteNumeric(s.a.x,box.l+(box.r-box.l)/2)&&pcbRouteNumeric(s.a.y,box.b+(box.t-box.b)/2)&&
+            le(s.bbox.l,box.l)&&le(box.r,s.bbox.r)&&le(s.bbox.b,box.b)&&le(box.t,s.bbox.t);
+    }
+    const reach=s.width*Math.SQRT1_2;
+    for(const [axis,low,high] of [["x","l","r"],["y","b","t"]]){
+        const lo=Math.min(s.a[axis],s.b[axis]),hi=Math.max(s.a[axis],s.b[axis]);
+        if(!le(lo-reach,box[low])||!le(box[low],lo+reach)||!le(hi-reach,box[high])||!le(box[high],hi+reach))return false;
+    }
+    return true;
+};
 const pcbRouteArray=(p)=>[p.x,p.y];
 const pcbRoutePointDistance=(p,a,b)=>{
     const dx=b.x-a.x,dy=b.y-a.y,len=Math.hypot(dx,dy);
@@ -272,18 +289,20 @@ const pcbReadRouteInventory=async(source,acceptNames,diagnostics,strictForeign)=
         const embedded=track && !ss.length && !sourceFor(id,"Pad").length && viaMap?.status==="component_via_id_net_agree" &&
             owners.has(owner) && sourceOwners.get(owner)===1 && spatial?.owner===owner && spatial.net===n &&
             spatial.layer===12 && spatial.bbox && ["l","r","t","b"].every(k=>pcbRouteNumeric(spatial.bbox[k],track.bbox[k]));
+        const conflict=direct&&!pcbRoutePlausibleBox(track,spatial.bbox);
         if (direct || embedded)used.add(sums[0]);
         if (direct)usedSource.add(raw);
         let clearanceBox=null,verified=false;
         if(strictForeign && track){
             const sourceShape=direct?sourceStroke(raw):null;
-            clearanceBox=pcbRouteUnion([track.bbox,...(sourceShape?[sourceShape.bbox]:[]),...(spatial?.bbox?[spatial.bbox]:[])]);
-            verified=clearanceBox && ["l","r","b","t"].every(k=>pcbRouteNumeric(clearanceBox[k],track.bbox[k])) &&
+            clearanceBox=pcbRouteUnion([track.bbox,...(sourceShape?[sourceShape.bbox]:[]),...(!conflict&&spatial?.bbox?[spatial.bbox]:[])]);
+            verified=!conflict && clearanceBox && ["l","r","b","t"].every(k=>pcbRouteNumeric(clearanceBox[k],track.bbox[k])) &&
                 (direct?pcbRouteStrokeEqual(track,sourceShape):!!embedded);
         }
-        obs.push(track?{...track,type,owner:embedded?owner:null,trusted:!!(direct||embedded),
+        if(conflict)obs.push({...spatial,kind:"unknown",source_or_native_conflict:true});
+        obs.push(track?{...track,type,owner:embedded?owner:null,trusted:!!(direct&&!conflict||embedded),
             clearance_bbox:clearanceBox,clearance_geometry_verified:!!verified,
-            direct_unlocked:!!direct && pcbStandaloneUnlocked(raw.d) && p.getState_PrimitiveLock()===false}:
+            direct_unlocked:!!direct && !conflict && pcbStandaloneUnlocked(raw.d) && p.getState_PrimitiveLock()===false}:
             {kind:"unknown",id,type,layer,net:n,bbox:pcbRouteUnion(sums.map(s=>s.bbox))});
     };
     for(const p of lines) nativeStroke(p,"Line");
@@ -463,7 +482,8 @@ const pcbRouteReview=(c,inventory,ignore=null)=>{
             add(o,same?(target.kind==="via"?"same_net_via_at_solid_pad_center":"same_net_solid_pad_center"):
                 !o.trusted?"unverified_pad_in_envelope":o.net!==target.net?"other_net_pad_in_envelope":
                 "pad_copper_contact_unproven",!same);
-        } else if(o.kind==="unresolved_terminal")add(o,o.bbox?"unverified_terminal_in_envelope":"terminal_location_unverified",true);
+        } else if(o.source_or_native_conflict)add(o,"source_or_native_conflict",true);
+        else if(o.kind==="unresolved_terminal")add(o,o.bbox?"unverified_terminal_in_envelope":"terminal_location_unverified",true);
         else add(o,"unmodeled_primitive_in_envelope",true);
     }
     return {blocked:blockers!==0,blockers,relation_count:count,relations,relations_omitted:count-relations.length,

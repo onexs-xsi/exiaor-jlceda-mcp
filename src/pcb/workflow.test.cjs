@@ -362,11 +362,42 @@ test("missing component inventory and curved or disagreeing spatial observations
     const mismatch=board();
     mismatch.line("foreign",0,40,60,40,"X");mismatch.summaries[0].bbox.bottom=7;
     r=await mismatch.route([c]);
-    assert.equal(r.steps[0].route_constraints.foreign_copper.examples[0].reason,"unverified_net_or_source");
+    assert.equal(r.steps[0].route_constraints.foreign_copper.examples[0].reason,"possible_copper_in_envelope");
     const missing=board();
     missing.row("COMPONENT","unobserved",{positionX:0,positionY:20,angle:0,layerId:1});
     r=await missing.route([c]);
     assert.equal(r.state,"blocked");assert.equal(r.steps[0].route_constraints.foreign_copper.state,"unverified");
+});
+
+test("contradictory independent line envelopes block their own locations but leave the corridor between them available",async()=>{
+    for(const net of ["G","X"]){
+        const f=board();
+        f.line("displaced",0,0,10,0,net);
+        f.summaries[0].bbox={left:98,right:112,bottom:98,top:102};
+        const near=track(point(102,90),point(102,110)),middle=track(point(50,40),point(50,60));
+        for(const constraints of [undefined,{min_foreign_copper_gap_mil:3}]){
+            const add=c=>constraints?{...c,route_constraints:constraints}:c;
+            const blocked=await f.route([add(near)]);
+            assert.equal(blocked.state,"blocked");
+            assert.ok(blocked.steps[0].relations.some(r=>r.relation==="source_or_native_conflict"));
+            assert.equal((await f.route([add(middle)])).state,"ready");
+        }
+        if(net==="G")assert.equal((await f.route([track(point(0,0),point(10,0))],["displaced"])).state,"blocked");
+    }
+    const good=board(),c=track(point(10,0),point(10,20));good.line("terminal",0,0,10,0);
+    for(const bbox of [{left:0,right:10,top:0,bottom:0},{left:-2,right:12+1e-14,bottom:-2,top:2}]){
+        good.summaries[0].bbox=bbox;
+        assert.equal((await good.route([c])).state,"ready");
+    }
+    const drilled=board(),center=point(10,10);
+    drilled.row("VIA","hole",{viaType:"NORMAL",unusedInnerLayers:[],centerX:10,centerY:10,netName:"G",
+        viaDiameter:12,holeDiameter:6,locked:false,groupId:0});
+    drilled.vias.push(getters({PrimitiveId:"hole",Net:"G",ViaType:0,X:10,Y:10,Diameter:12,HoleDiameter:6,PrimitiveLock:false}));
+    drilled.summaries.push({type:"Via",primitiveId:"hole",net:"G",layerId:12,bbox:{left:4,right:16+1e-14,top:16,bottom:4}});
+    assert.equal((await drilled.route([via(center)],["hole"])).state,"complete");
+    drilled.summaries[0].bbox={left:94,right:106,top:106,bottom:94};
+    assert.equal((await drilled.route([via(center)],["hole"])).state,"blocked");
+    assert.equal((await drilled.route([track(point(100,90),point(100,110),2)])).state,"blocked");
 });
 
 test("new nearby copper with an unverified edge prevents constrained preview and dispatch without a board-source change",async()=>{

@@ -32,12 +32,10 @@ const pcbLayerSearch=(q,inv,outline,start,end)=>{
         const gap=o.trusted && o.net===q.net?0:q.min_foreign_copper_gap_mil;
         const drill=expand(b,cfg.via_diameter_mil/2+gap);
         drills.push(drill);axes.push(drill);
-        const pad=o.kind==="pad" && [q.start_pad,q.end_pad].some(e=>e.pad_id===o.id&&e.component_id===o.owner);
-        const landing=o.trusted&&o.net===q.net&&["line","via"].includes(o.kind)&&
-            [o.a,o.b].some(v=>pcbEqual(v,start)||pcbEqual(v,end));
-        if(!pad&&!landing && affected.length){
+        if(affected.length){
             const box=expand(b,q.width_mil/2+gap);
-            for(const j of affected)tracks[j].push(box);
+            for(const j of affected)tracks[j].push({...box,
+                port:pcbPadLanding(o,q,start,end,layers[j])});
             axes.push(box);
         }
     }

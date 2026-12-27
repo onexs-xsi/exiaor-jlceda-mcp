@@ -31,7 +31,7 @@
 
   // 桌面目标、查询和导出。
   add([pageTools, boardTools, 'editor.info editor.map editor.viewport editor.tabs editor.selection editor.navigate editor.view editor.save_scope editor.review_pages operation.recheck project.documents project.page_preview project.structure_preview parts.search parts.inspect parts.create_preview',
-    'schematic.module schematic.connections schematic.substitution_batch schematic.preview schematic.export schematic.report pcb.preview pcb.export pcb.route pcb.route_pads pcb.route_group pcb.placement pcb.arrange board.capture_schematic board.compare_netlist review.drc_capture parts.compare parts.select parts.binding parts.libraries parts.assets parts.asset'].join(' '), {
+    'schematic.module schematic.connections schematic.substitution_batch schematic.preview schematic.export schematic.report pcb.preview pcb.export pcb.route pcb.route_pads pcb.route_group pcb.route_pair pcb.placement pcb.arrange board.capture_schematic board.compare_netlist review.drc_capture parts.compare parts.select parts.binding parts.libraries parts.assets parts.asset'].join(' '), {
     project: ['桌面工程名称', '填写用户已打开的可见窗口中的完整工程名。重名时带上窗口标识。'],
     window_id: ['窗口标识', '从 editor.windows 或上次核验结果复制完整标识。切换窗口或模式后请重新查询。'],
     project_id: ['桌面工程标识', '使用工程文档目录中的工程 UUID，名称与标识须指向同一工程。']
@@ -39,7 +39,7 @@
   add(pageTools + ' schematic.module schematic.connections schematic.substitution_batch schematic.preview schematic.export schematic.report project.page_preview parts.create_preview', {
     page_id: ['当前图页标识', '填写桌面当前活动原理图页的 UUID，用于核对操作前的目标。']
   });
-  add(boardTools + ' pcb.preview pcb.export pcb.route pcb.route_pads pcb.route_group pcb.placement pcb.arrange', {
+  add(boardTools + ' pcb.preview pcb.export pcb.route pcb.route_pads pcb.route_group pcb.route_pair pcb.placement pcb.arrange', {
     pcb_id: ['当前 PCB 标识', '使用活动 PCB 文档的 UUID，注意与逻辑板标识区分。']
   });
   add('editor.windows',{project:['完整工程名','只列出与名称完全一致的可见用户窗口，列表不会打开工程。']});
@@ -326,6 +326,16 @@
   });
   add('pcb.route pcb.route_pads', {
     min_foreign_copper_gap_mil:['异网铜最小净距（mil）','可选，填写非负数。逐步核对同层其他网络的当前铜外缘，曲线、焊盘及覆铜按包围范围保守检查。证据不足时停止。仍需原生 DRC。']
+  });
+  add('pcb.route_pair',{
+    lanes:['两条路径','填两个不同的网名和四个实例焊盘。各行给出 net、layer、line_width、start、start_pad、end_pad 和 steps。已核实的图元标识可按顺序填入 completed_ids。'],
+    template:['平移模板','同层平移时可以省略 steps 并提供 kind 和两点 ends。direct 为直线，x 先横后竖，y 先竖后横。'],
+    length_tuning:['局部 U 型补长','仅用于给定的水平或垂直线段。lane_index、step_index 从 0 开始。side 按前进方向填 left 或 right。max_offset_mil 与 end_margin_mil 分别限制偏移和两端保留长度。'],
+    min_pair_gap_mil:['两线铜边最小净距（mil）','另受异网铜最小净距约束，按两者中的较大值核对。'],
+    max_length_difference_mil:['平面长度差上限（mil）','按中心线计算，不含孔壁长度。不能据此确认等时延。'],
+    min_foreign_copper_gap_mil:['异网铜最小净距（mil）','既用于板上已有铜，也用于两条候选之间。'],
+    min_outline_gap_mil:['板边最小净距（mil）','按当前 PCB 的直边板框中心线核对。'],
+    parallel_gap_mil:['平行统计间距上限（mil）','选填。仅影响同层同向平行覆盖长度的统计。']
   });
   add('pcb.route_group',{
     pairs:['有序焊盘对','按顺序填 2 至 8 对。每对填写不同的 net、起始层 layer、width_mil，以及 start_pad、end_pad 的 component_id 和 pad_id。默认同层。需要换层的行另填 multilayer，包含 signal_layers、end_layer、via_diameter_mil、via_hole_diameter_mil 和 max_vias。'],

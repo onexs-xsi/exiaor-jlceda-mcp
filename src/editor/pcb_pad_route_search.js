@@ -2,6 +2,23 @@
 // collision checks even when only some envelopes contribute candidate coordinates.
 // Prefix sums mark every grid edge (or every possible drill center) that
 // touches an envelope, without testing each candidate against every primitive.
+const pcbPadLanding=(o,q,start,end,layer)=>{
+    if(!o.trusted||o.net!==q.net)return null;
+    const terminals=[];
+    if(layer===q.layer)terminals.push([start,q.start_pad]);
+    if(layer===(q.multilayer?.end_layer??q.layer))terminals.push([end,q.end_pad]);
+    if(o.kind==="pad"){
+        const hit=terminals.find(([at,p])=>o.verified_center&&o.owner===p.component_id&&o.id===p.pad_id&&pcbEqual(o.center,at));
+        return hit?{at:hit[0],other:hit[0]}:null;
+    }
+    if(!["line","via"].includes(o.kind)||!o.a||!o.b)return null;
+    const connected=terminals.map(([at])=>at).filter(at=>pcbEqual(at,o.a)||pcbEqual(at,o.b));
+    // A single existing trace joining both pads should not trigger a parallel bypass.
+    if(connected.length!==1)return null;
+    if(o.clearance_bbox && ["l","r","b","t"].some(k=>!pcbRouteNumeric(o.bbox[k],o.clearance_bbox[k])))return null;
+    const at=connected[0],other=pcbEqual(at,o.a)?o.b:o.a;
+    return {at,other};
+};
 const pcbPadGridMasks=(xs,ys,boxes,centers=false)=>{
     const w=xs.length,h=ys.length,stride=w+1;
     const lower=(a,v,upper=false)=>{
@@ -11,16 +28,32 @@ const pcbPadGridMasks=(xs,ys,boxes,centers=false)=>{
     };
     const make=()=>new Int32Array(stride*(h+1));
     const horizontal=make(),vertical=centers?null:make();
-    const mark=(g,x1,y1,x2,y2)=>{
+    const mark=(g,x1,y1,x2,y2,delta=1)=>{
         if(x1>x2||y1>y2)return;
-        g[y1*stride+x1]++;g[y1*stride+x2+1]--;g[(y2+1)*stride+x1]--;g[(y2+1)*stride+x2+1]++;
+        g[y1*stride+x1]+=delta;g[y1*stride+x2+1]-=delta;g[(y2+1)*stride+x1]-=delta;g[(y2+1)*stride+x2+1]+=delta;
     };
     for(const b of boxes){
         const lx=lower(xs,b.l),rx=lower(xs,b.r,true)-1,by=lower(ys,b.b),ty=lower(ys,b.t,true)-1;
         if(centers)mark(horizontal,lx,by,rx,ty);
         else{
-            mark(horizontal,Math.max(0,lx-1),by,Math.min(w-2,rx),ty);
-            mark(vertical,lx,Math.max(0,by-1),rx,Math.min(h-2,ty));
+            const x1=Math.max(0,lx-1),x2=Math.min(w-2,rx),y1=Math.max(0,by-1),y2=Math.min(h-2,ty);
+            mark(horizontal,x1,by,x2,ty);
+            mark(vertical,lx,y1,rx,y2);
+            if(b.port){
+                const {at,other}=b.port,ix=lower(xs,at.x),iy=lower(ys,at.y);
+                if(xs[ix]!==at.x||ys[iy]!==at.y)continue;
+                // Subtract only this object's mask along the terminal's row and
+                // column. Never release the half-ray pointing along existing copper.
+                // Intersecting masks belonging to other primitives stay counted.
+                if(iy>=by&&iy<=ty){
+                    if(other.y!==at.y||other.x>=at.x)mark(horizontal,x1,iy,Math.min(x2,ix-1),iy,-1);
+                    if(other.y!==at.y||other.x<=at.x)mark(horizontal,Math.max(x1,ix),iy,x2,iy,-1);
+                }
+                if(ix>=lx&&ix<=rx){
+                    if(other.x!==at.x||other.y>=at.y)mark(vertical,ix,y1,ix,Math.min(y2,iy-1),-1);
+                    if(other.x!==at.x||other.y<=at.y)mark(vertical,ix,Math.max(y1,iy),ix,y2,-1);
+                }
+            }
         }
     }
     for(const g of vertical?[horizontal,vertical]:[horizontal])for(let j=0;j<h;j++)for(let i=0;i<w;i++){
@@ -43,18 +76,13 @@ const pcbPadSearch = (q, inventory, outline, start, end) => {
     const radius=q.width_mil/2, envelope=[];
     for (const o of inventory.obs) {
         if (Number.isInteger(o.layer) && o.layer!==12 && o.layer!==q.layer) continue;
-        if (o.kind==="pad" && [q.start_pad,q.end_pad].some(p=>p.pad_id===o.id && p.component_id===o.owner)) continue;
-        // A track or via already terminating at a requested pad may share the
-        // endpoint. The final full segment checks decide the actual contact.
-        const shared=o.trusted && o.net===q.net && ["line","via"].includes(o.kind) &&
-            [o.a,o.b].some(p=>pcbEqual(p,start)||pcbEqual(p,end));
-        if (shared) continue;
         const boxes=[o.bbox,o.clearance_bbox].filter(Boolean);
         const box=pcbRouteUnion(boxes);
         if (!o.bbox || !box || ![box.l,box.r,box.b,box.t].every(Number.isFinite))
             return stop("planning_unverified","unlocalized_obstacle");
         const pad=radius+(o.trusted && o.net===q.net ? 0 : q.min_foreign_copper_gap_mil);
-        envelope.push({l:box.l-pad,r:box.r+pad,b:box.b-pad,t:box.t+pad});
+        envelope.push({l:box.l-pad,r:box.r+pad,b:box.b-pad,t:box.t+pad,
+            port:pcbPadLanding(o,q,start,end,q.layer)});
         planning.obstacles=envelope.length;
         if(!o.trusted) planning.unknown_envelopes++;
     }

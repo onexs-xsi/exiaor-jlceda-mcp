@@ -341,3 +341,22 @@ test('图面可以选两面同网器件焊盘，进入未执行的表单，工�
   end.net='N';delete end.owner_id;end.basis='source_matched_board_pad_center';
   assert.equal(prepare(board,start,end,config).next,undefined);
 });
+
+test('焊盘和组候选进入单线路由必须与同一来源修订一致，写后回原表单而非沿用虚拟占用',()=>{
+  const {bind,matches,sourceForm}=require('./route_pair.js');
+  for(const [name,{a,v},index] of [[id,sample(),null],['pcb.route_group',makeGroup(),0]]){
+    const b=bind(name,v,a,a,context,index);
+    assert.ok(b);
+    const observed={workflow:'route',revision:v.revision,tab:v.tab,editor:v.editor,pcb:v.pcb,
+      applied:false,saved:false,electrical_verified:false};
+    assert.ok(matches(b,context,b.args,observed));
+    for(const [scope,args,response] of [[context,b.args,{...observed,revision:'8'.repeat(64)}],
+      [context,b.args,{...observed,tab:'other'}],[{...context,page_id:'page'},b.args,observed],
+      [context,{...b.args,line_width:99},observed]])assert.equal(matches(b,scope,args,response),false);
+    assert.deepEqual(sourceForm(b,context,{...b.args,completed_ids:['actual-line']}),{id:name,args:a});
+    assert.equal(sourceForm(b,{...context,window_id:'9'.repeat(64)}),null);
+    assert.equal(bind(name,v,a,a,{...context,pcb_id:''},index),null);
+    assert.equal(bind(name,v,a,a,{...context,project_id:''},index),null);
+    assert.equal(bind(name,v,a,{...a,project:'another'},context,index),null);
+  }
+});

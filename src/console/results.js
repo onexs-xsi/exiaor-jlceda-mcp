@@ -517,6 +517,7 @@
     if (id === 'file.library' || id === 'file.compare_library') return globalThis.libraryResult?.(id, v) ?? null;
     if (id === 'editor.map') return globalThis.nativeMap?.observe(v,submitted)?.model ?? null;
     if (id === 'file.board') return globalThis.boardResult?.(id, v) ?? null;
+    if (id==='pcb.route_pair') return globalThis.routePair?.result(id,v,submitted) ?? null;
     if (['pcb.arrange','pcb.route_pads','pcb.route_group','pcb.route','pcb.placement'].includes(id)) return globalThis.pcbSteps?.workflowResult(id,v,submitted) ?? null;
     if (id === 'pcb.audit') return globalThis.auditResult?.(id, v) ?? null;
     if (id==='review.drc_compare') return globalThis.drcArchive?.compare(v,submitted)??null;
@@ -642,6 +643,7 @@
       }
       for (const n of m.warnings) block.append(element('div', 'rs-warning', n));
       for (const n of m.notes) block.append(element('div', 'rs-note', n));
+      if(action==='pcb.route_pair')window.routePair?.attach(block,value,submitted);
       const attach = (container, index) => action === 'file.connections'
         ? window.wiringChoices?.attach(container, action, value, index, choices)
         : ['parts.search','parts.inspect'].includes(action)
