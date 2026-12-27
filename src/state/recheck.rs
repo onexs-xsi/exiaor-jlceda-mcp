@@ -233,6 +233,7 @@ impl Action for Recheck {
             &revision,
         )
         .await;
+        let removal = super::removal::recheck(&base.join(&self.plan_id), &local, &source)?;
         if status(&base, &self.plan_id)? != local {
             return Err(Problem {
                 code: "receipt_changed",
@@ -248,6 +249,7 @@ impl Action for Recheck {
             "sheet_evidence":sheet,
             "item_evidence":intent.get("item_manifest").map(|m|super::observations::compare(m,&source)),
             "replacement_evidence":replacement,
+            "removal_evidence":removal,
             "observed_at":current["observed_at"],"receipt_modified":false,
             "automatic_retry":false,"restored":false,"persistence_verified":false}),
         )

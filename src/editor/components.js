@@ -92,7 +92,11 @@ const applyPart = async (c,before) => {
 };
 const verifyPart = async (c,id,before) => {
     const p=(await parts.getAll(undefined,false)).find(x=>x.primitiveId===id);
-    if(c.kind==="remove_part") return p==null;
+    if(c.kind==="remove_part"){
+        if(p!=null || await parts.get(id)!=null)return false;
+        const children=await eda.sch_PrimitiveAttribute.getAll(id);
+        return Array.isArray(children) && !children.length;
+    }
     if(!p || p.componentType!=="part") return false;
     for(const key of ["x","y","rotation","mirror","designator","name"]) {
         if(c[key]!=null && p[key]!==c[key]) return false;

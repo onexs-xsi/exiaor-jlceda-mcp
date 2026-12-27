@@ -219,7 +219,7 @@ impl Request {
             ));
         }
         match &self.change {
-            Change::ReplaceText { id, .. } | Change::RemoveText { id } if id.trim().is_empty() => {
+            Change::ReplaceText { id, .. } if id.trim().is_empty() => {
                 return Err(invalid("Provide a text primitive ID."));
             }
             Change::AddPart {
@@ -316,8 +316,12 @@ impl Request {
                     ));
                 }
             }
-            Change::RemovePart { id } if id.trim().is_empty() => {
-                return Err(invalid("An exact part primitive ID is required."));
+            Change::RemovePart { id } | Change::RemoveText { id }
+                if !crate::state::removal::valid_id(id) =>
+            {
+                return Err(invalid(
+                    "Removal requires an exact primitive ID of up to 512 bytes with no control characters.",
+                ));
             }
             Change::Drawing { edit } => edit.validate()?,
             Change::SaveDocument if !self.save => {
@@ -728,6 +732,9 @@ impl Action for Apply {
             crate::state::replacement::manifest(&payload["change"], &snapshot.before)
         {
             intent["replacement_manifest"] = summary;
+        }
+        if let Some(summary) = crate::state::removal::manifest(&payload["change"]) {
+            intent["removal_manifest"] = summary;
         }
         check_expiry(&self.plan_id)?;
         lease.begin(&snapshot.source, intent)?;

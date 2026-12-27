@@ -36,9 +36,9 @@ function fixture(kind){
         sys_FileManager:{getDocumentSource:async()=>['{"type":"DOCHEAD"}||{"docType":"SCH_PAGE","uuid":"p"}|',
             ...rows.map(r=>JSON.stringify(r.head)+"||"+JSON.stringify(r.data)+"|")].join("\n")},
         sch_PrimitiveText:{get:async()=>text,getAll:async()=>!isPart&&removed?[]:[text],delete:del},
-        sch_PrimitiveComponent:{get:async()=>part,getAll:async()=>isPart&&removed?[]:[part],
+        sch_PrimitiveComponent:{get:async()=>isPart&&removed&&!f.stillPresent?undefined:part,getAll:async()=>isPart&&removed?[]:[part],
             getAllPinsByPrimitiveId:async()=>[],delete:del},
-        sch_PrimitiveAttribute:{getAll:async owner=>attributes.filter(a=>a.parentPrimitiveId===owner)},
+        sch_PrimitiveAttribute:{getAll:async owner=>isPart&&removed&&!f.orphan?[]:attributes.filter(a=>f.includeForeign||a.parentPrimitiveId===owner)},
         sch_Document:{save:async()=>{calls.push("save");return true;}}};
     const change={kind,id},invoke=(fn,input)=>fn(eda,{input},"project","Demo","v",async()=>true);
     f.preview=()=>invoke(preview,{page_id:"p",change});
@@ -82,6 +82,49 @@ test("newly placed parts can have an explicit blank Unique ID in all four observ
         const f=fresh(), plan=await f.preview();
         alter(f);
         assert.ok((await f.preview()).issue);
+        assert.equal((await f.apply(plan)).state,"rejected");
+        assert.deepEqual(f.calls,[]);
+    }
+});
+
+test("unmodified placement reconciles inherited designator and one virtual default PCB layer",async()=>{
+    function pending(){
+        const f=fixture("remove_part");
+        f.part.uniqueId=f.attributes[2].value=f.rows.find(r=>r.head.id==="attr2").data.value="";
+        f.part.designator=f.attributes[3].value="R?";
+        f.rows.find(r=>r.head.id==="attr3").data.value=null;
+        f.part.otherProperty={"PCB Layer":"Default"};
+        f.attributes.push({primitiveId:"virtual",parentPrimitiveId:"u",key:"PCB Layer",value:"Default",
+            x:null,y:0,rotation:null,valueVisible:null,keyVisible:null});
+        return f;
+    }
+    for(const outcome of ["ok","stillPresent","orphan"]){
+        const f=pending(),plan=await f.preview();
+        assert.equal(plan.before.designator,"R?");
+        f[outcome]=true;
+        const result=await f.apply(plan);
+        assert.equal(result.state,outcome==="ok"?"verified":"unknown");
+        assert.deepEqual(f.calls,outcome==="ok"?["delete","save"]:["delete"]);
+    }
+    for(const alter of [
+        f=>{f.attributes[3].value="C?";},
+        f=>{f.part.designator=f.attributes[3].value="R10";},
+        f=>{delete f.rows.find(r=>r.head.id==="attr3").data.value;},
+        f=>{f.part.uniqueId=f.attributes[2].value=f.rows.find(r=>r.head.id==="attr2").data.value="uid";},
+        f=>{f.attributes.at(-1).key="Other";},
+        f=>{f.attributes.at(-1).x=0;},
+        f=>{f.attributes.at(-1).valueVisible=true;},
+        f=>{f.attributes.at(-1).parentPrimitiveId="x";f.includeForeign=true;},
+        f=>{f.attributes.at(-1).primitiveId="other";},
+        f=>{f.attributes.at(-1).value="Top";},
+        f=>{f.rows.at(-1).data.parentId="virtual";},
+        f=>{f.part.otherProperty["PCB Layer"]="Bottom";},
+        f=>{f.attributes.push({...f.attributes.at(-1)});},
+        f=>{f.attributes[4]=f.attributes[3];}
+    ]){
+        const f=pending(),plan=await f.preview();
+        alter(f);
+        assert.equal((await f.preview()).issue,"item_source_conflict");
         assert.equal((await f.apply(plan)).state,"rejected");
         assert.deepEqual(f.calls,[]);
     }

@@ -27,13 +27,17 @@ pub(super) struct Page {
 // Consume a complete JSON object before looking for ||. A string in either
 // field can contain separators. Reject duplicate keys including escaped ones.
 fn record(line: &str) -> Option<(Value, Value)> {
+    record_with_payload(line).map(|(header, data, _)| (header, data))
+}
+
+pub(super) fn record_with_payload(line: &str) -> Option<(Value, Value, &str)> {
     let mut fields = serde_json::Deserializer::from_str(line).into_iter::<Unique>();
     let header = fields.next()?.ok()?.0;
     let payload = line[fields.byte_offset()..]
         .trim_start()
         .strip_prefix("||")?;
     let data = serde_json::from_str::<Unique>(payload).ok()?.0;
-    data.is_object().then_some((header, data))
+    data.is_object().then_some((header, data, payload))
 }
 
 impl Page {

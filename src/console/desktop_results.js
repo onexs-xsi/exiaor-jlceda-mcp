@@ -145,6 +145,39 @@
     }
     return null;
   }
+  function removal(m,operation,r) {
+    if(!['remove_part','remove_text'].includes(operation) || !obj(r)) return false;
+    const origins={intent:'执行前记录',result:'回执候选标识',missing:'缺少标识',conflict:'标识冲突'};
+    const labels={target_present:'目标标识仍在',residual:'仍有属性或关联引用',neighbors_changed:'目标未见，其他记录另有变化',
+      removed_only:'仅缺少目标及直属属性',removed_with_ticket_compaction:'目标和直属属性未见，其他记录仅序号递减'};
+    const reasons={missing:'缺少目标标识',conflict:'标识冲突',page_missing:'无法定位原图页',
+      backup_ambiguous:'备份无法唯一解析',current_ambiguous:'当前页无法唯一解析',
+      target_or_ownership_mismatch:'备份中的目标或属性归属不明确'};
+    if(!own(origins,r.id_source))return false;
+    m.facts.push(['目标来源',origins[r.id_source]]);
+    if(r.relation==='unverified'){
+      if(!own(reasons,r.reason))return false;
+      m.warnings.push('删除结果暂不能核实 · '+reasons[r.reason]);
+      return true;
+    }
+    const {target_present:present,direct_attributes_before:prior,direct_attributes_remaining:remaining,
+      current_direct_attributes:direct,residual_references:refs,neighbors_unchanged:same,
+      ticket_compaction_only:compact,renumbered_records:changed,before_records:before,current_records:now}=r;
+    if(!own(labels,r.relation)||r.reason!==null||!['intent','result'].includes(r.id_source)||
+       ![present,same,compact].every(x=>typeof x==='boolean')||![prior,remaining,direct,refs,before,now].every(count)||
+       remaining>prior||prior>=before||direct>now||refs>now||remaining+refs+Number(present)>now||
+       (same&&compact)||(same?changed!==0:compact?!count(changed)||!changed||changed>now:changed!==null))return false;
+    const expected=present?'target_present':remaining||refs||direct?'residual':same?'removed_only':
+      compact?'removed_with_ticket_compaction':'neighbors_changed';
+    if(expected!==r.relation || compact&&(present||remaining||refs||direct) ||
+        (same||compact)&&before-prior-1!==now-remaining-Number(present))return false;
+    m.facts.push(['删除对照',labels[r.relation]],['目标标识仍在',show(present)],
+      ['原直属属性仍在',remaining+' / '+prior],['当前直属属性',String(direct)],['其他关联引用',String(refs)],
+      ['图页记录数',before+' → '+now],['其他记录仅变更序号',compact?changed+' 条':same?'无变化':'未核实']);
+    if(r.id_source==='result')m.notes.push('目标标识来自回执，已与备份核对。');
+    if(present||remaining||refs||direct||expected==='neighbors_changed')m.warnings.push('请核对当前图页和备份，避免重复删除。');
+    return true;
+  }
   function desktopResult(id,v,args) {
     if (!obj(v) || !obj(args) || v.error || v.issue || v.code || v.ok===false) return null;
     const m=model();
@@ -168,6 +201,7 @@
       m.facts=[['记录状态',show(v.recorded_state)],['原窗口一致',show(v.window_matches)],['标签一致',show(v.tab_matches)]];
       m.subject+=' · '+show(v.document.name);
       m.warnings.push('内容比较无法判定操作是否执行或独立落盘。本次没有重试、恢复或改写回执。');
+      if(v.removal_evidence!=null && !removal(m,v.operation,v.removal_evidence))return null;
       if(v.replacement_evidence!=null){
         const r=v.replacement_evidence;
         const terms={matches_target:'当前观察符合换件目标',matches_before:'当前观察与换件前一致',

@@ -33,7 +33,9 @@ $reply = $request | ConvertTo-Json -Compress | & $exe read operation.recheck --s
 if ($LASTEXITCODE -ne 0) { throw '未能核实活动文档，请检查错误信息' }
 $live = $reply | ConvertFrom-Json -AsHashtable -Depth 60
 $live | Select-Object recorded_state,recorded_saved,source_relation,tab_matches,observed_at
-if ($null -ne $live.replacement_evidence) {
+if ($null -ne $live.removal_evidence) {
+  $live.removal_evidence | Format-List
+} elseif ($null -ne $live.replacement_evidence) {
   $live.replacement_evidence | Format-List
 } elseif ($null -eq $live.item_evidence) {
   Write-Warning '没有逐项证据，请按整页修订和原计划核查'
@@ -86,6 +88,25 @@ if ($null -ne $live.replacement_evidence) {
 
 坐标按编辑器每单位 10 mil 比对，图页源记录的 Y 方向相反。角度单位为度。这里只核对本次目标的指定字段，不能判断电气连通、未列出的图元、未指定样式或跨页影响。改线后还需按实际任务核对引脚接触、网表和规则。即使全部匹配目标，也不能推断执行者、保存结果或持久化状态。复查不会更新原回执、回滚、补写或解锁原计划。
 
+## 删除后读回中断时怎样核对
+
+单个普通器件 `remove_part` 或独立文字 `remove_text` 可查 `removal_evidence`。先看 `id_source`。新记录按派发前 `intent.removal_manifest` 绑定的原语 ID 核对（`intent`）。早期记录仅有 `result.primitive_id` 时标为 `result`，还要在已核实的操作前备份中找到唯一且类型、归属相符的对象。器件还需能核对直属的器件、符号、唯一 ID 和位号属性。不会用同一料号、相似文字或“恰好少了一个对象”推测目标。
+
+核对刚放置的器件时，源记录里的 `Designator` 可以显式为 `null`，前提是同一器件的 `Unique ID` 显式为空字符串。两项均要求唯一且有 `value` 字段。已分配唯一 ID、字段缺失、重复或只有空白时，不能用临时位号补全。数量只统计源记录中的直属属性，忽略客户端虚拟属性。
+
+| `relation` | 原图页当前源记录与备份的关系 |
+| --- | --- |
+| `removed_only` | 原目标及直属属性 ID 均已不在，未发现其他直接归属引用。其余记录内容与次序原样保留。 |
+| `removed_with_ticket_compaction` | 同样未见残留，旁侧记录只发生与删除范围相符的连续 ticket 压号。 |
+| `target_present` | 当前仍有记录使用原目标 ID。即使对象重建或 ID 被复用，也不能据此判断从未删除。 |
+| `residual` | 原目标 ID 已消失，仍有原直属属性 ID 或对这组 ID 的归属引用。 |
+| `neighbors_changed` | 未见上述残留，但其他记录、顺序、图页元数据或编号的差异超出可核实范围。 |
+| `unverified` | 见 `reason`。包括缺少 ID（`id_source=missing`）、记录互相矛盾（`conflict`）、备份中类型或归属不符、重复键或重复 ID 等。此时空值表示无法核实。 |
+
+- `before_records` 和 `current_records` 统计图页正文记录。`target_present` 只看目标 ID。`direct_attributes_before` 和 `direct_attributes_remaining` 分别统计原直属属性 ID 数及其中仍存在的数量，改挂或复用原 ID 也计入残留。`current_direct_attributes` 统计当前指向目标的直属属性，包含新 ID。`residual_references` 另计原范围外通过父级、线组或单元字段指向原范围的记录数。
+- `neighbors_unchanged=true` 表示逐行核对旁侧记录一致。`ticket_compaction_only=true` 要求两份正文都从 1 开始连续编号，保留项身份、类型、顺序及正文原样，变号的记录头只有类型、ID 和 ticket。`renumbered_records` 给出压号的记录数。仅删除时为 0，无法确定时为空。比较忽略图页头的客户端、更新时间和版本字段，保留未知字段，记录正文按原始 JSON 字节比较。
+- 这些字段只描述两次快照的可见差异。即使只少了目标和直属属性，也不能确认执行者、是否调用过保存、是否已经落盘或同步。原回执的 `unknown` 仍保留，继续编辑前请人工复核当前图页与宿主保存状态。
+
 ## 换件后原语 ID 变了怎么办
 
 `replace_part` 可能重建器件及其局部引脚。原回执的 `source_accepted=true` 仅表示编辑器接受了请求。按上例复核，查看 `replacement_evidence`。工具在原窗口的活动页内按原 Unique ID 与位号查找唯一实例，再在同一活动标签、同一修订下核对当前器件和导线。不会打开其他图页或访问器件库。
@@ -104,4 +125,6 @@ if ($null -ne $live.replacement_evidence) {
 
 较早的回执、不支持的操作、无法完整识别目标或清单超限时，`item_evidence` 可能为 `null`。这表示缺少可用的逐项证据，不能按零项变更处理。通过文档身份核查后，若当前图页正文有重复 JSON 键或重复原语 ID，则无法安全区分对象，清单各项均记为 `unknown`。
 
-换件使用单独的 `intent.replacement_manifest`，仅保留原语 ID、版本、核对字段的选择标志和指纹。无此记录时 `replacement_evidence` 为 `null`，仍可比较整页修订。两类复核均不修改原回执。
+换件使用单独的 `intent.replacement_manifest`，仅保留原语 ID、版本、核对字段的选择标志和指纹。无此记录时 `replacement_evidence` 为 `null`，仍可比较整页修订。上述复核均不修改原回执。
+
+删除使用单独的 `intent.removal_manifest`，仅含操作类型和目标原语 ID。`removal_evidence` 只返回来源、关系、计数及判断标志，省略图页内容、原语 ID、属性值和文字。其他操作的该字段为 `null`。

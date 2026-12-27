@@ -130,6 +130,15 @@ const isolatedPartPose=async(c,p,source,after=false)=>{
         return await here();
     }catch{return false;}
 };
+// For an unmodified placement 4.1.140 can synthesize the default PCB
+// layer in the getter. It is not a source record and grants no extra
+// deletion rights. Reject a real record, inbound reference or placement.
+const inheritedPcbLayer=(a,item,records,attrs)=>
+    a.key==="PCB Layer" && a.value==="Default" && item.otherProperty?.["PCB Layer"]===a.value &&
+    typeof a.primitiveId==="string" && !!a.primitiveId.trim() && !records.byId.has(a.primitiveId) &&
+    ![...attrs.values()].some(d=>d.key===a.key) &&
+    !records.rows.some(r=>[r.data.parentId,r.data.lineGroup,r.data.partId].includes(a.primitiveId)) &&
+    a.x===null && a.y===0 && a.rotation===null && a.keyVisible===null && a.valueVisible===null;
 // A delete may affect the owner and its verified direct attributes only.
 // Keep unrelated source lines in this invocation, outside the public plan.
 const inspectedItemRemoval=async(c,before,source)=>{
@@ -147,6 +156,7 @@ const inspectedItemRemoval=async(c,before,source)=>{
             [r.data.parentId,r.data.lineGroup,r.data.partId].some(id=>removed.has(id)))) return null;
         if(c.kind==="remove_part"){
             if(target.type!=="COMPONENT" || (target.data.partId??"")!==(before.unit??"")) return null;
+            let placeholder=false;
             for(const [key,value] of [["Device",before.device_id],["Symbol",before.symbol_id],
                 ["Unique ID",before.unique_id],["Designator",before.designator]]){
                 const fields=[...attrs.values()].filter(a=>a.key===key);
@@ -154,22 +164,32 @@ const inspectedItemRemoval=async(c,before,source)=>{
                 // empty "Unique ID" attribute. Its page primitive ID is still
                 // exact. Never treat a missing field or whitespace as empty.
                 const pending=key==="Unique ID" && value==="";
-                if(typeof value!=="string" || (!pending && !value.trim()) ||
-                    fields.length!==1 || fields[0].value!==value) return null;
+                if(typeof value!=="string" || (!pending && !value.trim()) || fields.length!==1)return null;
+                if(key==="Designator" && before.unique_id==="" && fields[0].value===null &&
+                    /^[A-Za-z]+\?$/.test(value))placeholder=true;
+                else if(fields[0].value!==value)return null;
             }
             const [placed,children]=await Promise.all([parts.getAll("part",false),eda.sch_PrimitiveAttribute.getAll(c.id)]);
-            if(!Array.isArray(placed) || !Array.isArray(children) || children.length!==attrs.size) return null;
+            if(!Array.isArray(placed) || !Array.isArray(children) ||
+                children.length<attrs.size || children.length>attrs.size+Number(placeholder))return null;
             const matches=placed.filter(p=>p?.primitiveId===c.id), item=matches[0];
             if(matches.length!==1 || item.componentType!=="part" || !drawingUnlocked(item) || item.parentPrimitiveId ||
                 item.uniqueId!==before.unique_id || item.designator!==before.designator ||
                 item.component?.uuid!==before.device_id || item.symbol?.uuid!==before.symbol_id ||
                 (item.subPartName??"")!==(before.unit??"") || !partGeometryMatches(target,item)) return null;
+            const seen=new Set();
             for(const a of children){
-                if(!a || !attrs.has(a.primitiveId) || attrs.get(a.primitiveId).key!==a.key ||
-                    a.parentPrimitiveId!==c.id || !drawingUnlocked(a))return null;
-                if(a.key==="Unique ID" && before.unique_id==="" && a.value!=="")return null;
-                attrs.delete(a.primitiveId);
+                if(!a || a.parentPrimitiveId!==c.id || !drawingUnlocked(a) || seen.has(a.primitiveId))return null;
+                const source=attrs.get(a.primitiveId);
+                if(!source){
+                    if(!placeholder || !inheritedPcbLayer(a,item,records,attrs))return null;
+                    continue;
+                }
+                if(source.key!==a.key || a.key==="Unique ID" && before.unique_id==="" && a.value!=="" ||
+                    a.key==="Designator" && placeholder && a.value!==before.designator)return null;
+                seen.add(a.primitiveId);
             }
+            if(seen.size!==attrs.size)return null;
         }else{
             const all=await eda.sch_PrimitiveText.getAll();
             if(!Array.isArray(all))return null;

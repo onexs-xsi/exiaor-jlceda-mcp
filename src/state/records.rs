@@ -39,6 +39,12 @@ fn metadata(dir: &Path, file: &str) -> Result<Option<Value>, Problem> {
                         .as_str()
                         .is_some_and(|op| super::observations::valid(v, op));
             }
+            if key == "removal_manifest" {
+                return file == "intent.json"
+                    && value.get("document_type").is_none()
+                    && value.get("schematic_id").is_none()
+                    && super::removal::valid(v, &value["operation"]);
+            }
             if key == "replacement_manifest" {
                 return file == "intent.json"
                     && value.get("document_type").is_none()
@@ -484,18 +490,29 @@ fn check_backup(dir: &Path, intent: &Value) -> Result<(&'static str, Option<bool
             }
         }
     }
+    Ok(("verified", Some(revision_matches(&bytes, intent))))
+}
+
+fn revision_matches(bytes: &[u8], intent: &Value) -> bool {
     let (key, kind) = if intent["document_type"] == "pcb" {
         ("pcb_id", "PCB")
     } else {
         ("page_id", "SCH_PAGE")
     };
-    let revision = std::str::from_utf8(&bytes).ok().and_then(|source| {
-        crate::edit::document_revision(source, intent[key].as_str()?, kind).ok()
-    });
-    Ok((
-        "verified",
-        Some(revision.is_some_and(|hash| intent["revision"] == hash)),
-    ))
+    std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|source| crate::edit::document_revision(source, intent[key].as_str()?, kind).ok())
+        .is_some_and(|hash| intent["revision"] == hash)
+}
+
+// Recheck compares the exact bytes it verified. The earlier status call
+// deliberately returns no source, so do not trust a later read on its own.
+pub(super) fn verified_source(dir: &Path, intent: &Value) -> Result<String, Problem> {
+    let bytes = storage::read(&dir.join("before.txt"), MAX_SOURCE)?.ok_or(CORRUPT)?;
+    if intent["backup_sha256"] != sha256(&bytes) || !revision_matches(&bytes, intent) {
+        return Err(CORRUPT);
+    }
+    String::from_utf8(bytes).map_err(|_| CORRUPT)
 }
 
 pub(super) fn status(base: &Path, id: &str) -> Outcome {
