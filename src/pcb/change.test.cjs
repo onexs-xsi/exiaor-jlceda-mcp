@@ -28,6 +28,8 @@ const bodies={
 const sourceBody=type=>({locked:false,groupId:0,...bodies[type]});
 const sourceHead='{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"board"}|';
 const sourceRow=(type,id,body)=>JSON.stringify({type,id})+"||"+JSON.stringify(body)+"|";
+const placedSource=(id,pose,designator,extra=[])=>[sourceHead,sourceRow("COMPONENT",id,pose),
+    ...(designator===undefined?[]:[sourceRow("ATTR","designator",{parentId:id,key:"Designator",value:designator})]),...extra].join("\n");
 const rec=(type,key,data)=>({type,key,data});
 const emit=rows=>[sourceHead,...rows.map(({type,key,data},i)=>
     JSON.stringify({type,id:key,ticket:i+1})+"||"+JSON.stringify(data)+"|")].join("\n");
@@ -606,6 +608,7 @@ test("moving a component retains the designator, side and footprint identity", a
     const api=host();
     api.records.set("part",{PrimitiveType:"Component",PrimitiveId:"part",PrimitiveLock:false,
         Designator:"U4",Footprint:{uuid:"pkg"},Layer:2,X:0,Y:40,Rotation:10});
+    api.eda.sys_FileManager.getDocumentSource=async()=>placedSource("part",{locked:false,groupId:0,layerId:2,x:0,y:40,angle:10},"U4");
     const {before}=await api.inspectChange(change);
     api.records.get("part").PrimitiveLock=true;
     assert.equal((await api.inspectChange(change)).issue, "pcb_primitive_locked");
@@ -620,7 +623,8 @@ test("a move at the same position and equivalent angle is rejected in preview an
     const h=host(),change={kind:"move_component",id:"part",at,rotation:90};
     const part={PrimitiveType:"Component",PrimitiveId:change.id,PrimitiveLock:false,
         Designator:"U1",Footprint:{uuid:"pkg"},Layer:1,X:at.x,Y:at.y};
-    const source=angle=>sourceHead+"\n"+sourceRow("COMPONENT",change.id,{...at,angle});
+    const source=angle=>placedSource(change.id,{locked:false,groupId:0,layerId:1,...at,angle},"U1");
+    h.eda.sys_FileManager.getDocumentSource=async()=>source(h.records.get(change.id).Rotation);
     for (const angle of [90,-270,450]) {
         h.records.set(change.id,{...part,Rotation:angle});
         assert.equal((await h.inspectChange(change)).issue,"no_change");
@@ -739,7 +743,7 @@ test("unpositioned component attributes may follow the rotation but cannot chang
     const sample=(x,y,angle,attrAngle,hx=null,hy=null,visible=false)=>{
         const rec=(type,id,data)=>JSON.stringify({type,id})+"||"+JSON.stringify(data)+"|";
         return ['{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"board"}|',
-            rec("COMPONENT","a",{x,y,angle}),
+            rec("COMPONENT","a",{locked:false,groupId:0,layerId:1,x,y,angle}),
             rec("ATTR","attr",{parentId:"a",x:hx,y:hy,angle:attrAngle,visible})].join("\n");
     };
     const before=sample(0,0,0,0);
@@ -774,7 +778,7 @@ test("complete source delta catches other modified geometry before save, includi
     assert.equal(delta(sorted+"\n"+panel),false);
     assert.equal(delta(""),false);
     const move={kind:"move_component",id:"p",at:{x:5,y:10},rotation:0};
-    const comp=(x,val)=>rec("COMPONENT","p",{x,y:10,angle:0,attrs:{Value:val}});
+    const comp=(x,val)=>rec("COMPONENT","p",{locked:false,groupId:0,layerId:1,x,y:10,angle:0,attrs:{Value:val}});
     const label=x=>rec("ATTR","label",{parentId:"p",x,y:4,angle:0,key:"Designator",value:"U1"});
     const a=[head,comp(0,"foo"),label(1)].join("\n");
     const b=[head,comp(5,"foo"),label(6)].join("\n");
@@ -783,9 +787,9 @@ test("complete source delta catches other modified geometry before save, includi
     assert.equal(h.pcbDelta(move,"p",a,b.replace('"x":6','"x":600')),false);
 });
 async function exerciseSave({change=cases[0][0],removing,mismatch,collateral=false,late=false,
-    badGetter=false,switchTab=false,ack=true,mapSource=value=>value}={}) {
+    badGetter=false,switchTab=false,ack=true,mapSource=value=>value,setup}={}) {
     const h=host();
-    let before=null;
+    let before=setup?await setup(h):null;
     if (removing) {
         const [add,primitive]=removing,{id}=await h.applyChange(add,null);
         change={kind:"remove",primitive,id};
@@ -825,6 +829,44 @@ async function exerciseSave({change=cases[0][0],removing,mismatch,collateral=fal
         save:true,save_binding:binding,expires:Date.now()/1000+60}},"pr","Demo","v");
     return {reply,saves,writes:h.writes};
 }
+test("unqualified component moves require a unique unlocked source pose before dispatch and saving",async()=>{
+    const change={kind:"move_component",id:"part",at:{x:70,y:20},rotation:90};
+    const initial={x:10,y:20,angle:0,layerId:1,locked:false,groupId:0};
+    const placed={PrimitiveId:"part",PrimitiveType:"Component",PrimitiveLock:false,Layer:1,
+        X:10,Y:20,Rotation:0,Designator:"U1",Footprint:{uuid:"pkg"}};
+    const h=host();h.records.set("part",placed);
+    for(const patch of [{locked:true},{locked:undefined},{groupId:"assembly"},{partitionId:"zone"},
+        {parentComponentId:"other"},{parentId:"board-group"},{x:11},{angle:90},{layerId:2}]){
+        const src=placedSource("part",{...initial,...patch},"U1");
+        assert.equal((await h.inspectChange(change,src)).issue,"pcb_ownership_unverified");
+        if(patch.locked || patch.groupId || patch.partitionId || patch.parentId || patch.parentComponentId)
+            assert.equal(h.pcbDelta(change,"part",src,placedSource("part",{...initial,...patch,...change.at,angle:90},"U1")),false);
+    }
+    for(const src of [placedSource("part",initial,"U2"),placedSource("part",initial,undefined),
+        placedSource("part",initial,"U1",[sourceRow("COMPONENT","part",initial)]),
+        placedSource("part",initial,"U1",[sourceRow("ATTR","also",{parentId:"part",key:"Designator",value:"U1"})])])
+        assert.equal((await h.inspectChange(change,src)).issue,"pcb_ownership_unverified");
+    h.records.set("part",{...placed,Designator:null});
+    assert.ok((await h.inspectChange(change,placedSource("part",initial,undefined))).before);
+    assert.equal((await h.inspectChange(change,placedSource("part",initial,"U1"))).issue,"pcb_ownership_unverified");
+    for(const late of [null,{locked:true},{groupId:"new-group"}]){
+        const setup=async f=>{
+            const pose={...initial};f.records.set("part",{...placed});
+            f.eda.sys_FileManager.getDocumentSource=async()=>placedSource("part",pose,"U1");
+            const {before}=await f.inspectChange(change);
+            const layers=f.eda.pcb_Layer.getAllLayers,modify=f.eda.pcb_PrimitiveComponent.modify;
+            f.eda.pcb_Layer.getAllLayers=async()=>{if(late) Object.assign(pose,late);return layers();};
+            f.eda.pcb_PrimitiveComponent.modify=async(id,p)=>{
+                const result=await modify(id,p);Object.assign(pose,{x:p.x,y:p.y,angle:p.rotation});return result;
+            };
+            return before;
+        };
+        const {reply,writes,saves}=await exerciseSave({change,setup});
+        assert.equal(reply.state,late?"rejected":"verified");
+        assert.equal(saves,late?0:1);
+        assert.deepEqual(writes,late?[]:["modify"]);
+    }
+});
 test("removing an empty NET still referenced by a peer cannot authorize saving the native deletion",async()=>{
     for (const [remaining,expected] of [
         [rec("LINE","active",{layerId:1,netName:""}),"unknown"],

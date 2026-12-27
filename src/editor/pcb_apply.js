@@ -15,6 +15,7 @@ return readPcb(async () => {
     if(q.change.route_constraints && (!live.route_constraints?.met || !pcbEqual(live.route_constraints,q.route_constraints))) return rejected();
     const initial=await eda.sys_FileManager.getDocumentSource();
     if (typeof initial!=="string" || guardSource(initial,pcb.uuid,"PCB")!==q.guard ||
+        q.change.kind==="move_component" && !pcbPoseAgrees(pcbPoseIndex(initial),live.before,q.change.expected_pose) ||
         !(await matches()) || Date.now() >= q.expires * 1000) return rejected();
     let id = null, accepted = null, applied = null, saved = false, phase = "mutation";
     let delta=null;

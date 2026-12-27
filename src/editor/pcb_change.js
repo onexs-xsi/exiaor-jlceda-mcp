@@ -399,7 +399,9 @@ const pcbDelta = (c,id,before,after,evidence={},rebuild) => {
                 endX:c.start.x,endY:c.start.y},b.target);
         }
         if (c.kind!=="move_component") return a.target===null && pcbCreatedMatches(c,b.target);
-        if (!a.target || !b.target || a.attrs.size!==b.attrs.size) return false;
+        if (!pcbStandaloneUnlocked(a.target) || !pcbStandaloneUnlocked(b.target) ||
+            ![1,2].includes(a.target.layerId) || a.target.layerId!==b.target.layerId ||
+            a.attrs.size!==b.attrs.size) return false;
         const withoutPose=(r,component=false)=>Object.fromEntries(Object.entries(r).filter(([k])=>
             !["x","y","angle"].includes(k) && !(component && ["positionX","positionY"].includes(k))));
         if (!pcbEqual(withoutPose(a.target,true),withoutPose(b.target,true))) return false;
@@ -604,12 +606,16 @@ const pcbSourcePoseAt = (row,at) => {
     const pairs=[["x","y"],["positionX","positionY"]].filter(([x,y])=>Object.hasOwn(row,x)||Object.hasOwn(row,y));
     return pairs.length>0 && pairs.every(([x,y])=>pcbRouteNumeric(row[x],at.x) && pcbRouteNumeric(row[y],at.y));
 };
-const pcbPoseAgrees = (index,s,expected) => {
-    if (!index || !s || s.type!=="Component" || s.locked!==false || s.designator!==expected.designator ||
-        s.layer!==expected.layer || !pcbEqual(s.at,expected.at) || !Number.isFinite(s.rotation) ||
-        (s.rotation-expected.rotation)%360!==0) return false;
+const pcbPoseAgrees = (index,s,expected=null) => {
+    if (!index || !s || s.type!=="Component" || s.locked!==false || ![1,2].includes(s.layer) ||
+        !Number.isFinite(s.rotation)) return false;
+    if (expected && (s.designator!==expected.designator || s.layer!==expected.layer ||
+        !pcbEqual(s.at,expected.at) || (s.rotation-expected.rotation)%360!==0)) return false;
     const rows=index.parts.get(s.id),labels=index.labels.get(s.id),d=rows?.[0];
-    if (rows?.length!==1 || labels?.length!==1 || labels[0]!==expected.designator || !pcbStandaloneUnlocked(d) ||
+    const unnamed=s.designator===null || s.designator==="";
+    const labelAgrees=unnamed ? !labels || labels.length===1 && (labels[0]===null || labels[0]==="") :
+        typeof s.designator==="string" && labels?.length===1 && labels[0]===s.designator;
+    if (rows?.length!==1 || !labelAgrees || !pcbStandaloneUnlocked(d) ||
         d.layerId!==s.layer || !Number.isFinite(d.angle) || (d.angle-s.rotation)%360!==0) return false;
     return pcbSourcePoseAt(d,s.at);
 };
@@ -800,7 +806,7 @@ const inspectChange = async (c, source) => {
         before = pcbSnapshot(category, item);
         if (!before) return {issue:"pcb_primitive_type"};
         if (before.locked !== false) return {issue:"pcb_primitive_locked"};
-        if (c.kind==="move_component" && c.expected_pose) {
+        if (c.kind==="move_component") {
             const src=source??await eda.sys_FileManager.getDocumentSource();
             if (!await sameTab() || !pcbPoseAgrees(pcbPoseIndex(src),before,c.expected_pose))
                 return {issue:"pcb_ownership_unverified"};
