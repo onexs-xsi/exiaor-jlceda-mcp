@@ -4,7 +4,7 @@ const {readFileSync}=require("node:fs");
 const {join}=require("node:path");
 const {webcrypto}=require("node:crypto");
 const AsyncFunction=Object.getPrototypeOf(async()=>{}).constructor;
-const compile=write=>new AsyncFunction("eda","req","uuid","friendlyName","version","globalThis",
+const compile=write=>new AsyncFunction("eda","req","uuid","friendlyName","version","globalThis","setTimeout",
     ["desktop","source_guard","library_create_scope","library_create_read","library_create_source",...(write?["library_create_canvas","library_create_apply"]:[])]
         .map(f=>readFileSync(join(__dirname,f+".js"),"utf8")).join("\n")+
         (write?"":"\nreturn inspectLibrary();"));
@@ -22,7 +22,7 @@ function fixture(padGeometry=layout){
     const project={uuid:"p",friendlyName:"示例",teamUuid:"team"};
     const query={library_id:"project",page_id:"page",name:"演示器件",designator:"U?",
         body_width:40,body_height:40,pin_length:10};
-    const s={writes:[],tab:"tab",selector:"project",layerLocked:false,
+    const s={writes:[],waits:[],tab:"tab",selector:"project",layerLocked:false,
         onCreate:()=>{},onGet:()=>{},afterWrite:()=>{},sourceBefore:"",changedPin:false,
         items:{symbol:[],footprint:[],device:[]},source:{}};
     const service=(kind,type)=>({
@@ -74,6 +74,7 @@ function fixture(padGeometry=layout){
     const save=async kind=>{
         assert.equal(kind,s.focus?.kind);
         s.saved=(s.saved??[]).concat(kind);
+        if(s.onSave)return s.onSave(kind);
         return !s.failSave;
     };
     const eda={
@@ -96,7 +97,7 @@ function fixture(padGeometry=layout){
                 return key;
             },
             getDocumentReadyState:async tab=>s.focus?.tabId===tab?"ready":"notLoaded",
-            activateDocument:async tab=>{assert.equal(tab,s.tab);s.focus=null;return true;}
+            activateDocument:async tab=>{assert.equal(tab,s.tab);if(s.refuseRestore)return false;s.focus=null;return true;}
         },
         sys_FileManager:{
             getDocumentSource:async()=>s.focus?s.canvas:header("SCH_PAGE","page")+encode("META","META",{}),
@@ -112,7 +113,7 @@ function fixture(padGeometry=layout){
                     .replace('"docType":"PCB"','"docType":"FOOTPRINT"')+
                     (kind==="footprint"?"|\n"+encode("PANELIZE","PANELIZE",{on:false,row:1,column:1},11):"");
                 s.afterWrite(kind);
-                return true;
+                return !s.failWrite;
             }
         },
         sch_Document:{save:()=>save("symbol")},pcb_Document:{save:()=>save("footprint")},
@@ -120,7 +121,8 @@ function fixture(padGeometry=layout){
         lib_Symbol:service("symbol",2),lib_Footprint:service("footprint",4),lib_Device:service("device",3)
     };
     eda.lib_Footprint.openInEditor=(key,lib,split)=>eda.dmt_EditorControl.openLibraryDocument(lib,"4",key,split);
-    const run=(fn,input)=>fn(eda,{input},"p","示例","4",{crypto:webcrypto});
+    const run=(fn,input)=>fn(eda,{input},"p","示例","4",{crypto:webcrypto},
+        (done,delay)=>{s.waits.push(delay);queueMicrotask(done);});
     s.project=project;
     s.preview=extra=>run(preview,{...query,...extra});
     s.apply=async (prior,extra={})=>{
@@ -140,6 +142,7 @@ test("new singleton assets keep native coordinates and project-search associatio
     assert.deepEqual(s.saved,["symbol","footprint"]);
     assert.equal(s.focus,null);
     assert.equal(result.state,"verified");
+    assert.ok(!Object.hasOwn(result,"failure_step"));
     assert.match(result.readback_sha256,/^[0-9a-f]{64}$/);
     assert.equal(result.device_evidence,"project_search");
     assert.deepEqual(result.layout,layout);
@@ -166,6 +169,7 @@ test("fractional mil SMD coordinates must survive both source and geometry readb
     const stopped=await changed.apply(null,{layout:pads});
     assert.equal(stopped.state,"unknown");
     assert.equal(stopped.phase,"verify_footprint");
+    assert.equal(stopped.failure_step,"project_geometry");
     assert.ok(!changed.writes.includes("create_device"));
 });
 
@@ -206,6 +210,7 @@ test("failed pin, layer or device evidence stops at the affected step and retain
     device.onCreate=(kind,row)=>{if(kind==="device")row.footprint.uuid="wrong";};
     const result=await device.apply();
     assert.equal(result.state,"unknown");
+    assert.equal(result.failure_step,"device_association");
     assert.equal(result.device_id,"device_new");
     assert.equal(result.verified,false);
 });
@@ -217,12 +222,19 @@ function continuation(prior,phase,footprint=false){
 }
 
 test("delayed project pad geometry refreshes only the read side",async()=>{
-    const s=fixture();
-    s.delayedPads=1;
-    assert.equal((await s.apply()).state,"verified");
-    assert.equal(s.delayedPads,0);
-    assert.deepEqual(s.saved,["symbol","footprint"]);
-    assert.deepEqual(s.writes,["create_symbol","write_symbol","create_footprint","write_footprint","create_device"]);
+    for(const preSyncReads of [4,5]){
+        const s=fixture();
+        s.delayedPads=preSyncReads;
+        const result=await s.apply();
+        const synchronized=preSyncReads===4;
+        assert.equal(result.state,synchronized?"verified":"unknown");
+        assert.equal(result.failure_step,synchronized?undefined:"project_geometry");
+        assert.deepEqual(s.waits,[150,350,700,1000]);
+        assert.equal(s.delayedPads,0);
+        assert.deepEqual(s.saved,["symbol","footprint"]);
+        assert.deepEqual(s.writes,["create_symbol","write_symbol","create_footprint","write_footprint",
+            ...(synchronized?["create_device"]:[])]);
+    }
 });
 
 test("a project worker's team metadata cannot redirect reads or grant device ownership",async()=>{
@@ -279,20 +291,69 @@ test("a dispatched definition must match both source and geometry and is never w
 test("no page save and no second creation after a refused open, changed tab or failed definition save",async()=>{
     const denied=fixture();
     denied.refuseOpen=true;
-    assert.equal((await denied.apply()).phase,"inspect_symbol");
+    const refused=await denied.apply();
+    assert.equal(refused.phase,"inspect_symbol");
+    assert.equal(refused.failure_step,"open_canvas");
     assert.deepEqual(denied.writes,["create_symbol"]);
     const lost=fixture();
     lost.afterWrite=()=>lost.focus.tabId="elsewhere";
-    assert.equal((await lost.apply()).state,"unknown");
+    const interrupted=await lost.apply();
+    assert.equal(interrupted.state,"unknown");
+    assert.equal(interrupted.failure_step,"canvas_source");
     assert.equal(lost.saved,undefined);
     assert.equal(lost.focus.tabId,"elsewhere");
     const fail=fixture();
     fail.failSave=true;
-    assert.equal((await fail.apply()).state,"unknown");
+    const failed=await fail.apply();
+    assert.equal(failed.state,"unknown");
+    assert.equal(failed.failure_step,"save_response");
     assert.deepEqual(fail.saved,["symbol"]);
     assert.deepEqual(fail.writes,["create_symbol","write_symbol"]);
     const wired=fixture();
     wired.namedNet="unrelated";
     assert.equal((await wired.apply()).phase,"verify_footprint");
     assert.deepEqual(wired.saved,["symbol"]);
+});
+
+test("a missing write or save acknowledgement never falls through to worker sync or retry",async()=>{
+    const write=fixture();
+    write.failWrite=true;
+    write.refuseRestore=true;
+    const rejected=await write.apply();
+    assert.equal(rejected.state,"unknown");
+    assert.equal(rejected.failure_step,"write_response");
+    assert.equal(write.saved,undefined);
+    for(const save of [()=>false,()=>undefined,()=>{throw Error("private detail");}]){
+        const s=fixture();
+        s.onSave=kind=>kind==="symbol"?true:save();
+        const result=await s.apply();
+        assert.equal(result.state,"unknown");
+        assert.equal(result.failure_step,"save_response");
+        assert.equal(result.footprint_id,"footprint_new");
+        assert.ok(!JSON.stringify(result).includes("private detail"));
+        assert.deepEqual(s.waits,[]);
+        assert.deepEqual(s.saved,["symbol","footprint"]);
+        assert.deepEqual(s.writes,["create_symbol","write_symbol","create_footprint","write_footprint"]);
+    }
+});
+
+test("the same verification phase identifies canvas, restoration and project-source failures",async()=>{
+    for(const expected of ["saved_canvas_source","restore_page","project_source","project_metadata"]){
+        const s=fixture();
+        s.onSave=kind=>{
+            if(kind==="footprint"){
+                if(expected==="saved_canvas_source")s.canvas="";
+                if(expected==="restore_page")s.refuseRestore=true;
+                if(expected==="project_source")s.source.footprint_new=s.source.footprint_new.replace('"centerX":-20','"centerX":-19');
+                if(expected==="project_metadata")s.onGet=(k,row)=>{if(k==="footprint")row.libraryUuid="other";};
+            }
+            return true;
+        };
+        const result=await s.apply();
+        assert.equal(result.phase,"verify_footprint");
+        assert.equal(result.state,"unknown");
+        assert.equal(result.failure_step,expected);
+        assert.deepEqual(s.saved,["symbol","footprint"]);
+        assert.equal(s.writes.at(-1),"write_footprint");
+    }
 });

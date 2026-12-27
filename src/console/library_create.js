@@ -24,6 +24,33 @@
     save_symbol:'保存新符号',save_footprint:'保存新封装',
     bind_device:'新建器件并绑定',verify_device:'复核器件属性和绑定',verify_anchor:'复核活动页',
     transport:'未收到可核对的宿主回复',complete:'宿主返回后复核'};
+  const failures = {
+    preflight:'未通过编辑器版本、工程库或接口检查',
+    inventory:'未能核实工程库清单及本次新增对象',
+    continuation:'未能核实续建记录与现有对象',
+    create_response:'未取得可核实的新对象标识',
+    blank_template:'未能确认工程库中的空白模板',
+    open_canvas:'未能打开或确认目标库画布已就绪',
+    canvas_template:'未能确认活动画布的空白模板',
+    write_response:'未取得画布原文写入成功的答复',
+    canvas_source:'写入后未能核实活动画布原文',
+    save_response:'未取得编辑器明确的保存成功答复',
+    saved_canvas_source:'保存后未能核实活动画布原文',
+    restore_page:'未能确认已返回原图页且内容未变',
+    project_metadata:'未能核实工程库对象的身份、归属或类型',
+    project_source:'未能从工程库核实图形原文',
+    project_geometry:'未能从工程库核实端子编号和几何',
+    device_association:'未能核实器件属性及符号、封装关联',
+    readback_digest:'未能生成工程库读回摘要',
+    page_anchor:'未通过原图页身份、内容或计划时限检查'
+  };
+  function failure(step) {
+    if(step==null)return null;
+    const label=typeof step==='string'&&Object.hasOwn(failures,step)?failures[step]:'未识别的中断环节';
+    const warning=step==='save_response'?
+      '工程库修改可能已生效。请先按原计划号复查操作记录和工程库现状，不要重放保存或创建操作。':'';
+    return {label,warning};
+  }
   const templates = {pair:'双端无源',four:'四端模块',eight:'八端双列'};
   function template(base,kind) {
     if (!obj(base) || !Object.hasOwn(templates,kind)) throw Error('请选择一种设计模板。');
@@ -166,10 +193,14 @@
       ids.add(v[k]);
       rows.push([label+'标识',v[k]]);
     }
-    if(v.state==='unknown'&&v.verified===false) {
+    if(v.verified===false&&(v.state==='unknown'||v.state==='rejected'&&v.phase==='prepare')) {
+      const detail=failure(v.failure_step);
       rows.push(['最后报告阶段',phases[v.phase]]);
+      if(detail)rows.push(['中断环节',detail.label]);
+      if(v.state==='rejected')return {title:'创建未通过预检',rows,tone:'warn',
+        note:'请核对原图页和工程库现状。续建前已有的对象可能仍在工程库中。'};
       return {title:'创建结果待核对',rows,tone:'warn',
-        note:'部分对象可能已保存。请在原工程库按名称、标识和操作记录逐项核实，勿自动重试或清理。若已确认中断位置，可用原始参数和本计划号预览续建。'};
+        note:detail?.warning||'部分对象可能已保存。请在原工程库按名称、标识和操作记录逐项核实，勿自动重试或清理。若已确认中断位置，可用原始参数和本计划号预览续建。'};
     }
     if(v.state!=='verified'||v.phase!=='complete'||v.verified!==true||v.name!==r.name||
         ids.size!==3||![v.layout_sha256,v.definition_sha256,v.readback_sha256].every(hash)||v.after_revision!==v.before_revision||
@@ -446,7 +477,7 @@
     return root;
   }
 
-  const api={designer,terminals,template,geometry,preview,receipt,resume,attachResume};
+  const api={designer,terminals,template,geometry,preview,receipt,failure,resume,attachResume};
   if(typeof window!=='undefined')window.libraryCreate=api;
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
 })();

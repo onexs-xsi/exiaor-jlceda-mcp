@@ -1,5 +1,6 @@
 (()=>{
   'use strict';
+  const creation=typeof window==='undefined'?require('./library_create.js'):window.libraryCreate;
   const hash=x=>typeof x==='string' && /^[a-f0-9]{64}$/.test(x);
   const key=x=>typeof x==='string' && /^[A-Za-z0-9_-]{1,128}$/.test(x);
   const text=x=>typeof x==='string' && !!x.trim() && !/[\x00-\x1f\x7f-\x9f]/.test(x);
@@ -60,14 +61,16 @@
     if(v.association==='consistent'&&(!resolved||v.symbol_link!=='declared'||v.footprint_link!=='declared')||
        v.terminal_mapping==='matches'&&v.pairing!=='same_numbers'||(v.association==='consistent'?
       !['get','project_search'].includes(v.device_evidence):v.device_evidence!==null))return null;
-    if(v.original_state!=='verified')warnings.push('原操作仍为「'+state+'」。仅同名或当前内容一致都不能证明原调用已完成，切勿自动重试。');
+    const detail=!linked&&v.original_state!=='verified'?creation?.failure?.(v.original_failure_step):null;
+    if(v.original_state!=='verified')warnings.push('原操作仍为「'+state+'」。'+
+      (detail?.warning||'仅同名或当前内容一致都不能证明原调用已完成，切勿自动重试。'));
     if(!v.backup_verified)warnings.push('未核实原图页备份。');
     if(!v.page_revision_matches)warnings.push('原图页修订已变化，以下是当前工程库的观察。');
     if(v.association==='conflict'||[v.terminal_mapping,v.definition,v.readback].includes('differs'))
       warnings.push('当前证据存在冲突，请逐项核对原工程库。');
     const link=association[v.association]+(v.device_evidence==='project_search'?' · 仅清单，详情不可用':v.device_evidence==='get'?' · 清单和详情':'');
     return {title:'工程库创建核查 · 只读',subject:e.project+' · '+job,range:'两次观察',
-      facts:[['原回执',state+' · '+phase],['原图页',v.page_id],
+      facts:[['原回执',state+' · '+phase],...(detail?[['原中断环节',detail.label]]:[]),['原图页',v.page_id],
         ['当前编号',pairing[v.pairing]], [linked?'端子映射':'端子布局',comparisons[v.terminal_mapping]+' · 预期 '+v.terminal_count+' 对'],
         [linked?'原文和几何':'位号模板、料号与本体尺寸',comparisons[v.definition]],
         ['当前关联',link],['原读回对照',comparisons[v.readback]]],

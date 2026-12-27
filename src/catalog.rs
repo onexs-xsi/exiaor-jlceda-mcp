@@ -905,7 +905,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::parts::library_recheck::Inspect>(
             "parts.creation_status",
             Channel::Cli,
-            "Check a recorded project-library creation or link in the original visible project window and active schematic page. Supply the local plan_id. Read the project inventory, definition sources, terminal numbers, mapping, links and prior digests twice. Distinguish exact IDs from name-only candidates. No retry, receipt edits, placement permission or save.",
+            "Check a recorded project-library creation or link in the original visible project window and active schematic page. Supply the local plan_id. Read the project inventory, definition sources, terminal numbers, mapping, links and prior digests twice. Distinguish exact IDs from name-only candidates. When available, original_failure_step describes the prior creation interruption only. No retry, receipt edits, placement permission or save.",
             "project library recheck creation link status missing incomplete interrupted device readback 工程库复查 器件关联复查 自建器件复核 只读核查工程库器件 中断建件",
             &[
                 "editor",
@@ -1021,7 +1021,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::parts::library_create::Apply>(
             "parts.create_apply",
             Channel::Cli,
-            "Create the reviewed symbol, footprint and device or continue only undispatched steps in the current project library from the exact parts.create_preview request and plan_id. Opens and saves the new project-library tabs, which can stay open. Steps may persist immediately. Back up the active page only. Verify IDs, bindings and terminal geometry. No placement, explicit page save, rollback or replay. On uncertainty inspect operation.status and the original library first.",
+            "Create the reviewed symbol, footprint and device or continue only undispatched steps in the current project library from the exact parts.create_preview request and plan_id. Opens and saves the new project-library tabs, which can stay open. Steps may persist immediately. Back up the active page only. Verify IDs, bindings and terminal geometry. No placement, explicit page save, rollback or replay. On uncertainty use operation.status and parts.creation_status. Optional failure_step is diagnostic only. Missing save acknowledgement stays unknown.",
             "project library device create apply custom part symbol footprint 工程库自建器件 创建工程库器件 工程库建件 写入器件 关联封装",
             &[
                 "plan_id",

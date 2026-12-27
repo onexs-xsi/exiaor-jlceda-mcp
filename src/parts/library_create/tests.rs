@@ -151,6 +151,33 @@ fn plan_and_receipt_bind_both_geometry_and_library_identity() {
         "symbol_id":"A","footprint_id":"B","device_id":"C","layout":s.layout,"after_source":s.source});
     let mut result = apply.receipt(&intent, &s.layout, reply.clone());
     assert!(consistent(&intent, &result));
+    assert!(result.get("failure_step").is_none());
+    let mut contradictory = reply.clone();
+    contradictory["failure_step"] = json!("save_response");
+    assert_eq!(
+        apply.receipt(&intent, &s.layout, contradictory)["state"],
+        "unknown"
+    );
+    let mut interrupted = json!({"state":"unknown","verified":false,"phase":"verify_symbol",
+        "symbol_id":"A","failure_step":"save_response","exception":"private"});
+    let partial = apply.receipt(&intent, &s.layout, interrupted.clone());
+    assert_eq!(partial["failure_step"], "save_response");
+    assert_eq!(partial["phase"], "verify_symbol");
+    assert_eq!(partial["state"], "unknown");
+    assert!(!partial.to_string().contains("private"));
+    for bad in [
+        json!("private"),
+        json!({"step":"project_source"}),
+        Value::Null,
+    ] {
+        interrupted["failure_step"] = bad;
+        assert!(
+            apply
+                .receipt(&intent, &s.layout, interrupted.clone())
+                .get("failure_step")
+                .is_none()
+        );
+    }
     result["device_id"] = json!("A");
     assert!(!consistent(&intent, &result));
     reply["layout"][0]["pin_y"] = json!(-10);

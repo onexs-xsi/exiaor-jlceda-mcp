@@ -24,6 +24,32 @@ const PHASES: &[&str] = &[
     "transport",
 ];
 
+// The host may have encountered an exception containing project data. Only
+// persist known, content-free diagnostics. This is never a continuation key.
+pub(in crate::parts) fn failure_step(value: &Value) -> Option<&str> {
+    match value.as_str()? {
+        step @ ("preflight"
+        | "inventory"
+        | "continuation"
+        | "create_response"
+        | "blank_template"
+        | "open_canvas"
+        | "canvas_template"
+        | "write_response"
+        | "canvas_source"
+        | "save_response"
+        | "saved_canvas_source"
+        | "restore_page"
+        | "project_metadata"
+        | "project_source"
+        | "project_geometry"
+        | "device_association"
+        | "readback_digest"
+        | "page_anchor") => Some(step),
+        _ => None,
+    }
+}
+
 impl Apply {
     pub(super) fn intent(&self, s: &Snapshot, now: u64) -> Value {
         let r = &self.request;
@@ -51,6 +77,9 @@ impl Apply {
         continuation::inherit(intent, &mut result);
         if reply["state"] == "rejected" && phase == "prepare" {
             result["state"] = json!("rejected");
+            if let Some(step) = failure_step(&reply["failure_step"]) {
+                result["failure_step"] = json!(step);
+            }
             return result;
         }
         if IDS
@@ -78,7 +107,14 @@ impl Apply {
         {
             result["phase"] = json!("transport");
         }
-        if reply["verified"] == true
+        if result["phase"] != "transport"
+            && result["phase"] != "complete"
+            && let Some(step) = failure_step(&reply["failure_step"])
+        {
+            result["failure_step"] = json!(step);
+        }
+        if reply.get("failure_step").is_none()
+            && reply["verified"] == true
             && reply["state"] == "verified"
             && reply["layout"] == *layout
             && reply["name"] == self.request.name
@@ -143,6 +179,7 @@ pub(crate) fn consistent(intent: &Value, result: &Value) -> bool {
             Some("get" | "project_search")
         )
         && result["phase"] == "complete"
+        && result.get("failure_step").is_none()
         && result["verified"] == true
         && result["state"] == "verified"
         && continuation::linked(intent, result)

@@ -22,6 +22,8 @@
 
 ## 先看原回执，再看当前证据
 
+对于分步自建器件，`original_failure_step` 可保留[最初中断环节](project-library.md#区分中断位置和保存结果)。例如 `save_response` 表示当时未获明确的保存成功答复。即使当前读到相同内容，也要保留原回执，不能重放保存或创建。旧记录、已核实的创建、单独的器件关联和缺少可信环节的回执没有此字段。
+
 `original_state` 和 `original_phase` 表示原记录的状态和最后报告的阶段。`pending_or_unknown` 表示没有收到最终结果，`unreported` 表示没有可核实的阶段。若在 `bind_device`、`create_device` 或 `device_id_missing` 停下，即使现在查到同名对象，也不能断言上次调用创建了它。缺少器件也不能证明从未派发。
 
 `backup_verified` 只说明原图页备份与原修订能否核实。`page_revision_matches` 单独表示当前图页是否仍与原修订一致。工程库资产不包含在图页备份内。核查期间原记录、活动页或目标证据发生变化时，不拼接前后结果。

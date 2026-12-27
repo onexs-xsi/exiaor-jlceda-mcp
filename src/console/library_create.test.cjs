@@ -63,6 +63,29 @@ test('readback distinguishes search evidence, incomplete stages and conflicting 
   assert.equal(api.receipt({...unknown,phase:'invented'},args),null);
 });
 
+test('creation failures show only known explanations and preserve missing save acknowledgements',()=>{
+  const interrupted={...write,state:'unknown',verified:false,phase:'verify_footprint',device_id:null};
+  const steps=['preflight','inventory','continuation','create_response','blank_template','open_canvas',
+    'canvas_template','write_response','canvas_source','save_response','saved_canvas_source','restore_page',
+    'project_metadata','project_source','project_geometry','device_association','readback_digest','page_anchor'];
+  const labels=steps.map(step=>api.failure(step).label);
+  assert.equal(new Set(labels).size,steps.length);
+  assert.ok(labels.every(s=>/[\u4e00-\u9fff]/.test(s)&&!s.includes('未识别')));
+  assert.equal(api.failure(undefined),null);
+  const card=api.receipt({...interrupted,failure_step:'save_response'},args);
+  assert.equal(card.tone,'warn');
+  assert.match(JSON.stringify(card.rows),/未取得.*保存成功/);
+  assert.match(card.note,/可能已生效.*原计划号复查.*不要重放/);
+  const denied=api.receipt({...interrupted,state:'rejected',phase:'prepare',symbol_id:null,
+    footprint_id:null,failure_step:'preflight'},args);
+  assert.match(JSON.stringify(denied.rows),/编辑器版本/);
+  for(const value of ['__proto__','constructor','<unexpected>',{toString:'<unexpected>'},['save_response']]){
+    const v=api.receipt({...interrupted,failure_step:value},args);
+    assert.match(JSON.stringify(v.rows),/未识别的中断环节/);
+    assert.doesNotMatch(JSON.stringify(v),/unexpected|__proto__|constructor|保存成功/);
+  }
+});
+
 test('a continued preview identifies all reused objects and binds the prior plan in the receipt',()=>{
   const id='12340-'+'a'.repeat(64),r={...base,continue_plan_id:id};
   const v={...read,request:r,continuation_sha256:'e'.repeat(64),

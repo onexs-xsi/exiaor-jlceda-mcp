@@ -32,6 +32,7 @@ async function mount({project="",initial={},status=noRecord,index=({project_id,o
   confirm=()=>false,cancel=()=>{throw new Error("unexpected cancellation");},clock,context,directory}={}) {
   const dom = createDom(clock ? "Date.now = () => window.testTime();\n"+source : source,"records.js");
   if (clock) dom.window.testTime=clock;
+  dom.window.libraryCreate=require("./library_create.js");
   const calls=[],prompts=[],notices=[],links=[];
   const ui = {
     icon:()=>"<svg></svg>",documents:directory,context:context??(()=>({project_id:project})),go:(...args)=>links.push(JSON.parse(JSON.stringify(args))),
@@ -505,6 +506,18 @@ test('incomplete local evidence never appears as saved or an editor acknowledgem
   const panel=cls(app.root,'rec-details');
   assert.match(panel.textContent,/回执缺少核验字段 dispatched/);
   assert.doesNotMatch(panel.textContent,/已保存是|宿主确认保存是|执行时已核实/);
+});
+
+test("工程库创建未获保存答复时仅说明中断环节和如何复查",async()=>{
+  const entry=receipt(id,"unknown");
+  Object.assign(entry.intent,{operation:"create_project_device",save:false});
+  Object.assign(entry.result,{operation:entry.intent.operation,phase:"verify_footprint",failure_step:"save_response"});
+  const read=async()=>cls((await mount({initial:{plan_id:id},status:()=>entry})).root,"rec-details").textContent;
+  assert.match(await read(),/中断环节未取得编辑器明确的保存成功答复.*不要重放/);
+  entry.result.failure_step="private-details";
+  assert.doesNotMatch(await read(),/private-details|重放保存/);
+  delete entry.result.failure_step;
+  assert.doesNotMatch(await read(),/中断环节/);
 });
 
 test("native rejection labels do not claim the request was never dispatched",async()=>{

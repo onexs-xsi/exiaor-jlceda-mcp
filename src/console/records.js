@@ -484,6 +484,12 @@
         dataRow(meta, "图元 ID", result.primitive_id, true);
       }
       if (result.phase) dataRow(meta, "执行阶段", valueOf(phases, result.phase, result.phase));
+      if(intent.operation==="create_project_device" && result.operation===intent.operation &&
+          ["unknown","rejected"].includes(reply.state) && result.state===reply.state){
+        const failure=window.libraryCreate?.failure?.(result.failure_step);
+        if(failure)dataRow(meta,"中断环节",failure.label);
+        if(failure?.warning)dataRow(meta,"核查提示",failure.warning);
+      }
       if (typeof intent.save === "boolean") dataRow(meta, "请求保存", boolText(intent.save));
       const grouped=intent.operation==='save_pages';
       const nativeSave=grouped||['save_active','save_close','save_reopen'].includes(intent.operation);

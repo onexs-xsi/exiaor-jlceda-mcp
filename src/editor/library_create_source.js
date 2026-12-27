@@ -179,9 +179,11 @@ const checkSource=(raw,kind,key,expected,editor=false)=>{
     }
 };
 
-const verifyAsset=async(kind,expected,sample)=>{
-    const {raw,rows}=sample??await snapshotAsset(kind);
+const verifyAsset=async(kind,expected,sample,step)=>{
+    const {raw,rows}=sample??await snapshotAsset(kind,step);
+    step?.("project_source");
     checkSource(raw,kind,created[kind+"_id"],expected);
+    step?.("project_geometry");
     const symbol=kind==="symbol";
     ensure(rows.length===q.layout.length);
     const ids=new Set(),byNumber=new Map();
@@ -213,7 +215,7 @@ const verifyAsset=async(kind,expected,sample)=>{
 // Only a previous local operation may supply these IDs. Every completed
 // definition is checked as a source document and through the geometry getters.
 // An unacknowledged write is never attempted again, even on a blank drawing.
-const checkpoint=async list=>{
+const checkpoint=async (list,step)=>{
     const c=q.continuation, ids=Object.values(created);
     ensure(nonblank(q.continue_plan_id) && c && list.digest===q.inventory_sha256 &&
         ids.length>=1 && ids.length<=3 && ids.every(assetId) && new Set(ids).size===ids.length &&
@@ -228,25 +230,29 @@ const checkpoint=async list=>{
     for(const kind of ["symbol","footprint"]){
         const key=created[kind+"_id"];
         if(!key)continue;
+        step?.("continuation");
         const row=list.added[kind];
         ensure(row?.uuid===key && assetOwner(row.libraryUuid,kind) && row.name===q.name);
         proof.push([kind,key,row.libraryUuid,row.name]);
         if(c.pending_source===kind){
-            const {raw,asset}=await readAsset(kind);
+            const {raw,asset}=await readAsset(kind,step);
+            step?.("blank_template");
             const doc=buildDefinition(raw,kind,key);
             blank=await libraryHash(doc.proof);
             proof.push([blank,asset.libraryUuid,asset.type,asset.subPartNames]);
         }else{
-            const sample=await snapshotAsset(kind);
+            const sample=await snapshotAsset(kind,step);
             expected[kind]=buildDefinition(sample.raw,kind,key,true).expected;
-            await verifyAsset(kind,expected[kind],sample);
+            await verifyAsset(kind,expected[kind],sample,step);
             proof.push(sample.proof);
         }
     }
     if(created.device_id){
+        step?.("device_association");
         const row=list.added.device;
         await checkDevice(row,q.designator,q.supplier_part);
         proof.push([row.uuid,row.libraryUuid,row.name,row.symbol,row.footprint,row.otherProperty,row.supplierId]);
     }
+    step?.("continuation");
     return {expected,blank,digest:await libraryHash(proof)};
 };

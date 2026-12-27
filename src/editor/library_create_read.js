@@ -8,12 +8,16 @@ const metadata=(row,kind,key)=>{
         Array.isArray(row.subPartNames) && row.subPartNames.length<=1);
     if(kind==="footprint")ensure(!row.model3D?.uuid);
 };
-const readAsset=async kind=>{
+const readAsset=async (kind,step)=>{
     const key=created[kind+"_id"];
+    step?.("page_anchor");
     ensure(await sameAnchor(q.tab));
+    step?.("project_metadata");
     const asset=await api[kind].get(key,library);
     metadata(asset,kind,key);
+    step?.("page_anchor");
     ensure(await sameAnchor(q.tab));
+    step?.("project_source");
     const raw=await api[kind].getDocumentSource(key,library);
     return {raw,asset};
 };
@@ -71,16 +75,19 @@ const checkDevice=async (row,designator,supplier)=>{
     return device==null?"project_search":"get";
 };
 
-const snapshotAsset=async kind=>{
+const snapshotAsset=async (kind,step)=>{
     const key=created[kind+"_id"];
-    const {asset,raw}=await readAsset(kind);
+    const {asset,raw}=await readAsset(kind,step);
     const symbol=kind==="symbol",unit=asset.subPartNames?.[0]||undefined;
+    step?.("page_anchor");
     ensure(await sameAnchor(q.tab));
+    step?.("project_geometry");
     const g=symbol?await api.symbol.getGeometry(key,library,unit):await api.footprint.getGeometry(key,library);
     ensure(g?.uuid===key && (g.libraryUuid==null || assetOwner(g.libraryUuid,kind)));
     if(symbol && g.subPartName)ensure(g.subPartName===unit);
     const rows=symbol?g.pins:g.pads;
     ensure(Array.isArray(rows) && rows.length && rows.length<=128);
+    step?.("project_source");
     const {meta,head,body}=sourceDocument(raw,key,kind.toUpperCase());
     for(const k of ["client","updateTime","version"])delete head[k];
     // A second document header can immediately follow META in a native

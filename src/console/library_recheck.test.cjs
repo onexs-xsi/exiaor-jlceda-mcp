@@ -26,6 +26,21 @@ test("same-name current device and matching terminals cannot revise an interrupt
     assert.equal(summary({...data,...change},a),null);
 });
 
+test("an original save warning stays distinct from current matching library evidence",()=>{
+  const v={...data,original_phase:"verify_footprint",original_failure_step:"save_response"};
+  const m=summary(v,a);
+  assert.match(JSON.stringify(m.facts),/原中断环节.*未取得.*保存成功/);
+  assert.match(m.warnings.join(""),/结果未知.*可能已生效.*不要重放/);
+  assert.deepEqual(m.targets,[]);
+  const legacy=summary(data,a);
+  assert.doesNotMatch(JSON.stringify(legacy),/原中断环节/);
+  const unknown=summary({...v,original_failure_step:"<unexpected>"},a);
+  assert.match(JSON.stringify(unknown.facts),/未识别的中断环节/);
+  assert.doesNotMatch(JSON.stringify(unknown),/unexpected|保存成功/);
+  const linked=summary({...v,operation:"link_project_device",original_phase:"verify_device"},a);
+  assert.doesNotMatch(JSON.stringify(linked),/原中断环节|保存成功/);
+});
+
 test("scope and conflict warnings stay separate from the recorded state",()=>{
   const v={...data,operation:"link_project_device",original_phase:"verify_device",page_revision_matches:false,
     association:"conflict",footprint_link:"outside_scope",device_evidence:null,definition:"differs"};

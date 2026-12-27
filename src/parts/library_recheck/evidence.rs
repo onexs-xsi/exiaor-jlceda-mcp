@@ -172,14 +172,21 @@ pub(super) fn report(status: &Value, input: &Value, data: &Value) -> Outcome {
         "unavailable"
     };
     let readback = compare(&r["readback_sha256"], &data["readback_sha256"]);
-    Ok(
-        json!({"plan_id":status["plan_id"],"operation":i["operation"],"original_state":status["state"],
+    let mut report = json!({"plan_id":status["plan_id"],"operation":i["operation"],"original_state":status["state"],
         "original_phase":phase(&r["phase"]),"page_id":i["page_id"],"library_id":"project",
         "backup_verified":status["backup_verified"]==true && status["recovery"]["revision_matches"]==true,
         "items":items,"terminal_count":i["terminal_count"],"terminal_mapping":terminal_mapping,
         "definition":definition,"association":data["association"],"device_evidence":data["device_evidence"],
         "symbol_link":data["symbol_link"],"footprint_link":data["footprint_link"],"pairing":data["pairing"],
         "readback":readback,"observation_count":2,"record_updated":false,"placement_authorized":false,
-        "scope":"Current project-worker observations only. Name-only matches are candidates, not recorded IDs. Original status is unchanged. No proof of dispatch, persistence or permission to replay, continue or place."}),
-    )
+        "scope":"Current project-worker observations only. Name-only matches are candidates, not recorded IDs. Original status is unchanged. No proof of dispatch, persistence or permission to replay, continue or place."});
+    if i["operation"] == "create_project_device"
+        && r["operation"] == i["operation"]
+        && matches!(status["state"].as_str(), Some("unknown" | "rejected"))
+        && r["state"] == status["state"]
+        && let Some(step) = crate::parts::library_create::failure_step(&r["failure_step"])
+    {
+        report["original_failure_step"] = json!(step);
+    }
+    Ok(report)
 }

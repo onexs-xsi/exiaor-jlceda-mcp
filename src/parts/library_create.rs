@@ -3,6 +3,7 @@ mod continuation;
 mod design;
 mod evidence;
 pub(crate) use evidence::consistent;
+pub(super) use evidence::failure_step;
 #[cfg(test)]
 mod tests;
 

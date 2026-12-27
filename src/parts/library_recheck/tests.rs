@@ -37,6 +37,17 @@ fn exact_projection_does_not_promote_an_unrecorded_device_or_emit_raw_content() 
                 "terminals":null,"hidden":"private"}]});
     let v = evidence::report(&status, &input, &data).unwrap();
     assert_eq!(v["original_state"], "unknown");
+    assert!(v.get("original_failure_step").is_none());
+    let mut original = status.clone();
+    original["result"]["failure_step"] = json!("save_response");
+    let report = |s: &Value| evidence::report(s, &input, &data).unwrap();
+    assert!(report(&original).get("original_failure_step").is_none());
+    original["intent"]["operation"] = json!("create_project_device");
+    original["result"]["operation"] = json!("create_project_device");
+    original["result"]["phase"] = json!("verify_footprint");
+    assert_eq!(report(&original)["original_failure_step"], "save_response");
+    original["result"]["failure_step"] = json!("private");
+    assert!(report(&original).get("original_failure_step").is_none());
     assert!(v["items"][2]["recorded_id"].is_null());
     assert_eq!(v["terminal_mapping"], "matches");
     assert_eq!(v["readback"], "not_recorded");
