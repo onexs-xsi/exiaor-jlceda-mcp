@@ -237,6 +237,111 @@ function routedPart(f,id,pins=[]){
     f.row("COMPONENT",id,{layerId:1,positionX:0,positionY:0});
 }
 
+// The per-component and global APIs return different native types for one
+// physical pad. Only the findPrimitives box has four-decimal geometry.
+function roundedPinBoard(angle=0,sourceNet="G"){
+    const f=board(),at=point(-12.4,40.8),id="Ulocal";
+    const native={PrimitiveId:id,Layer:1,Net:"G",X:at.x,Y:at.y,Rotation:angle,PrimitiveLock:false,
+        PadNumber:"01",Hole:null,Pad:["RECT",14.2,7.6,0],PadType:0,SpecialPad:[],
+        Metallization:false,HoleOffsetX:0,HoleOffsetY:0,HoleRotation:0};
+    const local=getters({...native,PrimitiveType:"ComponentPad",ParentComponentPrimitiveId:"U"});
+    const global=getters({...native,PrimitiveType:"Pad"});
+    f.parts.push({...getters({PrimitiveId:"U",PrimitiveType:"Component",PrimitiveLock:false,Layer:1}),
+        getAllPins:async()=>[local]});
+    f.row("COMPONENT","U",{layerId:1,positionX:0,positionY:0,locked:false});
+    f.pads.push(global);
+    const mapping=net=>f.row("PAD_NET",JSON.stringify(["PAD_NET","U","01","local"]),{padNet:net});
+    mapping(sourceNet);
+    const summary={primitiveId:id,type:"ComponentPad",layerId:1,componentId:"U",net:"G"};
+    f.summaries.push(summary);
+    const bounds=(cx=-12.3666,cy=40.7781,w=14.2398,h=7.5664)=>{
+        const v=n=>Number(n.toFixed(4));
+        summary.bbox={left:v(cx-w/2),right:v(cx+w/2),bottom:v(cy-h/2),top:v(cy+h/2)};
+    };
+    if(angle%180===0)bounds();else bounds(-12.3666,40.7781,7.5664,14.2398);
+    const change=(start=at,limits={})=>({...track(start,point(60,start.y)),
+        route_constraints:{start_pad:{pad_id:id,component_id:"U",at:start,layer:1},...limits}});
+    return {f,at,id,local,global,summary,bounds,mapping,change};
+}
+
+test("rounded native component-pad bounds corroborate the unrounded getter endpoint at orthogonal turns",async()=>{
+    for(const angle of [0,90,180,270]){
+        const {f,at,change}=roundedPinBoard(angle);
+        const plan=await f.route([change()]);
+        assert.equal(plan.state,"ready",String(angle));
+        const step=plan.steps[0],anchor=step.route_constraints.start_pad;
+        assert.deepEqual([anchor.state,anchor.component_id,anchor.pad_number,anchor.source_local_id],["met","U","01","local"]);
+        assert.deepEqual(anchor.observed_at,at);assert.deepEqual(step.geometry.start,at);
+        assert.equal(step.relation_count,1);
+        assert.equal(step.relations[0].relation,"same_net_solid_pad_center");
+    }
+    const {f,at,change,global,bounds}=roundedPinBoard();
+    global.getState_ParentComponentPrimitiveId=()=>"U";
+    bounds(at.x,at.y,14.2,7.6);
+    assert.equal((await f.route([change()])).state,"ready");
+});
+
+test("rounded membership requires unique native/source identities and compatible geometry on both sides",async()=>{
+    const cases={
+        null_global_parent:q=>{q.global.getState_ParentComponentPrimitiveId=()=>null;},
+        undefined_parent_result:q=>{q.global.getState_ParentComponentPrimitiveId=()=>undefined;},
+        conflicting_global_parent:q=>{q.global.getState_ParentComponentPrimitiveId=()=>"V";},
+        missing_local_parent:q=>{delete q.local.getState_ParentComponentPrimitiveId;},
+        global_kind:q=>{q.global.getState_PrimitiveType=()=>"ComponentPad";},
+        global_lock:q=>{q.global.getState_PrimitiveLock=()=>true;},
+        wrong_global_size:q=>{q.global.getState_Pad=()=>["RECT",14.3,7.6,0];},
+        wrong_global_angle:q=>{q.global.getState_Rotation=()=>90;},
+        wrong_global_hole:q=>{q.global.getState_Hole=()=>["ROUND",1];},
+        wrong_global_number:q=>{q.global.getState_PadNumber=()=>"1";},
+        duplicate_global:q=>{q.f.pads.push({...q.global});},
+        duplicate_local:q=>{q.f.parts[0].getAllPins=async()=>[q.local,{...q.local}];},
+        duplicate_source:q=>q.mapping("G"),
+        duplicate_spatial:q=>{q.f.summaries.push({...q.summary});},
+        wrong_spatial_owner:q=>{q.summary.componentId="V";},
+        wrong_spatial_net:q=>{q.summary.net="X";},
+        wrong_global_net:q=>{q.global.getState_Net=()=>"X";},
+        nonorthogonal:q=>{q.local.getState_Rotation=q.global.getState_Rotation=()=>45;},
+        nonorthogonal_bounds:q=>q.bounds(-12.3666,40.7781,7.5664,14.2398),
+        center_outside_bucket:q=>q.bounds(-12.3498),
+        size_outside_bucket:q=>q.bounds(-12.3666,40.7781,14.2502),
+        exact_center_wrong_size:q=>q.bounds(-12.4,40.8,14.2502),
+        exact_center_wrong_orientation:q=>q.bounds(-12.4,40.8,7.6,14.2),
+        center_half_tie:q=>q.bounds(-12.3666,40.75),
+        size_half_tie:q=>q.bounds(-12.3666,40.7781,14.15)
+    };
+    for(const [why,alter] of Object.entries(cases)){
+        const q=roundedPinBoard();alter(q);
+        const plan=await q.f.route([q.change()]);
+        assert.ok(plan.state==="blocked" || typeof plan.issue==="string",why);
+        assert.ok(plan.next_index==null,why);
+    }
+    const q=roundedPinBoard(0,"X");
+    const plan=await q.f.route([q.change()]);
+    assert.ok(plan.state==="blocked" || typeof plan.issue==="string");
+    assert.ok(plan.next_index==null);
+});
+
+test("component-pad display precision cannot move a submitted point, clear a via drill or reduce copper spacing",async()=>{
+    const {f,at,change}=roundedPinBoard();
+    for(const changed of [point(-12.3666,40.7781),point(at.x+1e-12,at.y)]){
+        const plan=await f.route([change(changed)]);
+        assert.equal(plan.state,"blocked");
+        const step=plan.steps[0],anchor=step.route_constraints.start_pad;
+        assert.equal(anchor.reason,"coordinate_mismatch");
+        assert.deepEqual(anchor.observed_at,at);
+        assert.deepEqual(step.geometry.start,changed);
+    }
+    const ring=await f.route([via(at)]);
+    assert.equal(ring.state,"blocked");
+    assert.ok(ring.steps[0].relations.some(r=>r.relation==="via_pad_annulus_contact_unproven"));
+    f.line("other-net",at.x,at.y+10,60,at.y+10,"X");
+    for(const [gap,state] of [[6,"met"],[6.001,"blocked"]]){
+        const plan=await f.route([change(at,{min_foreign_copper_gap_mil:gap})]);
+        assert.equal(plan.steps[0].route_constraints.foreign_copper.state,state);
+        assert.equal(plan.state,state==="met"?"ready":"blocked");
+    }
+});
+
 test("a concentric via must reach corroborated pad copper outside the drill, including on an intermediate layer",async()=>{
     const f=board(),at=point(20,20),change={...via(at),diameter:20,hole_diameter:12};
     let shape=["ELLIPSE",8,8],angle=0;

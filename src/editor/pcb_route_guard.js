@@ -16,6 +16,42 @@ const pcbRouteBox=(x,y,u,v,r=0)=>{
 const pcbRouteInBox=(p,b)=>b && p && p.x>=b.l && p.x<=b.r && p.y>=b.b && p.y<=b.t;
 const pcbRouteUnion=(boxes)=>boxes.length && boxes.every(Boolean)?boxes.reduce((a,b)=>({
     l:Math.min(a.l,b.l),r:Math.max(a.r,b.r),b:Math.min(a.b,b.b),t:Math.max(a.t,b.t)})):null;
+// The global Pad view can omit the component getter. It never establishes
+// parentage by itself. Require an independent component view, complete
+// identity and the same physical parameters before merging these views.
+const pcbRouteTwinPad=(global,local)=>{
+    if("getState_ParentComponentPrimitiveId" in global || global.getState_PrimitiveType?.()!=="Pad" ||
+        local.getState_PrimitiveType?.()!=="ComponentPad")return false;
+    const lock=local.getState_PrimitiveLock?.(),angle=local.getState_Rotation?.();
+    if(typeof lock!=="boolean" || !Number.isFinite(angle) || lock!==global.getState_PrimitiveLock?.() ||
+        angle!==global.getState_Rotation?.() || local.getState_PadType()!==global.getState_PadType() ||
+        local.getState_PadNumber()!==global.getState_PadNumber())return false;
+    for(const key of ["getState_Pad","getState_Hole","getState_SpecialPad"]){
+        if(typeof global[key]!=="function" || typeof local[key]!=="function" ||
+            JSON.stringify(global[key]())!==JSON.stringify(local[key]()))return false;
+    }
+    return true;
+};
+// On simple component pads the two getters can report tenths of a mil
+// while the independent spatial bounds retain finer coordinates. Check
+// rounding in that direction only. Do not snap an endpoint or infer annular
+// contact from a rounded observation.
+const pcbRouteRoundedPad=(shape,angle,center,box)=>{
+    if(!Number.isFinite(angle)||angle%90!==0||!Array.isArray(shape)||
+        !(shape.length===3 || shape[0]==="RECT" && shape.length===4 && Number.isFinite(shape[3]) &&
+            shape[3]>=0 && shape[3]<=Math.min(shape[1],shape[2])/2))return null;
+    const w=shape[angle%180===0?1:2],h=shape[angle%180===0?2:1];
+    const dx=box.r-box.l,dy=box.t-box.b;
+    // Exclude ties, including loss of precision from subtracting absolute coordinates.
+    const eps=16*Number.EPSILON*Math.max(1,...Object.values(box).map(Math.abs));
+    const agrees=(actual,reported)=>Math.round(actual*10)/10===reported &&
+        Math.abs(actual-reported)+eps<0.05;
+    const pairs=[[box.l+dx/2,center.x],[box.b+dy/2,center.y],[dx,w],[dy,h]];
+    if(!pairs.every(([a,b])=>agrees(a,b)) && !pairs.every(([a,b])=>pcbRouteNumeric(a,b)))return null;
+    // Make sure the submitted center is inside even the inscribed circle.
+    if(Math.hypot(box.l+dx/2-center.x,box.b+dy/2-center.y)+eps>=Math.min(dx,dy)/2)return null;
+    return pcbRouteBox(center.x-w/2,center.y-h/2,center.x+w/2,center.y+h/2);
+};
 const pcbRoutePadEnvelope=d=>{
     const shape=d?.defaultPad;
     if (!shape || !["RECT","ELLIPSE","OVAL","ROUNDRECT"].includes(shape.padType) || !Array.isArray(d.specialPad) || d.specialPad.length ||
@@ -354,8 +390,12 @@ const pcbReadRouteInventory=async(source,acceptNames,diagnostics,strictForeign)=
     };
     for(const p of lines) nativeStroke(p,"Line");
     for(const p of vias) nativeStroke(p,"Via");
-    const emittedPins=new Set();
-    const addPad=(p,owner)=>{
+    const emittedPins=new Set(),globalCounts=new Map();
+    for(const p of pads){
+        const id=p.getState_PrimitiveId();
+        globalCounts.set(id,(globalCounts.get(id)??0)+1);
+    }
+    const addPad=(p,owner,paired=false,globalConflict=false)=>{
         const id=p.getState_PrimitiveId(),layer=p.getState_Layer(),n=p.getState_Net(),number=pcbPadNumber(p.getState_PadNumber()),
             center=pcbRoutePoint(p.getState_X(),p.getState_Y());
         if (Number.isInteger(layer) && !copperLayer(layer)) return;
@@ -371,7 +411,7 @@ const pcbReadRouteInventory=async(source,acceptNames,diagnostics,strictForeign)=
             const rawBox=pcbRoutePadEnvelope(src.d);
             bbox=rawBox && bbox?pcbRouteUnion([bbox,rawBox]):null;
         }
-        const trusted=!!(center && belongs && sums.length===1 && sums[0].layer===layer && sums[0].net===n && (owner?sums[0].owner===owner:!sums[0].owner) &&
+        const trusted=!!(!globalConflict && center && belongs && sums.length===1 && sums[0].layer===layer && sums[0].net===n && (owner?sums[0].owner===owner:!sums[0].owner) &&
             pcbRouteInBox(center,bbox));
         if (trusted) {used.add(sums[0]);if(!owner) usedSource.add(src);}
         const shape=p.getState_Pad(),special=p.getState_SpecialPad?.();
@@ -382,12 +422,15 @@ const pcbReadRouteInventory=async(source,acceptNames,diagnostics,strictForeign)=
         // An explicit endpoint also needs the independently reported pad envelope
         // center. This is checked separately from the conservative search envelope.
         const nativeBox=sums.length===1?sums[0].bbox:null;
-        const anchoredCenter=trusted && simple && nativeBox && nativeBox.r>nativeBox.l && nativeBox.t>nativeBox.b &&
+        const centered=trusted && simple && positiveBox(nativeBox) &&
             pcbRouteNumeric(center.x,nativeBox.l+(nativeBox.r-nativeBox.l)/2) &&
             pcbRouteNumeric(center.y,nativeBox.b+(nativeBox.t-nativeBox.b)/2) &&
             (owner || (src.d.hole==null && src.d.defaultPad?.padType===shape[0]));
+        const rounded=paired && trusted && simple && positiveBox(nativeBox) && pcbRouteNamed(n) &&
+            (layer===1 || layer===2) && pcbRouteRoundedPad(shape,p.getState_Rotation(),center,nativeBox);
+        if(rounded)bbox=pcbRouteUnion([bbox,rounded]);
         let span=null;
-        if(anchoredCenter){
+        if(centered && (!paired || rounded)){
             const ref=owner?null:src.d.defaultPad;
             span=pcbRoutePadSpan(shape,ref,nativeBox,null);
             if(span===null && typeof p.getState_Rotation==="function"){
@@ -396,16 +439,20 @@ const pcbReadRouteInventory=async(source,acceptNames,diagnostics,strictForeign)=
         }
         obs.push({kind:"pad",type:"Pad",id,owner,layer,net:n,number,center,bbox,trusted,
             source_local_id:link?.row?.source_local_id??null,
-            verified_center:!!anchoredCenter,confirmed_copper_span:span});
+            verified_center:!!(paired?rounded:centered),confirmed_copper_span:span});
     };
     for(const p of pads) {
         if(representedPads.has(p))continue;
-        const possible=nativePins.get(pinKey(p))??[];
-        if (possible.length===1 && !emittedPins.has(possible[0]) && p.getState_ParentComponentPrimitiveId?.()===possible[0].owner)
-            {emittedPins.add(possible[0]);addPad(possible[0].p,possible[0].owner);}
+        const id=p.getState_PrimitiveId(),possible=nativePins.get(pinKey(p))??[];
+        const pin=possible.length===1 && globalCounts.get(id)===1?possible[0]:null;
+        const spatial=byId.get(id)??[];
+        const paired=pin && spatial.length===1 && spatial[0].type==="ComponentPad" && spatial[0].owner===pin.owner &&
+            !sourceIds.has(id) && !sourceOwners.has(id) && pcbRouteTwinPad(p,pin.p);
+        if (pin && !emittedPins.has(pin) && (paired || p.getState_ParentComponentPrimitiveId?.()===pin.owner))
+            {emittedPins.add(pin);addPad(pin.p,pin.owner,paired);}
         else addPad(p,null);
     }
-    for(const x of allPins) if(!emittedPins.has(x)) addPad(x.p,x.owner);
+    for(const x of allPins) if(!emittedPins.has(x)) addPad(x.p,x.owner,false,globalCounts.has(x.p.getState_PrimitiveId()));
     // In a grouped POURED record the source key encodes the owner, while the
     // native Poured ID equals that owner's ID. Bind the complete fill before
     // removing an empty group or excluding a distant, independently seen fill.
