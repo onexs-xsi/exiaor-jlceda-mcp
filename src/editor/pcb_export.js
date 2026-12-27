@@ -1,15 +1,26 @@
 return readPcb(async () => {
+    const observeOrigin=["pick_place_csv","pick_place_xlsx","gerber_zip"].includes(q.format);
     const snapshot=async()=>{
-        if (!(await sameTab())) return null;
+        if (!(await sameTab())) return {issue:"pcb_changed"};
         const raw=await eda.sys_FileManager.getDocumentSource();
         if (typeof raw!=="string" || !raw) return null;
         try{
             const guard=guardSource(raw,pcb.uuid,"PCB");
-            return {guard,body:raw.slice(raw.indexOf("\n")+1)};
+            let origin=null;
+            if(observeOrigin){
+                if(!await sameTab())return {issue:"pcb_changed"};
+                try{
+                    const value=await eda.pcb_Document?.getCanvasOrigin?.();
+                    if(Number.isFinite(value?.offsetX) && Number.isFinite(value.offsetY))
+                        origin={offset_x_mil:value.offsetX,offset_y_mil:value.offsetY,manufacturing_origin_verified:false};
+                }catch{/* The desktop can omit canvas-origin evidence. */}
+                if(!await sameTab())return {issue:"pcb_changed"};
+            }
+            return {guard,body:raw.slice(raw.indexOf("\n")+1),origin};
         }catch{return null;}
     };
     const before=await snapshot();
-    if (!before || !(await sameTab())) return {issue:"pcb_changed"};
+    if (!before || before.issue || !(await sameTab())) return {issue:"pcb_changed"};
     const started=new Date().toISOString();
     let blob,bytes,content=null;
     switch (q.format) {
@@ -44,10 +55,14 @@ return readPcb(async () => {
         if (blob.size !== bytes.length) return {issue:"invalid_file"};
     }
     const after=await snapshot();
+    if(after?.issue)return {issue:after.issue};
+    if(after && observeOrigin && (before.origin?.offset_x_mil!==after.origin?.offset_x_mil ||
+        before.origin?.offset_y_mil!==after.origin?.offset_y_mil))return {issue:"pcb_origin_changed"};
     if (!after || after.guard!==before.guard || after.body!==before.body) return {issue:"export_revision_changed"};
     const stability={body_equal:true,canonical_header_equal:true,body_utf16_units:before.body.length,
         started_at:started,finished_at:new Date().toISOString(),scope:"active PCB document; excludes volatile client, version and updateTime header fields"};
     if(q.format==="pads_netlist_asc")stability.active_tab_id=first.tabId;
+    if(observeOrigin)stability.canvas_origin=after.origin;
     if (q.format==="gerber_zip" || q.format==="viewport_png" || q.format==="pick_place_xlsx") {
         try {
             content=q.format==="pick_place_xlsx"?await inspectBomWorkbook(bytes):await inspectExportBytes(bytes,q.format);

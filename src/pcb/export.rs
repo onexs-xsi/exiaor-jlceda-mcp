@@ -49,6 +49,29 @@ enum Format {
 }
 
 impl Format {
+    fn valid_origin(&self, stability: &Value) -> bool {
+        let observed = stability.get("canvas_origin");
+        if !matches!(
+            self,
+            Self::PickPlaceCsv | Self::PickPlaceXlsx | Self::GerberZip
+        ) {
+            return observed.is_none();
+        }
+        match observed {
+            Some(Value::Null) => true,
+            Some(Value::Object(origin)) => {
+                origin.len() == 3
+                    && origin.get("manufacturing_origin_verified") == Some(&Value::Bool(false))
+                    && ["offset_x_mil", "offset_y_mil"].iter().all(|key| {
+                        origin
+                            .get(*key)
+                            .and_then(Value::as_f64)
+                            .is_some_and(f64::is_finite)
+                    })
+            }
+            _ => false,
+        }
+    }
     fn extension(&self) -> &'static str {
         match self {
             Self::ViewportPng => "png",
@@ -142,6 +165,10 @@ impl Action for Export {
                     code: "pcb_changed",
                     message: "The active PCB or tab changed during the export.",
                 },
+                "pcb_origin_changed" => Problem {
+                    code: "pcb_origin_changed",
+                    message: "The active PCB canvas offset changed or was readable only once during export. No file was published. Recheck the selected board and its canvas origin.",
+                },
                 "no_file" => Problem {
                     code: "no_file",
                     message: "The desktop did not produce a nonempty file.",
@@ -207,6 +234,9 @@ impl Action for Export {
             || !data["source_stability"]["body_utf16_units"].is_u64()
         {
             return Err(editor::CHANGED);
+        }
+        if !self.format.valid_origin(&data["source_stability"]) {
+            return Err(INVALID_REPLY);
         }
         let bytes = STANDARD
             .decode(data["encoded"].as_str().ok_or(INVALID_REPLY)?)
@@ -511,6 +541,28 @@ fn gerber_zip(bytes: &[u8], content: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canvas_offset_evidence_is_explicit_for_coordinate_and_gerber_exports() {
+        let known = json!({"canvas_origin":{"offset_x_mil":-1.5,"offset_y_mil":0,"manufacturing_origin_verified":false}});
+        for format in [
+            Format::PickPlaceCsv,
+            Format::PickPlaceXlsx,
+            Format::GerberZip,
+        ] {
+            assert!(format.valid_origin(&known));
+            assert!(format.valid_origin(&json!({"canvas_origin": null})));
+            assert!(!format.valid_origin(&json!({})));
+            let mut bad = known.clone();
+            bad["canvas_origin"]["manufacturing_origin_verified"] = json!(true);
+            assert!(!format.valid_origin(&bad));
+            bad = known.clone();
+            bad["canvas_origin"]["offset_y_mil"] = json!("0");
+            assert!(!format.valid_origin(&bad));
+        }
+        assert!(Format::BomCsv.valid_origin(&json!({})));
+        assert!(!Format::ViewportPng.valid_origin(&known));
+    }
 
     #[test]
     fn destination_refuses_traversal_or_remote_output_before_export() {

@@ -319,6 +319,12 @@ test("manufacturing summary requires file unit counts and format evidence, inclu
   const v={editor,pcb:{id:"b"},format:s.format,output:s.output,bytes:1024,sha256:digest,
     readback_verified:true,source_stability:{canonical_header_equal:true,body_equal:true,body_utf16_units:20},format_check:check};
   const noDrill=show("pcb.export",v,s,["已识别钻孔文件0","未识别到钻孔文件","钻孔覆盖","X/Y","图形文件4"]);
+  const withOrigin=o=>({...v,source_stability:{...v.source_stability,canvas_origin:o}});
+  const origin={offset_x_mil:0,offset_y_mil:-100.5,manufacturing_origin_verified:false};
+  show("pcb.export",withOrigin(origin),s,["X 0 mil · Y -100.5 mil","制造原点未核实"]);
+  show("pcb.export",withOrigin(null),s,["两次均未取得完整偏移"]);
+  show("pcb.export",withOrigin({...origin,manufacturing_origin_verified:true}),s,null);
+  show("pcb.export",withOrigin({...origin,offset_y_mil:"private"}),s,null);
   assert.match(noDrill.children[0].className,/is-warn/);
   assert.doesNotMatch(noDrill.textContent,/钻孔单位声明/);
   const both={...check,zip_entries:7,recognized_drill_files:2,recognized_member_unit_counts:{mm:6},drill_unit_counts:{mm:2}};
@@ -358,6 +364,7 @@ test("error summaries follow the dispatched capability and actual Rust or bridge
   show("schematic.export",err("invalid_output"),drawing,["检查目标目录","宿主的保存状态"]);
   show("schematic.export",err("export_failed",{notSent:true}),drawing,null);
   show("pcb.export",err("no_file"),pcb,["未生成导出文件"]);
+  show("pcb.export",err("pcb_origin_changed"),pcb,["未发布","画布原点偏移"]);
   show("file.export",err("no_file"),local,null);
   show("file.export",err("unsafe_csv_identity"),local,["物料明细未发布","图页、组件或源文件标识"]);
   show("file.export",err("page_unavailable"),local,["导出文件未发布","没有可用"]);

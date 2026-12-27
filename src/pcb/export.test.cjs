@@ -53,10 +53,11 @@ function fixture(format, overrides = {}) {
         return overrides.makeBlob ? overrides.makeBlob(doc) : content;
     };
     const eda = {
-        sys_FileManager:{getDocumentSource:overrides.source??(async()=>rawSource)},
+        sys_FileManager:{getDocumentSource:async()=>overrides.source?overrides.source(doc):rawSource},
         dmt_SelectControl:{getCurrentDocumentInfo:async () => ({...doc})},
         dmt_Pcb:{getCurrentPcbInfo:async () => ({uuid:"board",name:"Board",parentProjectUuid:"project"})},
         dmt_EditorControl:{getCurrentRenderedAreaImage:file("canvas")},
+        pcb_Document:overrides.origin && {getCanvasOrigin:()=>overrides.origin(doc)},
         pcb_ManufactureData:{getBomFile:file("bom"),getPickAndPlaceFile:file("placement"),getGerberFile:file("gerber")}
     };
     const input = {pcb_id:"board",format,max_bytes:1024,...overrides.input};
@@ -85,6 +86,43 @@ test("native revision comparison ignores volatile metadata and rejects actual co
     reads=0;
     const changed=await fixture("bom_csv",{source:async()=>reads++?rawSource.replace("CANVAS","LINE"):rawSource}).invoke();
     assert.equal(changed.issue,"export_revision_changed");assert.equal(changed.encoded,undefined);
+});
+test("placement and Gerber capture two independent finite canvas offsets in mil without inferring manufacturing origin",async()=>{
+    for(const format of ["pick_place_csv","pick_place_xlsx","gerber_zip"]){
+        let reads=0;
+        const options={input:{max_bytes:65536},origin:()=>{reads++;return {offsetX:-2.5,offsetY:0};}};
+        if(format==="pick_place_xlsx")options.makeBlob=()=>new Blob([placementWorkbook()]);
+        const r=await fixture(format,options).invoke();
+        assert.equal(reads,2);
+        assert.deepEqual(r.source_stability.canvas_origin,{offset_x_mil:-2.5,offset_y_mil:0,manufacturing_origin_verified:false});
+    }
+    for(const format of ["viewport_png","bom_csv"]){
+        let reads=0;
+        const r=await fixture(format,{origin:()=>{reads++;}}).invoke();
+        assert.equal(reads,0);assert.ok(!Object.hasOwn(r.source_stability,"canvas_origin"));
+    }
+    const known={offsetX:0,offsetY:-1},bad={offsetX:NaN,offsetY:-1};
+    for(const [first,second,expected] of [[known,{...known,offsetY:1},"pcb_origin_changed"],
+        [known,undefined,"pcb_origin_changed"],[bad,known,"pcb_origin_changed"],[bad,undefined,null]]){
+        let reads=0;
+        const r=await fixture("pick_place_csv",{origin:()=>reads++===0?first:second}).invoke();
+        assert.equal(reads,2);
+        if(expected){assert.equal(r.issue,expected);assert.equal(r.encoded,undefined);}
+        else assert.equal(r.source_stability.canvas_origin,null);
+    }
+    const missing=await fixture("pick_place_csv").invoke();
+    assert.equal(missing.source_stability.canvas_origin,null);
+    const failed=await fixture("pick_place_csv",{origin:()=>{throw Error("unavailable");}}).invoke();
+    assert.equal(failed.source_stability.canvas_origin,null);
+});
+
+test("switching tabs before or during the origin getter cannot hand off foreign evidence",async()=>{
+    let reads=0;
+    const before=fixture("gerber_zip",{source:doc=>{doc.tabId="other";return rawSource;},origin:()=>{reads++;}});
+    assert.equal((await before.invoke()).issue,"pcb_changed");assert.equal(reads,0);assert.deepEqual(before.calls,[]);
+    const during=fixture("gerber_zip",{origin:doc=>{if(++reads===2)doc.tabId="other";return {offsetX:1,offsetY:2};}});
+    const result=await during.invoke();
+    assert.equal(reads,2);assert.equal(result.issue,"pcb_changed");assert.equal(result.encoded,undefined);
 });
 test("placement XLSX comes directly from the mm workbook API and preserves the exact returned bytes",async()=>{
     const bytes=placementWorkbook(),input={max_bytes:65536};

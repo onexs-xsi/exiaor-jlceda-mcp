@@ -591,6 +591,17 @@
         if (!checked || v.readback_verified!==true || v.source_stability?.body_equal!==true ||
             v.source_stability.canonical_header_equal!==true || !count(v.source_stability.body_utf16_units)) return null;
         rows.push(...checked);
+        if (['gerber_zip','pick_place_csv','pick_place_xlsx'].includes(v.format) &&
+            Object.hasOwn(v.source_stability,'canvas_origin')) {
+          const offset=v.source_stability.canvas_origin;
+          if (offset===null) rows.push(['画布原点','两次均未取得完整偏移']);
+          else {
+            if (!obj(offset) || !Number.isFinite(offset.offset_x_mil) || !Number.isFinite(offset.offset_y_mil) ||
+                offset.manufacturing_origin_verified!==false) return null;
+            rows.push(['画布相对数据原点的偏移','X '+offset.offset_x_mil+' mil · Y '+offset.offset_y_mil+' mil（导出前后一致）']);
+          }
+          rows.push(['制造原点','未核实。请对照实际导出资料。']);
+        }
         if (v.format==='pick_place_xlsx') {
           if (!/\.xlsx$/i.test(v.output) || v.bytes>10*1024*1024 || !hash(v.editor.window_id) ||
               v.saved===true || v.error || v.issue || v.ok===false || v.state!=null) return null;
@@ -703,6 +714,8 @@
     }
     if (e.code==='no_file' && exporting && id!=='file.export')
       return answer('桌面编辑器未生成导出文件',rows,'本次调用未收到可发布的文件。','neutral');
+    if (id==='pcb.export' && e.code==='pcb_origin_changed')
+      return answer('PCB 导出文件未发布',rows,'画布原点偏移变化或仅一次可读。请核对当前 PCB 和原点。','warn');
     if (id==='pcb.export' && ['unexpected_format','export_revision_changed','gerber_settings_mismatch','gerber_unit_mismatch',
         'gerber_precision_mismatch','gerber_declarations_conflict','gerber_declaration_invalid','gerber_declarations_unknown'].includes(e.code))
       return answer('PCB 导出文件未发布',rows,e.code==='export_revision_changed'?'导出期间检测到源文档变化。':

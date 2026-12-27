@@ -182,6 +182,8 @@ $graphic = Read-Capability 'pcb.preview' ($pcb + @{
 
 激活目标 PCB，为 `pcb.export` 指定格式 `pick_place_xlsx` 和一个尚不存在的本地 `.xlsx` 文件。需要原生 CSV 时，分别调用 `pick_place_csv` 并指定 `.csv` 文件。两种格式都向桌面请求毫米单位。
 
+贴片 CSV、贴片 XLSX 和 Gerber ZIP 在生成文件前后各读取一次活动板的画布原点偏移。两次均可读且相等时，`source_stability.canvas_origin` 给出画布相对于数据原点的 `offset_x_mil` 和 `offset_y_mil`，单位为 mil。两次均无法取得有限的 X/Y 时，该字段为 `null`，仍按活动标签和板源核验。偏移发生变化或只有一次可读会返回 `pcb_origin_changed`，不发布文件。回执中的 `manufacturing_origin_verified:false` 表示偏移只来自画布；制造原点以及它与贴片坐标或 Gerber 文件的对应关系仍需复核。
+
 ```powershell
 $output = Join-Path (Get-Location).ProviderPath 'placement-001.xlsx'
 ($pcb + @{format='pick_place_xlsx'; output=$output}) |
