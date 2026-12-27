@@ -16,12 +16,19 @@ const response=(state,extra={})=>({state,phase,saved,dispatched,active_restored:
 // editor::run caps the complete CLI response at 16 MiB. Measure the UTF-8
 // JSON for all returned source, guards, identifiers and metadata together.
 // Reserve another MiB for the external envelope and serializer overhead.
+const replyBudget=15*1024*1024;
+const replyBytes=value=>{
+    const json=JSON.stringify(value);
+    return json.length>replyBudget ? Infinity : new TextEncoder().encode(json).byteLength;
+};
+const tooLarge=()=>{
+    phase=dispatched?"readback_limit":"reply_limit";
+    return null;
+};
 const fitsReply=(pages,source)=>{
     const data={...response("verified"),phase:"complete",saved:true,dispatched:true,
         active_restored:true,pages,source};
-    const json=JSON.stringify({editor_version:version,project:friendlyName,project_id:uuid,data});
-    const budget=15*1024*1024;
-    return json.length<=budget && new TextEncoder().encode(json).byteLength<=budget;
+    return replyBytes({editor_version:version,project:friendlyName,project_id:uuid,data})<=replyBudget;
 };
 const sameTable=(a,b)=>{
     if(!a||!b||a.unbound.length||b.unbound.length)return false;
@@ -74,8 +81,10 @@ const visit=async(checks)=>{
                 const check=checks[samples.length];
                 if(check?.id!==tab.id || check.tab_id!==tab.tab_id || check.guard!==guard)return null;
             }
-            transferred+=JSON.stringify(reread).length;
-            if(transferred>8*1024*1024)return null;
+            // Bound accumulated sibling samples with the same reply budget.
+            // The active page and the complete envelope are checked below.
+            transferred+=replyBytes(reread);
+            if(transferred>replyBudget)return tooLarge();
             samples.push({id:tab.id,tab_id:tab.tab_id,guard,source:reread});
         }
     } finally {
@@ -88,10 +97,7 @@ const visit=async(checks)=>{
         !await confirmSaveBinding(origin,true))return null;
     const source=await eda.sys_FileManager.getDocumentSource();
     if(!source || guardSource(source,main,"SCH_PAGE")!==origin.guard || !await sameActive(first.focus))return null;
-    if(!fitsReply(samples,source)){
-        phase=dispatched?"readback_limit":"reply_limit";
-        return null;
-    }
+    if(!fitsReply(samples,source))return tooLarge();
     return {pages:samples,source};
 };
 

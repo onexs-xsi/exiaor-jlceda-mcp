@@ -292,6 +292,33 @@ test('time spent awaiting the last binding check cannot force an unverifiable sa
     }
 });
 
+test('the group reply budget is independent of which page is active',async()=>{
+    const h=fixture(),visit=saving('group_save');
+    h.state.tabs.push(h.make('B'));
+    const unit=1024*1024, read=h.eda.sys_FileManager.getDocumentSource;
+    let large='x'.repeat(8*unit+1);
+    h.eda.sys_FileManager.getDocumentSource=async()=>{
+        h.state.value=h.state.active==='B'?large:'small';
+        return read();
+    };
+    const review=async id=>{
+        h.state.active=id;
+        const {binding}=await h.call(scope,{document_id:id});
+        const page_ids=id==='A'?['A','B']:['B','A'];
+        const result=await h.call(visit,{mode:'review',binding,page_ids,expires:Date.now()/1000+120});
+        assert.equal(h.state.active,id);
+        return result;
+    };
+    assert.equal((await review('A')).state,'reviewed');
+    assert.equal((await review('B')).state,'reviewed');
+    large='图'.repeat(5*unit);
+    const blocked=await review('A');
+    assert.equal(blocked.phase,'reply_limit');
+    assert.equal(blocked.dispatched,false);
+    assert.equal(blocked.pages,undefined);
+    assert.ok(h.state.actions.every(([op])=>op==='activate'));
+});
+
 test('a group whose individually valid escaped pages overflow the UTF-8 reply budget never dispatches save',async()=>{
     const h=fixture(),visit=saving('group_save');
     h.state.tabs.push(h.make('B'));
