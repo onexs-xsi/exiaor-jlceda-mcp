@@ -179,3 +179,102 @@ test("限流后刷新会撤下原重试信息，变化的报告不会生成替�
   assert.equal(cls(p.root,"support-recovery").textContent,"");
   assert.deepEqual(p.copied,[]);
 });
+
+const retryInfo=(target="probe")=>JSON.stringify({target,report_id,sha256});
+async function paste(p,text){
+  const details=cls(p.root,"support-resume"),input=cls(p.root,"support-retry-input");
+  if(!details.open){details.open=true;await details.fire("toggle");}
+  input.value=text;
+  await input.fire("input");
+  return input;
+}
+const noSend=p=>assert.equal(findAll(p.root,n=>n.localName==="button" &&
+  ["发送这份报告","重新确认并发送"].includes(n.textContent)).length,0);
+
+test("恢复原预览并手动确认重发，不按当前序号重新选择异常", async()=>{
+  const target="panic-1",receipt=retryInfo(target).padEnd(512," ");
+  const newer={...panic,revision:"abc123def456",site:23};
+  const p=page({...history,events:[newer]},preview(target,panic),ack);
+  await p.click("查看记录");
+  const input=await paste(p,receipt);
+  assert.equal(p.calls.length,1);
+  await p.click("本机核对");
+  assert.equal(input.value,"");
+  assert.deepEqual(p.calls[1],{op:"support_resume",args:{receipt},confirmed:false});
+  assert.equal(p.calls.length,2);
+  assert.equal(p.prompts.length,0);
+  assert.match(p.root.textContent,/原预览第 1 条/);
+  assert.deepEqual(JSON.parse(cls(p.root,"support-json").textContent).data,panic);
+  p.answers.push(true);
+  await p.click("重新确认并发送");
+  assert.match(p.prompts[0].message,/原预览第 1 条/);
+  assert.doesNotMatch(p.prompts[0].message,/abc123def456/);
+  assert.deepEqual(p.calls[2],{op:"support_send",args:{report_id,sha256},confirmed:true});
+  assert.match(p.root.textContent,/已确认收到/);
+});
+
+test("拒绝非重试内容、重复键与超长输入，失效和错配均不沿用旧预览", async()=>{
+  const p=page(preview());
+  await p.click("预览环境报告");
+  for(const raw of ["private-input",retryInfo("panic-9"),retryInfo().padEnd(513," "),
+      retryInfo().replace("{",'{"target":"probe",'),
+      retryInfo().replace("{",'{"payload":"private-input",')]){
+    const field=await paste(p,raw);
+    await p.click("本机核对");
+    assert.equal(field.value,"");
+    assert.match(p.root.textContent,/本机核对失败.*未发送/);
+    assert.doesNotMatch(p.root.textContent,/private-input/);
+    noSend(p);
+  }
+  assert.equal(p.calls.length,1);
+  for(const failed of [
+    Object.assign(Error("private-input"),{code:"diagnostic_changed"}),
+    Object.assign(Error("private-input"),{code:"invalid_diagnostic_request"}),
+    {...preview(),sha256:"0".repeat(64)},preview("panic-1",panic),
+    {...preview(),report_id:"0".repeat(32),payload:{...preview().payload,report_id:"0".repeat(32)}}
+  ]){
+    const q=page(failed);
+    await paste(q,retryInfo());
+    await q.click("本机核对");
+    noSend(q);
+    assert.match(q.root.textContent,/本机核对.*未发送/);
+    assert.doesNotMatch(q.root.textContent,/private-input/);
+  }
+});
+
+test("恢复环境报告后取消重发即清空，不自动读取、复制或发送", async()=>{
+  const p=page(preview());
+  await paste(p,retryInfo());
+  await p.click("本机核对");
+  assert.deepEqual(JSON.parse(cls(p.root,"support-json").textContent).data,probe);
+  p.answers.push(false);
+  await p.click("重新确认并发送");
+  noSend(p);
+  assert.match(p.root.textContent,/已取消重发/);
+  assert.deepEqual(p.calls.map(c=>c.op),["support_resume"]);
+  assert.deepEqual(p.copied,[]);
+});
+
+test("输入变化、收起、取消、切换目标和离开页面均废弃未完成的恢复",async()=>{
+  for(const action of ["edit","close","cancel","probe","leave"]){
+    const reply=deferred(),p=page(reply.promise,probe);
+    const input=await paste(p,retryInfo());
+    const request=p.click("本机核对");
+    assert.equal(named(p.root,"本机核对").disabled,true);
+    assert.equal(input.value,"");
+    if(action==="edit") await paste(p,retryInfo("panic-2"));
+    if(action==="close"){
+      const restore=cls(p.root,"support-resume");
+      restore.open=false;
+      await restore.fire("toggle");
+    }
+    if(action==="cancel") await p.click("取消恢复");
+    if(action==="probe") await p.click("查看本机环境");
+    if(action==="leave") p.documentNode.replaceChildren();
+    reply.resolve(preview());
+    await request;
+    noSend(p);
+    assert.doesNotMatch(p.root.textContent,/abc123def456|本次未重发/);
+    if(action==="probe") assert.match(p.root.textContent,/没有生成报告/);
+  }
+});

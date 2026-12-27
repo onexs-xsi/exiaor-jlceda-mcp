@@ -3,7 +3,7 @@
 #[cfg(windows)]
 mod windows;
 
-use std::process::ExitCode;
+use std::{io::Read, process::ExitCode};
 
 use crate::outputs::sha256 as digest;
 use serde_json::{Value, json};
@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use crate::{NAME, catalog::Problem, diagnostics};
 
 const DESTINATION: &str = "https://exiaor.onexs.xyz/api/v1/jlceda/reports";
+const RECEIPT_LIMIT: usize = 512;
 const INVALID: Problem = Problem {
     code: "invalid_diagnostic_request",
     message: "Use probe or a listed panic-1 through panic-8. Sending requires the report ID and full SHA-256 of that preview.",
@@ -18,6 +19,10 @@ const INVALID: Problem = Problem {
 const CHANGED: Problem = Problem {
     code: "diagnostic_changed",
     message: "The preview no longer matches. Review a fresh preview before sending.",
+};
+const BAD_RECEIPT: Problem = Problem {
+    code: "invalid_diagnostic_request",
+    message: "Supply only the original target, report_id and sha256 as one JSON object up to 512 bytes. Nothing was sent.",
 };
 #[cfg(any(test, windows))]
 const TRANSPORT: Problem = Problem {
@@ -57,11 +62,48 @@ pub(crate) fn preview(target: &str) -> Result<Value, Problem> {
         let history = diagnostics::history();
         payload("panic", &id, history["events"].get(index).ok_or(CHANGED)?)
     };
+    Ok(review(target, &id, body))
+}
+
+fn review(target: &str, id: &str, body: Value) -> Value {
     let sha = digest(body.to_string().as_bytes());
-    Ok(
-        json!({"destination":DESTINATION, "target":target, "report_id":id, "sha256":sha,
-        "send_supported":cfg!(windows), "retention_days":90, "payload":body}),
-    )
+    json!({"destination":DESTINATION, "target":target, "report_id":id, "sha256":sha,
+        "send_supported":cfg!(windows), "retention_days":90, "payload":body})
+}
+
+// A pasted receipt is a local lookup key. Never accept a report body, a
+// transport setting, a URL or consent from it. Only send() can contact the site.
+pub(crate) fn resume(bytes: &[u8]) -> Result<Value, Problem> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Receipt {
+        target: String,
+        report_id: String,
+        sha256: String,
+    }
+    if bytes.len() > RECEIPT_LIMIT {
+        return Err(BAD_RECEIPT);
+    }
+    let input = crate::json_input::parse(bytes).ok_or(BAD_RECEIPT)?;
+    let receipt: Receipt = serde_json::from_value(input).map_err(|_| BAD_RECEIPT)?;
+    let encoded = checked(&receipt.target, &receipt.report_id, &receipt.sha256)
+        .map_err(|e| if e == INVALID { BAD_RECEIPT } else { e })?;
+    let body = serde_json::from_slice(&encoded).map_err(|_| CHANGED)?;
+    let result = review(&receipt.target, &receipt.report_id, body);
+    if result["sha256"] != receipt.sha256 {
+        return Err(CHANGED);
+    }
+    Ok(result)
+}
+
+fn resume_stdin() -> Result<Value, Problem> {
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take((RECEIPT_LIMIT + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| BAD_RECEIPT)?;
+    resume(&bytes)
 }
 
 fn checked(target: &str, id: &str, expected: &str) -> Result<Vec<u8>, Problem> {
@@ -147,6 +189,7 @@ pub(crate) fn run(args: &[&str]) -> ExitCode {
         ["history"] => Ok(diagnostics::history()),
         ["clear", "--confirm"] => Ok(diagnostics::clear()),
         ["preview", target] => preview(target),
+        ["resume", "--stdin"] => resume_stdin(),
         [
             "send",
             target,
@@ -184,9 +227,11 @@ pub(crate) fn help() {
         "
   {NAME} diagnostics probe | history | clear --confirm
   {NAME} diagnostics preview <probe|panic-N>
+  {NAME} diagnostics resume --stdin
   {NAME} diagnostics send <probe|panic-N> --report-id <id> --confirm-sha256 <sha256>
 
 diagnostics  Local technical snapshot or up to 8 Rust panics from the last 14 days.
+             Resume locally with JSON containing only target, report_id and sha256.
              N is 1-based in history. Only send contacts {DESTINATION}.
              Review its JSON first. One report, Windows only, 90-day retention."
     );
@@ -228,6 +273,23 @@ mod tests {
             ),
             Err(CHANGED)
         );
+    }
+
+    #[test]
+    fn resume_recreates_only_the_approved_local_preview() {
+        let p = preview("probe").unwrap();
+        let mut key = json!({"target":"probe","report_id":p["report_id"],"sha256":p["sha256"]});
+        let text = key.to_string();
+        assert_eq!(resume(text.as_bytes()), Ok(p.clone()));
+        assert_eq!(resume(p.to_string().as_bytes()), Err(BAD_RECEIPT));
+        assert_eq!(resume(&[b' '; RECEIPT_LIMIT + 1]), Err(BAD_RECEIPT));
+        assert_eq!(resume(b"[]"), Err(BAD_RECEIPT));
+        let duplicate = text.replacen('{', r#"{"targ\u0065t":"probe","#, 1);
+        assert_eq!(resume(duplicate.as_bytes()), Err(BAD_RECEIPT));
+        key["sha256"] = json!("0".repeat(64));
+        assert_eq!(resume(key.to_string().as_bytes()), Err(CHANGED));
+        key["confirmed"] = json!(true);
+        assert_eq!(resume(key.to_string().as_bytes()), Err(BAD_RECEIPT));
     }
 
     #[test]

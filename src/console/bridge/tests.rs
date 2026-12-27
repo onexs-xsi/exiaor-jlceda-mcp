@@ -40,13 +40,46 @@ async fn support_is_not_a_tool_and_accepts_no_transport_or_report_payload() {
         "diagnostic_changed"
     );
     assert!(local.preview.is_none());
-    for op in ["support_preview", "support_history", "support_probe"] {
+    for op in [
+        "support_preview",
+        "support_resume",
+        "support_history",
+        "support_probe",
+    ] {
         assert_eq!(local.request(op, json!({}), true), Err(INVALID));
         assert_eq!(
             local.request(op, json!({"destination":"elsewhere"}), false),
             Err(BAD_ARGS)
         );
     }
+}
+
+#[test]
+fn reviewing_a_pasted_key_selects_the_original_preview_without_sending() {
+    let mut local = Support::default();
+    let p = local
+        .request("support_preview", json!({"target":"probe"}), false)
+        .unwrap();
+    let key = json!({"target":p["target"],"report_id":p["report_id"],"sha256":p["sha256"]});
+    let selected = local.preview.take().unwrap();
+    let args = json!({"receipt":key.to_string()});
+    assert_eq!(
+        local.request("support_resume", args.clone(), true),
+        Err(INVALID)
+    );
+    assert!(local.preview.is_none());
+    assert_eq!(local.request("support_resume", args, false).unwrap(), p);
+    assert_eq!(local.preview.as_ref(), Some(&selected));
+    assert_eq!(
+        local.request("support_send", json!({}), false),
+        Err(UNCONFIRMED)
+    );
+    let err = local
+        .request("support_resume", json!({"receipt":"private-input"}), false)
+        .unwrap_err();
+    assert_eq!(err.code, "invalid_diagnostic_request");
+    assert!(local.preview.is_none());
+    assert!(!err.message.contains("private-input"));
 }
 
 #[test]

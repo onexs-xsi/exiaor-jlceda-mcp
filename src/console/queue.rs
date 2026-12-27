@@ -416,6 +416,7 @@ mod tests {
             ("support_history", "", Class::Serial),
             ("support_probe", "", Class::Serial),
             ("support_preview", "", Class::Serial),
+            ("support_resume", "", Class::Serial),
             ("support_clear", "", Class::Write),
             ("support_send", "", Class::Write),
             ("read", "file.future", Class::Serial),

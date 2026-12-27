@@ -67,6 +67,11 @@ impl Support {
         }
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
+        struct Resume {
+            receipt: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
         struct Approval {
             report_id: String,
             sha256: String,
@@ -83,12 +88,18 @@ impl Support {
             "support_probe" if args == json!({}) => Ok(diagnostics::probe()),
             "support_history" if args == json!({}) => Ok(diagnostics::history()),
             "support_clear" if args == json!({}) => Ok(diagnostics::clear()),
-            "support_preview" => {
-                let Select { target } = serde_json::from_value(args).map_err(|_| BAD_ARGS)?;
-                let result = support::preview(&target)?;
+            "support_preview" | "support_resume" => {
+                let result = if op == "support_resume" {
+                    let Resume { receipt } = serde_json::from_value(args).map_err(|_| BAD_ARGS)?;
+                    support::resume(receipt.as_bytes())?
+                } else {
+                    let Select { target } = serde_json::from_value(args).map_err(|_| BAD_ARGS)?;
+                    support::preview(&target)?
+                };
+                let target = result["target"].as_str().ok_or(INVALID)?;
                 let id = result["report_id"].as_str().ok_or(INVALID)?;
                 let sha = result["sha256"].as_str().ok_or(INVALID)?;
-                self.preview = Some((target, id.to_owned(), sha.to_owned()));
+                self.preview = Some((target.to_owned(), id.to_owned(), sha.to_owned()));
                 Ok(result)
             }
             "support_send" => {
@@ -129,8 +140,10 @@ async fn invoke(
     } = serde_json::from_value(envelope).map_err(|_| INVALID)?;
     let args = Value::Object(args);
     Ok(match op.as_str() {
-        "support_probe" | "support_history" | "support_preview" | "support_clear"
-        | "support_send" => CallToolResult::structured(local.request(&op, args, confirmed)?),
+        "support_probe" | "support_history" | "support_preview" | "support_resume"
+        | "support_clear" | "support_send" => {
+            CallToolResult::structured(local.request(&op, args, confirmed)?)
+        }
         "hello" | "connection" if args != json!({}) => return Err(BAD_ARGS),
         "hello" => CallToolResult::structured(hello()),
         "connection" => CallToolResult::structured(connection::check().await?),
