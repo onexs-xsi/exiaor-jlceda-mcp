@@ -185,6 +185,99 @@ test("component via blocks another net and cannot serve as an added or completed
     assert.equal((await f.route([track(a,b)])).state,"blocked");
 });
 
+function routedPart(f,id,pins=[]){
+    f.parts.push({...getters({PrimitiveId:id}),getAllPins:async()=>pins});
+    f.row("COMPONENT",id,{layerId:1,positionX:0,positionY:0});
+}
+
+test("ordinary routes require independent evidence for contact at the reported pad center",async()=>{
+    const f=board(),start=point(9,4.5),c={...track(start,point(60,4.5)),line_width:1};
+    const id="Ulocal",pad=getters({PrimitiveId:id,ParentComponentPrimitiveId:"U",Layer:1,Net:"G",X:9,Y:4.5,
+        PadNumber:"1",Hole:null,Pad:["ELLIPSE",20,10],PadType:0,SpecialPad:[]});
+    routedPart(f,"U",[pad]);
+    f.row("PAD_NET",["PAD_NET","U","1","local"],{padNet:"G"});
+    const summary={type:"ComponentPad",primitiveId:id,componentId:"U",net:"G",layerId:1,
+        bbox:{left:-10,right:10,bottom:-5,top:5}};
+    f.summaries.push(summary);
+    // The getter is in the corner of the envelope, outside the observed ellipse.
+    let r=await f.route([c]);
+    assert.equal(r.state,"blocked");assert.equal(r.steps[0].relations[0].relation,"pad_copper_contact_unproven");
+    assert.equal((await f.route([track(point(100,100),point(180,100))])).state,"ready");
+    summary.bbox={left:-100,right:-80,bottom:-50,top:-40};
+    assert.equal((await f.route([c])).state,"blocked"); // getter endpoint outside the conflicting box
+    summary.bbox={left:-1,right:19,bottom:-0.5,top:9.5};
+    r=await f.route([c]);assert.equal(r.state,"ready");assert.equal(r.steps[0].relations[0].relation,"same_net_solid_pad_center");
+});
+
+test("unobserved mapped terminals block unbounded contact but use corroborated spatial envelopes on the correct layers",async()=>{
+    const f=board(),c=track(point(0,0),point(60,0)),strict={...c,route_constraints:{min_foreign_copper_gap_mil:4}};
+    routedPart(f,"U");
+    f.row("PAD_NET",["PAD_NET","U","1","local"],{padNet:"X"});
+    let r=await f.route([c]);
+    assert.equal(r.state,"blocked");assert.equal(r.next_index,null);
+    assert.deepEqual(r.steps[0].relations,[{id:"Ulocal",type:"PAD_NET",component_id:"U",source_local_id:"local",
+        pad_number:"1",net:"X",layer:null,relation:"terminal_location_unverified",blocks_preview:true}]);
+    // The source has no position; one independently identified spatial row gives an exclusion envelope only.
+    const s={type:"ComponentPad",primitiveId:"Ulocal",componentId:"U",net:"X",layerId:1,bbox:{left:10,right:20,bottom:30,top:40}};
+    f.summaries.push(s);
+    assert.equal((await f.route([c])).state,"ready");assert.equal((await f.route([strict])).state,"ready");
+    s.bbox={left:10,right:20,bottom:4,top:10};
+    assert.equal((await f.route([c])).state,"ready");assert.equal((await f.route([strict])).state,"blocked");
+    s.bbox={left:10,right:20,bottom:-5,top:5};
+    r=await f.route([c]);assert.equal(r.steps[0].relations[0].relation,"unverified_terminal_in_envelope");
+    s.layerId=2;assert.equal((await f.route([c])).state,"ready");
+    assert.equal((await f.route([via(point(15,0))])).state,"blocked");
+    // A list item without bounds can use an individual native box of the exact instance.
+    s.layerId=1;s.bbox=null;
+    let boxCalls=0;f.eda.pcb_Primitive.getPrimitivesBBox=async ids=>{
+        boxCalls++;assert.deepEqual(ids,["Ulocal"]);return {minX:10,maxX:20,minY:30,maxY:40};
+    };
+    assert.equal((await f.route([strict])).state,"ready");assert.equal(boxCalls,1);
+    s.componentId="someone_else";
+    assert.equal((await f.route([c])).state,"blocked");assert.equal(boxCalls,1);
+});
+
+test("loss of a mapped terminal's only native location rejects the ordinary preview handoff before creation",async()=>{
+    const f=board(),c=track(point(0,0),point(60,0));
+    routedPart(f,"U");
+    f.row("PAD_NET",["PAD_NET","U","7","p"],{padNet:"X"});
+    f.summaries.push({type:"Pad",primitiveId:"Up",componentId:"U",layerId:1,net:"X",bbox:{left:90,right:110,bottom:80,top:90}});
+    const load=op=>new AsyncFunction("req","uuid","eda","version","friendlyName",
+        [...scripts.slice(0,-1),op].map(readScript).join("\n"));
+    const q={pcb_id:"b",change:c,save:false};
+    f.eda.dmt_Project={getCurrentProjectInfo:async()=>({uuid:"p",friendlyName:"Fixture"})};
+    let writes=0;f.eda.pcb_PrimitiveLine.create=async()=>{writes++;};
+    const prepared=await load("pcb_prepare.js")({input:q},"p",f.eda,"v","Fixture");assert.equal(prepared.before,null);
+    f.summaries.pop();
+    assert.equal((await load("pcb_prepare.js")({input:q},"p",f.eda,"v","Fixture")).issue,"pcb_route_uncertain");
+    const reply=await load("pcb_apply.js")({input:{...q,tab:prepared.tab,before:prepared.before,guard:prepared.guard,
+        version:"v",expires:Math.floor(Date.now()/1000)+30}},"p",f.eda,"v","Fixture");
+    assert.equal(reply.state,"rejected");assert.equal(writes,0);
+});
+
+test("large pin inventories and independently identifiable board-pad getters do not block distant routes",async()=>{
+    const f=board(),pins=[];
+    routedPart(f,"U",pins);
+    for(let i=0;i<187;i++){
+        const local="p"+i,id="U"+local,n=String(i+1),x=1000+25*i;
+        const p=getters({PrimitiveId:id,PrimitiveType:"Pad",ParentComponentPrimitiveId:"U",Layer:1,Net:"X",X:x,Y:20,
+            PadNumber:n,Hole:null,Pad:["RECT",8,8],PadType:0,SpecialPad:[]});
+        f.row("PAD_NET",["PAD_NET","U",n,local],{padNet:"X"});
+        if(i<180)pins.push(p);
+        if(i===186)f.pads.push(p);
+        else f.summaries.push({primitiveId:id,type:"Pad",componentId:"U",layerId:1,net:"X",
+            bbox:{left:x-4,right:x+4,bottom:16,top:24}});
+    }
+    let calls=0;
+    f.eda.pcb_Primitive.getPrimitivesBBox=async ids=>{
+        calls++;assert.deepEqual(ids,["Up186"]);return {minX:5646,maxX:5654,minY:16,maxY:24};
+    };
+    const clear=track(point(0,0),point(60,0)),r=await f.route([clear]);
+    assert.equal(r.state,"ready");assert.equal(calls,1);assert.equal(r.steps[0].relation_count,0);
+    const near=await f.route([track(point(5640,20),point(5660,20))]);
+    assert.equal(near.state,"blocked");assert.equal(near.steps[0].relations[0].id,"Up186");
+});
+
 test("explicit placement limit checks intermediate and final order; defaults preserve advisory overlap and margin",async()=>{
     const f=board();f.component("a","U1",10,10);f.component("b","U2",50,10);f.component("u","J1",130,10);
     const move=(id,designator,x,to)=>({kind:"move_component",id,expected_pose:{at:point(x,10),rotation:0,layer:1,designator},

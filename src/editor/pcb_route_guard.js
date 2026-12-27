@@ -152,11 +152,12 @@ const pcbRoutingInventory=async(source,net,diagnostics={},strictForeign=false)=>
             }
         }
     }
-    const srcByKey=new Map(),sourceOwners=new Map(),aux=[],obs=[],used=new Set(),usedSource=new Set();
+    const srcByKey=new Map(),sourceIds=new Set(),sourceOwners=new Map(),aux=[],obs=[],used=new Set(),usedSource=new Set();
     const sourceFamilies={LINE:"Line",ARC:"Arc",CARC:"Arc",VIA:"Via",PAD:"Pad",POLY:"Polyline",POURED:"Poured",POUR:"Pour",
         REGION:"Region",FILL:"Fill",STRING:"String",ATTR:"Attribute",IMAGE:"Image",TEARDROP:"Object",OBJ:"Object"};
     diagnostics.stage="source_records";
-    let recordCount=0,unlocatedTerminal=false;
+    let recordCount=0;
+    const missingTerminals=new Map();
     if (!pcbVisitRecords(source,r=>{
         if (++recordCount>120000) return false;
         const t=r.header.type,id=r.header.id;
@@ -165,7 +166,10 @@ const pcbRoutingInventory=async(source,net,diagnostics={},strictForeign=false)=>
             const m=pcbPadMapping(id,r.body());
             const full=mappings.full(m);
             if(!full)return false;
-            if(strictForeign && mappings.nativeCount(full)!==1)unlocatedTerminal=true;
+            if(mappings.nativeCount(full)!==1){
+                missingTerminals.set(full,m);
+                if(missingTerminals.size>30000)return false;
+            }
             mappings.add(m);return true;
         }
         if (!Object.hasOwn(sourceFamilies,t)) {
@@ -176,12 +180,61 @@ const pcbRoutingInventory=async(source,net,diagnostics={},strictForeign=false)=>
             return true;
         }
         const d=r.body(),family=sourceFamilies[t],v={id,type:family,record:t,d};
+        if(typeof id==="string")sourceIds.add(id);
         push(srcByKey,pcbRouteKey(family,id),v);return true;
     },true)) return null;
     diagnostics.stage="geometry";
     const copperLayer=id=>Number.isInteger(id) && (id===12 || pcbIsCopper(id));
     const summaryFor=(id,type)=> (byId.get(id)??[]).filter(s=>s.type===type || type==="Pad"&&s.type==="ComponentPad");
     const sourceFor=(id,type)=>srcByKey.get(pcbRouteKey(type,id))??[];
+    // A PAD_NET has no geometry. An independently located instance can rule
+    // out distant routes; its envelope alone cannot establish copper contact.
+    const omittedPads=new Map(),representedPads=new Set(),boxReads=[];
+    for(const p of pads){
+        const id=p.getState_PrimitiveId();
+        if(missingTerminals.has(id))push(omittedPads,id,p);
+    }
+    const positiveBox=b=>b && b.r>b.l && b.t>b.b;
+    for(const [id,m] of missingTerminals){
+        const o={kind:"unresolved_terminal",id,type:"PAD_NET",owner:m.component_id,number:m.source_number,
+            source_local_id:m.source_local_id,net:m.source_net,layer:null,bbox:null};
+        obs.push(o);
+        if(mappings.nativeCount(id)!==0 || mappings.sourceRows(id).length!==1 ||
+            sourceOwners.get(m.component_id)!==1 || !owners.has(m.component_id) ||
+            sourceIds.has(id) || sourceOwners.has(id))continue;
+        const spatial=byId.get(id)??[],globals=omittedPads.get(id)??[];
+        if(spatial.length>1 || globals.length>1)continue;
+        const s=spatial[0],p=globals[0];
+        if(s && (s.owner!==m.component_id || !["Pad","ComponentPad","Via"].includes(s.type) ||
+            !copperLayer(s.layer) || s.type==="Via" && s.layer!==12 || s.net!==m.source_net))continue;
+        if(p && (!["Pad","ComponentPad"].includes(p.getState_PrimitiveType?.()) || p.getState_ParentComponentPrimitiveId?.()!==m.component_id ||
+            p.getState_Net()!==m.source_net || !copperLayer(p.getState_Layer()) ||
+            pcbPadNumber(p.getState_PadNumber())!==m.source_number || s && (s.type==="Via" || p.getState_Layer()!==s.layer)))continue;
+        if(!s && !p)continue;
+        const center=p && pcbRoutePoint(p.getState_X(),p.getState_Y());
+        if(p && !center)continue;
+        if(s && positiveBox(s.bbox) && center && !pcbRouteInBox(center,s.bbox))continue;
+        o.layer=s?.layer??p.getState_Layer();
+        if(p)representedPads.add(p);
+        if(s)used.add(s);
+        if(positiveBox(s?.bbox))o.bbox=s.bbox;
+        else boxReads.push({o,center});
+    }
+    // Only query an individual box when another native API has already
+    // established full ID, owner and layer. Never substitute a component origin.
+    if(typeof eda.pcb_Primitive.getPrimitivesBBox==="function"){
+        for(let i=0;i<Math.min(128,boxReads.length);i+=8){
+            if(!await sameTab())return null;
+            await Promise.all(boxReads.slice(i,i+8).map(async({o,center})=>{
+                try{
+                    const b=await eda.pcb_Primitive.getPrimitivesBBox([o.id]);
+                    if(!b||b.minX>=b.maxX||b.minY>=b.maxY)return;
+                    const box=pcbRouteBox(b.minX,b.minY,b.maxX,b.maxY);
+                    if(positiveBox(box) && (!center || pcbRouteInBox(center,box)))o.bbox=box;
+                }catch{}
+            }));
+        }
+    }
     const sourceStroke=r=>{
         const d=r.d;
         if (r.type==="Line") return pcbRouteStroke("line",r.id,d.layerId,d.netName,pcbRoutePoint(d.startX,d.startY),
@@ -259,11 +312,12 @@ const pcbRoutingInventory=async(source,net,diagnostics={},strictForeign=false)=>
             pcbRouteNumeric(center.x,nativeBox.l+(nativeBox.r-nativeBox.l)/2) &&
             pcbRouteNumeric(center.y,nativeBox.b+(nativeBox.t-nativeBox.b)/2) &&
             (owner || (src.d.hole==null && src.d.defaultPad?.padType===shape[0]));
-        obs.push({kind:"pad",type:"Pad",id,owner,layer,net:n,number,center,bbox,trusted,solid_center:!!simple,
+        obs.push({kind:"pad",type:"Pad",id,owner,layer,net:n,number,center,bbox,trusted,
             source_local_id:link?.row?.source_local_id??null,
             verified_center:!!anchoredCenter});
     };
     for(const p of pads) {
+        if(representedPads.has(p))continue;
         const possible=nativePins.get(pinKey(p))??[];
         if (possible.length===1 && !emittedPins.has(possible[0]) && p.getState_ParentComponentPrimitiveId?.()===possible[0].owner)
             {emittedPins.add(possible[0]);addPad(possible[0].p,possible[0].owner);}
@@ -304,7 +358,7 @@ const pcbRoutingInventory=async(source,net,diagnostics={},strictForeign=false)=>
     const activePlanes=layers.filter(l=>l.type==="PLANE" && l.layerStatus!==0).map(l=>l.id);
     const incompleteOwners=strictForeign && (sourceOwners.size!==owners.size ||
         [...sourceOwners].some(([id,n])=>n!==1||!owners.has(id)));
-    return {obs,signal,foreign_inventory_incomplete:unlocatedTerminal||incompleteOwners,outline_items:summary.filter(s=>s.layer===11),
+    return {obs,signal,foreign_inventory_incomplete:incompleteOwners,outline_items:summary.filter(s=>s.layer===11),
         through:pcbThroughLayers(layers)&&!activePlanes.length,coverage:{active_plane_layers:activePlanes,
         native_summaries:summary.length,board_lines:lines.length,
         native_via_getters:vias.length,board_vias:vias.length,matched_component_vias:obs.filter(o=>o.kind==="via"&&o.trusted&&o.owner).length,
@@ -332,7 +386,8 @@ const pcbRouteReview=(c,inventory,ignore=null)=>{
     const relations=[],candidates=[];let count=0,blockers=0;
     const add=(o,label,blocked)=>{
         if (relations.length<32) relations.push({id:o.id??null,type:o.type??null,layer:o.layer??null,net:o.net??null,
-            component_id:o.owner??null,pad_number:o.number??null,relation:label,blocks_preview:blocked});
+            component_id:o.owner??null,pad_number:o.number??null,...(o.kind==="unresolved_terminal"?{source_local_id:o.source_local_id}:{}),
+            relation:label,blocks_preview:blocked});
         count++;if(blocked) blockers++;
     };
     if (!target?.bbox || (target.kind==="via"?!inventory.through:!inventory.signal(target.layer))) {
@@ -342,7 +397,8 @@ const pcbRouteReview=(c,inventory,ignore=null)=>{
         if (target.kind!=="via" && Number.isInteger(o.layer) && o.layer!==12 && o.layer!==target.layer) continue;
         const tol=128*Number.EPSILON*Math.max(1,...Object.values(target.bbox).map(Math.abs),
             ...Object.values(o.bbox??{}).map(Math.abs));
-        if (!pcbRouteOverlap(target.bbox,o.bbox,tol) || !pcbRouteNearEnvelope(target,o.bbox,tol)) continue;
+        const atPadGetter=o.kind==="pad" && (pcbEqual(target.a,o.center)||pcbEqual(target.b,o.center));
+        if (!atPadGetter && (!pcbRouteOverlap(target.bbox,o.bbox,tol) || !pcbRouteNearEnvelope(target,o.bbox,tol))) continue;
         if (o.kind==="line" || o.kind==="via") {
             const relation=pcbRouteContact(target,o,tol);
             if (relation) {
@@ -350,12 +406,12 @@ const pcbRouteReview=(c,inventory,ignore=null)=>{
                 add(o,relation.relation,relation.blocked);
             }
         } else if (o.kind==="pad") {
-            const centered=pcbEqual(target.a,o.center)||pcbEqual(target.b,o.center);
-            const same=o.trusted && o.net===target.net && centered && o.solid_center;
+            const same=o.trusted && o.net===target.net && atPadGetter && o.verified_center;
             add(o,same?(target.kind==="via"?"same_net_via_at_solid_pad_center":"same_net_solid_pad_center"):
                 !o.trusted?"unverified_pad_in_envelope":o.net!==target.net?"other_net_pad_in_envelope":
                 "pad_copper_contact_unproven",!same);
-        } else add(o,"unmodeled_primitive_in_envelope",true);
+        } else if(o.kind==="unresolved_terminal")add(o,o.bbox?"unverified_terminal_in_envelope":"terminal_location_unverified",true);
+        else add(o,"unmodeled_primitive_in_envelope",true);
     }
     return {blocked:blockers!==0,blockers,relation_count:count,relations,relations_omitted:count-relations.length,
         matching_ids:[...new Set(candidates)].slice(0,8)};
