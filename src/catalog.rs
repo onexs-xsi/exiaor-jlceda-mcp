@@ -371,7 +371,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::state::Recheck>(
             "operation.recheck",
             Channel::Cli,
-            "Compare a verified local backup and operation receipt with a fresh source read of the same active page or PCB. Reports source relation and available page, item or replacement observations. A replacement recheck compares the identified part, pins and observed wire contacts. No navigation, replay, restore, save or change to recorded state. Content equality cannot prove execution.",
+            "Compare a verified local backup and receipt with the active page or PCB. Normally requires the original window. For save_pages, supply save_schematic_id and the current window_id to compare one backed-up page after reconnection. Reports revision, page, item or replacement evidence including pins and contacts. No navigation, replay, restore, save or receipt change. Equality cannot prove execution or persistence.",
             "operation verify live receipt reconcile recovery compare before after unknown status 异常复核 现场复核 对照回执 结果未知 比对备份 重新核对 现场状态 重查现场 操作核验 换件后复核 换件中断",
             &[
                 "plan_id",

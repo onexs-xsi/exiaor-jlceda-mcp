@@ -240,15 +240,17 @@ impl Action for SavePages {
         let intent = json!({"project_id":req.project_id,"page_id":req.document_id,
             "window_id":scene.info.window_id(),"tab_id":scene.summary["active"]["tab_id"],
             "operation":"save_pages","save":true,"time_unix":epoch()?,"revision":scene.revision,
-            "scope_id":scene.scope_id,"related_pages":&pages.summary[1..]});
+            "scope_id":scene.scope_id,"save_schematic_id":scene.summary["active"]["schematic_id"],
+            "related_pages":&pages.summary[1..]});
         let payload = json!({"mode":"save","binding":scene.binding,"expires":expires,
             "page_ids":req.page_ids,"checks":pages.guards});
         check_expiry(&self.plan_id)?;
         lease.begin_with_pages(&scene.source, intent, &pages.sources)?;
-        let mut raw = invoke_bound(&target, VISIT, payload, Some(&scene.info))
-            .await
-            .map(|(_, v)| v)
-            .unwrap_or(Value::Null);
+        let (mut raw, transport_error) =
+            match invoke_bound(&target, VISIT, payload, Some(&scene.info)).await {
+                Ok((_, v)) => (v, None),
+                Err(problem) => (Value::Null, Some(problem.code)),
+            };
         let after = raw["source"]
             .as_str()
             .and_then(|s| document_revision(s, &req.document_id, "SCH_PAGE").ok());
@@ -279,6 +281,7 @@ impl Action for SavePages {
             "page_id":req.document_id,"plan_id":self.plan_id,"phase":raw["phase"],"host_accepted":raw["saved"]==true,
             "active_restored":raw["active_restored"],"before_revision":scene.revision,"after_revision":after,
             "scope_id":scene.scope_id,"verified_pages":verified.then_some(pages.summary.len()),
+            "transport_error":transport_error,"dispatched":raw["dispatched"],
             "independent_persistence_verified":false});
         lease.finish(&receipt)?;
         match state {

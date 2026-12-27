@@ -211,6 +211,14 @@
       }
       if (v.operation==='save_pages') m.notes.push('本次仅复核当前活动页。其他图页需另行核实。');
       if (v.sheet_evidence?.order) m.notes.push('图页顺序 · '+show(v.sheet_evidence.order));
+      if (args.save_schematic_id!=null) {
+        const s=v.sheet_evidence;
+        if(v.operation!=='save_pages'||s?.save_schematic_id!==args.save_schematic_id||
+          s.compared_page_id!==args.document_id||!Array.isArray(s.current_page_order)||
+          !s.current_page_order.includes(args.document_id)||!count(s.backed_up_pages))return null;
+        m.notes.push('仅对照当前页 · 备份共 '+s.backed_up_pages+' 页 · 当前页序 '+(s.current_page_order.indexOf(args.document_id)+1));
+        if(s.parent_recorded!==true)m.warnings.push('原回执未记录父原理图，仅核实了当前归属。');
+      }
       return table(m,labels[v.source_relation],['时点','修订 SHA-256'],[
         ['执行前',v.before_revision],['回执读回',v.after_revision],['现场',v.live_revision]
       ],r=>r.map(x=>cell(x)));

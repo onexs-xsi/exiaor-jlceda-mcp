@@ -194,6 +194,9 @@ fn valid_intent(intent: &Value) -> bool {
     target
         && (!crate::structure::is_operation(intent) || crate::structure::valid_intent(intent))
         && matching_order(intent)
+        && intent
+            .get("save_schematic_id")
+            .is_none_or(|p| intent["operation"] == "save_pages" && text(p))
         && (intent["operation"] != "save_pages"
             || intent["save"] == true
                 && digest(&intent["scope_id"])

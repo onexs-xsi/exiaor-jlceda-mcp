@@ -43,6 +43,12 @@ if ($null -ne $live.replacement_evidence) {
 }
 ```
 
+## 重连后核查关联保存
+
+仅对 `save_pages`，先用 `editor.windows`、`editor.info` 和 `project.documents` 核实当前窗口、原工程 UUID 与父原理图 UUID。在上文的 `operation.recheck` 参数中明确提供当前 `window_id`、父原理图的 `save_schematic_id` 和当前活动页的 `document_id`。后者必须是原主图页或 `intent.related_pages` 中的一页。缺少此选项时仍按原窗口、原主图页核对。
+
+每次只对照当前页的备份，检查整组图页仍属于该原理图。`sheet_evidence.current_page_order` 是当前顺序，备份列表按访问次序排列。旧回执没有父标识时 `parent_recorded=false`。关联页没有独立的保存后修订，不套用主图页的结果。新回执可在 `result.transport_error` 查看调用错误码，`dispatched=null` 表示未取得派发状态。重连后即使所有页都与备份相同，也无法据此确认上次保存或同步是否成功。不要重新发送原计划。
+
 ## 逐项结果怎样看
 
 `source_relation` 比较整份图页源记录。`item_evidence` 只比较下表列出的字段。`items` 保留目标清单顺序，`counts` 按四种 `relation` 统计。

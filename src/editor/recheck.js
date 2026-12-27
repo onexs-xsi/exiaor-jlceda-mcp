@@ -19,6 +19,15 @@ if (q.schematic_id!=null) {
     const siblings=async()=>{
         const rows=await eda.dmt_Schematic.getAllSchematicPagesInfo();
         if (!Array.isArray(rows)) return null;
+        if(q.group!=null){
+            const parents=await eda.dmt_Schematic.getAllSchematicsInfo();
+            const matched=parents?.filter(p=>p.uuid===q.schematic_id);
+            if(matched?.length!==1||matched[0].parentProjectUuid!==uuid||
+                !q.group.every(id=>{
+                    const found=rows.filter(p=>p.uuid===id);
+                    return found.length===1 && found[0].parentSchematicUuid===q.schematic_id;
+                }))return null;
+        }
         const order=rows.filter(p=>p.parentSchematicUuid===q.schematic_id).map(p=>p.uuid);
         if (!order.includes(q.document_id)||!order.every(nonblank)||new Set(order).size!==order.length) return null;
         return order;

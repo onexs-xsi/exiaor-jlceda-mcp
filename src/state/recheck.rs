@@ -31,10 +31,12 @@ pub struct Recheck {
     project: String,
     /// Exact project UUID. Must match the local operation.
     project_id: String,
-    /// Optional window_id from editor.windows. The original window is required
-    /// if the operation recorded one.
+    /// Original window_id from editor.windows. For save_schematic_id supply the verified current window instead.
     #[schemars(length(min = 64, max = 64), regex(pattern = "^[a-f0-9]{64}$"))]
     window_id: Option<String>,
+    /// Only for save_pages. Exact parent schematic UUID from project.documents.
+    /// With an explicit current window_id, compare one backed-up active page even after reconnection.
+    save_schematic_id: Option<String>,
     /// Exact active page or PCB UUID, as recorded in operation.status.
     document_id: String,
     /// Plan ID from the original desktop operation.
@@ -52,6 +54,26 @@ fn relation(live: &Value, before: &Value, after: &Value) -> &'static str {
 }
 
 impl Recheck {
+    fn selected_backup<'a>(&self, intent: &'a Value) -> Result<&'a Value, Problem> {
+        let Some(parent) = &self.save_schematic_id else {
+            return Ok(intent);
+        };
+        if intent["operation"] != "save_pages"
+            || parent.trim().is_empty()
+            || self.window_id.is_none()
+            || intent.get("save_schematic_id").is_some_and(|p| p != parent)
+        {
+            return Err(editor::CHANGED);
+        }
+        if intent["page_id"] == self.document_id {
+            return Ok(intent);
+        }
+        intent["related_pages"]
+            .as_array()
+            .and_then(|pages| pages.iter().find(|p| p["id"] == self.document_id))
+            .ok_or(editor::CHANGED)
+    }
+
     fn target(&self, local: &Value) -> Result<Target, Problem> {
         let intent = &local["intent"];
         let recorded = if intent["document_type"] == "pcb" {
@@ -67,7 +89,19 @@ impl Recheck {
         {
             return Err(NOT_COMPARABLE);
         }
-        if intent["project_id"] != self.project_id || recorded != &self.document_id {
+        if intent["project_id"] != self.project_id {
+            return Err(editor::CHANGED);
+        }
+        if self.save_schematic_id.is_some() {
+            self.selected_backup(intent)?;
+            let target = Target {
+                project: self.project.clone(),
+                project_id: Some(self.project_id.clone()),
+                window_id: self.window_id.clone(),
+            };
+            return Ok(target);
+        }
+        if recorded != &self.document_id {
             return Err(editor::CHANGED);
         }
         let saved = intent["window_id"].as_str();
@@ -102,6 +136,18 @@ impl Action for Recheck {
         let local = status(&base, &self.plan_id)?;
         let target = self.target(&local)?;
         let intent = &local["intent"];
+        let selected = self.selected_backup(intent)?;
+        let group = self.save_schematic_id.as_ref().map(|_| {
+            std::iter::once(&intent["page_id"])
+                .chain(
+                    intent["related_pages"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|p| &p["id"]),
+                )
+                .collect::<Vec<_>>()
+        });
         let pcb = intent["document_type"] == "pcb";
         let kind = if pcb { "pcb" } else { "page" };
         let result = &local["result"];
@@ -109,7 +155,8 @@ impl Action for Recheck {
             &target,
             LIVE,
             json!({"kind":kind,"document_id":self.document_id,
-            "schematic_id":intent["schematic_id"]}),
+            "schematic_id":self.save_schematic_id.as_deref().or(intent["schematic_id"].as_str()),
+            "group":group}),
         )
         .await?;
         if current["issue"].is_string()
@@ -130,8 +177,14 @@ impl Action for Recheck {
             &self.document_id,
             if pcb { "PCB" } else { "SCH_PAGE" },
         )?;
-        let before = &intent["revision"];
-        let after = &result["after_revision"];
+        let before = &selected["revision"];
+        // Only the main page has an independently recorded post-save revision.
+        let after = if intent["operation"] == "save_pages" && intent["page_id"] != self.document_id
+        {
+            &Value::Null
+        } else {
+            &result["after_revision"]
+        };
         if !after.is_null()
             && !after.as_str().is_some_and(|s| {
                 s.len() == 64
@@ -141,10 +194,24 @@ impl Action for Recheck {
         {
             return Err(NOT_COMPARABLE);
         }
-        let same_tab = intent["tab_id"]
+        let same_tab = selected["tab_id"]
             .as_str()
             .map(|id| current["document"]["tab_id"] == id);
         let sheet = match intent["operation"].as_str() {
+            Some("save_pages") if group.is_some() => {
+                let order = current["page_order"].as_array().ok_or(INVALID_REPLY)?;
+                let members = group.as_ref().ok_or(INVALID_REPLY)?;
+                if !members
+                    .iter()
+                    .all(|id| order.iter().filter(|p| p == id).count() == 1)
+                {
+                    return Err(editor::CHANGED);
+                }
+                json!({"save_schematic_id":self.save_schematic_id,
+                    "parent_recorded":intent.get("save_schematic_id").is_some(),
+                    "current_page_order":order,"backed_up_pages":members.len(),
+                    "compared_page_id":self.document_id})
+            }
             Some("reorder_pages") => {
                 json!({"order":relation(&current["page_order"],&intent["previous_order"],&intent["requested_order"])})
             }
@@ -208,6 +275,7 @@ mod tests {
             document_id: "page".into(),
             plan_id: "test".into(),
             window_id: None,
+            save_schematic_id: None,
         };
         let saved = "1".repeat(64);
         let mut local = json!({"state":"unknown","backup_verified":true,"recovery":{"revision_matches":true},
@@ -220,5 +288,33 @@ mod tests {
         assert!(matches!(r.target(&local), Err(editor::CHANGED)));
         local["state"] = json!("corrupt");
         assert!(matches!(r.target(&local), Err(NOT_COMPARABLE)));
+    }
+    #[test]
+    fn group_recheck_requires_explicit_window_parent_and_backed_up_member() {
+        let mut r: Recheck = serde_json::from_value(json!({"project":"Demo","project_id":"P",
+            "window_id":"2".repeat(64),"document_id":"B","plan_id":"test"}))
+        .unwrap();
+        let mut local = json!({"state":"unknown","backup_verified":true,"recovery":{"revision_matches":true},
+            "intent":{"operation":"save_pages","page_id":"A","window_id":"1".repeat(64),
+            "project_id":"P","revision":"main","related_pages":[{"id":"B","revision":"sibling"}]}});
+        assert!(r.target(&local).is_err());
+        r.save_schematic_id = Some("S".into());
+        assert_eq!(r.target(&local).unwrap().window_id, r.window_id);
+        assert_eq!(
+            r.selected_backup(&local["intent"]).unwrap()["revision"],
+            "sibling"
+        );
+        local["intent"]["save_schematic_id"] = json!("other");
+        assert!(r.target(&local).is_err());
+        local["intent"]["save_schematic_id"] = json!("S");
+        r.document_id = "C".into();
+        assert!(r.target(&local).is_err());
+        r.document_id = "A".into();
+        assert!(r.target(&local).is_ok());
+        local["intent"]["operation"] = json!("save_document");
+        assert!(r.target(&local).is_err());
+        local["intent"]["operation"] = json!("save_pages");
+        r.window_id = None;
+        assert!(r.target(&local).is_err());
     }
 }

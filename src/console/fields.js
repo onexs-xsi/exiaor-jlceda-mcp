@@ -85,7 +85,8 @@
     page_ids:['所有关联图页标识','当前页在前，按列出的顺序核对同一原理图下全部已开图页。此操作会切换标签。']
   });
   add('editor.save_scope',{after_save:['保存后操作','stay 保持标签打开。reopen 保存并关闭后重开同一文档。close 保存后关闭标签。预览不会改变图纸。']});
-  add('operation.recheck',{plan_id:['原计划标识','只读对照本机回执和活动文档。不确定结果不会自动重试或变更为成功。']});
+  add('operation.recheck',{plan_id:['原计划标识','只读对照本机回执和活动文档。不确定结果不会自动重试或变更为成功。'],
+    save_schematic_id:['关联保存的原理图标识','仅供 save_pages 逐页对照。填父原理图 UUID 和当前已核实的窗口标识，可在重连后核查当前活动的备份页。']});
   add('schematic.export schematic.report',{confirmed_scope:['确认的保存范围','可能触发宿主保存的格式需先查看 editor.save_scope，再填写该次 scope_id。']});
   add('project.documents', {
     id: ['文档或逻辑板标识', '按文档目录中的完整 id 精确筛选，与显示名称区分。'],
