@@ -1,6 +1,24 @@
 use super::*;
 
 #[tokio::test]
+async fn package_verification_is_read_only_and_revokes_any_pending_stage() {
+    let server = Server::default();
+    let args = json!({"manifest":"private","sha256":"b".repeat(64)});
+    let mut extra = args.clone();
+    extra["dest"] = json!("folder");
+    for (args, confirmed, code) in [(args, true, INVALID.code), (extra, false, BAD_ARGS.code)] {
+        let mut local = Support {
+            update_plan: Some("a".repeat(64)),
+            ..Support::default()
+        };
+        let request = json!({"op":"update_verify","args":args,"confirmed":confirmed});
+        let result = invoke(&server, &mut local, request).await;
+        assert_eq!(result.unwrap_err().code, code);
+        assert!(local.update_plan.is_none());
+    }
+}
+
+#[tokio::test]
 async fn staging_requires_a_local_preview_and_explicit_confirmation() {
     let server = Server::default();
     let args = json!({"request":{"manifest":"private","dest":"folder","sha256":"b".repeat(64)},"plan_id":"a".repeat(64)});

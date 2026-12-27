@@ -15,13 +15,13 @@ use crate::{
 };
 
 pub(super) const MAX_PROGRAM: u64 = 256 * 1024 * 1024;
-const MANIFEST: &str = "update.json";
+pub(super) const MANIFEST: &str = "update.json";
 const EXE: &str = "exiaor-jlceda-mcp.exe";
 const NOTICES: &str = "THIRD-PARTY-NOTICES.txt";
 const INVENTORY: &str = "THIRD-PARTY-COMPONENTS.json";
 const INPUT: Problem = Problem {
     code: "invalid_update_file",
-    message: "Use an existing, bounded, regular local file in a plain directory. Keep all package members together.",
+    message: "Use bounded, regular local files in a plain directory. Keep all package members together. Verify requires exactly the four package files.",
 };
 const INVALID: Problem = Problem {
     code: "invalid_update_manifest",
@@ -221,17 +221,33 @@ impl Package {
         json!(&self.manifest)
     }
 
-    pub(super) fn publish(&self, dest: &Path) -> Result<(), Problem> {
+    pub(super) fn publish(self, dest: &Path) -> Result<(), Problem> {
         // Publish the executable last. Each member comes from the inspected
-        // bytes, not from a second, potentially different source file.
-        for (name, bytes) in &self.files {
-            outputs::publish(&dest.join(name), bytes)?;
+        // bytes. Release them before reopening the destination for verification.
+        for (name, bytes) in self.files {
+            outputs::publish(&dest.join(name), &bytes)?;
         }
+        Ok(())
+    }
+
+    // An input folder can contain unrelated files. A staged folder must
+    // contain exactly the declared set, with every digest checked from disk.
+    pub(super) fn verify(
+        path: &Path,
+        trusted: &str,
+        current: &Value,
+    ) -> Result<(Value, usize), Problem> {
+        if !local_path(path) {
+            return Err(INPUT);
+        }
+        let resolved = local::checked_leaf(path).map_err(|_| INPUT)?;
+        let package = Self::load(&resolved, trusted, current)?;
+        let dest = resolved.parent().ok_or(INPUT)?;
         let entries = fs::read_dir(dest).map_err(|_| INPUT)?;
         let mut count = 0;
         for entry in entries {
             let item = entry.map_err(|_| INPUT)?;
-            let Some((_, bytes)) = self
+            let Some((_, bytes)) = package
                 .files
                 .iter()
                 .find(|(name, _)| item.file_name() == *name)
@@ -243,9 +259,12 @@ impl Package {
             }
             count += 1;
         }
-        if count != self.files.len() {
+        if count != package.files.len()
+            || !local_path(path)
+            || local::checked_leaf(path).map_err(|_| INPUT)? != resolved
+        {
             return Err(INPUT);
         }
-        Ok(())
+        Ok((package.summary(), count))
     }
 }

@@ -63,6 +63,23 @@ fn stage_is_bound_to_the_review_and_never_activates_or_overwrites() {
     assert_eq!(req.prepare(other, Some(id)), Err(STALE));
     let done = req.prepare(current(), Some(id)).unwrap();
     assert_eq!(done["staged"], true);
+    let staged = Path::new(&req.dest).join("update.json");
+    assert_eq!(done["staged_manifest"], json!(staged));
+    assert_eq!(done["verified_files"], 4);
+    assert_eq!(done["manifest"], req.manifest);
+    let verify: Verify = serde_json::from_value(
+        json!({"manifest":done["staged_manifest"], "sha256":done["manifest_sha256"]}),
+    )
+    .unwrap();
+    let result = verify.read(current()).unwrap();
+    assert_eq!(result["operation"], "verify_update");
+    assert_eq!(result["candidate"], done["candidate"]);
+    assert_eq!(result["manifest"], done["staged_manifest"]);
+    assert_eq!(result["manifest_sha256"], req.sha256);
+    assert_eq!(result["verified_files"], 4);
+    assert_eq!(result["verified"], true);
+    assert_eq!(result["read_only"], true);
+    assert!(result.get("plan_id").is_none() && result.get("staged").is_none());
     for key in [
         "activated",
         "client_changed",
@@ -70,6 +87,7 @@ fn stage_is_bound_to_the_review_and_never_activates_or_overwrites() {
         "network_used",
     ] {
         assert_eq!(done[key], false);
+        assert_eq!(result[key], false);
     }
     let files = fs::read_dir(&req.dest)
         .unwrap()
@@ -84,6 +102,76 @@ fn stage_is_bound_to_the_review_and_never_activates_or_overwrites() {
         );
     }
     assert_eq!(req.prepare(current(), Some(id)), Err(outputs::EXISTS));
+}
+
+#[test]
+fn verify_reopens_every_staged_member_and_checks_same_length_changes() {
+    for name in [
+        "exiaor-jlceda-mcp.exe",
+        "THIRD-PARTY-COMPONENTS.json",
+        "THIRD-PARTY-NOTICES.txt",
+        "update.json",
+    ] {
+        let package = Fixture::new();
+        let request = package.request();
+        let verify = Verify {
+            manifest: request.manifest,
+            sha256: request.sha256,
+        };
+        let member = package.root.path().join(name);
+        let mut changed = fs::read(&member).unwrap();
+        changed[0] ^= 1;
+        fs::write(&member, &changed).unwrap();
+        assert_eq!(
+            verify.read(current()).unwrap_err().code,
+            "update_digest_mismatch",
+            "{name}"
+        );
+        assert_eq!(fs::read(&member).unwrap(), changed);
+        assert!(!Path::new(&request.dest).exists());
+    }
+}
+
+#[test]
+fn verify_requires_an_exact_directory_and_does_not_accept_staging_parameters() {
+    let package = Fixture::new();
+    let request = package.request();
+    let verify = Verify {
+        manifest: request.manifest,
+        sha256: request.sha256,
+    };
+    assert!(verify.read(current()).is_ok());
+    for key in ["dest", "plan_id", "expected_plan"] {
+        let mut args = json!({"manifest":verify.manifest,"sha256":verify.sha256});
+        args[key] = json!("unused");
+        assert!(serde_json::from_value::<Verify>(args).is_err());
+    }
+    assert_eq!(
+        execute(&[
+            "verify",
+            "--manifest",
+            &verify.manifest,
+            "--sha256",
+            &verify.sha256,
+            "--dest",
+            &request.dest
+        ]),
+        Err(USAGE)
+    );
+    let extra = package.root.path().join("unlisted.dll");
+    fs::write(&extra, b"untouched").unwrap();
+    assert_eq!(
+        verify.read(current()).unwrap_err().code,
+        "invalid_update_file"
+    );
+    assert_eq!(fs::read(&extra).unwrap(), b"untouched");
+    fs::remove_file(extra).unwrap();
+    fs::remove_file(package.root.path().join("THIRD-PARTY-NOTICES.txt")).unwrap();
+    assert_eq!(
+        verify.read(current()).unwrap_err().code,
+        "invalid_update_file"
+    );
+    assert!(!Path::new(&request.dest).exists());
 }
 
 #[test]
@@ -132,6 +220,11 @@ fn package_identity_target_version_and_shape_are_required() {
             code,
             "{key}"
         );
+        let verify = Verify {
+            manifest: req.manifest,
+            sha256: req.sha256,
+        };
+        assert_eq!(verify.read(current()).unwrap_err().code, code, "{key}");
         assert!(!Path::new(&req.dest).exists());
         fixture.data = old;
     }

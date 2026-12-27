@@ -151,6 +151,15 @@ async fn invoke(
         "update_status" if !confirmed && args == json!({}) => {
             CallToolResult::structured(crate::update::status()?)
         }
+        "update_verify" => {
+            local.update_plan = None;
+            if confirmed {
+                return Err(INVALID);
+            }
+            let request: crate::update::Verify =
+                serde_json::from_value(args).map_err(|_| BAD_ARGS)?;
+            CallToolResult::structured(request.check()?)
+        }
         "update_inspect" if !confirmed => {
             local.update_plan = None;
             let request: crate::update::Request =

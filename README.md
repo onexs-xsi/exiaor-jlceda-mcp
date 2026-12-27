@@ -79,7 +79,7 @@ python -B packaging/test_notices.py
 
 ### 核对本机版本与离线升级包
 
-在「客户端接入 → 版本与升级」或用 `update status` 查看本机程序摘要。取得独立可信的清单 SHA-256 后，可用 `update inspect` 预览，再用 `update stage` 将核验过的程序和许可文件暂存到新目录。全程不联网、不启动候选程序、不切换客户端。见[离线升级与交接](docs/offline-update.md)。
+在「客户端接入 → 版本与升级」或用 `update status` 查看本机程序摘要。取得独立可信的清单 SHA-256 后，可用 `update inspect` 预览，再用 `update stage` 将核验过的程序和许可文件暂存到新目录。使用原程序的 `update verify` 可在新目录就地复核四件文件。全程不联网、不启动候选程序、不切换客户端。见[离线升级与交接](docs/offline-update.md)。
 
 ## 读取已打开的工程
 

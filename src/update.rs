@@ -29,7 +29,7 @@ const SUPPORTED: bool = cfg!(all(
 ));
 const USAGE: Problem = Problem {
     code: "invalid_arguments",
-    message: "Use update status, inspect or stage. See --help for the required paths and hashes.",
+    message: "Use update status, inspect, stage or verify. See --help for the required paths and hashes.",
 };
 const STALE: Problem = Problem {
     code: "update_changed",
@@ -46,8 +46,11 @@ Offline update preparation (no network, installation, client edits or launches):
   {NAME} update status
   {NAME} update inspect --manifest <absolute update.json> --sha256 <trusted manifest digest> --dest <new directory>
   {NAME} update stage --manifest <absolute update.json> --sha256 <trusted manifest digest> --dest <new directory> --expect-plan <plan_id>
+  {NAME} update verify --manifest <absolute staged update.json> --sha256 <trusted manifest digest>
 Obtain the manifest SHA-256 independently. Inspect is read-only. Stage repeats the
-checks and copies only the four verified files to a fresh local directory.");
+checks and copies only the four verified files to a fresh local directory.
+Use the original trusted program to verify a newer staged directory in place.
+Verify reads exactly four files and grants no activation or staging permission.");
 }
 
 pub(crate) fn status() -> Outcome {
@@ -63,6 +66,34 @@ pub(crate) fn status() -> Outcome {
         "target":SUPPORTED.then_some(TARGET), "staging_supported":SUPPORTED,
         "mode":"local_only", "network_checked":false, "activation_supported":false
     }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Verify {
+    manifest: String,
+    sha256: String,
+}
+
+impl Verify {
+    pub(crate) fn check(&self) -> Outcome {
+        if !SUPPORTED {
+            return Err(bundle::INCOMPATIBLE);
+        }
+        self.read(status()?)
+    }
+
+    fn read(&self, current: Value) -> Outcome {
+        let (candidate, count) =
+            bundle::Package::verify(Path::new(&self.manifest), &self.sha256, &current)?;
+        Ok(json!({
+            "operation":"verify_update", "current":current, "candidate":candidate,
+            "manifest":self.manifest, "manifest_sha256":self.sha256,
+            "verified":true, "verified_files":count, "read_only":true,
+            "activated":false, "client_changed":false, "candidate_executed":false,
+            "network_used":false
+        }))
+    }
 }
 
 #[derive(Deserialize)]
@@ -122,7 +153,19 @@ impl Request {
             }
         })?;
         package.publish(&dest).map_err(|_| PARTIAL)?;
+        // Reopen by the path returned to the user. Never report a successful
+        // stage if that path stopped naming the reserved directory.
+        let manifest = destination.join(bundle::MANIFEST);
+        if !local_path(&manifest)
+            || local::checked_leaf(&manifest).map_err(|_| PARTIAL)? != dest.join(bundle::MANIFEST)
+        {
+            return Err(PARTIAL);
+        }
+        let (_, count) =
+            bundle::Package::verify(&manifest, &self.sha256, &current).map_err(|_| PARTIAL)?;
         review["staged"] = json!(true);
+        review["verified_files"] = json!(count);
+        review["staged_manifest"] = json!(manifest);
         Ok(review)
     }
 }
@@ -130,6 +173,11 @@ impl Request {
 fn execute(options: &[&str]) -> Outcome {
     match options {
         ["status"] => status(),
+        ["verify", "--manifest", manifest, "--sha256", sha256] => Verify {
+            manifest: (*manifest).into(),
+            sha256: (*sha256).into(),
+        }
+        .check(),
         [
             op,
             "--manifest",
