@@ -368,7 +368,7 @@
   });
   add('schematic.preview', {
     save: ['执行时必须保存', '此操作要求选择“是”。执行会保存整个图页，包括已有待保存修改。']
-  }, 'replace_part save_document');
+  }, 'replace_part replace_parts save_document');
   add('schematic.preview', {
     'change.id': ['图页组件标识', '填写当前图页上普通组件的原语 id，注意区分系统库器件标识。']
   }, 'replace_part update_part remove_part');
@@ -387,7 +387,10 @@
   add('schematic.preview', {
     'change.device_id': ['候选器件标识', '使用系统器件搜索返回的 device_id。'],
     'change.expected_part': ['候选料号', '须与候选器件一致，使用大写 C 加数字。']
-  }, 'add_part replace_part');
+  }, 'add_part replace_part replace_parts');
+  add('schematic.preview', {
+    'change.targets':['换料清单','同一图页 2～6 项，按执行顺序填写 id、designator 与 current_part。每项都须与现有器件相符。所有目标使用同一候选，出错后请按回执逐件复核。']
+  }, 'replace_parts');
   add('schematic.preview', {
     'change.current_part': ['原器件料号', '填写当前实例的准确料号，须与候选料号不同。替换可能重置属性。']
   }, 'replace_part');

@@ -162,7 +162,7 @@ fn focused_structure(schema: &mut Value, location: &str) -> Result<(), Problem> 
     Ok(())
 }
 
-const SAVE_REQUIRED: [&str; 2] = ["save_document", "replace_part"];
+const SAVE_REQUIRED: [&str; 3] = ["save_document", "replace_part", "replace_parts"];
 
 fn condition() -> Value {
     json!({"properties":{"change":{"properties":{"kind":{"enum":SAVE_REQUIRED}}}}})

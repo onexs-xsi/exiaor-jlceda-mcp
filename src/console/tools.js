@@ -93,7 +93,7 @@
     reorder_pages: '调整图页顺序',
     add_text: '添加文字', replace_text: '修改文字', remove_text: '移除文字',
     add_part: '放置器件', update_part: '调整器件', remove_part: '移除器件',
-    replace_part: '替换器件', drawing: '图形操作', save_document: '保存文档',
+    replace_part: '替换器件', replace_parts: '批量换料', drawing: '图形操作', save_document: '保存文档',
     add_wire: '添加导线', rename_wire: '修改网络名', remove_wire: '移除导线',
     add_net_port: '添加网络端口', remove_net_port: '移除网络端口',
     add_net_flag: '添加电源标志', remove_net_flag: '移除电源标志',
@@ -243,6 +243,7 @@
         note.push('按清单顺序处理，异常时可能已有部分操作生效。请核对回执和活动页。');
     }
     if (change.kind === 'replace_part') note.push('换件可能重置属性或影响连接。');
+    if (change.kind === 'replace_parts') note.push('批量换料按清单顺序执行，可能重置属性或影响连接。中断时请逐件复核，勿重放整批。');
     note.push(request.save ? '将保存整份当前文档，包含其他待保存修改。' : '本次修改保留在编辑器中，不自动保存。');
     return note.filter(Boolean).join(' ');
   }
@@ -428,7 +429,7 @@
       const save = active.find(f => f.key === 'save' && f.keys.length === 1);
       if (save) {
         save.checkSave = true;
-        if (['replace_part', 'save_document'].includes(kind)) save.required = true;
+        if (['replace_part', 'replace_parts', 'save_document'].includes(kind)) save.required = true;
       }
     }
     const args = object(seed) ? parse(pretty(seed)) : {};
@@ -449,7 +450,7 @@
   function validateArgs(fields, data) {
     for (const f of fields) {
       const value = atPath(data, f.keys);
-      if (f.checkSave && ['replace_part', 'save_document'].includes(data.change?.kind) && value !== true) {
+      if (f.checkSave && ['replace_part', 'replace_parts', 'save_document'].includes(data.change?.kind) && value !== true) {
         throw new Error('此操作要求将 save 设为“是”。执行时将保存整个图页，包含其他待保存修改。');
       }
       if (f.required && value === undefined) throw new Error('请填写 ' + f.keys.join('.') + '。');

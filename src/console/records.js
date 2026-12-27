@@ -50,6 +50,7 @@
     add_npth_pad: "添加非镀通孔焊盘", move_component: "移动器件", add_track: "添加走线",
     add_via: "添加过孔", add_pour_rect: "添加铺铜区域", remove: "删除图元",
     replace_part: "更换器件",
+    replace_parts: "批量换料",
     place_component: "放置器件", replace_component: "更换器件", drawing: "修改原理图图形",
   };
   const backups = {
@@ -419,7 +420,17 @@
         dataRow(meta, "换件前图元 ID", result.previous_primitive_id, true);
         dataRow(meta, "源接口返回的图元 ID", result.primitive_id, true);
         dataRow(meta, "源接口已接受换件", boolText(result.source_accepted));
-      } else if (reply.state !== "cancelled" && result.operation !== "replace_part") {
+      } else if (intent.operation==="replace_parts" && result.operation===intent.operation &&
+          !["cancelled","corrupt"].includes(reply.state) && reply.state===result.state &&
+          result.page_id===intent.page_id && result.before_revision===intent.revision &&
+          Array.isArray(result.replacement_steps) && result.replacement_steps.length===result.planned_steps) {
+        const states={confirmed:"已逐件读回",unknown:"结果未知",rejected:"未通过",not_attempted:"未执行"};
+        for(const step of result.replacement_steps){
+          const status=Object.hasOwn(states,step.state)?states[step.state]:"待核实";
+          dataRow(meta,step.designator+' · '+status,step.previous_primitive_id+' → '+(step.primitive_id??'未确认'),true);
+        }
+        dataRow(meta,"逐件读回",result.confirmed_steps+" / "+result.planned_steps+"，保存状态请单独核对");
+      } else if (reply.state !== "cancelled" && !["replace_part","replace_parts"].includes(result.operation)) {
         dataRow(meta, "图元 ID", result.primitive_id, true);
       }
       if (result.phase) dataRow(meta, "执行阶段", valueOf(phases, result.phase, result.phase));

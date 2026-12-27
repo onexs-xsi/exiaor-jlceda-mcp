@@ -150,6 +150,19 @@ test("结构预览、改名回执和创建中断只展示精确目标与备份�
   show("project.structure_apply",partial,apply(request),null);
 });
 
+test("a replacement batch receipt must cover the submitted targets in order",()=>{
+  const targets=[{id:"a",designator:"R1"},{id:"b",designator:"R2"}];
+  const req=apply({...editor,page_id:"p",save:true,change:{kind:"replace_parts",targets}});
+  const steps=targets.map(t=>({previous_primitive_id:t.id,designator:t.designator,primitive_id:t.id+"2",
+    state:"confirmed",source_accepted:true}));
+  const receipt={plan_id,page_id:"p",before_revision:digest,after_revision:digest,primitive_id:"a2",
+    operation:"replace_parts",verified:true,state:"verified",saved:true,phase:"after_save",
+    replacement_steps:steps,confirmed_steps:2,planned_steps:2};
+  show("schematic.apply",receipt,req,["已核实换件","R1","R2","b → b2"]);
+  for(const patch of [{confirmed_steps:1},{saved:false},{replacement_steps:[...steps].reverse()},
+      {replacement_steps:[steps[0],{...steps[1],state:"unknown"}]}])
+    show("schematic.apply",{...receipt,...patch},req,null);
+});
 test("schematic readback distinguishes saved, unsaved and save-only, with exact plan and original page",()=>{
   const req={...editor,page_id:"p",change:{kind:"replace_text",id:"t"}};
   const receipt={plan_id,page_id:"p",before_revision:digest,after_revision:digest,primitive_id:"t",

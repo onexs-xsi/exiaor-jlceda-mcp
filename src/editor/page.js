@@ -18,8 +18,9 @@ const readPage = async (fn, writing=false) => {
         if (!writing) return {issue:'page_changed'};
         // Retain only the dispatch evidence from the original tab. Never
         // attach source from an observation that could belong to another one.
-        const {id,phase,saved,source_accepted}=result;
-        return {page:{id:page.uuid},state:'unknown',verified:false,id,phase,saved,source_accepted};
+        const {id,phase,saved,source_accepted,planned_steps,confirmed_steps,replacement_steps}=result;
+        const steps=Array.isArray(replacement_steps)?{planned_steps,confirmed_steps,replacement_steps}:{};
+        return {page:{id:page.uuid},state:'unknown',verified:false,id,phase,saved,source_accepted,...steps};
     }
     return {
         page:{id:page.uuid, name:page.name, schematic_id:page.parentSchematicUuid},

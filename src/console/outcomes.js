@@ -217,7 +217,7 @@
     const known=pcb ? ['add_graphic_line','add_graphic_arc','add_outline_rect','add_outline_polygon','add_text','add_npth_pad','modify_npth_pad','move_component','add_track','add_via','add_pour_rect','add_pour_polygon','rebuild_pour','modify_track','modify_via','modify_text','move_designator','resize_outline_rect','remove'] :
       r.change?.kind==='drawing' ? ['add_wire','connect_pins','add_graphics','rename_wire','remove_wire','add_net_port','remove_net_port','add_net_flag','remove_net_flag','add_rectangle','add_circle','add_polygon','remove_rectangle','remove_circle','remove_arc','remove_polygon',
         'move_connected_part','rename_net','adjust_annotations','update_graphics','move_net_marker','extend_wire','branch_wire','reroute_wire','set_no_connect','renumber_parts'] :
-        ['add_text','replace_text','remove_text','add_part','replace_part','update_part','remove_part','save_document'];
+        ['add_text','replace_text','remove_text','add_part','replace_part','replace_parts','update_part','remove_part','save_document'];
     if (!known.includes(op) || !matching(v.operation,op) || typeof v.saved !== 'boolean' || v.saved !== (r.save ?? false)) return null;
     const saveOnly = op === 'save_document' && !pcb;
     if (!saveOnly && !text(v.primitive_id)) return null;
@@ -280,6 +280,17 @@
     if (op==='replace_part') {
       if (!matching(v.previous_primitive_id,r.change.id) || v.source_accepted!==true || !v.saved) return null;
       rows.push(['原器件原语',v.previous_primitive_id]);
+    } else if (op==='replace_parts') {
+      const targets=r.change.targets,steps=v.replacement_steps;
+      if(!v.saved || !Array.isArray(targets) || !Array.isArray(steps) || targets.length<2 || targets.length>6 ||
+          steps.length!==targets.length || steps.length!==v.planned_steps || steps.length!==v.confirmed_steps ||
+          steps[0]?.primitive_id!==v.primitive_id || new Set(steps.map(item=>item?.primitive_id)).size!==steps.length) return null;
+      for(const [i,item] of steps.entries()){
+        if(item?.state!=='confirmed' || item.source_accepted!==true || !text(item.primitive_id) ||
+            !matching(item.previous_primitive_id,targets[i]?.id) || !matching(item.designator,targets[i]?.designator)) return null;
+        rows.push([item.designator,item.previous_primitive_id+' → '+item.primitive_id]);
+      }
+      rows.push(['已核实换件',steps.length]);
     } else {
       const oldId=r.change.kind==='drawing'?r.change.edit?.id:r.change.id;
       if (oldId!==undefined && !matching(v.primitive_id,oldId)) return null;
@@ -287,7 +298,7 @@
     if (text(v.primitive_id)) rows.push([group?'核对起点标识':'原语标识',v.primitive_id]);
     rows.push(['计划标识',v.plan_id]);
     return answer(saveOnly ? '图页保存已核实' : (v.saved ? '编辑已核实并保存' : '编辑已核实，尚未保存'), rows,
-      op==='replace_part' ? '源接口已接受换件。请核对器件属性、网表及对应的 PCB。' :
+      ['replace_part','replace_parts'].includes(op) ? '源接口已接受换件。请核对器件属性、网表及对应的 PCB。' :
       op==='rebuild_pour' ? '已核实当前覆铜派生记录，填充面积和电气连接需另行检查。' :
       v.saved ? '已从当前文档读回。' : '变更已在当前文档中读回，本次请求未保存文档。');
   }

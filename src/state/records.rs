@@ -65,6 +65,11 @@ fn metadata(dir: &Path, file: &str) -> Result<Option<Value>, Problem> {
                     && value["operation"] == "add_graphics"
                     && created_graphics(&value);
             }
+            if key == "replacement_steps" {
+                return file == "result.json"
+                    && value["operation"] == "replace_parts"
+                    && crate::edit::valid_batch(&value);
+            }
             if key == "related_pages" {
                 return file == "intent.json"
                     && value["operation"] == "save_pages"
@@ -206,6 +211,13 @@ fn valid_intent(intent: &Value) -> bool {
     target
         && (!crate::structure::is_operation(intent) || crate::structure::valid_intent(intent))
         && matching_order(intent)
+        && (intent["operation"] != "replace_parts"
+            || (intent["save"] == true
+                && text(&intent["page_id"])
+                && text(&intent["tab_id"])
+                && digest(&intent["window_id"])
+                && intent.get("document_type").is_none()
+                && intent.get("schematic_id").is_none()))
         && intent
             .get("save_schematic_id")
             .is_none_or(|p| intent["operation"] == "save_pages" && text(p))
@@ -383,6 +395,7 @@ fn result_state(id: &str, intent: &Value, result: &Value) -> &'static str {
     }
     if result["plan_id"] != id
         || result["operation"] != intent["operation"]
+        || (intent["operation"] == "replace_parts" && !crate::edit::valid_batch(result))
         || result["before_revision"] != intent["revision"]
         || result["page_id"] != intent["page_id"]
         || result["pcb_id"] != intent["pcb_id"]

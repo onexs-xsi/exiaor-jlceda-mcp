@@ -359,3 +359,147 @@ test("the remote pin must still agree with the unchanged source after saving",as
     assert.ok(result.saved && result.source_accepted && !result.verified);
     assert.deepEqual(ctx.counters,{replace:1,save:1});
 });
+
+// Integrate the page wrapper with the existing wire, catalog, placement and
+// single-part evidence. Only the desktop and save-scope transport are mocked.
+const groupedCode=["page","edit_replace_parts","source_guard","page_commit","components","drawing","connected","replace_part"].map(s=>fs.readFileSync(join(__dirname,"../editor",s+".js"),"utf8")).join("\n");;
+const AsyncFunction=Object.getPrototypeOf(async()=>{}).constructor;
+const batchCall=new AsyncFunction("eda","req","uuid","friendlyName","version","setTimeout","confirmSaveBinding","saveScene",
+    groupedCode+"\nreturn req.commit ? readPage(()=>applyReplacements(query.change),true) : readPage(()=>previewReplacements(query.change));");
+function grouped(){
+    const ctx=fixture(),{eda,devices,current,neighbor,wires,config,pins,remote,device,counters}=ctx;
+    const tail={...neighbor,primitiveId:"last",designator:"R3",uniqueId:"three",x:80,
+        component:{uuid:"local3"}};
+    devices.push(tail);
+    const all=new Map([[current,pins],[neighbor,remote],[tail,remote.map(p=>({...p,x:80,primitiveId:"end"+p.pinNumber}))]]);
+    const addressed=id=>devices.find(p=>p.primitiveId===id);
+    const sequence=[];
+    const plan={kind:"replace_parts",device_id:change.device_id,expected_part:change.expected_part,
+        targets:devices.map(p=>({id:p.primitiveId,designator:p.designator,current_part:p.supplierId}))};
+    const doc={documentType:1,parentProjectUuid:"project",uuid:"A",tabId:"one"};
+    eda.dmt_Project={getCurrentProjectInfo:async()=>({uuid:"project",friendlyName:"Top"})};
+    eda.dmt_SelectControl={getCurrentDocumentInfo:async()=>({...doc})};
+    eda.dmt_Schematic.getCurrentSchematicPageInfo=async()=>(await eda.dmt_Schematic.getAllSchematicPagesInfo())[0];
+    eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId=async id=>all.get(addressed(id));
+    const api=eda.sch_SourcePrimitiveComponent;
+    api.get=async ({primitiveId:id})=>{
+        const p=addressed(id);
+        return p?{ok:true,value:{...p,pins:all.get(p),properties:{
+            "Unique ID":p.uniqueId,Device:p.component.uuid,"Supplier Part":p.supplierId,
+            "Add into BOM":"yes","Convert to PCB":"yes"}}}:null;
+    };
+    api.replace=async input=>{
+        const p=addressed(input.primitiveId);
+        assert.equal(input.name,device.name);
+        assert.equal(input.pageName,"One");
+        sequence.push(p.designator);
+        const step=++counters.replace;
+        if(step===config.rejectAt) return {ok:false,error:{code:"REPLACE_REJECTED"}};
+        if(step!==config.staleAt){
+            p.supplierId=change.expected_part;
+            p.component={uuid:"local-after"+step,libraryUuid:"system",name:device.name};
+            if(config.regenerate){
+                p.primitiveId+=".new";
+                all.get(p).forEach(pin=>pin.primitiveId+=".new");
+            }
+        }
+        config.mutate?.(step,p);
+        if(step===config.timeoutAt)throw Error("missing asynchronous reply");
+        return {ok:true,value:{primitiveId:p.primitiveId,designator:p.designator}};
+    };
+    const inspect=()=>run();
+    const run=preview=>batchCall(eda,{commit:!!preview,input:{
+        change:plan,page_id:"A",save:true,tab:"one",version:"V",expires:Date.now()/1000+600,
+        replacement:preview?.before,guard:preview?.guard,save_binding:preview?.binding
+    }},"project","Top","V",fn=>fn(),async()=>config.authorized!==false,async()=>({summary:{},binding:{}}));
+    return {...ctx,plan,inspect,run,doc,sequence,tail};
+}
+const rowStates=result=>result.replacement_steps.map(s=>s.state);
+test("batch replacement binds both sides of a common wire, replaces in order and saves exactly once",async()=>{
+    for(const regenerate of [false,true]){
+        const ctx=grouped();
+        ctx.config.regenerate=regenerate;
+        const preview=await ctx.inspect();
+        assert.equal(preview.before.targets.length,3);
+        assert.deepEqual(preview.before.targets.map(r=>r.instance.designator),["R1","R2","R3"]);
+        assert.equal(preview.before.targets[1].routes[0].pins.length,2);
+        assert.deepEqual(ctx.counters,{save:0,replace:0});
+        const out=await ctx.run(JSON.parse(JSON.stringify(preview)));
+        assert.equal(out.state,"verified");
+        assert.deepEqual(rowStates(out),["confirmed","confirmed","confirmed"]);
+        assert.equal(out.replacement_steps[0].primitive_id,regenerate?"r.new":"r");
+        assert.equal(out.confirmed_steps,3);
+        assert.deepEqual(ctx.sequence,["R1","R2","R3"]);
+        assert.deepEqual(ctx.counters,{save:1,replace:3});
+        assert.equal((await ctx.run(preview)).state,"rejected");
+        assert.deepEqual(ctx.counters,{save:1,replace:3});
+    }
+});
+
+test("a stale last item, changed candidate or missing confirmation prevents the first dispatch",async()=>{
+    for(const spoil of [
+        c=>{c.tail.designator="R7";},
+        c=>{c.tail.supplierId="C199";},
+        c=>{c.tail.footprint.name="0402";},
+        c=>{c.tail.x+=4;},
+        c=>{c.config.authorized=false;},
+        c=>{c.device.name="changed";},
+        c=>{c.wires[0].net="X";},
+        c=>{c.plan.targets.reverse();},
+        c=>{c.plan.targets[2].id="r";}
+    ]){
+        const ctx=grouped();
+        const preview=await ctx.inspect();
+        assert.ok(preview.before);
+        spoil(ctx);
+        const out=await ctx.run(preview);
+        assert.equal(out.state,"rejected");
+        assert.equal(out.confirmed_steps,0);
+        assert.deepEqual(ctx.counters,{save:0,replace:0});
+    }
+});
+
+test("a rejected or uncertain native step stops the suffix and never saves or retries",async()=>{
+    for(const [option,accepted,state] of [["rejectAt",false,"rejected"],["timeoutAt",null,"unknown"],
+        ["staleAt",true,"unknown"]]){
+        const ctx=grouped(),preview=await ctx.inspect();
+        ctx.config[option]=2;
+        const result=await ctx.run(preview);
+        assert.equal(result.state,"unknown");
+        assert.equal(result.confirmed_steps,1);
+        assert.deepEqual(rowStates(result),["confirmed",state,"not_attempted"]);
+        assert.equal(result.replacement_steps[1].source_accepted,accepted);
+        assert.deepEqual(ctx.counters,{save:0,replace:2});
+        assert.deepEqual(ctx.sequence,["R1","R2"]);
+    }
+});
+
+test("never save a collateral change, shifted terminal or loss of save authority",async()=>{
+    for(const drift of [
+        c=>{c.config.other=true;},
+        c=>{c.wires[0].line[2]++;},
+        c=>{c.remote[1].x++;},
+        c=>{c.tail.component.uuid="drift";},
+        c=>{c.current.addIntoBom=false;},
+        c=>{c.config.authorized=false;}
+    ]) {
+        const ctx=grouped(),preview=await ctx.inspect();
+        ctx.config.mutate=()=>drift(ctx);
+        const result=await ctx.run(preview);
+        assert.equal(result.state,"unknown");
+        assert.deepEqual(ctx.counters,{save:0,replace:1});
+    }
+});
+
+test("verified per-item observations never imply a verified page save",async()=>{
+    for(const [saveErr,expected] of [[true,"save_failed"],[false,"unknown"]]){
+        const ctx=grouped(),preview=await ctx.inspect();
+        ctx.config.unsaved=saveErr;
+        ctx.config.afterSave=()=>{ctx.current.supplierId="old-code-restored";};
+        const result=await ctx.run(preview);
+        assert.equal(result.state,expected);
+        assert.equal(result.confirmed_steps,3);
+        assert.equal(result.saved,!saveErr);
+        assert.deepEqual(ctx.counters,{save:1,replace:3});
+    }
+});

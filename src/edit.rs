@@ -1,5 +1,7 @@
 //! Bind preview and execution to a single live schematic tab and revision.
+mod batch_replace;
 pub(crate) mod connections;
+pub(crate) use batch_replace::valid_batch;
 mod drawing;
 pub(crate) mod module;
 
@@ -41,6 +43,8 @@ const PREPARE: &str = concat!(
     "\n",
     include_str!("editor/replace_part.js"),
     "\n",
+    include_str!("editor/edit_replace_parts.js"),
+    "\nif(query.change?.kind==='replace_parts') return readPage(()=>previewReplacements(query.change));\n",
     include_str!("editor/prepare.js")
 );
 pub(crate) const VALID_SECONDS: u64 = 600;
@@ -66,7 +70,7 @@ pub struct Request {
     expected_revision: Option<String>,
     /// Proposed change. Only one operation per preview.
     change: Change,
-    /// Save all pending document edits. Required true for replace_part and save_document, otherwise defaults to false.
+    /// Save all pending document edits. Required true for replace_part, replace_parts and save_document, otherwise defaults to false.
     #[serde(default)]
     save: bool,
 }
@@ -107,6 +111,18 @@ enum Change {
         device_id: String,
         /// Exact new supplier code of that device.
         expected_part: String,
+    },
+    /// Replace 2 to 6 explicitly selected ordinary parts on the active page with
+    /// one single-unit system device. Requires save=true. Fields may be reset.
+    /// Sequential, not atomic. Check individual steps on interruption. Never replay.
+    ReplaceParts {
+        /// Exact target system device ID from parts.search.
+        device_id: String,
+        /// Exact target supplier code, distinct from each current_part.
+        expected_part: String,
+        /// Dispatch order. IDs and designators must both be distinct.
+        #[schemars(length(min = 2, max = 6))]
+        targets: Vec<batch_replace::Target>,
     },
     /// Change only the given fields of one part. Moving pins can change connections.
     UpdatePart {
@@ -257,6 +273,11 @@ impl Request {
                     ));
                 }
             }
+            Change::ReplaceParts {
+                targets,
+                device_id,
+                expected_part,
+            } => batch_replace::validate(targets, device_id, expected_part, self.save)?,
             Change::UpdatePart {
                 id,
                 x,
@@ -342,10 +363,13 @@ impl Request {
     fn part_issue(&self, data: &Value) -> Problem {
         // Placement accepts a unit selector. Native replacement takes a device
         // name and library only, so a multi-unit candidate cannot be selected.
-        if matches!(&self.change, Change::ReplacePart { .. }) && data["issue"] == "unknown_sub_part"
+        if matches!(
+            &self.change,
+            Change::ReplacePart { .. } | Change::ReplaceParts { .. }
+        ) && data["issue"] == "unknown_sub_part"
         {
             return invalid(
-                "replace_part requires a single-unit system device. Check parts.inspect and choose a different candidate.",
+                "Native replacement requires a single-unit system device. Check parts.inspect and choose a different candidate.",
             );
         }
         crate::parts::check(data).err().unwrap_or(INVALID_REPLY)
@@ -401,6 +425,10 @@ impl Request {
                 "position_unavailable" => Problem {
                     code: "position_unavailable",
                     message: "Cannot confirm the placement origin is empty in both the live component list and page source. Check the active page before another placement.",
+                },
+                "replacement_batch" => Problem {
+                    code: "replacement_batch",
+                    message: "Check each primitive ID, designator and current supplier code. Use distinct references on one stable active page and one single-unit candidate. No replacement dispatched.",
                 },
                 "replacement_conflict" => Problem {
                     code: "replacement_conflict",
@@ -475,6 +503,15 @@ impl Request {
         }
         if data["page"]["id"] != self.page_id {
             return Err(editor::CHANGED);
+        }
+        if let Change::ReplaceParts {
+            targets,
+            device_id,
+            expected_part,
+        } = &self.change
+            && !batch_replace::bound(targets, device_id, expected_part, &data["before"])
+        {
+            return Err(INVALID_REPLY);
         }
         if let Change::Drawing { edit } = &self.change
             && !edit.check_anchors(&data["before"])
@@ -582,6 +619,8 @@ const APPLY: &str = concat!(
     "\n",
     include_str!("editor/replace_part.js"),
     "\n",
+    include_str!("editor/edit_replace_parts.js"),
+    "\nif(query.change?.kind==='replace_parts') return readPage(()=>applyReplacements(query.change),true);\n",
     include_str!("editor/apply.js")
 );
 pub(crate) const STALE: Problem = Problem {
@@ -706,7 +745,7 @@ impl Action for Apply {
         let payload = json!({
             "change":req.change,"page_id":req.page_id,"tab":snapshot.tab,"guard":snapshot.guard,
             "save":req.save,"save_binding":snapshot.save_evidence["binding"],"version":snapshot.info.editor_version,"expires":expires,
-            "replacement":if matches!(&req.change,Change::ReplacePart{..}){Some(&snapshot.before)}else{None},
+            "replacement":if matches!(&req.change,Change::ReplacePart{..} | Change::ReplaceParts{..}){Some(&snapshot.before)}else{None},
             "drawing_before":if matches!(&req.change,Change::Drawing{..}){Some(&snapshot.before)}else{None},
             "part_binding": {
                 "device_id": snapshot.before["device_id"], "part":snapshot.before["part"],
@@ -746,6 +785,18 @@ impl Action for Apply {
         let after = status["source"]
             .as_str()
             .and_then(|s| revision(s, &req.page_id).ok());
+        if let Change::ReplaceParts { targets, .. } = &req.change {
+            let result = batch_replace::receipt(
+                targets,
+                &self.plan_id,
+                &req.page_id,
+                &snapshot.revision,
+                after.as_deref(),
+                &status,
+            );
+            lease.finish(&result)?;
+            return Ok(result);
+        }
         let state = result_state(
             &status,
             req.save,

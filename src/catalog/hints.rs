@@ -72,6 +72,10 @@ const SCHEMATIC: &[Hint] = &[
         "replace_part",
         "替换器件 替换元件 换件 器件替换 更换元件 更换器件 replace_component",
     ),
+    (
+        "replace_parts",
+        "批量换件 批量换料 批量替换器件 批量替换元件 成组替换 replace_multiple_parts",
+    ),
     ("remove_part", "移除器件 删除器件 删除元件"),
     ("drawing", "图形操作"),
     ("save_document", "保存图纸 保存图页 保存原理图 保存文档"),

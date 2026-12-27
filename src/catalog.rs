@@ -576,8 +576,8 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::edit::Request>(
             "schematic.preview",
             Channel::Cli,
-            "Preview one schematic edit or save on the selected active page (10 mil). Supports system parts, text, orthogonal wires, connections by pin number, ports, power and ground flags, marker moves, wire extensions, 1–8 disjoint T branches from one two-pin wire to unused pins, rerouting, pin flags, net names, numbering, annotations, text styles and graphic arcs. replace_part requires save=true and can reset properties. May contact a library. Pass expected_revision to bind a previous read. Returns one ten-minute plan. No edits or save.",
-            "schematic edit preview change text save revision 原理图操作预览 原理图编辑 编辑原理图 修改原理图 文字修改 文本新增 删除文字 计划 保存文档 指纹 器件放置 器件变换 旋转镜像 修改位号 删除器件 元件属性 add_part update_part replace_part remove_part placement 器件替换 换件 drawing wire connection pin net port rectangle polygon circle 导线连线 改网络名 网络端口 添加电源标志 删除网络标志 放置地符号 netflag 画图 圆 矩形 多边形 带线移动 引脚禁连 导线改道 原理图位号重排 调整标注 修改矩形 更新圆形 连线改名 改线 拐点 批改 renumber reroute annotations",
+            "Preview one schematic edit or save on the selected active page (10 mil). Supports system parts, text, orthogonal wires, connections by pin number, ports, power and ground flags, marker moves, wire extensions, 1–8 disjoint T branches from one two-pin wire to unused pins, rerouting, pin flags, net names, numbering, annotations, text styles and graphic arcs. replace_part and replace_parts (2–6 listed devices, one candidate) require save=true and can reset properties. May contact a library. Pass expected_revision to bind a previous read. Returns one ten-minute plan. No edits or save.",
+            "schematic edit preview change text save revision 原理图操作预览 原理图编辑 编辑原理图 修改原理图 文字修改 文本新增 删除文字 计划 保存文档 指纹 器件放置 器件变换 旋转镜像 修改位号 删除器件 元件属性 add_part update_part replace_part replace_parts 批量换件 批量换料 批量替换 remove_part placement 器件替换 换件 drawing wire connection pin net port rectangle polygon circle 导线连线 改网络名 网络端口 添加电源标志 删除网络标志 放置地符号 netflag 画图 圆 矩形 多边形 带线移动 引脚禁连 导线改道 原理图位号重排 调整标注 修改矩形 更新圆形 连线改名 改线 拐点 批改 renumber reroute annotations",
             &[
                 "editor",
                 "page",
@@ -594,7 +594,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::edit::Apply>(
             "schematic.apply",
             Channel::Cli,
-            "Apply one exact ten-minute schematic plan after a local page backup. Grouped changes run in order and may stop partially applied. replace_part submits source asynchronously. A save includes pending edits in the active page. Only live content is verified. Inspect unknown results via operation.status and operation.recheck before any further edits.",
+            "Apply one exact ten-minute schematic plan after a local page backup. Grouped changes run in order and may stop partially applied. replace_part and replace_parts use asynchronous source edits. Check replacement_steps per device. A save includes pending edits in the active page. Only live content is verified. Inspect unknown results via operation.status and operation.recheck before any further edits.",
             "schematic apply edit text save 原理图执行 原理图编辑 编辑原理图 修改原理图 应用变更 文字修改 文本新增 删除文字 保存文档 器件放置 器件变换 器件属性 删除器件 换件 器件替换 接线 导线 网络端口 图形 drawing wire port graphic",
             &[
                 "plan_id",
@@ -612,6 +612,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "planned_steps",
                 "confirmed_steps",
                 "primitive_ids",
+                "replacement_steps",
             ],
         ),
         entry::<crate::state::Status>(

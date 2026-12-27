@@ -372,7 +372,7 @@ fn native_save_requires_a_positive_choice_without_defaulting_to_consent() {
         let full = document(schema);
         assert_eq!(
             full["if"]["properties"]["change"]["properties"]["kind"]["enum"],
-            json!(["save_document", "replace_part"])
+            json!(["save_document", "replace_part", "replace_parts"])
         );
         assert_eq!(full["then"]["required"], json!(["save"]));
         assert_eq!(full["then"]["properties"]["save"], json!({"const":true}));
@@ -380,7 +380,10 @@ fn native_save_requires_a_positive_choice_without_defaulting_to_consent() {
             let selected = focused_input(crate::catalog::lookup(id).unwrap(), &kind).unwrap();
             let node = document(&selected);
             let save = &node["properties"]["save"];
-            let must = matches!(kind.as_str(), "save_document" | "replace_part");
+            let must = matches!(
+                kind.as_str(),
+                "save_document" | "replace_part" | "replace_parts"
+            );
             assert_eq!(
                 node["required"]
                     .as_array()
