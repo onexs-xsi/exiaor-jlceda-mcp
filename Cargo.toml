@@ -3,6 +3,7 @@ name = "exiaor-jlceda-mcp"
 version = "0.1.12"
 edition = "2024"
 description = "Local MCP server and command-line interface for JLCEDA Pro"
+homepage = "https://exiaor.onexs.xyz/"
 repository = "https://github.com/onexs-xsi/exiaor-jlceda-mcp"
 publish = false
 

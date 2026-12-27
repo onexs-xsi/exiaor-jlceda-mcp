@@ -454,6 +454,8 @@
     catch {
       if (!current()) return;
       try {
+        const preview=source.closest('details.setup-instructions');
+        if (preview) preview.open=true;
         const selection=window.getSelection();
         const range=document.createRange();
         range.selectNodeContents(source);
@@ -470,16 +472,7 @@
     const box=$('[data-setup]');
     if (!box) return;
     const items=panel('接入本机客户端');
-    items.append(element('p','tip','将这一项合并到支持 stdio 的 MCP 客户端配置。保留已有配置和其他服务。'));
-    if (info?.executable) {
-      const config=JSON.stringify({mcpServers:{[info.name]:{command:info.executable,args:['serve']}}},null,2);
-      const view=element('pre','',config);
-      items.append(view,element('p','tip','配置含本机程序的完整路径，复制后请只粘贴到可信客户端。'),
-        button('复制完整配置',()=>copyText(config,view),'copy','btn primary'));
-    }
-    const steps=element('ol');
-    for (const s of ['把可执行文件放在固定位置，使用最终路径。','保存客户端配置，重新加载对应的 MCP 服务。','在客户端调用 eda_read，输入 {"id":"server.info","args":{}}，核对版本。']) steps.append(element('li','',s));
-    items.append(steps);
+    window.renderSetupClient(items,info,{element,button,copyText});
     const aside=element('div','home-column'),health=element('div');
     health.dataset.health='';aside.append(health);
     const block=panel('本机自检');
@@ -496,7 +489,7 @@
     status();
   }
   function setup(root) {
-    root.append(titlebar('客户端接入','中控台和外部客户端分别管理会话。配置只在点击复制时写入剪贴板。',
+    root.append(titlebar('客户端接入','选择客户端后复制配置或部署说明。此页不联网，也不读写客户端配置。',
       button('诊断与反馈',()=>go('support'),'activity')));
     const box=element('div','setup');box.dataset.setup='';
     root.append(box);showDetails();

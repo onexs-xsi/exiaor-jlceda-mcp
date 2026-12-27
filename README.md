@@ -1,5 +1,7 @@
 # exiaor-jlceda-mcp
 
+[官网](https://exiaor.onexs.xyz/) · [使用指南](https://exiaor.onexs.xyz/wiki/) · [给 AI 的部署说明](https://exiaor.onexs.xyz/ai-setup.md)
+
 通过 Windows 中控台、MCP 客户端或终端，使用嘉立创 EDA 专业版自带的 CLI 核对工程、检查原理图、导出资料和执行预览过的变更。在没有桌面 EDA 的环境中，也可以独立创建、读取和修改 `.eprj3` 目录工程。
 
 第一次使用可按[Windows 便携包快速上手](QUICKSTART.zh-CN.md)完成连接自检、创建单页示例并核对文件指纹。

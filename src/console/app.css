@@ -153,8 +153,14 @@ nav .glyph { width:19px; height:19px; }
 .setup .panel { padding:22px; align-self:start; }
 .setup pre { font-size:.89rem; background:#132e32; color:#c6f3df; border-radius:10px; padding:18px; margin:17px 0; user-select:all; }
 .setup .tip { margin:12px 0; }
-.setup ol { padding-left:1.5em; line-height:2; font-size:.93rem; }
-.setup li+li { margin-top:7px; }
+.setup .setup-clients { display:flex; flex-wrap:wrap; gap:4px; padding:4px; margin:14px 0; background:var(--canvas); border-radius:11px; }
+.setup .setup-clients button { flex:1 1 95px; padding:6px 8px; color:var(--muted); background:transparent; border-color:transparent; }
+.setup .setup-clients [aria-pressed=true] { color:var(--accent-dark); border-color:var(--line); background:var(--paper); box-shadow:0 1px 3px #143e3612; }
+.setup .setup-target { font-size:.92rem; overflow-wrap:anywhere; }
+.setup .setup-actions { display:flex; flex-wrap:wrap; gap:10px; }
+.setup .setup-instructions { margin:16px 0; padding-top:14px; border-top:1px solid var(--line); }
+.setup .setup-instructions summary { font-size:.88rem; cursor:pointer; color:var(--accent-dark); }
+.setup .setup-instructions pre { background:var(--canvas); color:var(--ink); font-family:inherit; font-size:.88rem; line-height:1.7; }
 .setup .tag { margin:4px; font: .85rem var(--mono); }
 dialog { max-width: min(600px,91vw); width:100%; border:1px solid var(--line); border-radius:18px; box-shadow:0 20px 70px #15333640; color:var(--ink); padding:0; }
 dialog::backdrop { background:#09272d6b; }
