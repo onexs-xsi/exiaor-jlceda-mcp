@@ -567,8 +567,8 @@ test("a synthetic getter flag without its source record or with a renumbered pin
 
 const branch={kind:"branch_wire",id:"a",net:"BUSY",points:[[5,0],[5,4],[8,4]],
     pin:{component_id:"W",pin_id:"C"}};
-function tap(){
-    const f=fixture(branch);
+function tap(edit=branch){
+    const f=fixture(edit);
     f.devices.push(device("W",9,4));
     f.pins.W=[vertex("C",8,4)];
     return f;
@@ -585,6 +585,24 @@ test("one guarded tee keeps both original terminals and stops on lost branch evi
     g.onWire=w=>{w.line.splice(0,4);return w;};
     assert.equal((await g.apply(await g.plan(true))).state,"unknown");
     assert.deepEqual(g.calls,["a"]);
+});
+test("multiple tees split the original run in geometric order, with one native write",async()=>{
+    const extra={points:[[3,0],[3,-4]],pin:{component_id:"Z",pin_id:"D"}};
+    const f=tap({...branch,additional_branches:[extra]});
+    f.devices.push(device("Z",3,-5));
+    f.pins.Z=[vertex("D",3,-4)];
+    const plan=await f.plan(true);
+    assert.equal(plan.drawing_before.additional_branches[0].new_contact.component_id,"Z");
+    assert.equal((await f.apply(plan)).state,"verified");
+    assert.deepEqual(f.calls,["a","save"]);
+    assert.deepEqual(f.wires[0].line,[[2,0,3,0],[3,-4,3,0],[3,0,5,0],[5,0,5,4],[5,0,10,0],[5,4,8,4]].sort().flat());
+    for(const points of [[[3,0],[3,2],[7,2]],[[5,0],[5,-4]],[[5,2],[9,2]]]){
+        const g=tap({...branch,additional_branches:[{...extra,points}]});
+        g.devices.push(device("Z",12,-3));
+        g.pins.Z=[vertex("D",...points.at(-1))];
+        assert.ok((await g.inspect()).issue);
+        assert.deepEqual(g.calls,[]);
+    }
 });
 test("tee rejects unverified endpoints, collisions, another page and stale pin evidence",async()=>{
     for(const alter of [

@@ -524,38 +524,54 @@ const connectionReroute=(d,scene,next)=>{
         scope:"One explicit orthogonal wire. Both endpoints and observed pin bindings are fixed. Check netlist and DRC."};
 };
 
-// One T junction on a single existing run. Keep all original cuts, splitting
-// just the tapped segment. Reject even same-net contacts outside this wire.
+// Every tap belongs to the original wire. Check the full request before
+// splitting any span, including disjoint taps supplied in reverse order.
 const connectionBranch=(d,scene,next)=>{
     const wire=scene.wires.find(w=>w.id===d.id);
-    if(!wire || wire.net!==d.net || !wire.label ||
-        wire.segments.length+d.points.length>256 ||
-        scene.wires.some(w=>w!==wire && w.net.trim().toUpperCase()===d.net.toUpperCase()))return null;
+    const branches=[d,...(d.additional_branches??[])];
+    if(!wire || wire.net!==d.net || !wire.label || branches.length>8 ||
+        wire.segments.length+branches.reduce((n,r)=>n+r.points.length,0)>256 ||
+        scene.wires.some(w=>w!==wire && (w.net.trim().toUpperCase()===d.net.toUpperCase() ||
+            connectionCross(w.segments,wire.segments))))return null;
     const prior=connectionBindings(scene,wire);
     if(!prior || prior.pins.length!==2)return null;
-    const [x,y]=d.points[0], legs=drawingPath(d.points);
-    if(!connectionEnds(legs))return null;
     if(scene.markers.length && (scene.independentMarkers!==true || scene.markers.some(m=>
-        m.net.toUpperCase()===d.net.toUpperCase() || connectionHit(wire.segments,m) || connectionHit(legs,m)))) return null;
-    const hits=wire.segments.filter(s=>drawingCovers(s,x,y));
-    if(hits.length!==1)return null;
-    const tapped=hits[0], [a,b,c,e]=tapped;
-    if((x===a && y===b)||(x===c && y===e) || (a===c)===(legs[0][0]===legs[0][2]))return null;
-    for(const w of scene.wires){
-        if(w!==wire && connectionCross(w.segments,wire.segments))return null;
-        for(const span of w.segments)
+        m.net.toUpperCase()===d.net.toUpperCase() || connectionHit(wire.segments,m))))return null;
+    const cuts=new Map(), paths=[], contacts=[];
+    for(const branch of branches){
+        const [x,y]=branch.points[0], legs=drawingPath(branch.points);
+        if(!connectionEnds(legs) || connectionCross(legs,paths) ||
+            scene.markers.some(m=>connectionHit(legs,m)))return null;
+        const hits=wire.segments.filter(s=>drawingCovers(s,x,y));
+        if(hits.length!==1)return null;
+        const tapped=hits[0], [a,b,c,e]=tapped;
+        if((x===a && y===b)||(x===c && y===e) || (a===c)===(legs[0][0]===legs[0][2]))return null;
+        for(const w of scene.wires)for(const span of w.segments)
             if(legs.some((leg,i)=>(i!==0 || span!==tapped) && drawingTouches(span,leg)))return null;
+        const pins=scene.pins.filter(p=>connectionHit(legs,p));
+        const pin=pins[0], [u,v]=branch.points.at(-1);
+        if(pins.length!==1 || !connectionPin(pin,branch.pin) || pin.no_connect || pin.mark_conflict ||
+            pin.x!==u || pin.y!==v || !connectionText(pin.number) ||
+            scene.pins.filter(p=>p.component_id===pin.component_id && p.number===pin.number).length!==1)return null;
+        if(!cuts.has(tapped))cuts.set(tapped,[]);
+        cuts.get(tapped).push([x,y]);
+        paths.push(...legs);
+        contacts.push({tap:[x,y],new_contact:pin});
     }
-    const contacts=scene.pins.filter(p=>connectionHit(legs,p));
-    const pin=contacts[0], [u,v]=d.points.at(-1);
-    if(contacts.length!==1 || !connectionPin(pin,d.pin) || pin.no_connect || pin.mark_conflict || pin.x!==u || pin.y!==v ||
-        !connectionText(pin.number) || scene.pins.filter(p=>p.component_id===pin.component_id &&
-        p.number===pin.number).length!==1)return null;
-    const expected=wireKey([...wire.segments.filter(s=>s!==tapped),[a,b,x,y],[x,y,c,e],...legs]);
+    for(const span of wire.segments){
+        const [a,b,c,e]=span, axis=a===c?1:0, sign=Math.sign(span[axis+2]-span[axis]);
+        const ordered=(cuts.get(span)??[]).sort((p,q)=>sign*(p[axis]-q[axis]));
+        let from=[a,b];
+        for(const to of [...ordered,[c,e]]){
+            paths.push([...from,...to]);
+            from=to;
+        }
+    }
+    const expected=wireKey(paths);
     next.wires.find(w=>w.id===d.id).segments=expected;
     return {id:d.id,net:d.net,net_label:wire.label,segments:wire.segments,pins:prior.pins,
-        tap:[x,y],new_contact:pin,expected_segments:expected,
-        scope:"One T junction on a two-pin wire. Check the netlist and DRC after native readback."};
+        ...contacts[0],...(contacts.length>1?{additional_branches:contacts.slice(1)}:{}),expected_segments:expected,
+        scope:"Disjoint T junctions on one two-pin wire. Check the netlist and DRC after native readback."};
 };
 
 // Add geometry at exactly one free endpoint. The opposite endpoint, existing

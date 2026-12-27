@@ -18,6 +18,15 @@ pub(super) struct Anchor {
 
 #[derive(Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub(super) struct Branch {
+    /// Start inside an original span. Finish at the exact unused pin, in 10 mil units.
+    #[schemars(length(min = 2, max = 16))]
+    points: Vec<Point>,
+    pin: Anchor,
+}
+
+#[derive(Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Terminal {
     /// Exact ordinary part primitive ID. The two ends must be on different parts.
     component_id: String,
@@ -346,8 +355,8 @@ pub(super) enum Drawing {
     },
     /// Rename the entire isolated wire object by exact ID, including all branches.
     RenameWire { id: String, net: String },
-    /// Add one perpendicular branch to the interior of a named, unbranched wire.
-    /// One single-page schematic only. Splits one span and retains the wire ID.
+    /// Add 1–8 distinct perpendicular taps to a named two-terminal wire.
+    /// Single-page schematic only. One native update retaining the wire ID.
     BranchWire {
         /// Existing wire primitive ID.
         id: String,
@@ -358,6 +367,11 @@ pub(super) enum Drawing {
         points: Vec<Point>,
         /// Exact component_id and pin_id of the new contact.
         pin: Anchor,
+        /// Optional extra taps on the same original wire, each with points and pin.
+        /// The paths must be disjoint and cannot touch an existing bend or joint.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(length(max = 7))]
+        additional_branches: Vec<Branch>,
     },
     /// Extend one free end of a named, isolated orthogonal wire. No branches,
     /// other wire contacts or moving markers. A witnessed same-net port or
@@ -775,14 +789,28 @@ impl Drawing {
                 net,
                 points,
                 pin,
+                additional_branches,
             } => {
+                let mut taps = std::collections::HashSet::new();
+                let mut terminals = std::collections::HashSet::new();
                 exact(id)
                     && simple_net(net)
-                    && exact(&pin.component_id)
-                    && exact(&pin.pin_id)
-                    && pin.component_id != *id
-                    && (2..=16).contains(&points.len())
-                    && orthogonal(points)
+                    && additional_branches.len() <= 7
+                    && std::iter::once((points, pin))
+                        .chain(
+                            additional_branches
+                                .iter()
+                                .map(|row| (&row.points, &row.pin)),
+                        )
+                        .all(|(path, anchor)| {
+                            exact(&anchor.component_id)
+                                && exact(&anchor.pin_id)
+                                && anchor.component_id != *id
+                                && (2..=16).contains(&path.len())
+                                && orthogonal(path)
+                                && taps.insert(path[0])
+                                && terminals.insert((&anchor.component_id, &anchor.pin_id))
+                        })
             }
             ExtendWire {
                 id,

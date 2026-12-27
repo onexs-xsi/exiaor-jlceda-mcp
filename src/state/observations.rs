@@ -319,21 +319,30 @@ fn target(mut fields: Value, kind: &str, edit: &Value) -> Option<Value> {
             let path = points(&edit["points"])?;
             let mut lines: Vec<[Point; 2]> = path.windows(2).map(|s| [s[0], s[1]]).collect();
             if edit["kind"] == "branch_wire" {
-                let tap = *path.first()?;
-                let mut split = false;
-                for span in fields["segments"].as_array()? {
-                    let [a, b]: [Point; 2] = points(span)?.try_into().ok()?;
-                    if (0..2).all(|i| a[i] <= tap[i] && tap[i] <= b[i]) {
-                        if split || tap == a || tap == b {
-                            return None;
-                        }
-                        lines.extend([[a, tap], [tap, b]]);
-                        split = true;
-                    } else {
-                        lines.push([a, b]);
+                let mut taps = vec![*path.first()?];
+                if let Some(extra) = edit.get("additional_branches") {
+                    for row in extra.as_array()? {
+                        let path = points(&row["points"])?;
+                        taps.push(*path.first()?);
+                        lines.extend(path.windows(2).map(|s| [s[0], s[1]]));
                     }
                 }
-                if !split {
+                // Work only on pre-edit spans. A new branch is never itself
+                // a valid trunk. A tap must split exactly one original span.
+                let mut hits = vec![0; taps.len()];
+                for span in fields["segments"].as_array()? {
+                    let [a, b]: [Point; 2] = points(span)?.try_into().ok()?;
+                    let mut cuts = vec![a, b];
+                    for (tap, count) in taps.iter().zip(&mut hits) {
+                        if (0..2).all(|i| a[i] <= tap[i] && tap[i] <= b[i]) {
+                            *count += 1;
+                            cuts.push(*tap);
+                        }
+                    }
+                    cuts.sort_by(|a, b| a.partial_cmp(b).expect("finite coordinates"));
+                    lines.extend(cuts.windows(2).map(|s| [s[0], s[1]]));
+                }
+                if hits.iter().any(|count| *count != 1) {
                     return None;
                 }
             }
@@ -724,6 +733,30 @@ mod tests {
         assert_eq!(compare(&record, &page(&rows))["counts"]["unknown"], 1);
         rows[2].2["value"] = json!("INPUT");
         assert!(manifest(&json!({"kind":"drawing","edit":edit}), &page(&rows)).is_none());
+    }
+
+    #[test]
+    fn taps_on_one_original_span_are_sorted_before_matching_the_wire() {
+        let mut rows = vec![
+            ("WIRE", "w", json!({"dots":[[10,0,0,0]]})),
+            (
+                "ATTR",
+                "n",
+                json!({"key":"NET","parentId":"w","value":"SIG"}),
+            ),
+        ];
+        let record = plan(
+            json!({"kind":"branch_wire","id":"w","net":"SIG",
+            "points":[[7,0],[7,4]],"additional_branches":[{"points":[[3,0],[3,-4]]}]}),
+            &page(&rows),
+        );
+        rows[0].2["dots"] = json!([[10, 0, 7, 0, 3, 0, 0, 0], [7, 0, 7, -4], [3, 0, 3, 4]]);
+        assert_eq!(
+            compare(&record, &page(&rows))["counts"]["matches_target"],
+            1
+        );
+        rows[0].2["dots"] = json!([[10, 0, 7, 0, 0, 0], [7, 0, 7, -4], [3, 0, 3, 4]]);
+        assert_eq!(compare(&record, &page(&rows))["counts"]["other"], 1);
     }
 
     #[test]

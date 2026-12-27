@@ -308,7 +308,8 @@
     'change.edit.id':['主导线标识','单页原理图中连接两个引脚的独立正交导线。'],
     'change.edit.net':['已有网名','必须与这根导线的唯一网名一致。'],
     'change.edit.points':['分支路径','单位为 10 mil。2～16 个绝对坐标点，从线段内部垂直引出，终点落在指定空闲脚上。'],
-    'change.edit.pin':['目标引脚','填写器件 component_id 和本实例的 pin_id，两者都必填。']
+    'change.edit.pin':['目标引脚','填写器件 component_id 和本实例的 pin_id，两者都必填。'],
+    'change.edit.additional_branches':['其他分支','选填，最多 7 条。每条填写 points 和 pin，须在原导线上各自垂直引出，分支间不得相碰。']
   },'branch_wire');
   for(const side of ['from','to']){
     const name=side==='from'?'起点':'终点';

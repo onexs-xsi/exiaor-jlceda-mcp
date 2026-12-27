@@ -5,7 +5,7 @@ type Hint = (&'static str, &'static str);
 const SCHEMATIC: &[Hint] = &[
     (
         "branch_wire",
-        "导线分支 分支接线 分支导线 引出分支 添加分支 t形接线 t形分支 支线接入 tap_wire",
+        "导线分支 分支接线 多分支接线 批量分支 多路分接 分支导线 引出分支 添加分支 t形接线 t形分支 支线接入 tap_wire",
     ),
     (
         "extend_wire",
