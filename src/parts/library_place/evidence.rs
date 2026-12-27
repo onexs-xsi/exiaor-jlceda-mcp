@@ -95,10 +95,10 @@ impl Apply {
     }
 
     pub(super) fn receipt(&self, intent: &Value, reply: Value) -> Value {
-        let phase = match reply["phase"].as_str() {
-            Some(s @ ("prepare" | "place" | "readback" | "complete")) => s,
-            _ => "transport",
-        };
+        let phase = reply["phase"]
+            .as_str()
+            .filter(|s| matches!(*s, "prepare" | "place" | "readback" | "complete"))
+            .unwrap_or("transport");
         let mut result = json!({"operation":OP,"plan_id":self.plan_id,"phase":phase,
             "state":"unknown","verified":false,"saved":false,"independent_persistence_verified":false,
             "before_revision":intent["revision"]});

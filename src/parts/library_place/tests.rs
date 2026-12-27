@@ -175,6 +175,24 @@ fn successful_sample() -> (Apply, Snapshot, Value) {
 }
 
 #[test]
+fn placement_receipt_does_not_echo_unknown_host_phases() {
+    let (apply, snapshot, mut reply) = successful_sample();
+    let intent = apply.intent(&snapshot, 10);
+    for value in [
+        json!("complete "),
+        json!("mutation"),
+        json!(false),
+        Value::Null,
+    ] {
+        reply["phase"] = value;
+        let result = apply.receipt(&intent, reply.clone());
+        assert_eq!(result["phase"], "transport");
+        assert_eq!(result["state"], "unknown");
+        assert_eq!(result["verified"], false);
+    }
+}
+
+#[test]
 fn repeat_binds_previous_success_and_backup_without_replacing_creation_evidence() {
     for linked in [false, true] {
         let (first, mut s, mut reply) = successful_sample();

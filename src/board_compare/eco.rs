@@ -429,10 +429,10 @@ fn receipt(
     row: &Value,
     transport: Option<editor::TransportStage>,
 ) -> Value {
-    let phase = match row["phase"].as_str() {
-        Some(s @ ("precondition" | "mutation" | "readback" | "complete")) => s,
-        _ => "transport",
-    };
+    let phase = row["phase"]
+        .as_str()
+        .filter(|s| matches!(*s, "precondition" | "mutation" | "readback" | "complete"))
+        .unwrap_or("transport");
     let revision = row["source"]
         .as_str()
         .and_then(|s| document_revision(s, pcb, "PCB").ok());
