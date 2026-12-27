@@ -5,7 +5,7 @@ return readPage(async () => {
     if (change.kind === "replace_text" || change.kind === "remove_text") {
         const item = await eda.sch_PrimitiveText.get(change.id);
         if (item?.primitiveId !== change.id) return {issue:"text_missing"};
-        if(change.kind==="remove_text" && (!drawingUnlocked(item) || item.parentPrimitiveId)) return {issue:"item_source_conflict"};
+        if(!drawingUnlocked(item) || item.parentPrimitiveId) return {issue:"item_source_conflict"};
         before = {id:item.primitiveId, text:item.content, x:item.x, y:item.y, rotation:item.rotation};
     }
     if (change.kind==="drawing") {

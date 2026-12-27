@@ -13,9 +13,13 @@ const editItem=(raw,id)=>{
     }
     return {...row,fields};
 };
-const textItemMatches=(r,o)=>r?.type==="TEXT" && !r.data.parentId && !r.data.partId &&
-    r.data.value===o.text && r.data.x===o.x && r.data.y===-o.y &&
-    (r.data.rotation??0)===(o.rotation??0);
+const textItemMatches=(r,o)=>{
+    if(r?.type!=="TEXT" || !drawingUnlocked(r.data) || r.data.parentId || r.data.partId || r.data.lineGroup ||
+        typeof o.text!=="string" || !Number.isFinite(o.x) || !Number.isFinite(o.y) ||
+        r.data.value!==o.text || (r.data.rotation??0)!==(o.rotation??0))return false;
+    const pairs=[["x","y"],["positionX","positionY"]].filter(([x,y])=>Object.hasOwn(r.data,x)||Object.hasOwn(r.data,y));
+    return pairs.length>0 && pairs.every(([x,y])=>r.data[x]===o.x && r.data[y]===-o.y);
+};
 const existingItemIssue=(c,before,source)=>{
     const r=editItem(source,c.id);
     if(c.kind.endsWith("_text")){
@@ -42,6 +46,16 @@ const removesPageItem=c=>c.kind==="remove_part" || c.kind==="remove_text";
 // Compare page records by their explicit IDs, including their native tickets.
 // Keep unidentified records in order. JSON spelling and object-key order are
 // serialization details; the meaning of an unknown header/body field is not.
+const samePageRecord=(a,b)=>!!b && (a.line===b.line || drawingEqual([a.header,a.data],[b.header,b.data]));
+const samePageNeighbors=(old,now,owned,adding)=>{
+    const prior=adding?old.rows:old.rows.filter(r=>!owned(r));
+    const remaining=now.rows.filter(r=>!owned(r));
+    if(prior.length!==remaining.length || adding && old.rows.some(owned))return false;
+    const unkeyed=remaining.filter(r=>!now.byId.has(r.id));
+    let n=0;
+    return prior.every(r=>samePageRecord(r,old.byId.has(r.id)?now.byId.get(r.id):unkeyed[n++])) &&
+        n===unkeyed.length;
+};
 const partNeighborsMatch=(old,now,id,adding,metadata=null)=>{
     const target=now?.byId.get(id);
     if(!old || target?.type!=="COMPONENT" || target.data.parentId || target.data.lineGroup ||
@@ -50,15 +64,44 @@ const partNeighborsMatch=(old,now,id,adding,metadata=null)=>{
     const owned=r=>r.id===id || (r.type==="ATTR" && r.data.parentId===id && !r.data.lineGroup &&
         typeof r.id==="string" && !!r.id.trim() && typeof r.data.key==="string" && !!r.data.key.trim() &&
         (!editable || editable.has(r.data.key)));
-    const unchanged=(a,b)=>!!b && (a.line===b.line || drawingEqual([a.header,a.data],[b.header,b.data]));
-    if(metadata && !unchanged(old.byId.get(id),target))return false;
-    const prior=adding?old.rows:old.rows.filter(r=>!owned(r));
-    const remaining=now.rows.filter(r=>!owned(r));
-    if(prior.length!==remaining.length || adding && old.rows.some(owned))return false;
-    const unkeyed=remaining.filter(r=>!now.byId.has(r.id));
-    let n=0;
-    return prior.every(r=>unchanged(r,old.byId.has(r.id)?now.byId.get(r.id):unkeyed[n++])) &&
-        n===unkeyed.length;
+    if(metadata && !samePageRecord(old.byId.get(id),target))return false;
+    return samePageNeighbors(old,now,owned,adding);
+};
+const textLiveMatches=(row,id,record)=>row?.primitiveId===id && drawingUnlocked(row) &&
+    !row.parentPrimitiveId && textItemMatches(record,{text:row.content,x:row.x,y:row.y,rotation:row.rotation});
+const nativeTextWitness=async(api,id,record,listed)=>{
+    const hits=listed.filter(row=>row?.primitiveId===id);
+    return hits.length===1 && textLiveMatches(hits[0],id,record) &&
+        textLiveMatches(await api.get(id),id,record);
+};
+const textWriteScene=async(api,c,source)=>{
+    const records=drawingRecords(source,true), listed=await api.getAll();
+    if(!records || !Array.isArray(listed))return null;
+    if(c.kind==="add_text"){
+        const liveIds=new Set();
+        for(const t of listed){
+            if(typeof t?.primitiveId!=="string" || !t.primitiveId.trim() || liveIds.has(t.primitiveId))return null;
+            liveIds.add(t.primitiveId);
+        }
+        return {records,liveIds};
+    }
+    const target=records.byId.get(c.id);
+    return target && target.data.value!==c.text && await nativeTextWitness(api,c.id,target,listed)?{records}:null;
+};
+const verifyTextWrite=async(api,c,id,before,source)=>{
+    if(typeof id!=="string" || !id.trim())return false;
+    const now=drawingRecords(source,true),old=before.records,target=now?.byId.get(id);
+    const adding=c.kind==="add_text";
+    if(!target || !drawingEqual(old.header,now.header) || !samePageNeighbors(old,now,r=>r.id===id,adding))return false;
+    if(adding){
+        if(before.liveIds.has(id) || !textItemMatches(target,c))return false;
+    }else{
+        const previous=old.byId.get(id);
+        if(id!==c.id || previous?.type!=="TEXT" || !drawingEqual(previous.header,target.header) ||
+            !drawingEqual(target.data,{...previous.data,value:c.text}))return false;
+    }
+    const listed=await api.getAll();
+    return Array.isArray(listed) && await nativeTextWitness(api,id,target,listed);
 };
 const changesPartPose=(c,p)=>c.kind==="update_part" &&
     ["x","y","rotation","mirror"].some(k=>c[k]!=null && c[k]!==p[k]);
@@ -216,15 +259,8 @@ const itemEditMatches=(c,id,before,after,oldPart,removal)=>{
     if(!rows) return false;
     if(removesPageItem(c)) return remainingSourceMatches(removal,rows);
     const r=editItem(after,id);
-    if(c.kind==="add_text"){
-        const prev=drawingRecords(before);
-        return prev && !prev.byId.has(id) && textItemMatches(r,c);
-    }
     const old=editItem(before,id);
     if(!old || !r || old.type!==r.type) return false;
-    if(c.kind==="replace_text")
-        return r.type==="TEXT" && old.data.value!==c.text &&
-            drawingEqual(r.data,{...old.data,value:c.text});
     if(c.kind!=="update_part" || r.type!=="COMPONENT" ||
         old.data.partId!==r.data.partId || !itemField(r,"Device",oldPart.device_id)) return false;
     const patch=partFields(c), requested=new Set(patch.map(([k])=>k));

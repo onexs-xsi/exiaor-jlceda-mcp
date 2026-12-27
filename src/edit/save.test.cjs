@@ -13,22 +13,29 @@ function host() {
     const counts={save:0,write:0};
     let value="initial",other=0,time=0;
     const cfg={};
+    const position=()=>cfg.coords??{x:10,y:-20};
     const source=()=>JSON.stringify({type:"DOCHEAD"})+"||"+JSON.stringify({
         uuid:"here",docType:"SCH_PAGE",updateTime:time++
     })+'|\n{"type":"CANVAS","id":"base"}||'+JSON.stringify({other})+'|\n'+
         (value==="initial" && !cfg.pending || cfg.stale?"":'{"type":"TEXT","id":"a"}||'+
-            JSON.stringify({value:cfg.changedTarget?"different":value,x:10,y:-20,rotation:0})+"|");
+            JSON.stringify({value:cfg.changedTarget?"different":value,...position(),rotation:0,
+                fontSize:cfg.changedStyle && counts.write?18:12,...cfg.sourceFields})+"|")+
+        (cfg.spurious && counts.write?'\n{"type":"ATTR","id":"extra"}||{"parentId":"a","key":"Name"}|':"");
+    const label=()=>({primitiveId:"a",content:value,x:10,y:20,rotation:0,...cfg.nativeFields});
+    const written=text=>{++counts.write;value=text;if(cfg.collateral)++other;};
     const eda={
         dmt_Project:{getCurrentProjectInfo:async()=>({uuid:"p",friendlyName:"Project"})},
         dmt_SelectControl:{getCurrentDocumentInfo:async()=>({...current})},
         dmt_Schematic:{getCurrentSchematicPageInfo:async()=>page},
         sch_PrimitiveText:{
-            create:async(x,y,text)=>{++counts.write;value=text;return {primitiveId:"a"};},
-            get:async()=>({primitiveId:"a",content:value,x:10,y:20,rotation:0}),
-            modify:async(id,patch)=>{++counts.write;value=patch.content;return {primitiveId:id};},
+            create:async(x,y,text)=>{written(text);return {primitiveId:"a"};},
+            get:async()=>({...label(),...cfg.singleFields}),
+            modify:async(id,patch)=>{written(patch.content);return {primitiveId:id};},
             getAll:async()=>{
-                if(cfg.changeDuringRead) ++other;
-                return [{primitiveId:"a",content:value,x:10,y:20}];
+                if(cfg.changeDuringRead && counts.write || cfg.changeBeforeDispatch && !counts.write)++other;
+                if(cfg.switchDuringList && !counts.write)current.tabId="other";
+                if(cfg.postGetterOwner && counts.write)return [{...label(),parentPrimitiveId:"other"}];
+                return cfg.pending || counts.write || cfg.staleId?[label()]:[];
             }
         },
         sys_FileManager:{getDocumentSource:async()=>{
@@ -64,6 +71,45 @@ test("a changed getter with a missing or contradictory text record never reaches
     const r=await ctx.go();
     assert.equal(r.state,"verified");
     assert.deepEqual(ctx.counts,{save:1,write:1});
+});
+
+test("simple text writes recheck the page and source after getter reads; a locked or owned label cannot be renamed",async()=>{
+    for(const replace of [false,true])for(const flag of ["changeBeforeDispatch","switchDuringList"]){
+        const ctx=host();
+        if(replace)ctx.replace();
+        ctx.cfg[flag]=true;
+        assert.notEqual((await ctx.go()).state,"verified");
+        assert.deepEqual(ctx.counts,{save:0,write:0});
+    }
+    for(const fields of [{locked:true},{parentPrimitiveId:"part"}]){
+        const ctx=host();ctx.replace();ctx.cfg.singleFields=fields;
+        assert.equal((await ctx.go()).state,"rejected");
+        assert.deepEqual(ctx.counts,{save:0,write:0});
+    }
+});
+test("only the new or renamed text may change; write-time side effects and a reused live-only ID stop saving",async()=>{
+    for(const replace of [false,true])for(const flag of ["collateral","spurious","postGetterOwner",
+        replace?"changedStyle":"staleId"]){
+        const ctx=host();
+        if(replace)ctx.replace();
+        ctx.cfg[flag]=true;
+        const r=await ctx.go();
+        assert.equal(r.state,"unknown");assert.equal(r.phase,"readback");
+        assert.deepEqual(ctx.counts,{save:0,write:1});
+    }
+});
+test("simple native text accepts complete agreeing coordinates and leaves mismatches unverified",async()=>{
+    for(const replace of [false,true])for(const [coords,ok] of [
+        [{positionX:10,positionY:-20},true],[{x:10,y:-20,positionX:10,positionY:-20},true],
+        [{x:10,y:-20,positionX:10,positionY:20},false],[{x:10,y:-20,positionY:-20},false],
+        [{positionX:10},false]
+    ]){
+        const ctx=host();ctx.cfg.coords=coords;
+        if(replace)ctx.replace();
+        const r=await ctx.go();
+        assert.equal(r.state,ok?"verified":replace?"rejected":"unknown");
+        assert.deepEqual(ctx.counts,{save:Number(ok),write:Number(ok || !replace)});
+    }
 });
 
 test("saving an unchanged page confirms the original body, even with fresh metadata",async()=>{
