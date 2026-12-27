@@ -38,7 +38,7 @@ enum Format {
     ViewportPng,
     /// The active PCB's native BOM CSV, preserving original encoding and host columns.
     BomCsv,
-    /// Native placement coordinates requested in mm. The receipt distinguishes file declarations from request-only evidence.
+    /// Native placement CSV requested in mm. Summarize designators, sides, SMD flags, rotation and coordinate labels where available. Board coverage and origin are not compared.
     PickPlaceCsv,
     /// Native pick-and-place workbook requested in mm. Preserve its bytes and check ZIP members and sheet links. Coordinate cells, origin and placement coverage are unverified.
     PickPlaceXlsx,

@@ -190,6 +190,10 @@ $output = Join-Path (Get-Location).ProviderPath 'placement-001.xlsx'
 
 XLSX 保留桌面贴片坐标接口返回的原始字节。工具核对导出前后的活动板和板源、工作簿成员校验和、工作表链接，并从磁盘回读新文件。回执中的 `format_check.coordinate_units_evidence="api_request_only"` 表示毫米来自接口请求。逐格坐标、制造原点及器件是否齐全仍需在交付前复核。
 
+原生 CSV 的 `format_check.placement_summary` 按文件数据行汇总。位号按整格去首尾空白、区分大小写统计；`duplicate_rows` 是同一位号首次出现后的重复行数。若不同位号超过 65,536 个或其 UTF-8 内容合计超过 2 MiB，`designators.complete` 为 `false`，去重数与重复数均为 `null`，其余统计继续。回执只返回计数。板面、SMD 标志和旋转角度分别统计；未识别值计入 `unknown`。角度按文件中的度数归类，−90 和 360 等值归入 `other`。
+
+`coordinate_pairs.mid/reference/pad` 分别对应中心、参考点和焊盘坐标。每组独立报告 X/Y 列及有限数值对、两轴均有毫米证据、含其他已知单位或单位冲突、单位尚不明确的行数。可选列缺少、只出现一轴、重名时，`columns` 分别为 `missing`、`partial`、`ambiguous`；这时 `unreadable_pairs` 表示按这些列无法核对的行数。即使中心坐标的单位已确认，也须单独查看参考点和焊盘坐标。制造原点及文件与板上器件清单的覆盖关系仍需自行核对。
+
 ## 导出当前 PCB 的原生 PADS 网表
 
 在 EDA 中激活目标 PCB，选一个已存在的本地目录，为本次捕获指定尚不存在的 `.asc` 文件。此操作创建本机文件，使用 CLI 的 `write` 入口。

@@ -1262,7 +1262,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::pcb::export::Export>(
             "pcb.export",
             Channel::Cli,
-            "Export one active PCB viewport PNG, native BOM CSV, pick-and-place CSV or XLSX, PADS netlist (.asc in UTF-8) or Gerber ZIP to a new local file (up to 10 MiB). Verify source stability and disk readback. Request placement in mm. XLSX checks cover the workbook structure only. Check recognized Gerber mm/X45Y45 and drill mm declarations, not fabrication completeness. No PCB edit or save.",
+            "Export one active PCB viewport PNG, native BOM CSV, pick-and-place CSV or XLSX, PADS netlist (.asc in UTF-8) or Gerber ZIP to a new local file (up to 10 MiB). Verify source stability and disk readback. Request placement in mm. CSV summarizes rows and coordinate evidence. XLSX checks cover workbook structure only. Check recognized Gerber mm/X45Y45 and drill mm declarations, not fabrication completeness. No PCB edit or save.",
             "PCB 导出 制造 制板 光绘 钻孔 贴片 贴装 坐标 贴片坐标 导出贴片坐标 贴片坐标导出 贴片坐标表 导出贴片文件 物料清单 视口 图像 png bom csv xlsx Excel CPL pick_place_csv pick_place_xlsx PickAndPlace Pick and Place gerber zip placement pick place fabrication drill assembly PADS netlist asc 原生板网表 导出PCB网表 板级网络表 UTF-8",
             &[
                 "editor",

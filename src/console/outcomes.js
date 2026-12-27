@@ -343,6 +343,65 @@
       '验证来自输出目录中的工程文件。');
   }
 
+  function placementRows(c,rows) {
+    const n=c.data_rows, evidence=c.coordinate_units_evidence;
+    const labels={file_confirms_mm:n?'文件确认毫米':'表头标注毫米，无数据行',
+      partial_file_labels_plus_api_request:'部分轴值有毫米标记，其余仅依据请求',
+      api_request_only:'请求单位为毫米，中心坐标未见单位标记'};
+    if (c.coordinate_unit_requested!=='mm' || !text(evidence) || !Object.hasOwn(labels,evidence) ||
+        (Object.hasOwn(c,'component_inventory_compared') && c.component_inventory_compared!==false)) return false;
+    rows.push(['中心坐标单位',labels[evidence]]);
+    if (!Object.hasOwn(c,'placement_summary')) return true;
+    const p=c.placement_summary;
+    if (!obj(p) || p.coordinate_origin_checked!==false || p.component_inventory_compared!==false ||
+        !obj(p.designators) || !obj(p.coordinate_pairs)) return false;
+    const totals=(expected,...parts)=>parts.every(count) && parts.reduce((a,b)=>a+b,0)===expected;
+    const d=p.designators;
+    if (d.complete===true && totals(n,d.distinct,d.duplicate_rows) && (!n || d.distinct))
+      rows.push(['位号','不同位号 '+d.distinct+' · 重复行 '+d.duplicate_rows]);
+    else if (d.complete===false && n && d.distinct===null && d.duplicate_rows===null)
+      rows.push(['位号','超出统计上限，未核实不同位号数和重复行数']);
+    else return false;
+
+    const columns={missing:'缺列',ambiguous:'列有歧义',partial:'仅有一轴'};
+    for (const [label,data,buckets] of [
+      ['板面',p.side,{top:'顶面',bottom:'底面'}],
+      ['贴片标记',p.mount,{smd:'贴片',non_smd:'非贴片'}],
+      ['旋转角度',p.rotation,{deg_0:'0°',deg_90:'90°',deg_180:'180°',deg_270:'270°',other:'其他'}]
+    ]) {
+      if (!obj(data) || !['present','missing','ambiguous'].includes(data.column) ||
+          !totals(n,data.unknown,...Object.keys(buckets).map(key=>data[key])) ||
+          (data.column!=='present' && data.unknown!==n)) return false;
+      const parts=Object.entries(buckets).map(([key,name])=>name+' '+data[key]);
+      if (data.unknown) parts.push('未知 '+data.unknown);
+      rows.push([label,data.column==='present'?parts.join(' · '):columns[data.column]]);
+    }
+    for (const [key,label] of [['mid','中心'],['reference','参考点'],['pad','焊盘']]) {
+      const pair=p.coordinate_pairs[key];
+      if (!obj(pair) || !['both','partial','missing','ambiguous'].includes(pair.columns)) return false;
+      const {numeric_pairs:numeric,unreadable_pairs:bad,explicit_mm_pairs:mm,
+        non_mm_or_conflicting_pairs:other,unit_unconfirmed_pairs:unknown}=pair;
+      if (!totals(n,numeric,bad) || !totals(numeric,mm,other,unknown) ||
+          (pair.columns!=='both' && numeric)) return false;
+      if (key==='mid') {
+        // The legacy evidence counts labeled X and Y values, not complete pairs.
+        const explicit=c.explicit_mm_values;
+        if (pair.columns!=='both' || bad || other || (evidence==='file_confirms_mm' && mm!==n) ||
+            (evidence==='api_request_only' && mm) ||
+            (evidence==='partial_file_labels_plus_api_request' && !unknown)) return false;
+        if (Object.hasOwn(c,'explicit_mm_values') && (!count(explicit) || explicit<2*mm ||
+            explicit>2*mm+unknown || (evidence==='api_request_only' && explicit) ||
+            (evidence==='partial_file_labels_plus_api_request' && !explicit))) return false;
+      }
+      const parts=['数值 '+numeric,'明确毫米 '+mm];
+      if (unknown) parts.push('单位待核 '+unknown);
+      if (other) parts.push('非毫米或冲突 '+other);
+      if (bad) parts.push('不可读 '+bad);
+      rows.push([label+'坐标对',pair.columns==='both'?parts.join(' · '):columns[pair.columns]]);
+    }
+    return true;
+  }
+
   function pcbFormat(format, c) {
     if (!obj(c)) return null;
     if (format==='viewport_png' && c.chunk_crcs_verified===true && c.scanline_filters_verified===true &&
@@ -365,12 +424,7 @@
       if (c.all_records_parsed!==true || !count(c.data_rows) || !text(c.encoding) ||
           c.check!==(placement?'placement_headers_and_numeric_coordinates':'bom_headers_and_record_widths')) return null;
       const rows=[['数据行',c.data_rows],['编码',c.encoding]];
-      if (placement) {
-        const labels={file_confirms_mm:'文件确认毫米',partial_file_labels_plus_api_request:'部分坐标有毫米标记，其余依据导出请求',
-          api_request_only:'请求单位为毫米，文件中缺少单位证据'};
-        if (c.coordinate_unit_requested!=='mm' || !Object.hasOwn(labels,c.coordinate_units_evidence)) return null;
-        rows.push(['坐标单位',labels[c.coordinate_units_evidence]]);
-      }
+      if (placement && !placementRows(c,rows)) return null;
       return rows;
     }
     if (format==='gerber_zip') {
@@ -542,6 +596,9 @@
               v.saved===true || v.error || v.issue || v.ok===false || v.state!=null) return null;
           rows.push(['导出前后','活动 PCB 源正文及规范化文件头一致']);
           note='未核查坐标单元格、坐标原点或器件覆盖。使用前请对照板上器件清单并确认实际单位和原点。';
+          tone='warn';
+        } else if (v.format==='pick_place_csv') {
+          note='仅统计导出表中的记录。未核对板上器件覆盖和坐标原点，使用前请另行复核。';
           tone='warn';
         } else if (v.format==='gerber_zip') {
           if (!v.format_check.recognized_drill_files) {

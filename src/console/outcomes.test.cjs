@@ -79,6 +79,47 @@ test("原生贴片工作簿回执只确认包结构、工作表关联和毫米�
   show("pcb.export",err("verify_failed"),s,["已发布，读回未通过"]);
   show("pcb.export",err("gerber_unit_mismatch"),s,null);
 });
+test("贴片 CSV 区分中心、参考点和焊盘单位，并核对位号、板面、贴片标记和角度统计",()=>{
+  const s={...editor,pcb_id:"b",format:"pick_place_csv",output:drive+"\\out\\贴片.csv"};
+  const pair=(columns,mm,other,unknown)=>({columns,explicit_mm_pairs:mm,non_mm_or_conflicting_pairs:other,
+    unit_unconfirmed_pairs:unknown,numeric_pairs:mm+other+unknown,unreadable_pairs:4-mm-other-unknown});
+  const pairs={mid:pair("both",2,0,2),reference:pair("both",1,1,1),pad:pair("partial",0,0,0)};
+  const summary={designators:{complete:true,distinct:3,duplicate_rows:1},
+    side:{column:"present",top:2,bottom:1,unknown:1},mount:{column:"present",smd:3,non_smd:1,unknown:0},
+    rotation:{column:"present",deg_0:1,deg_90:1,deg_180:0,deg_270:0,other:1,unknown:1},
+    coordinate_pairs:pairs,coordinate_origin_checked:false,component_inventory_compared:false};
+  const check={check:"placement_headers_and_numeric_coordinates",encoding:"UTF-8",data_rows:4,all_records_parsed:true,
+    component_inventory_compared:false,coordinate_unit_requested:"mm",explicit_mm_values:5,
+    coordinate_units_evidence:"partial_file_labels_plus_api_request",placement_summary:summary};
+  const receipt={editor,pcb:{id:s.pcb_id},format:s.format,bytes:320,sha256:digest,output:s.output,readback_verified:true,
+    source_stability:{canonical_header_equal:true,body_equal:true,body_utf16_units:42}};
+  const render=(c,expected=null)=>show("pcb.export",{...receipt,format_check:c},s,expected);
+  const view=render(check,["不同位号 3 · 重复行 1","顶面 2 · 底面 1 · 未知 1","贴片 3 · 非贴片 1",
+    "0° 1 · 90° 1","其他 1 · 未知 1","中心坐标单位部分轴值有毫米标记","中心坐标对数值 4 · 明确毫米 2 · 单位待核 2",
+    "参考点坐标对数值 3 · 明确毫米 1 · 单位待核 1 · 非毫米或冲突 1 · 不可读 1","焊盘坐标对仅有一轴",
+    "未核对板上器件覆盖和坐标原点"]);
+  assert.match(view.children[0].className,/is-warn/);
+  const limited={...summary,designators:{complete:false,distinct:null,duplicate_rows:null},
+    side:{column:"ambiguous",top:0,bottom:0,unknown:4},mount:{column:"missing",smd:0,non_smd:0,unknown:4},
+    coordinate_pairs:{...pairs,mid:pair("both",4,0,0),reference:pair("missing",0,0,0),pad:pair("ambiguous",0,0,0)}};
+  const bounded=render({...check,placement_summary:limited,coordinate_units_evidence:"file_confirms_mm",explicit_mm_values:8},
+    ["超出统计上限","板面列有歧义","贴片标记缺列","中心坐标单位文件确认毫米","参考点坐标对缺列","焊盘坐标对列有歧义"]);
+  assert.doesNotMatch(bounded.textContent,/重复行 0|不同位号 0|null/);
+  const emptyPair=columns=>({...pair(columns,0,0,0),unreadable_pairs:0});
+  render({...check,data_rows:0,coordinate_units_evidence:"file_confirms_mm",explicit_mm_values:0,
+    placement_summary:{...summary,designators:{complete:true,distinct:0,duplicate_rows:0},
+      side:{column:"missing",top:0,bottom:0,unknown:0},mount:{column:"missing",smd:0,non_smd:0,unknown:0},
+      rotation:{column:"missing",deg_0:0,deg_90:0,deg_180:0,deg_270:0,other:0,unknown:0},
+      coordinate_pairs:{mid:emptyPair("both"),pad:emptyPair("missing"),reference:emptyPair("missing")}}},
+    ["数据行0","表头标注毫米，无数据行","旋转角度缺列"]);
+  for(const patch of [{component_inventory_compared:true},{explicit_mm_values:7},{coordinate_units_evidence:"file_confirms_mm"},
+    {coordinate_units_evidence:"api_request_only"},{placement_summary:null}]) render({...check,...patch});
+  for(const patch of [{designators:{...summary.designators,distinct:4}},{designators:{...limited.designators,duplicate_rows:0}},
+    {side:{...summary.side,column:"missing"}},{mount:{...summary.mount,unknown:-1}},{rotation:{...summary.rotation,deg_90:0}},
+    {coordinate_origin_checked:true},{component_inventory_compared:true}]) render({...check,placement_summary:{...summary,...patch}});
+  for(const patch of [{mid:pair("both",2,1,1)},{mid:pair("both",2,0,1)},{reference:{...pairs.reference,explicit_mm_pairs:2}},
+    {pad:pair("partial",1,0,0)}]) render({...check,placement_summary:{...summary,coordinate_pairs:{...pairs,...patch}}});
+});
 test("结构预览、改名回执和创建中断只展示精确目标与备份锚点",()=>{
   const request={project:editor.project,project_id:editor.project_id,window_id:digest,document_id:"p",
     target_id:"b",kind:"rename_board",name:"主板"};
@@ -209,7 +250,7 @@ test("local exports expose omitted pages, native CSVs distinguish requested and 
   const csv={editor,pcb:{id:"b"},readback_verified:true,output,format:request.format,bytes:12,sha256:digest,
     source_stability:{canonical_header_equal:true,body_equal:true,body_utf16_units:42},format_check:{check:"placement_headers_and_numeric_coordinates",
       encoding:"UTF-8",data_rows:1,all_records_parsed:true,coordinate_unit_requested:"mm",coordinate_units_evidence:"api_request_only"}};
-  show("pcb.export",csv,request,["文件中缺少单位证据","UTF-8"]);
+  show("pcb.export",csv,request,["中心坐标未见单位标记","未核对板上器件覆盖和坐标原点","UTF-8"]);
   show("pcb.export",{...csv,format_check:{...csv.format_check,coordinate_units_evidence:"file_confirms_mm"}},request,["文件确认毫米"]);
   show("pcb.export",{...csv,editor:{...editor,project_id:"wrong"}},request,null);
   const schematic={editor,page:{id:"p"},bytes:12,sha256:digest,verified:true,output,format:"csv",
