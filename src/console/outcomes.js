@@ -618,6 +618,17 @@
       '文件已读回，未核验全部图页及器件的覆盖情况。'+(guarded?'编辑器可能同时保存待处理改动。':'宿主是否另行保存未知。');
   }
 
+  function exportTransfer(rows,t,bytes,limit,label='传输校验'){
+    if(!count(bytes)||!bytes||bytes>limit*1024*1024)return false;
+    const large=bytes>5*1024*1024;
+    if(!large&&t===undefined)return true;
+    if(!obj(t)||!count(t.payload_bytes)||!t.payload_bytes||t.blob_crc32_verified!==large)return false;
+    if(!large)return t.method==='inline_base64'&&t.payload_bytes===bytes;
+    if(t.method!=='zlib_base64'||t.payload_bytes>6225920)return false;
+    rows.push([label,'无损压缩后 '+t.payload_bytes+' 字节，原文长度和 CRC32 一致']);
+    return true;
+  }
+
   function reportOutcome(v,s) {
     if (!['html','json'].includes(s.format) || v.format!==s.format || !localPath(s.output) || !sameOutput(v.output,s.output) ||
         !matching(v.editor?.project_id,s.project_id) || !matching(v.editor.project,s.project) ||
@@ -631,6 +642,10 @@
     if(!Object.keys(fields).every(k=>count(summary[k])) || summary.expected!==(s.expected?.length??0))return null;
     const rows=[['报告文件',v.output],['格式',s.format.toUpperCase()],['工程',s.project],
       ...Object.entries(fields).map(([key,label])=>[label,summary[key]]),['网表 SHA-256',v.netlist_sha256],['报告 SHA-256',v.sha256]];
+    if(v.netlist_bytes!==undefined||v.netlist_transfer!==undefined){
+      if(!exportTransfer(rows,v.netlist_transfer,v.netlist_bytes,10,'网表传输校验'))return null;
+      rows.push(['网表原文字节数',v.netlist_bytes]);
+    }
     return answer('核查报告已写出并读回',rows,
       '用量来自原生网表中明确加入物料表的记录。未独立验证图页覆盖、采购库存或装配情况。编辑器可能同时保存待处理修改。','warn');
   }
@@ -685,17 +700,8 @@
     if (!matching(v.format,s.format) || !Object.hasOwn(formatNames,v.format) ||
         !localPath(s.output) || !sameOutput(v.output,s.output) || !hash(v.sha256) || !count(v.bytes) || v.bytes===0) return null;
     const rows=[['输出文件',v.output],['格式',formatNames[v.format]],['文件字节数',v.bytes]];
-    if(id==='pcb.export'){
-      const t=v.transfer, large=v.bytes>5*1024*1024;
-      if(v.bytes>(v.format==='assembly_step'?32:10)*1024*1024)return null;
-      if(large||t!==undefined){
-        if(!obj(t)||!count(t.payload_bytes)||!t.payload_bytes||t.blob_crc32_verified!==large)return null;
-        if(large){
-          if(t.method!=='zlib_base64'||t.payload_bytes>6225920)return null;
-          rows.push(['传输校验','无损压缩至 '+t.payload_bytes+' 字节，原文长度和 CRC32 一致']);
-        }else if(t.method!=='inline_base64'||t.payload_bytes!==v.bytes)return null;
-      }
-    }
+    if((id==='pcb.export'||id==='schematic.export') &&
+        !exportTransfer(rows,v.transfer,v.bytes,id==='pcb.export'&&v.format==='assembly_step'?32:10))return null;
     if (v.format==='pads_netlist_asc') return id==='pcb.export'?padsExport(v,s,rows):null;
     let note='', tone='good';
     if (id==='file.export') {
@@ -782,11 +788,12 @@
     const rows=[['返回代码',e.code]];
     if (native || file) rows.push(['请求计划',s.plan_id]);
     if (file || exporting) rows.push(['请求输出位置',output]);
-    if(id==='pcb.export' && ['transfer_too_large','transfer_unavailable','transfer_mismatch'].includes(e.code)){
-      if(s.window_id!=null&&!hash(s.window_id)||['editor','pcb','format','output','saved','format_check','transfer'].some(k=>Object.hasOwn(e,k)))return null;
+    if(['pcb.export','schematic.export','schematic.report'].includes(id) && ['transfer_too_large','transfer_unavailable','transfer_mismatch'].includes(e.code)){
+      if(s.window_id!=null&&!hash(s.window_id)||['editor','pcb','page','format','output','saved','format_check','transfer','netlist_transfer','save_effect'].some(k=>Object.hasOwn(e,k)))return null;
       const why={transfer_too_large:'压缩后仍超过桌面 CLI 的回包限额。可在 EDA 中手动导出。',
         transfer_unavailable:'桌面无法压缩这份导出物。可在 EDA 中手动导出。',
         transfer_mismatch:'无法验证压缩数据、原文长度或校验和。请先核对桌面状态。'};
+      if(id!=='pcb.export')return answer('原理图文件未发布',rows,why[e.code]+'原生接口可能已保存待处理修改。请先核对编辑器状态。','warn');
       return answer('PCB 导出文件未发布',rows,why[e.code],'warn');
     }
     if(id==='pcb.export' && s.format==='assembly_step' && ['too_large','step_entity_limit','unexpected_format'].includes(e.code)){

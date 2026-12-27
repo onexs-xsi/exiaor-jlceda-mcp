@@ -77,16 +77,16 @@ const answer=await readPage(async () => {
     } else if(bytes[0]===80 && bytes[1]===75 && bytes[2]===3 && bytes[3]===4) {
         return {issue:["png","pdf","svg"].includes(format)?"drawing_archive":"invalid_file"};
     }
-    let raw = "";
-    for(let i=0;i<bytes.length;i+=8192)
-        raw += String.fromCharCode(...bytes.subarray(i,i+8192));
+    const payload=size>5*1024*1024?await compressExport(file,bytes,size):encodeSmallExport(bytes);
+    if(payload.issue)return payload;
+    bytes=null;
     const after=await snapshot().catch(()=>null);
     if(!after || after.header!==before.header || after.body!==before.body ||
         after.parent!==before.parent || !equal(after.siblings,before.siblings) ||
         (guarded && !await confirmSaveBinding(query.save_binding,false)))
         return {issue:"export_revision_changed"};
     return {
-        encoded:btoa(raw),size,content,method,scope,schematic_id,
+        ...payload,size,content,method,scope,schematic_id,
         schematic_page_ids:before.siblings.map(([id])=>id),
         source_stability:{body_equal:true,canonical_header_equal:true,inventory_equal:true,
             started_at,finished_at:new Date().toISOString(),body_utf16_units:before.body.length,

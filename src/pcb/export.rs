@@ -2,7 +2,7 @@
 pub(super) mod csv;
 mod pads;
 mod step;
-mod transfer;
+use crate::export::transfer::{self, crc32};
 use std::{
     collections::{BTreeMap, HashSet},
     path::PathBuf,
@@ -29,6 +29,8 @@ const SCRIPT: &str = concat!(
     include_str!("../editor/pcb_netlist.js"),
     "\n",
     include_str!("../export/workbook.js"),
+    "\n",
+    include_str!("../export/transfer.js"),
     "\n",
     include_str!("../editor/pcb_export.js")
 );
@@ -292,26 +294,6 @@ impl Action for Export {
     }
 }
 
-pub(crate) fn crc32(bytes: &[u8]) -> u32 {
-    const TABLE: [u32; 256] = {
-        let mut table = [0u32; 256];
-        let mut i = 0;
-        while i < 256 {
-            let mut word = i as u32;
-            let mut bit = 0;
-            while bit < 8 {
-                word = (word >> 1) ^ if word & 1 == 1 { 0xedb88320 } else { 0 };
-                bit += 1;
-            }
-            table[i] = word;
-            i += 1;
-        }
-        table
-    };
-    !bytes.iter().fold(u32::MAX, |crc, b| {
-        (crc >> 8) ^ TABLE[((crc ^ u32::from(*b)) & 255) as usize]
-    })
-}
 pub(crate) fn bom_csv(bytes: &[u8]) -> Option<Value> {
     csv::validate(bytes, false)
 }

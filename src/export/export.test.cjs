@@ -2,13 +2,13 @@ const {test}=require("node:test");
 const assert=require("node:assert/strict");
 const {readFileSync}=require("node:fs");
 const {join}=require("node:path");
-const {crc32,deflateRawSync}=require("node:zlib");
+const {crc32,deflateRawSync,inflateSync}=require("node:zlib");
 const read=name=>readFileSync(join(__dirname,name+".js"),"utf8");
 const Async=Object.getPrototypeOf(async()=>{}).constructor;
 const shared=["desktop","tab_inventory","save_scope","page","source_guard"].map(n=>read("../editor/"+n)).join("\n");
 const make=tail=>new Async("eda","req","uuid","friendlyName","version",shared+"\n"+tail);
 const getBinding=make("return (await saveScene(page.uuid)).binding;");
-const run=make(read("workbook")+"\n"+read("../editor/export"));
+const run=make(read("workbook")+"\n"+read("transfer")+"\n"+read("../editor/export"));
 
 function scene(format="pdf",scope="page"){
     const doc={uuid:"p",tabId:"tab",documentType:1,parentProjectUuid:"pr"};
@@ -43,6 +43,22 @@ function scene(format="pdf",scope="page"){
     const invoke=fn=>fn(eda,{input},"pr","Project","test");
     return {doc,calls,model,pages,tabs,input,factory,read:()=>invoke(run),confirm:async()=>{input.save_binding=await invoke(getBinding);}};
 }
+
+test("a large scoped drawing uses a single generator call and lossless transfer after confirmation",async()=>{
+    const f=scene("pdf","schematic");
+    await f.confirm();
+    f.model.bytes=Buffer.alloc(7*1024*1024,65);
+    const result=await f.read();
+    assert.equal(result.scope,"schematic");
+    assert.equal(f.calls.length,1);
+    assert.equal(result.size,f.model.bytes.length);
+    assert.equal(result.transfer.method,"zlib_base64");
+    assert.equal(result.transfer.crc32,crc32(f.model.bytes));
+    assert.deepEqual(inflateSync(Buffer.from(result.encoded,"base64")),f.model.bytes);
+    f.model.onExport=()=>{f.model.body+="revision changed";};
+    assert.equal((await f.read()).issue,"export_revision_changed");
+    assert.equal(f.calls.length,2);
+});
 
 test("bound drawings use exactly the selected scope and reject unavailable APIs without fallback",async()=>{
     for(const scope of ["page","schematic"]){

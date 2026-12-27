@@ -3,8 +3,9 @@ use serde_json::{Value, json};
 
 use super::Format;
 use crate::{
+    export::transfer::crc32,
     json_input::Unique,
-    pcb::export::{bom_csv, crc32, png_size},
+    pcb::export::{bom_csv, png_size},
 };
 
 fn contains(bytes: &[u8], token: &[u8]) -> bool {

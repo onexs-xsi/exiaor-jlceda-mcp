@@ -215,7 +215,7 @@
     output: ['新导出文件', '提供带匹配扩展名的本机绝对文件路径。父目录须已存在，不覆盖已有文件。']
   });
   add('schematic.export', {
-    format: ['导出格式', 'PNG、SVG 或 PDF 导出图纸。物料 CSV、XLSX 与网表 JSON 使用原理图上下文。'],
+    format: ['导出格式', 'PNG、SVG 或 PDF 导出图纸。物料 CSV、XLSX 与网表 JSON 使用原理图上下文。原文最多 10 MiB，超过 5 MiB 须能无损压缩至 CLI 回包范围。'],
     scope:['请求范围','PNG 与 SVG 留空使用宿主默认范围。PDF 默认当前页。物料和网表不能限定单页。'],
     schematic_id:['原理图标识','如提供，须与当前页的上级原理图一致。']
   });

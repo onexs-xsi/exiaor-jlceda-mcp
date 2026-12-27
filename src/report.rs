@@ -188,6 +188,10 @@ fn generate(
         .as_object_mut()
         .ok_or(INVALID)?
         .remove("format_check");
+    if let Some(info) = receipt.as_object_mut().and_then(|r| r.remove("transfer")) {
+        receipt["netlist_transfer"] = info;
+    }
+    receipt["netlist_bytes"] = json!(bytes.len());
     receipt["netlist_sha256"] = json!(digest);
     receipt["netlist_version"] = doc["version"].clone();
     receipt["summary"] = report["summary"].take();

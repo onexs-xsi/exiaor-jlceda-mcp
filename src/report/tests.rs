@@ -213,6 +213,9 @@ fn publish_checks_readback_and_rejects_an_intervening_destination() {
     let path = dir.path().join("器件核对.html");
     let checked = outputs::check_file(&path, "html").unwrap();
     let mut meta = receipt();
+    let source_bytes = sample().to_string().len();
+    meta["transfer"] = json!({"method":"inline_base64","payload_bytes":source_bytes,
+        "blob_crc32_verified":false});
     let bytes = generate(
         sample().to_string().as_bytes(),
         &mut meta,
@@ -222,6 +225,10 @@ fn publish_checks_readback_and_rejects_an_intervening_destination() {
     .unwrap();
     let result = export::publish(&path, &checked, "html", &bytes, meta.clone()).unwrap();
     assert_eq!(result["sha256"], outputs::sha256(&fs::read(&path).unwrap()));
+    assert_eq!(result["netlist_bytes"], source_bytes);
+    assert_eq!(result["netlist_transfer"]["payload_bytes"], source_bytes);
+    assert!(result.get("transfer").is_none());
+    assert_eq!(result["bytes"], bytes.len());
     assert_eq!(result["verified"], true);
     let other = dir.path().join("other.html");
     let checked = outputs::check_file(&other, "html").unwrap();

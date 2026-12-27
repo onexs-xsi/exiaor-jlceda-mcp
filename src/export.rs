@@ -1,10 +1,10 @@
 //! Publish one checked native file. Some host generators may also save edits.
 mod formats;
+pub(crate) mod transfer;
 pub(crate) use formats::workbook;
 #[cfg(test)]
 mod tests;
 
-use base64::{Engine, engine::general_purpose::STANDARD};
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -32,6 +32,8 @@ const EXPORT: &str = concat!(
     include_str!("editor/source_guard.js"),
     "\n",
     include_str!("export/workbook.js"),
+    "\n",
+    include_str!("export/transfer.js"),
     "\n",
     include_str!("editor/export.js")
 );
@@ -188,6 +190,18 @@ fn issue(reason: &str) -> Problem {
         "too_large" => (
             "too_large",
             "Native file exceeds the 10 MiB export limit. No file published. Check the editor for a possible native save before reducing the scope.",
+        ),
+        "transfer_too_large" => (
+            "transfer_too_large",
+            "The compressed export exceeds the desktop CLI reply budget. No file published. Check the editor for a possible native save.",
+        ),
+        "transfer_unavailable" => (
+            "transfer_unavailable",
+            "The desktop could not compress this file. No file published. Check the editor for a possible native save.",
+        ),
+        "transfer_mismatch" => (
+            "transfer_mismatch",
+            "Compressed data, size or checksum verification failed. No file published. Check the editor for a possible native save.",
         ),
         "invalid_file" => return UNEXPECTED,
         _ => return page_error(reason),
@@ -355,7 +369,7 @@ impl Export {
         } else {
             None
         };
-        let (info,data)=editor::invoke_evidenced(
+        let (info,mut data)=editor::invoke_evidenced(
             &target,
             EXPORT,
             json!({"page_id":origin.page_id,"schematic_id":origin.schematic_id,"scope":plan.scope,
@@ -368,19 +382,20 @@ impl Export {
                 Problem { message: "Could not bind the returned file to this page and parent. No file published. Check the editor for a possible native save before retrying.", ..err }
             } else { err }
         })?;
-        let bytes = STANDARD
-            .decode(data["encoded"].as_str().ok_or(UNEXPECTED)?)
-            .map_err(|_| UNEXPECTED)?;
-        if data["size"] != bytes.len() || bytes.len() > MAX_BYTES || bytes.is_empty() {
-            return Err(UNEXPECTED);
-        }
+        let (bytes, transfer) = transfer::decode(&mut data, MAX_BYTES).map_err(|err| {
+            if err.code == "transfer_mismatch" {
+                issue("transfer_mismatch")
+            } else {
+                UNEXPECTED
+            }
+        })?;
         let check = self
             .format
             .check(&bytes, &data["content"], &origin.project_id)
             .ok_or(UNEXPECTED)?;
         Ok((
             bytes,
-            json!({"editor":info,"page":data["page"],"format_check":check,
+            json!({"editor":info,"page":data["page"],"format_check":check,"transfer":transfer,
             "scope":plan.scope,"scope_basis":plan.basis,"schematic_id":data["schematic_id"],
             "page_ids":page_ids,"coverage_verified":false,"source_stability":data["source_stability"],
             "save_scope":snapshot.map(|s|s.summary),

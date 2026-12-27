@@ -16,7 +16,28 @@ const MISMATCH: Problem = Problem {
     message: "The compressed export failed decoding, size or checksum checks. No file was published.",
 };
 
-pub(super) fn decode(data: &mut Value, limit: usize) -> Result<(Vec<u8>, Value), Problem> {
+pub(crate) fn crc32(bytes: &[u8]) -> u32 {
+    const TABLE: [u32; 256] = {
+        let mut table = [0u32; 256];
+        let mut i = 0;
+        while i < 256 {
+            let mut word = i as u32;
+            let mut bit = 0;
+            while bit < 8 {
+                word = (word >> 1) ^ if word & 1 == 1 { 0xedb88320 } else { 0 };
+                bit += 1;
+            }
+            table[i] = word;
+            i += 1;
+        }
+        table
+    };
+    !bytes.iter().fold(u32::MAX, |crc, b| {
+        (crc >> 8) ^ TABLE[((crc ^ u32::from(*b)) & 255) as usize]
+    })
+}
+
+pub(crate) fn decode(data: &mut Value, limit: usize) -> Result<(Vec<u8>, Value), Problem> {
     let size = data["size"]
         .as_u64()
         .filter(|n| *n > 0 && *n <= limit as u64)
@@ -71,7 +92,7 @@ fn unpack(packed: &[u8], size: usize, crc: u32) -> Result<Vec<u8>, Problem> {
         return Err(MISMATCH);
     }
     bytes.truncate(size);
-    if super::crc32(&bytes) != crc {
+    if crc32(&bytes) != crc {
         return Err(MISMATCH);
     }
     Ok(bytes)
@@ -86,7 +107,7 @@ mod tests {
     fn verifies_exactly_one_native_payload_and_both_checksums() {
         let original = b"DATA;\n#1 = PRODUCT('A','','',());\nENDSEC;\n";
         let size = original.len();
-        let crc = super::super::crc32(original);
+        let crc = crc32(original);
         let mut data = compress_to_vec_zlib(original, 6);
         assert_eq!(unpack(&data, size, crc).unwrap(), original);
         assert!(unpack(&data, size, crc ^ 1).is_err());
@@ -105,14 +126,14 @@ mod tests {
         let original = vec![42; INLINE_LIMIT + 1];
         let packed = compress_to_vec_zlib(&original, 1);
         let mut data = json!({"size":original.len(),"encoded":STANDARD.encode(&packed),
-            "transfer":{"method":"zlib_base64","crc32":super::super::crc32(&original)}});
+            "transfer":{"method":"zlib_base64","crc32":crc32(&original)}});
         assert!(decode(&mut data.clone(), INLINE_LIMIT).is_err());
-        let (bytes, info) = decode(&mut data.clone(), super::super::MAX_STEP_BYTES).unwrap();
+        let (bytes, info) = decode(&mut data.clone(), 32 * 1024 * 1024).unwrap();
         assert_eq!(bytes, original);
         assert_eq!(info["payload_bytes"], packed.len());
         assert_eq!(info["blob_crc32_verified"], true);
         data.as_object_mut().unwrap().remove("transfer");
-        assert!(decode(&mut data, super::super::MAX_STEP_BYTES).is_err());
+        assert!(decode(&mut data, 32 * 1024 * 1024).is_err());
         let (small, info) = decode(&mut json!({"size":3,"encoded":"YWJj"}), 3).unwrap();
         assert_eq!(small, b"abc");
         assert_eq!(info["method"], "inline_base64");

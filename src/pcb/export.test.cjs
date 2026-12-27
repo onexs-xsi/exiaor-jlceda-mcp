@@ -5,7 +5,7 @@ const {join} = require("node:path");
 const {deflateRawSync,deflateSync,inflateSync,crc32}=require("node:zlib");
 const read = name => readFileSync(join(__dirname,"..","editor",name),"utf8");
 const Async = Object.getPrototypeOf(async () => {}).constructor;
-const run = new Async("eda","req","uuid","CompressionStream",["pcb_guard.js","source_guard.js","../export/workbook.js","pcb_export.js"].map(read).join("\n"));
+const run = new Async("eda","req","uuid","CompressionStream",["pcb_guard.js","source_guard.js","../export/workbook.js","../export/transfer.js","pcb_export.js"].map(read).join("\n"));
 const rawSource='{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"board","version":1}|\n{"type":"CANVAS"}||{}|\n';
 const gerber=Buffer.from("G04 sample*\n%FSLAX45Y45*%\n%MOMM*%\nM02*\n");
 function zip(payload=gerber,method=8,name="layer.gtl",size=payload.length) {

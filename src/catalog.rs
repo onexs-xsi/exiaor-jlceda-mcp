@@ -479,7 +479,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::report::Report>(
             "schematic.report",
             Channel::Cli,
-            "Write one new standalone HTML or JSON review (up to 32 MiB) from a native schematic netlist. Compare expected supplier codes, quantities, models and footprints. Check missing or repeated designators, groups and net findings. The editor may save pending edits. First review editor.save_scope and pass confirmed_scope. No guarantee of complete page coverage, inventory or electrical correctness.",
+            "Write one new standalone HTML or JSON review (up to 32 MiB) from a native schematic netlist (10 MiB maximum, compressed in memory above 5 MiB subject to CLI reply limits). Compare expected supplier codes, quantities, models and footprints. Check missing or repeated designators, groups and net findings. The editor may save pending edits. First review editor.save_scope and pass confirmed_scope. No guarantee of complete page coverage, inventory or electrical correctness.",
             "schematic report review BOM bill of materials expected supplier part quantity conflict duplicate components html json 物料报告 设计报告 核对用量 预期物料 物料冲突 型号冲突 清单报告 原理图报告 导出报告 离线报告 缺失料号 重复位号 数量对照",
             &[
                 "editor",
@@ -499,13 +499,15 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "verified",
                 "netlist_version",
                 "netlist_sha256",
+                "netlist_bytes",
+                "netlist_transfer",
                 "summary",
             ],
         ),
         entry::<crate::export::Export>(
             "schematic.export",
             Channel::Cli,
-            "Export one native drawing (PNG, SVG or supported PDF), BOM (CSV/XLSX) or netlist (JSON) from an active page to a new absolute file, up to 10 MiB. PDF, SVG, JSON and scoped PNG may save pending edits. Review editor.save_scope and pass confirmed_scope for these. Rechecks the file and active source, without proving all-page coverage.",
+            "Export one native drawing (PNG, SVG or supported PDF), BOM (CSV/XLSX) or netlist (JSON) from an active page to a new absolute file, up to 10 MiB. Above 5 MiB the losslessly compressed export and evidence must fit the desktop CLI response. PDF, SVG, JSON and scoped PNG may save pending edits. Review editor.save_scope and pass confirmed_scope for these. Rechecks the file and active source, without proving all-page coverage.",
             "schematic export image drawing png svg bom csv json netlist 原理图导出 导出原理图 导出物料表 导出图片 图面 物料表 导出网表 图片 资料 pdf xlsx 指定图页 整图导出 原理图PDF 导出BOM 物料表格 图纸导出",
             &[
                 "editor",
@@ -516,6 +518,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "sha256",
                 "verified",
                 "format_check",
+                "transfer",
                 "scope",
                 "scope_basis",
                 "schematic_id",
