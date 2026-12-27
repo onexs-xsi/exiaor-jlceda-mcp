@@ -56,6 +56,14 @@ fn parameters<T: DeserializeOwned>(args: Value) -> Result<Parameters<T>, Problem
 #[derive(Default)]
 pub(super) struct Support {
     preview: Option<(String, String, String)>,
+    update_plan: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Stage {
+    request: crate::update::Request,
+    plan_id: String,
 }
 
 impl Support {
@@ -140,6 +148,29 @@ async fn invoke(
     } = serde_json::from_value(envelope).map_err(|_| INVALID)?;
     let args = Value::Object(args);
     Ok(match op.as_str() {
+        "update_status" if !confirmed && args == json!({}) => {
+            CallToolResult::structured(crate::update::status()?)
+        }
+        "update_inspect" if !confirmed => {
+            local.update_plan = None;
+            let request: crate::update::Request =
+                serde_json::from_value(args).map_err(|_| BAD_ARGS)?;
+            let result = request.check(None)?;
+            local.update_plan = result["plan_id"].as_str().map(String::from);
+            CallToolResult::structured(result)
+        }
+        "update_stage" if !confirmed => return Err(UNCONFIRMED),
+        "update_stage" => {
+            let previous = local.update_plan.take();
+            let Stage { request, plan_id } = serde_json::from_value(args).map_err(|_| BAD_ARGS)?;
+            if previous.as_deref() != Some(&plan_id) {
+                return Err(Problem {
+                    code: "update_changed",
+                    message: "Review this package in the current console before staging.",
+                });
+            }
+            CallToolResult::structured(request.check(Some(&plan_id))?)
+        }
         "support_probe" | "support_history" | "support_preview" | "support_resume"
         | "support_clear" | "support_send" => {
             CallToolResult::structured(local.request(&op, args, confirmed)?)

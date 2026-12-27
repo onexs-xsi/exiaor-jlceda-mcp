@@ -1,0 +1,245 @@
+//! The trusted digest covers the complete local manifest. Only fixed member
+//! names are accepted. No member name, path or URL is resolved from package data.
+use std::{fs, io::Read, path::Path};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::TARGET;
+use crate::{
+    NAME, VERSION,
+    catalog::Problem,
+    json_input,
+    outputs::{self, local},
+};
+
+pub(super) const MAX_PROGRAM: u64 = 256 * 1024 * 1024;
+const MANIFEST: &str = "update.json";
+const EXE: &str = "exiaor-jlceda-mcp.exe";
+const NOTICES: &str = "THIRD-PARTY-NOTICES.txt";
+const INVENTORY: &str = "THIRD-PARTY-COMPONENTS.json";
+const INPUT: Problem = Problem {
+    code: "invalid_update_file",
+    message: "Use an existing, bounded, regular local file in a plain directory. Keep all package members together.",
+};
+const INVALID: Problem = Problem {
+    code: "invalid_update_manifest",
+    message: "Check update.json, the application, repository, file declarations and matching component inventory.",
+};
+pub(super) const INCOMPATIBLE: Problem = Problem {
+    code: "incompatible_update",
+    message: "This package must be a Windows x64 MSVC build with the same desktop feature as this program.",
+};
+const MISMATCH: Problem = Problem {
+    code: "update_digest_mismatch",
+    message: "A size or SHA-256 differs. Check the manifest digest against an independent trusted source.",
+};
+const VERSION_ORDER: Problem = Problem {
+    code: "update_not_newer",
+    message: "Only a strictly higher numeric release version with a different executable can be staged.",
+};
+
+pub(super) fn read(path: &Path, limit: u64) -> Result<Vec<u8>, Problem> {
+    let path = local::checked_leaf(path).map_err(|_| INPUT)?;
+    let size = fs::symlink_metadata(&path).map_err(|_| INPUT)?.len();
+    if !(1..=limit).contains(&size) || !local::regular_file(&path, size) {
+        return Err(INPUT);
+    }
+    let mut data = Vec::new();
+    fs::File::open(&path)
+        .map_err(|_| INPUT)?
+        .take(size + 1)
+        .read_to_end(&mut data)
+        .map_err(|_| INPUT)?;
+    if data.len() as u64 != size || !local::regular_file(&path, size) {
+        return Err(INPUT);
+    }
+    Ok(data)
+}
+
+pub(super) fn hex(s: &str, len: usize) -> bool {
+    s.len() == len
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+}
+
+fn version(s: &str) -> Result<[u32; 3], Problem> {
+    let mut parts = s.split('.');
+    let mut v = [0; 3];
+    for value in &mut v {
+        let text = parts.next().ok_or(INVALID)?;
+        *value = text.parse().map_err(|_| INVALID)?;
+        if text != value.to_string() {
+            return Err(INVALID);
+        }
+    }
+    if parts.next().is_some() {
+        return Err(INVALID);
+    }
+    Ok(v)
+}
+
+// Check PE signature, AMD64 machine type, executable (not DLL) flag and PE32+.
+// These checks describe the container, not its origin or runtime behavior.
+fn executable(data: &[u8]) -> bool {
+    if data.len() < 64 || !data.starts_with(b"MZ") {
+        return false;
+    }
+    let offset = u32::from_le_bytes(data[60..64].try_into().unwrap()) as usize;
+    let Some(h) = data.get(offset..) else {
+        return false;
+    };
+    if offset < 64 || h.len() < 26 || !h.starts_with(b"PE\0\0\x64\x86") || h[24..26] != [0x0b, 0x02]
+    {
+        return false;
+    }
+    let word = |n: usize| u16::from_le_bytes([h[n], h[n + 1]]);
+    let optional = word(20) as usize;
+    word(22) & 0x2002 == 2
+        && word(6) > 0
+        && optional >= 112
+        && h.len() >= 24 + optional + 40 * word(6) as usize
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct FileEntry {
+    bytes: u64,
+    sha256: String,
+}
+
+impl FileEntry {
+    fn load(&self, path: &Path, limit: u64) -> Result<Vec<u8>, Problem> {
+        if !hex(&self.sha256, 64) || !(1..=limit).contains(&self.bytes) {
+            return Err(INVALID);
+        }
+        let data = read(path, limit)?;
+        if self.bytes != data.len() as u64 || self.sha256 != outputs::sha256(&data) {
+            return Err(MISMATCH);
+        }
+        Ok(data)
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    schema: u32,
+    name: String,
+    repository: String,
+    version: String,
+    revision: String,
+    target: String,
+    desktop: bool,
+    program: FileEntry,
+    inventory: FileEntry,
+    notices: FileEntry,
+}
+
+pub(super) struct Package {
+    manifest: Manifest,
+    files: [(&'static str, Vec<u8>); 4],
+}
+
+impl Package {
+    pub(super) fn load(path: &Path, trusted: &str, current: &Value) -> Result<Self, Problem> {
+        if path.file_name() != Some(MANIFEST.as_ref()) || !hex(trusted, 64) {
+            return Err(INVALID);
+        }
+        let raw = read(path, 16 * 1024)?;
+        if outputs::sha256(&raw) != trusted {
+            return Err(MISMATCH);
+        }
+        let manifest: Manifest =
+            serde_json::from_value(json_input::parse(&raw).ok_or(INVALID)?).map_err(|_| INVALID)?;
+        if manifest.schema != 1
+            || manifest.name != NAME
+            || manifest.repository != env!("CARGO_PKG_REPOSITORY")
+            || !hex(&manifest.revision, 40)
+            || manifest.revision.bytes().all(|c| c == b'0')
+        {
+            return Err(INVALID);
+        }
+        if manifest.target != TARGET || current["desktop"] != manifest.desktop {
+            return Err(INCOMPATIBLE);
+        }
+        if version(&manifest.version)? <= version(VERSION)?
+            || current["sha256"] == manifest.program.sha256
+        {
+            return Err(VERSION_ORDER);
+        }
+        let base = path.parent().ok_or(INPUT)?;
+        let inventory = manifest
+            .inventory
+            .load(&base.join(INVENTORY), 8 * 1024 * 1024)?;
+        let report = json_input::parse(&inventory).ok_or(INVALID)?;
+        let app = &report["application"];
+        if report["format_version"] != 1
+            || report["target"] != TARGET
+            || app["name"] != NAME
+            || app["version"] != manifest.version
+            || app["desktop"] != manifest.desktop
+            || !report["components"]
+                .as_array()
+                .is_some_and(|rows| !rows.is_empty())
+        {
+            return Err(INVALID);
+        }
+        let notices = manifest
+            .notices
+            .load(&base.join(NOTICES), 16 * 1024 * 1024)?;
+        let notice = std::str::from_utf8(&notices).map_err(|_| INVALID)?;
+        if !notice
+            .lines()
+            .take(6)
+            .any(|line| line.contains(&format!("{NAME} {}  /  {TARGET}", manifest.version)))
+        {
+            return Err(INVALID);
+        }
+        let program = manifest.program.load(&base.join(EXE), MAX_PROGRAM)?;
+        if !executable(&program) {
+            return Err(INCOMPATIBLE);
+        }
+        Ok(Self {
+            manifest,
+            files: [
+                (NOTICES, notices),
+                (INVENTORY, inventory),
+                (MANIFEST, raw),
+                (EXE, program),
+            ],
+        })
+    }
+
+    pub(super) fn summary(&self) -> Value {
+        json!(&self.manifest)
+    }
+
+    pub(super) fn publish(&self, dest: &Path) -> Result<(), Problem> {
+        // Publish the executable last. Each member comes from the inspected
+        // bytes, not from a second, potentially different source file.
+        for (name, bytes) in &self.files {
+            outputs::publish(&dest.join(name), bytes)?;
+        }
+        let entries = fs::read_dir(dest).map_err(|_| INPUT)?;
+        let mut count = 0;
+        for entry in entries {
+            let item = entry.map_err(|_| INPUT)?;
+            let Some((_, bytes)) = self
+                .files
+                .iter()
+                .find(|(name, _)| item.file_name() == *name)
+            else {
+                return Err(INPUT);
+            };
+            if !local::regular_file(&item.path(), bytes.len() as u64) {
+                return Err(INPUT);
+            }
+            count += 1;
+        }
+        if count != self.files.len() {
+            return Err(INPUT);
+        }
+        Ok(())
+    }
+}

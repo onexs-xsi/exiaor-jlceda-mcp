@@ -77,6 +77,10 @@ python -B packaging/test_notices.py
 
 将 `THIRD-PARTY-NOTICES.txt` 和 `THIRD-PARTY-COMPONENTS.json` 随同该次构建的程序分发。生成器按构建记录和锁文件核对依赖，包含构建脚本和过程宏。现有同名文件不会被覆盖。原始构建记录含有本机路径，仅供本机核对。
 
+### 核对本机版本与离线升级包
+
+在「客户端接入 → 版本与升级」或用 `update status` 查看本机程序摘要。取得独立可信的清单 SHA-256 后，可用 `update inspect` 预览，再用 `update stage` 将核验过的程序和许可文件暂存到新目录。全程不联网、不启动候选程序、不切换客户端。见[离线升级与交接](docs/offline-update.md)。
+
 ## 读取已打开的工程
 
 已在 Windows 桌面版 V4.1.140 的在线窗口验证。离线窗口只做过模拟测试。请先在桌面 EDA 中打开目标工程。以下 PowerShell 7 示例在运行时询问工程名称，通过标准输入传给工具。

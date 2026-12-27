@@ -1,0 +1,175 @@
+//! Offline package inspection and side-by-side staging. Never start the
+//! candidate, modify a client or replace the executable running this command.
+mod bundle;
+#[cfg(test)]
+mod tests;
+
+use std::{
+    fs,
+    io::{self, Write},
+    path::Path,
+    process::ExitCode,
+};
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::{
+    NAME, VERSION, build_info,
+    catalog::{Outcome, Problem},
+    outputs::{self, local},
+};
+
+const TARGET: &str = "x86_64-pc-windows-msvc";
+const SUPPORTED: bool = cfg!(all(
+    target_os = "windows",
+    target_arch = "x86_64",
+    target_env = "msvc"
+));
+const USAGE: Problem = Problem {
+    code: "invalid_arguments",
+    message: "Use update status, inspect or stage. See --help for the required paths and hashes.",
+};
+const STALE: Problem = Problem {
+    code: "update_changed",
+    message: "The reviewed update does not match. Inspect the package and destination again.",
+};
+const PARTIAL: Problem = Problem {
+    code: "update_incomplete",
+    message: "A new directory was reserved but staging could not be verified. Do not use it. No activation was attempted.",
+};
+
+pub(crate) fn help() {
+    println!("
+Offline update preparation (no network, installation, client edits or launches):
+  {NAME} update status
+  {NAME} update inspect --manifest <absolute update.json> --sha256 <trusted manifest digest> --dest <new directory>
+  {NAME} update stage --manifest <absolute update.json> --sha256 <trusted manifest digest> --dest <new directory> --expect-plan <plan_id>
+Obtain the manifest SHA-256 independently. Inspect is read-only. Stage repeats the
+checks and copies only the four verified files to a fresh local directory.");
+}
+
+pub(crate) fn status() -> Outcome {
+    const CURRENT: Problem = Problem {
+        code: "current_program_unavailable",
+        message: "Cannot read the current executable as a regular local file.",
+    };
+    let file = std::env::current_exe().map_err(|_| CURRENT)?;
+    let bytes = bundle::read(&file, bundle::MAX_PROGRAM).map_err(|_| CURRENT)?;
+    Ok(json!({
+        "name":NAME, "version":VERSION, "revision":build_info::source_revision(),
+        "desktop":build_info::DESKTOP, "sha256":outputs::sha256(&bytes), "bytes":bytes.len(),
+        "target":SUPPORTED.then_some(TARGET), "staging_supported":SUPPORTED,
+        "mode":"local_only", "network_checked":false, "activation_supported":false
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Request {
+    manifest: String,
+    sha256: String,
+    dest: String,
+}
+
+impl Request {
+    pub(crate) fn check(&self, plan: Option<&str>) -> Outcome {
+        if !SUPPORTED {
+            return Err(bundle::INCOMPATIBLE);
+        }
+        self.prepare(status()?, plan)
+    }
+
+    fn prepare(&self, current: Value, expected: Option<&str>) -> Outcome {
+        let dest = local::destination(Path::new(&self.dest))?;
+        let path = Path::new(&self.manifest);
+        let package = bundle::Package::load(path, &self.sha256, &current)?;
+        let mut review = json!({
+            "operation":"stage_update", "current":current, "candidate":package.summary(),
+            "manifest":self.manifest,"manifest_sha256":self.sha256,"destination":self.dest,
+            "verified":true, "staged":false, "activated":false, "client_changed":false,
+            "candidate_executed":false,"network_used":false
+        });
+        // Bind both the original user input and the checked filesystem locations.
+        let digest = outputs::sha256(
+            &serde_json::to_vec(&(&review, &dest, local::checked_leaf(path)?))
+                .map_err(|_| USAGE)?,
+        );
+        review["plan_id"] = json!(digest);
+        let Some(id) = expected else {
+            return Ok(review);
+        };
+        if id != digest {
+            return Err(STALE);
+        }
+        if local::destination(Path::new(&self.dest))? != dest {
+            return Err(STALE);
+        }
+        // Do not clean up on failure. Another writer could own a competing file.
+        fs::create_dir(&dest).map_err(|err| {
+            if err.kind() == io::ErrorKind::AlreadyExists {
+                outputs::EXISTS
+            } else {
+                outputs::INVALID_PATH
+            }
+        })?;
+        package.publish(&dest).map_err(|_| PARTIAL)?;
+        review["staged"] = json!(true);
+        Ok(review)
+    }
+}
+
+fn execute(options: &[&str]) -> Outcome {
+    match options {
+        ["status"] => status(),
+        [
+            op,
+            "--manifest",
+            manifest,
+            "--sha256",
+            sha256,
+            "--dest",
+            dest,
+            rest @ ..,
+        ] => {
+            let expected = match (*op, rest) {
+                ("inspect", []) => None,
+                ("stage", ["--expect-plan", id]) if bundle::hex(id, 64) => Some(*id),
+                _ => return Err(USAGE),
+            };
+            Request {
+                manifest: (*manifest).into(),
+                sha256: (*sha256).into(),
+                dest: (*dest).into(),
+            }
+            .check(expected)
+        }
+        _ => Err(USAGE),
+    }
+}
+
+pub(crate) fn run(options: &[&str]) -> ExitCode {
+    match execute(options) {
+        Ok(v) if writeln!(io::stdout().lock(), "{v}").is_ok() => ExitCode::SUCCESS,
+        Ok(_) => {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "{}",
+                json!({"code":"output_interrupted","message":"Check the destination before retrying."})
+            );
+            ExitCode::FAILURE
+        }
+        Err(problem) => {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "{}",
+                json!({"code":problem.code,"message":problem.message})
+            );
+            if problem == USAGE {
+                ExitCode::from(2)
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+    }
+}

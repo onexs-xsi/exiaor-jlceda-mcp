@@ -1,6 +1,19 @@
 use super::*;
 
 #[tokio::test]
+async fn staging_requires_a_local_preview_and_explicit_confirmation() {
+    let server = Server::default();
+    let args = json!({"request":{"manifest":"private","dest":"folder","sha256":"b".repeat(64)},"plan_id":"a".repeat(64)});
+    for (confirmed, code) in [(false, "confirmation_required"), (true, "update_changed")] {
+        let raw =
+            json!({"seq":1,"op":"update_stage","args":args,"confirmed":confirmed}).to_string();
+        let reply = dispatch(&server, &raw).await;
+        assert_eq!(reply["error"]["code"], code);
+        assert!(!reply.to_string().contains("private"));
+    }
+}
+
+#[tokio::test]
 async fn support_is_not_a_tool_and_accepts_no_transport_or_report_payload() {
     let server = Server::default();
     for op in ["support_clear", "support_send"] {
@@ -34,6 +47,7 @@ async fn support_is_not_a_tool_and_accepts_no_transport_or_report_payload() {
     let stale = json!({"report_id":"a".repeat(32),"sha256":"b".repeat(64)});
     let mut local = Support {
         preview: Some(("probe".into(), "a".repeat(32), "c".repeat(64))),
+        ..Support::default()
     };
     assert_eq!(
         local.request("support_send", stale, true).unwrap_err().code,

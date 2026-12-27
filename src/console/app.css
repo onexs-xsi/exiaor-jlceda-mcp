@@ -163,6 +163,10 @@ nav .glyph { width:19px; height:19px; }
 .setup .setup-key-help { color:var(--muted); margin:5px 0 14px; font-size:.83rem; }
 .setup .setup-key-help.bad { color:var(--danger); }
 .setup .setup-target { font-size:.92rem; overflow-wrap:anywhere; }
+.setup .update-identity { overflow-wrap:anywhere; white-space:pre-line; }
+.setup .setup-instructions .input { width:100%; margin:4px 0 12px; }
+.setup .setup-instructions label { display:block; margin-top:8px; }
+.setup .setup-instructions .setup-deployment-text { white-space:pre-wrap; overflow-wrap:anywhere; }
 .setup .setup-actions { display:flex; flex-wrap:wrap; gap:10px; }
 .setup .setup-instructions { margin:16px 0; padding-top:14px; border-top:1px solid var(--line); }
 .setup .setup-instructions summary { font-size:.88rem; cursor:pointer; color:var(--accent-dark); }

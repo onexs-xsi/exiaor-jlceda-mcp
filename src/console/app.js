@@ -200,7 +200,7 @@
   function go(id,initial={}) {
     const entry=nav.find(x=>x[0]===id);
     if (!entry||dialog.open) return;
-    if ([...pending.values()].some(p=>['write','support_clear','support_send'].includes(p.op))) {window.consoleBusy();return;}
+    if ([...pending.values()].some(p=>['write','support_clear','support_send','update_stage'].includes(p.op))) {window.consoleBusy();return;}
     ++requestId;
     screen=id;
     $('nav [aria-current]')?.removeAttribute('aria-current');
@@ -501,6 +501,11 @@
     else block.append(element('p','tip','非默认安装目录可设置进程环境变量 EXIAOR_JLCEDA_CLI，指向可信的客户端可执行文件。'));
     if (stamp) block.append(element('p','tip','最近自检 · '+stamp));
     aside.append(block);
+    if (window.renderUpdate) {
+      const updates=panel('版本与升级');
+      window.renderUpdate(updates,info,{element,button,call,confirm});
+      aside.append(updates);
+    }
     box.replaceChildren(items,aside);
     status();
   }

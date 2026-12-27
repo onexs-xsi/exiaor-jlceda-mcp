@@ -90,7 +90,7 @@ impl Class {
     fn of(request: &Prepared) -> Self {
         let packet = &request.envelope;
         match packet["op"].as_str() {
-            Some("write" | "support_clear" | "support_send") => Self::Write,
+            Some("write" | "support_clear" | "support_send" | "update_stage") => Self::Write,
             Some("find" | "schema") => Self::Independent,
             Some("read") => {
                 let Some(id) = packet["args"]["id"].as_str() else {
@@ -424,6 +424,9 @@ mod tests {
             ("support_resume", "", Class::Serial),
             ("support_clear", "", Class::Write),
             ("support_send", "", Class::Write),
+            ("update_stage", "", Class::Write),
+            ("update_status", "", Class::Serial),
+            ("update_inspect", "", Class::Serial),
             ("read", "file.future", Class::Serial),
             ("read", "file.inspect ", Class::Serial),
             ("READ", "file.inspect", Class::Serial),

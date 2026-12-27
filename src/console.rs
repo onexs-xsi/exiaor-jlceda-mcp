@@ -105,6 +105,7 @@ fn markup() -> String {
         include_str!("console/project.js"),
         include_str!("console/support.js"),
         include_str!("console/setup.js"),
+        include_str!("console/update.js"),
         include_str!("console/tasks.js"),
         include_str!("console/app.js"),
     ]

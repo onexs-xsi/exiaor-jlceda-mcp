@@ -33,6 +33,7 @@ mod substitution;
 mod support;
 mod terminal;
 mod terminals;
+mod update;
 
 use std::process::ExitCode;
 
@@ -59,6 +60,7 @@ async fn main() -> ExitCode {
     });
     match args.as_slice() {
         ["diagnostics", options @ ..] => return support::run(options),
+        ["update", options @ ..] => return update::run(options),
         [] | ["--help" | "-h"] => help(),
         ["--version" | "-V"] => println!("{NAME} {VERSION}"),
         ["check"] => match connection::check().await {
@@ -164,4 +166,5 @@ inspect   Read the editor version and project identity from a user-opened window
     println!("\n  {NAME} console\n\nconsole   Open the local Windows control panel.");
     terminal::help();
     support::help();
+    update::help();
 }
