@@ -261,6 +261,7 @@ impl Plan {
         let [x, y] = self.absolute(part.at)?;
         self.request(Change::AddPart {
             device_id: part.device_id.clone(),
+            library_id: None,
             expected_part: part.expected_part.clone(),
             sub_part: part.sub_part.clone(),
             x: x.into(),

@@ -62,7 +62,7 @@ const SCHEMATIC: &[Hint] = &[
     ("remove_text", "删除文字 删除文本 移除文本 移除文字"),
     (
         "add_part",
-        "添加器件 添加元件 放置元件 放置器件 新增器件 新增元件 器件放置 添加元器件 放置元器件 新增元器件 add_component place_component place_part place_device",
+        "添加器件 添加元件 放置元件 放置器件 新增器件 新增元件 器件放置 添加元器件 放置元器件 新增元器件 工程库放置 工程库器件放置 放置工程库器件 添加工程库器件 place_project_device place_project_component add_component place_component place_part place_device",
     ),
     (
         "update_part",
@@ -398,10 +398,12 @@ impl Capability {
         }
         let mut allowed = true;
         let mut reading = false;
+        let mut writing = false;
         let mut file_scope = false;
         let mut task = String::new();
         for word in query.split_whitespace() {
             if word == self.id {
+                writing |= self.access == Access::Write;
                 continue;
             }
             match word {
@@ -415,6 +417,7 @@ impl Capability {
                     allowed &= self.access == Access::Read;
                 }
                 "apply" | "write" | "执行" | "写入" | "应用" => {
+                    writing = true;
                     allowed &= self.access == Access::Write
                 }
                 _ => append_word(&mut task, word),
@@ -446,6 +449,7 @@ impl Capability {
                     .strip_prefix(word)
                     .or_else(|| phrase.strip_suffix(word))
                 {
+                    writing |= access == Access::Write;
                     allowed &= self.access == access;
                     phrase = body;
                     break;
@@ -462,6 +466,22 @@ impl Capability {
             )
         };
         let schematic_task = phrase.strip_prefix("原理图").unwrap_or(phrase);
+        if matches!(
+            schematic_task,
+            "工程库放置"
+                | "工程库器件放置"
+                | "放置工程库器件"
+                | "添加工程库器件"
+                | "place_project_device"
+                | "place_project_component"
+        ) {
+            let id = if writing {
+                "schematic.apply"
+            } else {
+                "schematic.preview"
+            };
+            return Some((allowed && self.id == id, Some("add_part")));
+        }
         if let Some(&(kind, _)) = SCHEMATIC.iter().find(|(kind, aliases)| {
             matches!(*kind, "branch_wire" | "replace_parts")
                 && (*kind == schematic_task
@@ -1002,6 +1022,8 @@ mod tests {
             assert_eq!(focused(q), [("schematic.preview", "add_part")], "{q}");
         }
         assert_eq!(hits("place component write"), ["schematic.apply"]);
+        assert_eq!(hits("place project device"), ["schematic.preview"]);
+        assert_eq!(hits("放置工程库器件 写入"), ["schematic.apply"]);
         assert!(hits("file place component").is_empty());
         assert!(hits("replacement risk").contains(&"schematic.substitution"));
     }
@@ -1117,6 +1139,7 @@ mod tests {
                 "save_document",
             ),
             ("原理图 添加元器件 预览", "schematic.preview", "add_part"),
+            ("放置工程库器件", "schematic.preview", "add_part"),
         ] {
             assert_eq!(hits(q), [id], "{q}");
             assert_eq!(focused(q), [(id, kind)], "{q}");

@@ -455,7 +455,8 @@
     'change.id': ['文字原语标识', '填写当前图页 texts 视图中的原语 id。']
   }, 'replace_text remove_text');
   add('schematic.preview', {
-    'change.sub_part': ['放置单元名称', '多单元器件需填写系统器件详情中的准确单元名。']
+    'change.sub_part': ['放置单元名称', '多单元器件需核对符号单元列表并填写准确单元名。'],
+    'change.library_id': ['工程库标识（可选）', '省略使用系统库。指定时仅接受 parts.libraries 返回的当前工程库标识，器件、符号、封装须能核实同库归属。']
   }, 'add_part');
   add('schematic.preview', {
     'change.designator': ['新位号', '填写要赋给该组件的位号。省略此项则保留原位号。'],
@@ -464,9 +465,14 @@
     'change.pcb': ['参与 PCB 转换', '设置此组件是否转入 PCB。省略则保留现有设置。']
   }, 'update_part');
   add('schematic.preview', {
-    'change.device_id': ['候选器件标识', '使用系统器件搜索返回的 device_id。'],
     'change.expected_part': ['候选料号', '须与候选器件一致，使用大写 C 加数字。']
   }, 'add_part replace_part replace_parts');
+  add('schematic.preview', {
+    'change.device_id': ['候选器件标识', '使用系统器件搜索返回的 device_id。']
+  }, 'replace_part replace_parts');
+  add('schematic.preview', {
+    'change.device_id': ['候选器件标识', '系统库填写 parts.search 返回的 device_id。放置工程库器件需同时填写 library_id，并使用该库 parts.asset 里的器件 id。']
+  }, 'add_part');
   add('schematic.preview', {
     'change.targets':['换料清单','同一图页 2～6 项，按执行顺序填写 id、designator 与 current_part。每项都须与现有器件相符。所有目标使用同一候选，出错后请按回执逐件复核。']
   }, 'replace_parts');

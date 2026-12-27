@@ -300,6 +300,11 @@ test("schematic readback distinguishes saved, unsaved and save-only, with exact 
   const receipt={plan_id,page_id:"p",before_revision:digest,after_revision:digest,primitive_id:"t",
     operation:"replace_text",verified:true,state:"verified",saved:false,phase:"readback"};
   show("schematic.apply",receipt,apply(req),["尚未保存","原语标识","t"]);
+  const local=apply({...req,change:{kind:'add_part',library_id:'project',device_id:'unit-a',expected_part:'C1'}});
+  const part={...receipt,operation:'add_part',project_footprint_source:'empty'};
+  show('schematic.apply',part,local,['工程库','unit-a','封装属性为空','同库定义']);
+  show('schematic.apply',{...part,project_footprint_source:'unknown'},local,null);
+  show('schematic.apply',part,apply({...req,change:{kind:'add_part',device_id:'unit-a'}}),null);
   show("schematic.apply",{...receipt,saved:true,phase:"after_save"},apply({...req,save:true}),["已核实并保存"]);
   const save={...receipt,primitive_id:null,operation:"save_document",saved:true,phase:"after_save"};
   show("schematic.apply",save,apply({...req,save:true,change:{kind:"save_document"}}),["图页保存已核实"]);

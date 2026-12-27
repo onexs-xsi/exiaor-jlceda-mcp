@@ -84,11 +84,23 @@ enum Change {
     ReplaceText { id: String, text: String },
     /// Delete one text primitive by exact ID.
     RemoveText { id: String },
-    /// Place one exact system device at an unoccupied origin. Supply both IDs from parts.search. Coordinates in 10 mil.
+    /// Place an exact device at an unoccupied origin in 10 mil units. Defaults
+    /// to the system device from parts.search. Project assets require library_id.
     AddPart {
+        /// Exact device ID from parts.search or the selected project library's parts.asset.
         device_id: String,
+        /// Omit for a system device. Otherwise use the exact current project
+        /// library_id from parts.libraries. No aliases or external library references.
+        #[serde(
+            default,
+            deserialize_with = "placement_library",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "String", extend("pattern" = "^[a-zA-Z0-9_-]{1,128}$"))]
+        library_id: Option<String>,
+        /// Exact uppercase supplier code of the selected device.
         expected_part: String,
-        /// Exact unit name from parts.inspect. Required when more than one is available.
+        /// Exact unit name from parts.inspect or parts.asset. Required when more than one is available.
         sub_part: Option<String>,
         x: f64,
         y: f64,
@@ -161,6 +173,18 @@ struct Snapshot {
     source: String,
     guard: String,
     save_evidence: Value,
+}
+
+// A supplied null must not silently switch a project placement to the system library.
+fn placement_library<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
+
+fn placement_id(value: &str) -> bool {
+    (1..=128).contains(&value.len())
+        && value
+            .bytes()
+            .all(|v| v.is_ascii_alphanumeric() || matches!(v, b'_' | b'-'))
 }
 
 pub(crate) fn epoch() -> Result<u64, Problem> {
@@ -240,11 +264,20 @@ impl Request {
             }
             Change::AddPart {
                 device_id,
+                library_id,
                 expected_part,
                 sub_part,
                 rotation,
                 ..
             } => {
+                if library_id
+                    .as_deref()
+                    .is_some_and(|lib| !placement_id(lib) || !placement_id(device_id))
+                {
+                    return Err(invalid(
+                        "Use exact library_id and device_id values from the current project library.",
+                    ));
+                }
                 if device_id.trim().is_empty()
                     || !crate::parts::part(expected_part)
                     || sub_part.as_deref().is_some_and(|s| s.trim().is_empty())
@@ -386,6 +419,14 @@ impl Request {
         if let Some(issue) = data["issue"].as_str() {
             return Err(match issue {
                 "save_scope_changed" => editor::SCOPE_CHANGED,
+                "project_library_unavailable" => Problem {
+                    code: "project_library_unavailable",
+                    message: "Choose the exact current project library_id from parts.libraries. Both project and system libraries must resolve distinctly. Omit library_id only for a system device.",
+                },
+                "project_device_unverified" => Problem {
+                    code: "project_device_unverified",
+                    message: "Check parts.asset for an exact project device, supplier code, ordinary symbol, selected unit, footprint and terminals. All three assets must report this same project library. A geometry-only lookup cannot authorize placement.",
+                },
                 "text_missing" => Problem {
                     code: "text_missing",
                     message: "The active page has no text primitive with this ID.",
@@ -503,6 +544,35 @@ impl Request {
         }
         if data["page"]["id"] != self.page_id {
             return Err(editor::CHANGED);
+        }
+        if let Change::AddPart {
+            library_id: Some(library),
+            device_id,
+            expected_part,
+            sub_part,
+            ..
+        } = &self.change
+        {
+            let before = &data["before"];
+            if before["library_id"].as_str() != Some(library.as_str())
+                || before["device_id"].as_str() != Some(device_id.as_str())
+                || before["part"].as_str() != Some(expected_part.as_str())
+                || sub_part.as_deref().is_some_and(|s| before["unit"] != s)
+                || !["symbol_id", "footprint_id"]
+                    .iter()
+                    .all(|k| before[*k].as_str().is_some_and(placement_id))
+                || !before["project_evidence_sha256"].as_str().is_some_and(|s| {
+                    s.len() == 64 && s.bytes().all(|b| matches!(b,b'0'..=b'9'|b'a'..=b'f'))
+                })
+                || !before["pin_numbers"].as_array().is_some_and(|pins| {
+                    (1..=512).contains(&pins.len())
+                        && pins
+                            .iter()
+                            .all(|n| n.as_str().is_some_and(|s| !s.trim().is_empty()))
+                })
+            {
+                return Err(INVALID_REPLY);
+            }
         }
         if let Change::ReplaceParts {
             targets,
@@ -678,6 +748,20 @@ fn result_state(
         Change::SaveDocument => after == Some(before),
         _ => after.is_some_and(|value| value != before),
     };
+    if matches!(
+        change,
+        Change::AddPart {
+            library_id: Some(_),
+            ..
+        }
+    ) && status["state"] == "verified"
+        && !matches!(
+            status["project_footprint_source"].as_str(),
+            Some("present" | "empty" | "absent")
+        )
+    {
+        return "unknown";
+    }
     if let Change::Drawing { edit } = change
         && let Some((id, count)) = edit.group()
         && status["state"] == "verified"
@@ -751,6 +835,7 @@ impl Action for Apply {
                 "device_id": snapshot.before["device_id"], "part":snapshot.before["part"],
                 "unit": snapshot.before["unit"], "library_id":snapshot.before["library_id"],
                 "symbol_id":snapshot.before["symbol_id"],"footprint_id":snapshot.before["footprint_id"],
+                "project_evidence_sha256":snapshot.before["project_evidence_sha256"],
                 "pin_numbers":snapshot.before["pin_numbers"],
                 "symbol":snapshot.before["symbol"],"footprint":snapshot.before["footprint"],
                 "model":snapshot.before["model"],"manufacturer":snapshot.before["manufacturer"],
@@ -836,6 +921,17 @@ impl Action for Apply {
         if let Change::ReplacePart { id, .. } = &req.change {
             result["previous_primitive_id"] = json!(id);
             result["source_accepted"] = status["source_accepted"].clone();
+        }
+        if state == "verified"
+            && matches!(
+                &req.change,
+                Change::AddPart {
+                    library_id: Some(_),
+                    ..
+                }
+            )
+        {
+            result["project_footprint_source"] = status["project_footprint_source"].clone();
         }
         lease.finish(&result)?;
         match state {
@@ -1049,6 +1145,40 @@ mod tests {
         change["expected_part"] = json!("bad");
         assert!(!valid(change));
         assert!(!valid(json!({"kind":"remove_part","id":""})));
+    }
+
+    #[test]
+    fn project_placement_requires_explicit_identity_and_footprint_evidence() {
+        let input = json!({"project":"demo","project_id":"id","page_id":"p","change":{
+            "kind":"add_part","device_id":"dev","expected_part":"C1","x":10,"y":-20
+        }});
+        let system = serde_json::from_value::<Request>(input.clone()).unwrap();
+        assert!(json!(system)["change"].get("library_id").is_none());
+        for invalid in [
+            Value::Null,
+            json!(""),
+            json!(" proj"),
+            json!("user/other"),
+            json!(5),
+        ] {
+            let mut bad = input.clone();
+            bad["change"]["library_id"] = invalid;
+            assert!(!serde_json::from_value::<Request>(bad).is_ok_and(|q| q.validate().is_ok()));
+        }
+        let mut project = input;
+        project["change"]["library_id"] = json!("project");
+        let request = serde_json::from_value::<Request>(project).unwrap();
+        assert!(request.validate().is_ok());
+        assert_eq!(json!(request)["change"]["library_id"], "project");
+        let mut status = json!({"state":"verified","id":"r","saved":false,"phase":"readback","verified":true,"applied":true});
+        let state =
+            |change: &Change, s: &Value| result_state(s, false, change, "before", Some("after"));
+        assert_eq!(state(&system.change, &status), "verified");
+        assert_eq!(state(&request.change, &status), "unknown");
+        for value in ["present", "empty", "absent"] {
+            status["project_footprint_source"] = json!(value);
+            assert_eq!(state(&request.change, &status), "verified");
+        }
     }
 
     #[test]

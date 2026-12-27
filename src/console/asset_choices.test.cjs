@@ -128,6 +128,21 @@ test('only a known system code can prepare the first side of a comparison',()=>{
   assert.deepEqual(next('parts.asset',a,system,null),[]);
 });
 
+test('only a bound active page can receive a project placement, without a location or save permission',()=>{
+  const detail=summary('device','d1',{symbol:declared('s'),footprint:declared('fp'),part:'C1'});
+  const args={...target,asset_type:'device',library_id,id:'d1',save:true,x:10,y:20};
+  const choice=(c,r=detail)=>next('parts.asset',args,r,null,c).find(x=>x.id==='schematic.preview');
+  const page={...target,page_id:'p',x:91,y:22,save:true};
+  assert.deepEqual(choice(page),{id:'schematic.preview',kind:'add_part',args:{...target,page_id:'p',save:false,
+    change:{kind:'add_part',library_id,device_id:'d1',expected_part:'C1'}}});
+  for(const p of [{page_id:''},{pcb_id:'board'},{project_id:'other'},{window_id:undefined},{window_id:'b'.repeat(64)}]){
+    assert.equal(choice({...page,...p}),undefined);
+  }
+  for(const p of [{part:'c1'},{part:null},{symbol:{status:'external',id:null}}]){
+    assert.equal(choice(page,{...detail,items:[{...detail.items[0],...p}]}),undefined);
+  }
+});
+
 test('comparison view changes keep both exact IDs and confirmed units and drop stale offsets',()=>{
   const side=(device_id,part)=>({device_id,part,selected_sub_part:'A',sub_parts:['A','B'],sub_part_count:2,
     symbol:{id:'s',status:'present'},footprint:{id:'fp',status:'present'},

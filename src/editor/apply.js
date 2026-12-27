@@ -10,12 +10,18 @@ return readPage(async () => {
     if(query.save && !await confirmSaveBinding(query.save_binding,true)) return reject();
     const c = query.change;
     let partBefore;
-    if(isPartChange(c)){
+    const projectPlacement=isProjectPlacement(c);
+    const bindPart=async()=>{
         const result=await inspectPart(c);
+        if(projectPlacement && (!query.part_binding?.project_evidence_sha256 ||
+            query.part_binding.library_id!==c.library_id || query.part_binding.device_id!==c.device_id ||
+            query.part_binding.part!==c.expected_part))return false;
         if(result.issue || !result.before || Object.entries(query.part_binding).some(([key,val])=>
-            JSON.stringify(result.before[key]??null)!==JSON.stringify(val))) return reject();
+            JSON.stringify(result.before[key]??null)!==JSON.stringify(val))) return false;
         partBefore={...result.before,retained:result.retained};
-    }
+        return true;
+    };
+    if(isPartChange(c) && !projectPlacement && !await bindPart())return reject();
     const source = await eda.sys_FileManager.getDocumentSource();
     if (!source || guardSource(source)!==query.guard || !await matches() ||
         Date.now() >= query.expires*1000) return reject();
@@ -85,7 +91,8 @@ return readPage(async () => {
         case "add_part":
         case "update_part":
         case "remove_part":
-            if(addingPart && (!await pagePositionAvailable(prior,c) || !await confirmDispatch()))
+            if(addingPart && (!await pagePositionAvailable(prior,c) ||
+                projectPlacement && !await bindPart() || !await confirmDispatch()))
                 return reject();
             if(movingPart && (!await isolatedPartPose(c,partBefore,source) || !await confirmDispatch()))return reject();
             if(c.kind==="update_part" && !movingPart && !await confirmDispatch())return reject();
@@ -111,10 +118,16 @@ return readPage(async () => {
             break;
         default: return reject();
     }
+    let footprintSource;
     const verify = async snapshot => {
         if(!await matches()) return false;
         if((addingPart || addingWire) && prior.hasId(id)) return false;
         if(addingPart && !pageEvidence(snapshot)?.hasComponent(id,c)) return false;
+        if(projectPlacement){
+            const observed=projectFootprintSource(snapshot,id,partBefore);
+            if(!observed || footprintSource && footprintSource!==observed)return false;
+            footprintSource=observed;
+        }
         if(partPage && !partNeighborsMatch(partPage,drawingRecords(snapshot,true),id,addingPart,
             !addingPart && !movingPart?c:null))return false;
         if(movingPart && !await isolatedPartPose(c,partBefore,snapshot,true))return false;
@@ -130,6 +143,8 @@ return readPage(async () => {
         return c.kind==="remove_text" && !(await texts.getAll()).some(t=>t.primitiveId===id);
     };
     if(!accepted)return {state:"unknown",id,phase:"dispatch"};
-    return finishPageChange({id,verify,matches,save:query.save,
+    const result=await finishPageChange({id,verify,matches,save:query.save,
         expected:c.kind==="save_document"?query.guard:null});
+    if(projectPlacement && result.verified)result.project_footprint_source=footprintSource;
+    return result;
 },true);

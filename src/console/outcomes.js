@@ -306,6 +306,12 @@
           (saveOnly && (!v.saved || v.after_revision !== v.before_revision))) return null;
       rows.push(['读回修订 SHA-256',v.after_revision]);
     }
+    if(!pcb && op==='add_part' && Object.hasOwn(r.change,'library_id')){
+      const status={present:'原文有封装标识',empty:'原文封装属性为空',absent:'原文缺少封装属性'};
+      if(!text(r.change.library_id)||!text(r.change.device_id)||!Object.hasOwn(status,v.project_footprint_source))return null;
+      rows.push(['工程库',r.change.library_id],['请求器件',r.change.device_id],
+        ['封装读回',status[v.project_footprint_source]+'，已核对实例和同库定义']);
+    }else if(Object.hasOwn(v,'project_footprint_source'))return null;
     if (op==='add_graphics') {
       const n=r.change.edit.items?.length;
       if(!count(n) || !n || v.planned_steps!==n || v.confirmed_steps!==n ||

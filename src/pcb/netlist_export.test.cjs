@@ -4,7 +4,7 @@ const {readFileSync}=require("node:fs");
 const {join}=require("node:path");
 const {webcrypto,createHash}=require("node:crypto");
 const AsyncFunction=(async()=>{}).constructor;
-const script=["pcb_guard","source_guard","pcb_netlist","pcb_export"]
+const script=["pcb_guard","source_guard","pcb_netlist","../export/workbook","../export/transfer","pcb_export"]
     .map(n=>readFileSync(join(__dirname,"..","editor",n+".js"),"utf8")).join("\n");
 const invoke=new AsyncFunction("req","uuid","eda","globalThis",script);
 const source='{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"b","version":1}|\n{"type":"CANVAS"}||{}|';

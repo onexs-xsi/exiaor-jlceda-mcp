@@ -58,6 +58,14 @@
           v.items[0]?.symbol?.status==='declared' && v.items[0]?.footprint?.status==='declared') {
         link('核对引脚与焊盘编号','parts.binding',{library_id:v.library_id,symbol_id:v.items[0].symbol.id,
           footprint_id:v.items[0].footprint.id});
+        const row=v.items[0], key=s=>typeof s==='string' && /^[a-zA-Z0-9_-]{1,128}$/.test(s);
+        if(context.project===project && context.project_id===project_id && context.window_id===window_id &&
+            key(context.page_id) && !context.pcb_id && key(v.library_id) && key(row.id) && row.id===v.asset.id &&
+            typeof row.part==='string' && /^C[0-9]+$/.test(row.part)){
+          out.push({title:'预览工程库放置',next:{id:'schematic.preview',kind:'add_part',
+            args:{...target,page_id:context.page_id,save:false,change:{kind:'add_part',library_id:v.library_id,
+              device_id:row.id,expected_part:row.part}}}});
+        }
       } else if(id==='parts.asset' && v.role==='system' && v.asset_type==='device' &&
           typeof v.items[0]?.part==='string' && /^C\d+$/.test(v.items[0].part)){
         link('选作左侧候选','parts.compare',{left:{device_id:v.asset.id,expected_part:v.items[0].part},view:'summary'});
