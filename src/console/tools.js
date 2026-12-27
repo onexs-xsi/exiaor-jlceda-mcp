@@ -62,7 +62,7 @@
   const operations = {
     add_board:'新建逻辑板',add_schematic:'新建原理图',add_pcb:'新建 PCB',
     rename_board:'重命名逻辑板',rename_schematic:'重命名原理图',rename_pcb:'重命名 PCB',
-    move_net_marker:'移动网络标记',extend_wire:'延伸导线',
+    branch_wire:'引出导线分支',move_net_marker:'移动网络标记',extend_wire:'延伸导线',
     add_graphic_line:'添加板面直线',add_graphic_arc:'添加板面圆弧',
     reroute_wire: "重走导线",
     set_no_connect: "设置禁连",

@@ -555,6 +555,43 @@ test("a synthetic getter flag without its source record or with a renumbered pin
     }
 });
 
+const branch={kind:"branch_wire",id:"a",net:"BUSY",points:[[5,0],[5,4],[8,4]],
+    pin:{component_id:"W",pin_id:"C"}};
+function tap(){
+    const f=fixture(branch);
+    f.devices.push(device("W",9,4));
+    f.pins.W=[vertex("C",8,4)];
+    return f;
+}
+test("one guarded tee keeps both original terminals and stops on lost branch evidence",async()=>{
+    const f=tap(),p=await f.plan();
+    assert.deepEqual(p.drawing_before.tap,[5,0]);
+    assert.equal(p.drawing_before.pins.length,2);
+    assert.equal((await f.apply(p)).state,"verified");
+    assert.deepEqual(f.calls,["a"]);
+    const spans=[[2,0,5,0],[5,0,5,4],[5,0,10,0],[5,4,8,4]].sort();
+    assert.deepEqual(f.wires[0].line,spans.flat());
+    const g=tap();
+    g.onWire=w=>{w.line.splice(0,4);return w;};
+    assert.equal((await g.apply(await g.plan(true))).state,"unknown");
+    assert.deepEqual(g.calls,["a"]);
+});
+test("tee rejects unverified endpoints, collisions, another page and stale pin evidence",async()=>{
+    for(const alter of [
+        f=>f.pins.W[0].noConnected=true, f=>f.pins.W[0].x=7,
+        f=>f.pins.W.push(vertex("D",5,2)), f=>f.wires.push(run("b",[3,3,6,3],"OTHER")),
+        f=>f.wires.push(run("b",[30,0,31,0],"busy")), f=>f.pages.push({...f.pages[0],uuid:"s2"}),
+        f=>f.wires[0].line=[2,0,5,0,5,0,10,0]
+    ]){
+        const f=tap();alter(f);
+        assert.ok((await f.inspect()).issue);
+        assert.deepEqual(f.calls,[]);
+    }
+    const f=tap(),q=await f.plan();
+    f.pins.W[0].noConnected=true;
+    assert.equal((await f.apply(q)).state,"rejected");
+    assert.deepEqual(f.calls,[]);
+});
 const extension={kind:"extend_wire",id:"a",net:"BUSY",points:[[8,0],[10,0]],
     pin:{component_id:"V",pin_id:"B"}};
 function openWire(edit=extension){

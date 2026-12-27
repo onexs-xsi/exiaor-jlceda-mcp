@@ -192,8 +192,15 @@
                 r.recorded_id_matches===false):!r.original_device_matches)))return null;
           m.facts.push(['换件对照',terms[r.relation]],['观察实例',show(r.primitive_id)],
             ['回执标识一致',show(r.recorded_id_matches)],['目标属性一致',show(r.target_fields_match)],
-            ['位置与朝向一致',show(r.placement_matches)],['引脚一致',show(r.pins_match)+' · '+r.pin_count],
+            ['位置、朝向、封装与参与标志一致',show(r.placement_matches)],['引脚一致',show(r.pins_match)+' · '+r.pin_count],
             ['接线一致',show(r.contacts_match)+' · '+show(r.contact_count)],['完整路径一致',show(r.routes_match)]);
+          if(r.changed_placement_fields!=null){
+            const keys={x:'X',y:'Y',rotation:'转角',mirror:'镜像',bom:'加入 BOM',pcb:'转 PCB',footprint:'封装'};
+            const changed=r.changed_placement_fields;
+            if(!Array.isArray(changed)||changed.length>7||new Set(changed).size!==changed.length||
+              changed.some(k=>!own(keys,k))||r.placement_matches!==(changed.length===0))return null;
+            if(changed.length)m.warnings.push('与换件前不同 · '+changed.map(k=>keys[k]).join('、'));
+          }
           m.notes.push('现场料号 · '+terms[r.part_relation]+'。器件库身份未独立验证，请另查器件属性、网表及 PCB 关联。');
         }
       }

@@ -313,7 +313,27 @@ fn target(mut fields: Value, kind: &str, edit: &Value) -> Option<Value> {
                 return None;
             }
             let path = points(&edit["points"])?;
-            fields["segments"] = segments(path.windows(2).map(|s| [s[0], s[1]]).collect())?;
+            let mut lines: Vec<[Point; 2]> = path.windows(2).map(|s| [s[0], s[1]]).collect();
+            if edit["kind"] == "branch_wire" {
+                let tap = *path.first()?;
+                let mut split = false;
+                for span in fields["segments"].as_array()? {
+                    let [a, b]: [Point; 2] = points(span)?.try_into().ok()?;
+                    if (0..2).all(|i| a[i] <= tap[i] && tap[i] <= b[i]) {
+                        if split || tap == a || tap == b {
+                            return None;
+                        }
+                        lines.extend([[a, tap], [tap, b]]);
+                        split = true;
+                    } else {
+                        lines.push([a, b]);
+                    }
+                }
+                if !split {
+                    return None;
+                }
+            }
+            fields["segments"] = segments(lines)?;
         }
         "annotation" => {
             if edit.get("x").is_some() || edit.get("y").is_some() {
@@ -384,6 +404,7 @@ pub(crate) fn manifest(change: &Value, before: &str) -> Option<Value> {
             | "adjust_annotations"
             | "move_connected_part"
             | "reroute_wire"
+            | "branch_wire"
             | "update_graphics"
     ) {
         return None;
@@ -427,7 +448,7 @@ pub(crate) fn manifest(change: &Value, before: &str) -> Option<Value> {
                 add(text(&route["id"])?, "wire_path", route)?;
             }
         }
-        "reroute_wire" => add(text(&edit["id"])?, "wire_path", edit)?,
+        "reroute_wire" | "branch_wire" => add(text(&edit["id"])?, "wire_path", edit)?,
         _ => {
             for item in edit["items"].as_array()? {
                 match op {
@@ -532,7 +553,7 @@ pub(crate) fn valid(manifest: &Value, operation: &str) -> bool {
                 && kinds[0] == "part_pose"
                 && kinds[1..].iter().all(|k| *k == "wire_path")
         }
-        "reroute_wire" => kinds == ["wire_path"],
+        "reroute_wire" | "branch_wire" => kinds == ["wire_path"],
         _ => false,
     };
     allowed && manifest.to_string().len() <= MAX_BYTES

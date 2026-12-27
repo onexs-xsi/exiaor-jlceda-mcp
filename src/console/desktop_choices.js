@@ -247,6 +247,7 @@
       if(v.view==='wires' && uniqueId(v.items,row) && clean(row.net)){
         const points=wirePoints(row.line);
         if(points)edit('调整路径',{kind:'reroute_wire',id:row.id,net:row.net,points});
+        if(points)edit('引出分支',{kind:'branch_wire',id:row.id,net:row.net});
         edit('改此导线网名',{kind:'rename_wire',id:row.id});
         link('核对此网','schematic.page',{...a,view:'wires',net:row.net});
       }

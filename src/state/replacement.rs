@@ -39,6 +39,7 @@ const HASHES: [&str; 11] = [
     "routes",
 ];
 const OPTIONAL: [&str; 3] = ["manufacturer", "model", "unit"];
+const PLACEMENT_FIELDS: [&str; 7] = ["x", "y", "rotation", "mirror", "bom", "pcb", "footprint"];
 
 fn text(v: &Value) -> Option<&str> {
     v.as_str().filter(|s| !s.trim().is_empty())
@@ -53,7 +54,21 @@ fn primitive(s: &str) -> bool {
 }
 
 pub(super) fn valid(m: &Value) -> bool {
-    m.as_object().is_some_and(|o| o.len() == HASHES.len() + 3)
+    let details = m.get("placement_fields");
+    m.as_object()
+        .is_some_and(|o| o.len() == HASHES.len() + 3 + usize::from(details.is_some()))
+        && details.is_none_or(|fields| {
+            fields.as_array().is_some_and(|fields| {
+                fields.len() == PLACEMENT_FIELDS.len()
+                    && fields.iter().all(|f| {
+                        f.as_str().is_some_and(|s| {
+                            s.len() == 64
+                                && s.bytes()
+                                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                        })
+                    })
+            })
+        })
         && m["version"] == 1
         && text(&m["id"]).is_some_and(primitive)
         && m["optional"]
@@ -97,6 +112,14 @@ fn placement(v: &Value) -> Option<Value> {
         v["pcb"].as_bool()?,
         text(&v["footprint"])?
     ]))
+}
+
+fn placement_fields(uid: &str, values: &Value) -> Vec<String> {
+    PLACEMENT_FIELDS
+        .iter()
+        .enumerate()
+        .map(|(i, k)| hash(uid, &json!([k, values[i]])))
+        .collect()
 }
 
 // Keep remote terminals, markers and every segment. Ignore only the local
@@ -145,7 +168,8 @@ pub(crate) fn manifest(change: &Value, before: &Value) -> Option<Value> {
         "before_device":hash(uid,&json!(text(&old["device_id"])?)),
         "before_unit":hash(uid,&old["unit"]),
         "optional":optional,"target_fields":hash(uid,&catalog(new,&optional)?),
-        "placement":hash(uid,&placement(old)?),"pins":hash(uid,&old["pins"]),
+        "placement":hash(uid,&placement(old)?),"placement_fields":placement_fields(uid,&placement(old)?),
+        "pins":hash(uid,&old["pins"]),
         "contacts":hash(uid,&before["contacts"]),"routes":hash(uid,&routes(&before["routes"],id)?)
     });
     valid(&m).then_some(m)
@@ -220,7 +244,21 @@ fn compare(m: &Value, result: &Value, id: &str, live: &Value) -> Option<Value> {
     let original = code == m["before_part"];
     let same_device = hash(uid, &json!(text(&row["device_id"])?)) == m["before_device"];
     let same_unit = hash(uid, &row["unit"]) == m["before_unit"];
-    let placed = hash(uid, &placement(row)?) == m["placement"];
+    let fields = placement(row)?;
+    let placed = hash(uid, &fields) == m["placement"];
+    let changed = m.get("placement_fields").map(|old| {
+        placement_fields(uid, &fields)
+            .iter()
+            .enumerate()
+            .filter_map(|(i, value)| (old[i] != *value).then_some(PLACEMENT_FIELDS[i]))
+            .collect::<Vec<_>>()
+    });
+    if changed
+        .as_ref()
+        .is_some_and(|list| list.is_empty() != placed)
+    {
+        return None;
+    }
     let pins = row["pins"].as_array()?;
     let same_pins = hash(uid, &row["pins"]) == m["pins"];
     let contacts = live["contacts"].as_array();
@@ -246,7 +284,7 @@ fn compare(m: &Value, result: &Value, id: &str, live: &Value) -> Option<Value> {
         "relation":relation,"primitive_id":id,"recorded_id_matches":recorded,
         "part_relation":if target {"matches_target"} else if original {"matches_before"} else {"other"},
         "original_device_matches":same_device,"target_fields_match":target_fields,
-        "placement_matches":placed,"pin_count":pins.len(),"pins_match":same_pins,
+        "placement_matches":placed,"changed_placement_fields":changed,"pin_count":pins.len(),"pins_match":same_pins,
         "contact_count":contacts.map(Vec::len),"contacts_match":same_contacts,"routes_match":same_routes,
         "system_device_id_verified":false
     }))
@@ -337,6 +375,16 @@ mod tests {
         pins.reverse();
         let summary = check(&live);
         assert_eq!(summary["relation"], "matches_target");
+        live["instance"]["bom"] = json!(false);
+        live["instance"]["footprint"] = json!("0805");
+        let drift = check(&live);
+        assert_eq!(drift["relation"], "other");
+        assert_eq!(
+            drift["changed_placement_fields"],
+            json!(["bom", "footprint"])
+        );
+        live["instance"]["bom"] = json!(true);
+        live["instance"]["footprint"] = json!("0603");
         assert!(summary["recorded_id_matches"].is_null());
         for field in [
             "secret-uid",

@@ -146,7 +146,7 @@
     switch (edit?.kind) {
       case 'move_connected_part':return [edit.id,edit.wires?.length+1];
       case 'rename_net':return [edit.wire_ids?.[0],edit.wire_ids?.length];
-      case 'move_net_marker':case 'extend_wire':case 'reroute_wire':return [edit.id,1];
+      case 'move_net_marker':case 'extend_wire':case 'branch_wire':case 'reroute_wire':return [edit.id,1];
       case 'set_no_connect':return [edit.component_id,1];
       case 'adjust_annotations':return [edit.items?.[0]?.parent_id,edit.items?.length];
       case 'renumber_parts':case 'update_graphics':return [edit.items?.[0]?.id,edit.items?.length];
@@ -214,7 +214,7 @@
     const op = r.change?.kind === 'drawing' ? r.change.edit?.kind : r.change?.kind;
     const known=pcb ? ['add_graphic_line','add_graphic_arc','add_outline_rect','add_outline_polygon','add_text','add_npth_pad','modify_npth_pad','move_component','add_track','add_via','add_pour_rect','add_pour_polygon','rebuild_pour','modify_track','modify_via','modify_text','move_designator','resize_outline_rect','remove'] :
       r.change?.kind==='drawing' ? ['add_wire','connect_pins','add_graphics','rename_wire','remove_wire','add_net_port','remove_net_port','add_net_flag','remove_net_flag','add_rectangle','add_circle','add_polygon','remove_rectangle','remove_circle','remove_arc','remove_polygon',
-        'move_connected_part','rename_net','adjust_annotations','update_graphics','move_net_marker','extend_wire','reroute_wire','set_no_connect','renumber_parts'] :
+        'move_connected_part','rename_net','adjust_annotations','update_graphics','move_net_marker','extend_wire','branch_wire','reroute_wire','set_no_connect','renumber_parts'] :
         ['add_text','replace_text','remove_text','add_part','replace_part','update_part','remove_part','save_document'];
     if (!known.includes(op) || !matching(v.operation,op) || typeof v.saved !== 'boolean' || v.saved !== (r.save ?? false)) return null;
     const saveOnly = op === 'save_document' && !pcb;

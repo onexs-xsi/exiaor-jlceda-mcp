@@ -54,7 +54,7 @@ return readPage(async () => {
                 return commitArtwork(c.edit,query.drawing_before,confirmDispatch,query.save);
             if(["set_no_connect","renumber_parts"].includes(c.edit.kind))
                 return commitPinOrLabel(c.edit,query.drawing_before,confirmDispatch,query.save);
-            if(["move_connected_part","rename_net","reroute_wire","extend_wire","move_net_marker"].includes(c.edit.kind))
+            if(["move_connected_part","rename_net","reroute_wire","extend_wire","branch_wire","move_net_marker"].includes(c.edit.kind))
                 return commitConnection(c.edit,query.drawing_before,confirmDispatch,query.save);
             let dispatched=false;
             const r=await applyDrawing(c.edit,query.drawing_before,confirmDispatch,()=>{dispatched=true;});

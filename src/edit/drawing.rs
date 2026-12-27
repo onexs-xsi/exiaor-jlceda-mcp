@@ -346,6 +346,19 @@ pub(super) enum Drawing {
     },
     /// Rename the entire isolated wire object by exact ID, including all branches.
     RenameWire { id: String, net: String },
+    /// Add one perpendicular branch to the interior of a named, unbranched wire.
+    /// One single-page schematic only. Splits one span and retains the wire ID.
+    BranchWire {
+        /// Existing wire primitive ID.
+        id: String,
+        /// Exact existing net name, unique to this wire on the page.
+        net: String,
+        /// Absolute vertices in 10 mil, from the tap to one unused terminal.
+        #[schemars(length(min = 2, max = 16))]
+        points: Vec<Point>,
+        /// Exact component_id and pin_id of the new contact.
+        pin: Anchor,
+    },
     /// Extend one free end of a named, isolated orthogonal wire. No branches,
     /// other wire contacts or moving markers. A witnessed same-net port or
     /// flag at the opposite endpoint must remain fixed. Keep the ID and net.
@@ -657,6 +670,7 @@ impl Drawing {
             )),
             Self::RerouteWire { id, .. }
             | Self::ExtendWire { id, .. }
+            | Self::BranchWire { id, .. }
             | Self::MoveNetMarker { id, .. } => Some((id, 1)),
             Self::SetNoConnect { component_id, .. } => Some((component_id, 1)),
             Self::RenumberParts { items } => Some((items.first()?.id.as_str(), items.len())),
@@ -755,6 +769,20 @@ impl Drawing {
                     ));
                 }
                 true
+            }
+            BranchWire {
+                id,
+                net,
+                points,
+                pin,
+            } => {
+                exact(id)
+                    && simple_net(net)
+                    && exact(&pin.component_id)
+                    && exact(&pin.pin_id)
+                    && pin.component_id != *id
+                    && (2..=16).contains(&points.len())
+                    && orthogonal(points)
             }
             ExtendWire {
                 id,

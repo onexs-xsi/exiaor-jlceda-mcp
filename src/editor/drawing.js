@@ -137,7 +137,7 @@ const inspectDrawing = async d => {
     if(d.kind==="add_graphics") return inspectNewGraphics(d);
     if(d.kind==="remove_arc") return inspectArcRemoval(d);
     if(["set_no_connect","renumber_parts"].includes(d.kind)) return inspectPinOrLabel(d);
-    if(["move_connected_part","rename_net","reroute_wire","extend_wire","move_net_marker"].includes(d.kind)) return inspectConnection(d);
+    if(["move_connected_part","rename_net","reroute_wire","extend_wire","branch_wire","move_net_marker"].includes(d.kind)) return inspectConnection(d);
     if(d.kind==="adjust_annotations" || d.kind==="update_graphics") return inspectArtwork(d);
     const api=drawingApi(d.kind);
     if(!api) return {issue:"drawing_unavailable"};

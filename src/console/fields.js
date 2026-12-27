@@ -303,6 +303,12 @@
     'change.edit.first_axis':['先走方向','斜向两点选择先横向 x 或先竖向 y。不能与中间点同时使用。'],
     'change.edit.via':['中间拐点','以图页绝对坐标给出有序 [x,y] 拐点，单位 10 mil。仅填中间点。']
   },'connect_pins');
+  add('schematic.preview',{
+    'change.edit.id':['主导线标识','单页原理图中连接两个引脚的独立正交导线。'],
+    'change.edit.net':['已有网名','必须与这根导线的唯一网名一致。'],
+    'change.edit.points':['分支路径','单位为 10 mil。2～16 个绝对坐标点，从线段内部垂直引出，终点落在指定空闲脚上。'],
+    'change.edit.pin':['目标引脚','填写器件 component_id 和本实例的 pin_id，两者都必填。']
+  },'branch_wire');
   for(const side of ['from','to']){
     const name=side==='from'?'起点':'终点';
     add('schematic.preview',{

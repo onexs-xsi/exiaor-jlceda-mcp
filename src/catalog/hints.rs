@@ -4,6 +4,10 @@ use super::{Access, Capability, Channel};
 type Hint = (&'static str, &'static str);
 const SCHEMATIC: &[Hint] = &[
     (
+        "branch_wire",
+        "导线分支 分支接线 分支导线 引出分支 添加分支 t形接线 t形分支 支线接入 tap_wire",
+    ),
+    (
         "extend_wire",
         "延伸导线 延长导线 续接导线 导线延长 加长导线 extend_path",
     ),

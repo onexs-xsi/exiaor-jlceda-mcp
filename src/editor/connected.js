@@ -40,9 +40,9 @@ const connectionScene=async(source,edit,created=null)=>{
     const rename=edit.kind==="rename_net", renumber=edit.kind==="renumber_parts";
     const flag=edit.kind==="set_no_connect", moving=edit.kind==="move_connected_part";
     const marker=edit.kind==="move_net_marker";
-    const linking=edit.kind==="connect_pins";
+    const linking=edit.kind==="connect_pins" || edit.kind==="branch_wire";
     const declared=new Set(rename ? edit.wire_ids : moving ? edit.wires.map(w=>w.id) :
-        ["reroute_wire","extend_wire"].includes(edit.kind) ? [edit.id] : []);
+        ["reroute_wire","extend_wire","branch_wire"].includes(edit.kind) ? [edit.id] : []);
     const markerKeys=new Set(rename?edit.marker_ids??[]:[]);
     const markerLabelsByOwner=new Map();
     const labels=new Set(renumber?edit.items.map(item=>item.id):[]);
@@ -197,7 +197,7 @@ const connectionScene=async(source,edit,created=null)=>{
         }
         // On routed targets a native modify may combine or split straight runs.
         // Require two independent simple-path proofs before ignoring those cuts.
-        const flexible=!rename && declared.has(id);
+        const flexible=!rename && edit.kind!=="branch_wire" && declared.has(id);
         const path=flexible ? routeKey(spans) : null;
         const key=path??wireKey(spans);
         if(!drawingEqual(key,path?routeKey(expected):wireKey(expected)) ||
@@ -506,6 +506,38 @@ const connectionReroute=(d,scene,next)=>{
         scope:"One explicit orthogonal wire. Both endpoints and observed pin bindings are fixed. Check netlist and DRC."};
 };
 
+// One T junction on a single existing run. Keep all original cuts, splitting
+// just the tapped segment. Reject even same-net contacts outside this wire.
+const connectionBranch=(d,scene,next)=>{
+    const wire=scene.wires.find(w=>w.id===d.id);
+    if(!wire || wire.net!==d.net || !wire.label || scene.markers.length ||
+        wire.segments.length+d.points.length>256 ||
+        scene.wires.some(w=>w!==wire && w.net.trim().toUpperCase()===d.net.toUpperCase()))return null;
+    const prior=connectionBindings(scene,wire);
+    if(!prior || prior.pins.length!==2)return null;
+    const [x,y]=d.points[0], legs=drawingPath(d.points);
+    if(!connectionEnds(legs))return null;
+    const hits=wire.segments.filter(s=>drawingCovers(s,x,y));
+    if(hits.length!==1)return null;
+    const tapped=hits[0], [a,b,c,e]=tapped;
+    if((x===a && y===b)||(x===c && y===e) || (a===c)===(legs[0][0]===legs[0][2]))return null;
+    for(const w of scene.wires){
+        if(w!==wire && connectionCross(w.segments,wire.segments))return null;
+        for(const span of w.segments)
+            if(legs.some((leg,i)=>(i!==0 || span!==tapped) && drawingTouches(span,leg)))return null;
+    }
+    const contacts=scene.pins.filter(p=>connectionHit(legs,p));
+    const pin=contacts[0], [u,v]=d.points.at(-1);
+    if(contacts.length!==1 || !connectionPin(pin,d.pin) || pin.no_connect || pin.x!==u || pin.y!==v ||
+        !connectionText(pin.number) || scene.pins.filter(p=>p.component_id===pin.component_id &&
+        p.number===pin.number).length!==1)return null;
+    const expected=wireKey([...wire.segments.filter(s=>s!==tapped),[a,b,x,y],[x,y,c,e],...legs]);
+    next.wires.find(w=>w.id===d.id).segments=expected;
+    return {id:d.id,net:d.net,net_label:wire.label,segments:wire.segments,pins:prior.pins,
+        tap:[x,y],new_contact:pin,expected_segments:expected,
+        scope:"One T junction on a two-pin wire. Check the netlist and DRC after native readback."};
+};
+
 // Add geometry at exactly one free endpoint. The opposite endpoint, existing
 // pin identities, native wire ID and net must survive the change. Fold a single
 // straight continuation into its old section only after excluding backtracking.
@@ -627,6 +659,7 @@ const inspectConnection=async d=>{
         const next=JSON.parse(JSON.stringify(scene));
         const before=rename ? connectionRename(d,scene,next) :
             d.kind==="move_net_marker" ? connectionMarkerMove(d,scene,next) :
+            d.kind==="branch_wire" ? connectionBranch(d,scene,next) :
             d.kind==="extend_wire" ? connectionExtend(d,scene,next) :
             d.kind==="reroute_wire" ? connectionReroute(d,scene,next) : await connectionMove(d,scene,next);
         if(!before) return conflict;
@@ -708,7 +741,8 @@ const commitConnection=async(d,before,matches,save)=>{
     for(const [i,key] of routes.entries()){
         const row=scene.wires.find(w=>w.id===key);
         const changed=next.wires.find(w=>w.id===key);
-        const patch=rename?{net:d.new_net}:d.kind==="extend_wire"?{line:drawingPath(before.expected_points)}:
+        const patch=rename?{net:d.new_net}:d.kind==="branch_wire"?{line:before.expected_segments}:
+            d.kind==="extend_wire"?{line:drawingPath(before.expected_points)}:
             {line:drawingPath(d.kind==="reroute_wire"?d.points:d.wires[i].points)};
         // Omitting net in a line update clears the existing native NET.
         // Always resubmit the name witnessed on this exact wire.

@@ -85,6 +85,8 @@ if ($null -ne $live.replacement_evidence) {
 
 `relation=matches_target` 表示观察到目标料号与相应字段、本地器件 ID 已变化、放置与引脚及接触证据仍一致。`matches_before` 要求原实例 ID、原器件 ID、原单元及上述操作前字段仍匹配。已观察到差异时可能为 `other`，证据不足时为 `unknown`。图页内的器件 ID 不能直接证明系统库器件 UUID，因此 `system_device_id_verified=false`。请另行复核自定义属性、网表和 PCB 关联。当前内容不能证明换件由原任务执行、保存已成功或内容已持久化。
 
+新换件记录在 `changed_placement_fields` 中逐项列出变化的位置、角度、镜像、BOM 标志、PCB 标志与封装字段。空列表表示这七项都与原始观察一致，缺少逐字段记录时为 `null`。分支接线的 `wire_path` 比较分接点分段后的全部线段及网名，仍须另行复核目标引脚与网表。
+
 ## 本机记录范围
 
 支持的操作在执行前可将 `intent.item_manifest` 写入本机操作记录。清单至多 48 KiB、64 项，仅含格式版本、操作名、原语 ID、固定类型及操作前和目标字段的 SHA-256 指纹。清单不含图纸正文、路径或拟写文字。原有备份仍包含图纸，操作目录应妥善保管。
