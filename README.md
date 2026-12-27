@@ -657,6 +657,8 @@ $target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
 
 ### 导出 PCB 资料
 
+用 [装配清单对账](docs/pcb-assembly.md) 的 `pcb.assembly_compare` 逐位号比较当前板、物料表和贴片表。默认在内存中读取原生 CSV，也能单独指定一张或两张本机 CSV。按 `status` 查缺项、重号、面别冲突、明确排除或证据不足的记录。外部表格的来源、坐标原点与角度仍需另行核对。
+
 用 `eda_write` 调用 `pcb.export`。从 `project.documents` 取工程和已激活 PCB 的 ID。目标必须是现有本地目录里的新文件，扩展名与格式匹配。每次导出一个文件，上限 10 MiB。
 
 ```json

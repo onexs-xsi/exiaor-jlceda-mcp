@@ -7,6 +7,17 @@ const editor = { project:'Demo', project_id:'pr' };
 const page = { id:'a', schematic_id:'sch' }, pcb = { id:'board' };
 const project = { entry:'sample.eprj3', sha256:'a'.repeat(64) };
 
+test('装配对账保留指定文件，只在原板相同来源和摘要上续查',()=>{
+  const a={...editor,pcb_id:'board',status:'missing',bom_csv:'/chosen/materials.csv',limit:1};
+  const snapshot_id='a'.repeat(64),window_id='b'.repeat(64);
+  const v=rows({status:'missing'},{view:'items',pcb,editor:{...editor,window_id},snapshot_id,
+    source:{bom:{origin:'user_selected_csv',sha256:window_id},placement:{origin:'native_active_pcb',sha256:window_id}},
+    summary:{manufacturing_verified:false}});
+  check('pcb.assembly_compare',a,v,{window_id,expected_snapshot:snapshot_id});
+  for(const patch of [{bom_csv:null},{pcb_id:'other'},{expected_snapshot:window_id}])
+    assert.equal(boundReadPage('pcb.assembly_compare',{...a,...patch},v),null);
+});
+
 test('跨页索引续查固定父图、窗口、页标识和查询摘要',()=>{
   const args={...editor,page_id:'a',schematic_id:'sch',target_page_id:'b',view:'pins',pin_number:'01',limit:1};
   const window_id='d'.repeat(64),snapshot_id='c'.repeat(64);

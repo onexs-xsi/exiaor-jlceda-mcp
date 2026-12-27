@@ -40,6 +40,7 @@
     'parts.inspect': '查看系统器件详情', 'pcb.inspect': '读取当前 PCB',
     'pcb.drc': 'PCB 规则检查', 'pcb.audit': '审查 PCB 几何',
     'pcb.export': '导出 PCB 资料', 'pcb.preview': '预览 PCB 编辑',
+    'pcb.assembly_compare':'核对 PCB、BOM 和贴片表',
     'pcb.apply': '应用 PCB 编辑', 'file.inspect': '查看文件工程',
     'file.records': '查询原语与历史', 'file.review': '审查原理图与物料',
     'file.diff': '比较工程差异', 'file.preview': '预览文字与属性替换',

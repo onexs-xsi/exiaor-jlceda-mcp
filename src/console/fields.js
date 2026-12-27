@@ -18,7 +18,7 @@
     'file.design': 'file.design_preview', 'file.wiring': 'file.wiring_preview', 'file.board_apply': 'file.board_preview'
   };
   const pageTools = 'parts.instance schematic.page schematic.netlist schematic.drc schematic.audit schematic.interfaces schematic.substitution schematic.index';
-  const boardTools = 'pcb.inspect pcb.drc pcb.audit';
+  const boardTools = 'pcb.inspect pcb.drc pcb.audit pcb.assembly_compare';
   const fileTools = 'file.inspect file.records file.diff file.library file.compare_library file.review file.connections file.board';
   const paged = [pageTools, boardTools, fileTools, 'parts.inspect parts.asset parts.compare board.compare_netlist editor.tabs editor.selection project.documents operation.history'].join(' ');
   add(paged, {
@@ -168,6 +168,14 @@
     designator: ['元件位号', '按完整位号筛选元件、位号、元件外框、网表或焊盘关联。'],
     component_id: ['封装实例标识', '用于焊盘、焊盘关联或位号。只查看指定封装实例。'],
     net: ['PCB 网络名', 'net_objects 必填已有的具名网络。其他视图按网络精确筛选，查空网名时在 JSON 中填空字符串。']
+  });
+  add('pcb.assembly_compare',{
+    view:['核对结果','items 逐位号列出差异与原因。summary 只看全表统计。'],
+    bom_csv:['已有物料表 CSV','选填本机绝对路径，单个文件不超过 3 MiB。留空时在内存中请求当前 PCB 的原生物料表。'],
+    placement_csv:['已有贴片表 CSV','选填本机原生毫米贴片表的绝对路径。留空时从当前 PCB 读取。无法证明外部文件来自当前板。'],
+    status:['按主状态筛选','可选一致、缺失、重复、面冲突、已排除或证据不足。其他问题保留在每一行的原因中。'],
+    designator:['精确位号','仅在 items 视图生效。大小写须与板上和表格中的记录一致。'],
+    expected_snapshot:['本次对账摘要','续查传入上次 snapshot_id，板源、资料或筛选有变化时从头查询。']
   });
   add('pcb.audit', {
     id: ['被查原语标识', '接触视图匹配任一侧，距离视图选择被测孔。分组按目标所在的网络比较。返回目标是否纳入模型，汇总不支持此筛选。'],

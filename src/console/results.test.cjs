@@ -4,6 +4,19 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { model, page } = require('./results.js');
 
+test('装配对账保留全量统计、单项冲突及外部来源提示',()=>{
+  const data={view:'items',pcb:{id:'A'},source:{bom:{origin:'user_selected_csv'},placement:{origin:'native_active_pcb'}},
+    summary:{rows:10,manufacturing_verified:false,status_counts:{matched:9,side_conflict:1,duplicate:0,missing:0,excluded:0,unknown:0}},
+    offset:0,total:1,next_offset:null,items:[{designator:'R1',board_side:'top',board_count:1,bom_count:1,placement_count:1,
+      placement_sides:{top:0,bottom:1},status:'side_conflict',reasons:['side_conflict']}]};
+  const result=model('pcb.assembly_compare',data);
+  assert.equal(result.rows[0][2][0],'面冲突');
+  assert.match(result.warnings[0],/物料表/);
+  assert.ok(result.facts.some(([key,value])=>key==='一致'&&value==='9'));
+  data.summary.manufacturing_verified=true;
+  assert.equal(model('pcb.assembly_compare',data),null);
+});
+
 test('跨页摘要列出未取得页，分部和带前导零的引脚仍保留来源',()=>{
   const source={page:{id:'p',schematic_id:'s'},schematic:{id:'s',name:'模块'},view:'summary',items:[],
     total:0,offset:0,next_offset:null,scope:{electrical_connectivity_verified:false},

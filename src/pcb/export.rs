@@ -1,5 +1,5 @@
 //! Export one native PCB artifact to a new local file and verify the bytes read back.
-mod csv;
+pub(super) mod csv;
 mod pads;
 use std::{
     collections::{BTreeMap, HashSet},

@@ -338,7 +338,42 @@
     });
   }
 
+  function assemblyCompare(m,v) {
+    const s=v.summary, by=s?.status_counts;
+    const states={matched:'一致',missing:'缺失',duplicate:'重复',side_conflict:'面冲突',excluded:'已排除',unknown:'待核实'};
+    const sides={top:'顶面',bottom:'底面'};
+    const reasons={duplicate_board:'板上重号',duplicate_bom:'物料表重号',duplicate_placement:'贴片表重号',
+      absent_on_board:'板上未找到',absent_from_bom:'物料表缺项',absent_from_placement:'贴片表缺项',
+      side_conflict:'面别不同',excluded_from_bom:'明确不加入物料表',bom_inclusion_conflict:'加入物料表的设置与表格不符',
+      board_identity_incomplete:'板上身份未核实',bom_references_incomplete:'物料表有未识别行',
+      placement_references_incomplete:'贴片表有未识别行',side_unverified:'面别不明',bom_inclusion_unknown:'物料设置不明',
+      inventory_or_table_incomplete:'无法核对全部资料'};
+    if(!text(v.pcb?.id)||!['items','summary'].includes(v.view)||s?.manufacturing_verified!==false||
+        !counts(m,by,states)||!count(s.rows)||Object.keys(states).reduce((a,k)=>a+by[k],0)!==s.rows||
+        !v.items.every(r=>has(states,r.status)&&count(r.board_count)&&Array.isArray(r.reasons)))return null;
+    m.title='装配资料核对';
+    m.subject=[v.editor?.project,v.pcb.name,v.pcb.id].filter(text).map(show).join(' · ');
+    m.notes.push('统计覆盖整份清单。行内数字依次为板上器件、物料表和贴片表的出现次数。');
+    for(const [k,name] of [['bom','物料表'],['placement','贴片表']]){
+      const origin=v.source?.[k]?.origin;
+      if(origin==='user_selected_csv')m.warnings.push(name+'来自指定的本机 CSV，无法独立确认所属板。');
+      else if(origin!=='native_active_pcb')return null;
+    }
+    if(s.bom_unresolved_rows||s.placement_unresolved_rows)
+      m.warnings.push('无法解析的行 · 物料表 '+show(s.bom_unresolved_rows)+'，贴片表 '+show(s.placement_unresolved_rows));
+    m.notes.push('贴片表缺行时请先确认是否需要贴装。这里只核对位号和面别，坐标、原点和角度仍需复查。');
+    if(v.view==='summary'){m.range='共 '+s.rows+' 项';return m;}
+    m.headers=['位号 / 板面','板上 / 物料 / 贴片','核对结果'];
+    m.rows=v.items.map(r=>[
+      cell(r.designator??'未识别位号',sides[r.board_side]??'面别待核实',list(r.component_ids)),
+      cell([r.board_count,r.bom_count,r.placement_count].map(show).join(' / '),
+        r.placement_sides?'贴片 · 顶 '+show(r.placement_sides.top)+'，底 '+show(r.placement_sides.bottom):''),
+      cell(states[r.status],r.reasons.map(k=>has(reasons,k)?reasons[k]:show(k)).join('、'))]);
+    return m;
+  }
+
   const formatters = {
+    'pcb.assembly_compare':assemblyCompare,
     'schematic.index':schematicIndex,
     'parts.inspect': inspectPart, 'parts.search': search, 'schematic.page': schematic,
     'pcb.inspect': pcb, 'file.review': review, 'file.connections': connections

@@ -22,6 +22,7 @@
     'schematic.substitution': ['summary fields pins terminals contacts units', 'id device_id expected_part sub_part pin_number'],
     'pcb.inspect': ['summary layers outline components pads tracks arcs nets vias copper texts pad_links designators netlist net_objects rules component_bounds drawing', 'id layer net designator component_id expected_snapshot rule_type rule_name include_revision'],
     'pcb.audit': ['summary contacts groups unmatched edge_distances hole_distances', 'id net relation'],
+    'pcb.assembly_compare':['items summary','status designator bom_csv placement_csv expected_snapshot'],
     'operation.history': [null, 'project_id'],
     'file.inspect': ['documents profile files', 'doc_type document_id'],
     'file.records': [null, 'document_id doc_type record_type record_id parent_id history include_large_data'],
@@ -80,6 +81,7 @@
       ['designator','component_id','pin_number','net'].every(k=>optional(a[k],r[k]));
     if (id === 'schematic.page') return ['id','designator','net','component_id'].every(k => optional(a[k], r[k]));
     if (id === 'pcb.inspect') return ['id','designator','net','layer'].every(k => optional(a[k], r[k]));
+    if (id==='pcb.assembly_compare') return optional(a.status,r.status) && optional(a.designator,r.designator);
     if (id === 'schematic.netlist') return optional(a.designator, r.designator) &&
       optional(a.net, v.view === 'pins' ? r.pin?.net : r.net);
     if (id === 'schematic.audit') {
@@ -189,7 +191,11 @@
     if (id==='schematic.index' && (!same(args.schematic_id,result.schematic?.id) ||
         !same(args.schematic_id,result.page?.schematic_id) || !text(args.page_id) || !text(args.project_id) ||
         !hash(editor.window_id) || result.scope?.electrical_connectivity_verified!==false)) return null;
-    if (id==='project.documents' || id==='schematic.index' ||
+    if (id==='pcb.assembly_compare' && (!text(args.pcb_id)||!text(args.project_id)||!hash(editor.window_id)||
+        result.summary?.manufacturing_verified!==false||
+        !['bom','placement'].every(k=>result.source?.[k]?.origin===(args[k+'_csv']==null?'native_active_pcb':'user_selected_csv') &&
+            hash(result.source[k].sha256))))return null;
+    if (id==='project.documents' || id==='schematic.index' || id==='pcb.assembly_compare' ||
         id==='pcb.inspect' && ['pad_links','netlist','net_objects','rules','component_bounds'].includes(result.view)) {
       if (!hash(result.snapshot_id) || !optional(args.expected_snapshot,result.snapshot_id)) return null;
       following.expected_snapshot=result.snapshot_id;

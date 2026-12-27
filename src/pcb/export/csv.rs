@@ -315,13 +315,9 @@ impl Placement {
                 self.ids.insert(designator.to_owned());
             }
         }
-        match self.side.value(row).to_ascii_lowercase().as_str() {
-            "top" | "toplayer" | "top layer" | "top side" | "t" | "顶层" | "顶面" => {
-                self.top += 1
-            }
-            "bottom" | "bottomlayer" | "bottom layer" | "bottom side" | "b" | "底层" | "底面" => {
-                self.bottom += 1
-            }
+        match placement_side(self.side.value(row)) {
+            Some("top") => self.top += 1,
+            Some("bottom") => self.bottom += 1,
             _ => {}
         }
         match self.mount.value(row).to_ascii_lowercase().as_str() {
@@ -360,9 +356,39 @@ impl Placement {
 }
 
 pub(super) fn validate(bytes: &[u8], placement: bool) -> Option<Value> {
+    scan(bytes, placement, false, |_, _, _| Some(()))
+}
+
+fn placement_side(cell: &str) -> Option<&'static str> {
+    match cell.to_ascii_lowercase().as_str() {
+        "top" | "toplayer" | "top layer" | "top side" | "t" | "顶层" | "顶面" => Some("top"),
+        "bottom" | "bottomlayer" | "bottom layer" | "bottom side" | "b" | "底层" | "底面" => {
+            Some("bottom")
+        }
+        _ => None,
+    }
+}
+
+/// Consume exact reference cells, optional declared BOM quantity, and recognized CPL side.
+/// The ordinary export receipt is unchanged.
+pub(in crate::pcb) fn visit(
+    bytes: &[u8],
+    placement: bool,
+    observe: impl FnMut(&str, Option<&str>, Option<&'static str>) -> Option<()>,
+) -> Option<Value> {
+    scan(bytes, placement, true, observe)
+}
+
+fn scan(
+    bytes: &[u8],
+    placement: bool,
+    compare: bool,
+    mut observe: impl FnMut(&str, Option<&str>, Option<&'static str>) -> Option<()>,
+) -> Option<Value> {
     let (encoding, s) = decode(bytes)?;
     let mut fields = 0;
     let mut ref_col = 0;
+    let mut quantity = Column::Missing;
     let mut placement_data = None;
     let mut count = 0usize;
     let mut explicit = 0usize;
@@ -436,13 +462,27 @@ pub(super) fn validate(bytes: &[u8], placement: bool) -> Option<Value> {
                 return None;
             }
             fields = row.len();
+            // A CPL often also has a Footprint or Name column. Its reference
+            // rows cannot serve as independent BOM evidence.
+            if compare && !placement && Placement::headers(&names).mid.columns() == "both" {
+                return None;
+            }
+            quantity = Column::find(&names, &["quantity", "qty", "数量", "用量"]);
             return Some(());
         }
-        if row.len() != fields || row[ref_col].trim().is_empty() {
+        if row.len() != fields || !compare && row[ref_col].trim().is_empty() {
             return None;
         }
         if let Some(data) = &mut placement_data {
             explicit += data.observe(row, row[ref_col].trim())?;
+            observe(&row[ref_col], None, placement_side(data.side.value(row)))?;
+        } else {
+            let declared = match quantity {
+                Column::Missing => None,
+                Column::Present(i) => Some(row[i].trim()),
+                Column::Ambiguous => Some(""),
+            };
+            observe(&row[ref_col], declared, None)?;
         }
         count += 1;
         Some(())

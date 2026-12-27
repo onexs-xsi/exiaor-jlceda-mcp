@@ -1,4 +1,5 @@
 //! Read and edit the selected project's active PCB without navigating the editor.
+pub mod assembly;
 pub mod audit;
 mod change;
 pub mod export;

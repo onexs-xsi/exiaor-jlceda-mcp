@@ -97,7 +97,7 @@ fn redirected(metadata: &Metadata) -> bool {
 
 /// Require every existing ancestor, including the disk root, to be a plain
 /// directory. No filesystem call is made before the entire path passes syntax checks.
-fn checked_leaf(path: &Path) -> Result<PathBuf, Problem> {
+pub(crate) fn checked_leaf(path: &Path) -> Result<PathBuf, Problem> {
     if !valid_path(path) {
         return Err(INVALID_PATH);
     }
@@ -129,7 +129,7 @@ pub(crate) fn destination(path: &Path) -> Result<PathBuf, Problem> {
     }
 }
 
-pub(super) fn regular_file(path: &Path, size: u64) -> bool {
+pub(crate) fn regular_file(path: &Path, size: u64) -> bool {
     checked_leaf(path).is_ok_and(|resolved| {
         resolved == path
             && resolved
