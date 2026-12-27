@@ -315,12 +315,15 @@
     m.notes.push('坐标单位为 10 mil。读取范围为两轴 ±1,000,000。同名网络仍需核对网表。');
     if(v.view==='summary'||v.view==='pages'){
       m.title='原理图索引 · 图页覆盖';
-      m.headers=['图页','读取状态','器件 / 线组'];
-      m.rows=(v.view==='summary'?c.pages.slice(0,100):v.items).map(r=>[
-        cell(r.name,r.page_id??r.id),cell(states[r.status],r.reason),cell(r.counts?r.counts.parts+' / '+r.counts.wires:null)]);
-      if(v.view==='summary'){
+      const brief=v.view==='summary';
+      const pages=brief?[...c.pages.filter(p=>p.status!=='not_requested'),...c.pages.filter(p=>p.status==='not_requested')].slice(0,100):v.items;
+      m.headers=brief?['图页','读取状态']:['图页','读取状态','器件 / 线组'];
+      m.rows=pages.map(r=>[
+        cell(r.name,r.page_id??r.id,label('页序',r.page_number)),cell(states[r.status],r.reason),
+        ...(brief?[]:[cell(r.counts?r.counts.parts+' / '+r.counts.wires:null)])]);
+      if(brief){
         m.range='共 '+c.parent_pages+' 页';
-        if(c.parent_pages>100)m.notes.push('此处仅展示前 100 页，可切换 pages 查看其余图页。');
+        if(c.parent_pages>100)m.notes.push('优先列出请求范围，共展示 100 页。切换 pages 可分页查看所选图页的器件和线组数量。');
       }
       return m;
     }

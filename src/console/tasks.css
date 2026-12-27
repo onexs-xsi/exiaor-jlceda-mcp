@@ -1,0 +1,31 @@
+.topbar .task-toggle { flex-shrink:0; gap:6px; padding:5px 7px; font-size:.89rem; }
+#task-count { display:inline-flex; justify-content:center; min-width:20px; padding:1px 5px; background:var(--accent); color:white; border-radius:12px; font:600 .8rem/1.5 var(--mono); }
+#task-window { width:min(760px,94vw); max-width:none; max-height:min(780px,89vh); overflow:hidden; }
+#task-window[open] { display:flex; flex-direction:column; }
+.task-bar, .task-head, .task-facts, .task-actions { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+.task-bar { padding:19px 24px; border-bottom:1px solid var(--line); }
+.task-bar h2 { font-size:1.27rem; margin-bottom:2px; }
+.task-bar p, .task-card p, .task-code { font-size:.87rem; }
+.task-bar .btn { white-space:nowrap; }
+footer.task-bar { border-top:1px solid var(--line); border-bottom:0; padding-block:14px; }
+#task-rows { min-height:0; overflow:auto; overscroll-behavior:contain; }
+.task-empty { padding:55px 24px; text-align:center; color:var(--muted); }
+.task-card { padding:18px 24px; }
+.task-card + .task-card { border-top:1px solid var(--line); }
+.task-description { display:flex; flex-wrap:wrap; align-items:baseline; gap:5px 12px; overflow-wrap:anywhere; }
+.task-description .mono, .task-facts { color:var(--muted); font-size:.85rem; }
+.task-phase { border-radius:5px; font-size:.84rem; font-weight:600; padding:3px 9px; white-space:nowrap; color:#126199; background:#eaf4fa; }
+.task-phase.is-returned { color:var(--accent-dark); background:var(--tint); }
+.task-phase.is-review,.task-phase.is-unsent { color:#805110; background:#fff3db; }
+.task-phase.is-failed { color:var(--danger); background:#fff0ed; }
+.task-facts { margin-top:7px; flex-wrap:wrap; font-variant-numeric:tabular-nums; }
+.task-actions { margin-top:12px; justify-content:flex-start; flex-wrap:wrap; }
+.task-observations { margin-top:6px; color:var(--muted); }
+.task-actions .btn { min-height:31px; font-size:.86rem; padding:5px 10px; }
+.task-json { max-height:38vh; margin-top:12px; padding:12px; background:var(--canvas); font: .83rem/1.6 var(--mono); white-space:pre-wrap; overflow:auto; overflow-wrap:anywhere; border-radius:8px; }
+.task-caution { margin-top:8px; color:#79511c; }
+@media (max-width:830px) {
+  .topbar .task-toggle .glyph { display:none; }
+  .task-bar,.task-card { padding:14px; }
+  .task-facts { gap:3px 10px; }
+}

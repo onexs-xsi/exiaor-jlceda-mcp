@@ -67,6 +67,8 @@
   $('#no').onclick=()=>dialog.close('no');
   $('#yes').onclick=()=>dialog.close('yes');
   const pending=new Map();
+  const tasks=window.createConsoleTasks({go,copyText,glyph,title:window.toolTitle});
+  window.receiveTask=({seq,state})=>tasks.progress(seq,state);
   let seq=0, fileAnswer=null;
   const error=(code,message)=>Object.assign(new Error(message),{code});
   const unsent=(code,message)=>Object.assign(error(code,message),{notSent:true});
@@ -86,14 +88,20 @@
       const problem=sizeError(op,request);
       if (problem) return reject(unsent('message_too_large',problem));
       pending.set(id,{resolve,reject,op,withRaw});
+      tasks.start(id,op,args);
       try { window.ipc.postMessage(request); }
-      catch { pending.delete(id); reject(unsent('bridge_unavailable','本机请求发送失败。')); }
+      catch {
+        pending.delete(id);
+        tasks.finish({seq:id,ok:false,error:{not_sent:true,code:'bridge_unavailable'}});
+        reject(unsent('bridge_unavailable','本机请求发送失败。'));
+      }
     });
   }
   window.receiveMcp=msg=>{
     const cb=pending.get(msg.seq);
     if (!cb) return;
     pending.delete(msg.seq);
+    tasks.finish(msg);
     if (!msg.ok) {
       const {code,message}=msg.error;
       if (msg.error.not_sent===true) {
@@ -232,7 +240,7 @@
     $('#about').append(glyph('help'));
     $('#about').onclick=()=>go('setup');
     document.addEventListener('keydown',evt=>{
-      if (dialog.open || !evt.ctrlKey || evt.shiftKey || evt.altKey) return;
+      if (dialog.open || $('#task-window').open || !evt.ctrlKey || evt.shiftKey || evt.altKey) return;
       if (evt.key.toLowerCase()==='k') {evt.preventDefault();$('#search').click();}
       else if (evt.key.toLowerCase()==='b') {evt.preventDefault();$('#collapse').click();}
     });

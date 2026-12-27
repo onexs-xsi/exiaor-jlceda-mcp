@@ -29,12 +29,26 @@
       <button id="collapse" class="btn icon" title="折叠导航" aria-label="折叠导航"></button>
       <div class="crumb">工作区<span>/</span><strong id="place">工作概览</strong></div>
       <button id="search" class="btn search-bar" aria-label="查找工具"><span>查找工具</span><kbd>Ctrl K</kbd></button>
+      <button id="task-toggle" class="btn task-toggle" aria-haspopup="dialog" aria-controls="task-window">
+        <span>任务</span><span id="task-count" hidden></span>
+      </button>
       <button class="btn connection-state" id="link-state" title="查看客户端接入和自检结果"></button>
       <button id="about" class="btn icon" aria-label="接入说明" title="接入说明"></button>
     </header>
     <div id="surface"><main id="content" tabindex="-1" aria-label="工作区内容"></main></div>
   </div>
 </div>
+<dialog id="task-window" aria-labelledby="task-heading">
+  <div class="task-bar">
+    <div><h2 id="task-heading">本次任务</h2><p class="muted" id="task-summary" role="status"></p></div>
+    <button class="btn ghost" type="button" id="task-close" autofocus>关闭</button>
+  </div>
+  <div id="task-rows"></div>
+  <footer class="task-bar">
+    <p class="muted">仅显示本窗口的工具读写。结果仅暂存在内存，关闭中控台后清除。</p>
+    <button class="btn ghost" type="button" id="task-clear">清除已结束</button>
+  </footer>
+</dialog>
 <dialog id="question" aria-labelledby="question-title">
   <div class="dialog-inner">
     <h2 id="question-title"></h2>

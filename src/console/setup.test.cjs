@@ -110,7 +110,7 @@ test('deployment instructions contain the selected mode and no local data or exe
     assert.equal(copies.length,0);
     await click('复制给 AI 的部署说明');
     const prompt=copies.pop();
-    assert.equal(prompt,cls(root,'setup-instructions').children[1].textContent);
+    assert.equal(prompt,cls(root,'setup-deployment-text').textContent);
     assert.deepEqual(prompt.match(/-Client \w+/g),['-Client '+mode]);
     for(const step of ['https://exiaor.onexs.xyz/ai-setup.md','https://github.com/onexs-xsi/exiaor-jlceda-mcp',
       'scripts/setup-mcp.ps1','-Sha256','-ExpectedConfig','-ExpectedPlan','-Restore','check','server.info','revision','desktop','-WithDesktop','alias_warning','-AllowAdditionalService']) {
@@ -243,4 +243,82 @@ test('a self-check preserves draft and selection without taking focus back from 
   assert.equal(doc.activeElement,other);
   assert.equal(key().value,'Review_04');
   assert.equal(copies.length,0);
+});
+
+test('all three clients get only the selected read-only diagnostic with manual path prompts',async()=>{
+  const {root,copies,edit,click,render}=page({...info,executable:executable.replace('(1)','$([math]::PI)')});
+  const privateKey='X9-Local_Review';
+  await edit(privateKey);
+  for(const [name,mode] of [['通用 JSON','Json'],['Codex','Codex'],['VS Code','VSCode']]) {
+    await click(name);
+    const code=cls(root,'setup-diagnostic-command');
+    assert.ok(cls(root,'setup-diagnostic').textContent.includes('只读检查 '+name));
+    assert.equal(copies.length,0);
+    await click('复制只读诊断命令');
+    const cmd=copies.pop();
+    assert.equal(cmd,code.textContent);
+    assert.deepEqual(cmd.match(/-Client \w+/g),['-Client '+mode]);
+    assert.ok(cmd.includes("pwsh -NoProfile -File '.\\scripts\\setup-mcp.ps1' -CheckConfig"));
+    assert.ok(cmd.includes("'-ServiceName', '"+privateKey+"'"));
+    assert.ok(cmd.includes("'-Executable', $program, '-ConfigPath', $file"));
+    assert.equal(cmd.match(/Read-Host/g).length,mode==='Codex'?3:2);
+    assert.equal(cmd.includes("'-Python'"),mode==='Codex');
+    assert.equal(cmd.includes("config.toml"),mode==='Codex');
+    assert.equal(cmd.includes("mcp.json"),mode==='VSCode');
+    assert.equal(cls(root,'setup-diagnostic').textContent.includes('blocked_tools'),mode==='Codex');
+    assert.doesNotMatch(cmd,/private-|[A-Za-z]:[\\/]|PI|Lab's|%USER|https?:|-Apply|-AllowAdditionalService|-ExpectedPlan|-Restore|-Build|-Sha256|Invoke-Expression/);
+    assert.match(cls(root,'setup-diagnostic-status').textContent,/诊断命令已复制/);
+    await click('复制给 AI 的部署说明');
+    const publicText=copies.pop();
+    assert.ok(publicText.includes('-CheckConfig'));
+    assert.doesNotMatch(publicText,/X9-Local|Lab's|private-|PI|Read-Host/);
+    assert.equal(cls(root,'setup-diagnostic-status').textContent,'');
+  }
+  render(null);
+  await click('复制只读诊断命令');
+  assert.ok(copies.pop().includes('Read-Host'));
+});
+
+test('diagnostic key follows edits and reset, refusing stale or unsafe text without leaking an old success',async()=>{
+  const pending=[];
+  const {root,edit,click,key,copies}=page(info,done=>pending.push(done));
+  const code=()=>cls(root,'setup-diagnostic-command');
+  const msg=()=>cls(root,'setup-diagnostic-status').textContent;
+  const control=()=>named(root,'复制只读诊断命令');
+  await edit('Original_17');
+  await click('复制只读诊断命令');
+  assert.match(copies.pop(),/'Original_17'/);
+  await edit("x';Invoke-Expression $x;");
+  pending.shift()();
+  assert.equal(msg(),'');
+  assert.equal(code().textContent,'');
+  assert.ok(control().disabled);
+  await click('恢复默认');
+  assert.equal(code().textContent.includes("'"+name+"'"),true);
+  key().value='Pasted';
+  await click('复制只读诊断命令');
+  assert.equal(copies.length,0);
+  assert.match(code().textContent,/'Pasted'/);
+  const old=control();
+  await click('复制只读诊断命令');
+  assert.match(copies.pop(),/'Pasted'/);
+  await click('Codex');
+  pending.shift()();
+  assert.equal(old.isConnected,false);
+  assert.equal(msg(),'');
+  assert.equal(copies.length,0);
+});
+
+test('diagnostic preview remains open across self-check refresh and format switches',async()=>{
+  const {root,render,click,edit}=page();
+  const section=()=>cls(root,'setup-diagnostic');
+  assert.equal(section().open,false);
+  section().open=true;
+  await section().fire('toggle');
+  await edit('Route_7');
+  await click('VS Code');
+  assert.equal(section().open,true);
+  render(info);
+  assert.equal(section().open,true);
+  assert.match(cls(root,'setup-diagnostic-command').textContent,/'Route_7'/);
 });

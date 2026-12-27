@@ -4,6 +4,18 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { model, page } = require('./results.js');
 
+test('只请求第 101 页时，覆盖摘要先显示所查页并保留页序，数量留给分页面板',()=>{
+  const pages=Array.from({length:101},(_,i)=>({name:'图页'+i,page_id:'p'+i,page_number:i+1,status:i===100?'included':'not_requested'}));
+  const data={page:{schematic_id:'s'},schematic:{id:'s'},view:'summary',items:[],offset:0,total:0,next_offset:null,
+    scope:{electrical_connectivity_verified:false},coverage:{pages,parent_pages:101,included:1,not_requested:100,changed:0,partial:0,unavailable:0},
+    counts:{parts:2,wires:3,labels:0,symbols:0}};
+  const result=model('schematic.index',data);
+  assert.equal(result.headers.length,2);
+  assert.equal(result.rows[0][0][1],'p100');
+  assert.equal(result.rows[0][0][2],'页序 101');
+  assert.equal(pages[0].page_id,'p0');
+});
+
 test('交付清单一致且有未识别项时展示覆盖不足，拒绝自相矛盾的通过标记',()=>{
   const digest='a'.repeat(64);
   const v={view:'differences',items:[],offset:0,total:0,next_offset:null,counts:{same:2,added:0,changed:0,missing:0},

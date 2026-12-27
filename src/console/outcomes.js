@@ -90,9 +90,48 @@
     rows.push([v.active_tab_changed?'切换后活动文档':'活动文档未切换',v.active_document_id],['计划标识',v.plan_id]);
     return answer(action.label+'已核实',rows,'已核对工程目录中的标识、名称和归属。未主动保存图纸，未验证重开后的结果。');
   }
+  function interruptedReplacements(v,s) {
+    const r=s?.request, t=r?.change?.targets, steps=v?.replacement_steps, n=v?.confirmed_steps;
+    if (!obj(v) || v.code || v.error || !plan(s?.plan_id) || v.plan_id!==s.plan_id || !hash(v.before_revision) ||
+        v.operation!=='replace_parts' || r?.change?.kind!=='replace_parts' || r.save!==true || v.verified!==false ||
+        !text(r.project) || !text(r.project_id) || !matching(v.page_id,r.page_id) ||
+        v.project_id!=null && v.project_id!==r.project_id || !Array.isArray(t) || t.length<2 || t.length>6 ||
+        !count(n) || n>t.length || !Array.isArray(steps) || steps.length!==t.length || v.planned_steps!==t.length ||
+        (n?steps[0]?.primitive_id:null)!==v.primitive_id || new Set(t.map(x=>x?.id)).size!==t.length ||
+        new Set(t.map(x=>x?.designator)).size!==t.length) return null;
+    const lost=v.phase==='transport',saved=v.saved,full=n===t.length;
+    if (v.state==='unknown') {
+      if (!(lost && !n && saved===null || full && (v.phase==='save' && saved===null || v.phase==='after_save' && saved===true) ||
+          ['before_step','dispatch','readback','before_save'].includes(v.phase) && saved===false))return null;
+    } else if (v.state==='save_failed') {
+      if (!full || v.phase!=='save' || saved!==false) return null;
+    } else if (v.state!=='rejected' || n!==0 || saved!==false || !['rejected','not_attempted'].includes(steps[0]?.state)) return null;
+    const rows=[['工程',r.project],['图页标识',r.page_id],['已逐件核实',n+' / '+t.length],
+      ['保存状态',saved===null?'未确认':saved?'已报告保存，最终结果待核对':v.state==='save_failed'?'保存失败':'未确认保存成功']];
+    const ids=new Set();
+    for(const [i,x] of steps.entries()){
+      if (!matching(x?.previous_primitive_id,t[i]?.id) || !matching(x.designator,t[i]?.designator))return null;
+      const empty=x.primitive_id===null && x.source_accepted===null;
+      if (i<n) {
+        if (x.state!=='confirmed' || x.source_accepted!==true || !text(x.primitive_id) || ids.has(x.primitive_id) ||
+            t.some((old,j)=>j!==i && old?.id===x.primitive_id))return null;
+        ids.add(x.primitive_id);
+        rows.push([x.designator,'已核实 · '+x.previous_primitive_id+' → '+x.primitive_id]);
+      } else if (x.state==='unknown' && (lost && empty || i===n && (empty || x.source_accepted===true &&
+          (x.primitive_id===null || text(x.primitive_id) && !ids.has(x.primitive_id))))) {
+        rows.push([x.designator,'结果未知']);
+      } else if (!lost && i===n && x.state==='rejected' && x.primitive_id===null && x.source_accepted===false) {
+        rows.push([x.designator,'原生接口拒绝']);
+      } else if (!lost && x.state==='not_attempted' && empty)rows.push([x.designator,'尚未尝试']);
+      else return null;
+    }
+    rows.push(['计划标识',s.plan_id]);
+    return answer('批量换料未全部核实',rows,'请先查看原计划的操作回执，核对图页、器件属性和连接。不要重放整批。','warn');
+  }
   const structureEvidence={preview:structurePreview,receipt:structureReceipt};
-  if(typeof window==='undefined' && typeof module!=='undefined'){module.exports={structureEvidence};return;}
+  if(typeof window==='undefined' && typeof module!=='undefined'){module.exports={structureEvidence,interruptedReplacements};return;}
   window.structureEvidence=structureEvidence;
+  window.interruptedReplacements=interruptedReplacements;
 
   function workspace(id,v,s) {
     const nav=id==='editor.navigate',change=s.change,doc=nav?v.requested:v.document;
@@ -185,6 +224,7 @@
   }
 
   function desktop(id, v, submitted) {
+    if (id==='schematic.apply' && v.operation==='replace_parts' && v.verified===false)return interruptedReplacements(v,submitted);
     if (id==='editor.save_pages') return groupSave(v,submitted);
     if (id==='editor.save') return saveDocument(v,submitted);
     const r = submitted.request;

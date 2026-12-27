@@ -104,12 +104,14 @@ fn markup() -> String {
         include_str!("console/project.js"),
         include_str!("console/support.js"),
         include_str!("console/setup.js"),
+        include_str!("console/tasks.js"),
         include_str!("console/app.js"),
     ]
     .join("\n;\n")
     .replace("\r\n", "\n");
     let css = [
         include_str!("console/app.css"),
+        include_str!("console/tasks.css"),
         include_str!("console/tools.css"),
         include_str!("console/results.css"),
         include_str!("console/outcomes.css"),
@@ -225,8 +227,21 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
     window.set_visible(true);
     window.set_focus();
     let mut queue = Queue::default();
+    // Tell the window when the local queue accepts and dispatches a request.
+    // Neither event is an acknowledgement by the EDA application.
+    let progress = |seq, state: &str| {
+        let value = serde_json::json!({"seq":seq,"state":state});
+        let _ = web.evaluate_script(&deliver("receiveTask", &value));
+    };
     let pump = |queue: &mut Queue| {
-        for failure in queue.pump(|lane, request| workers.send(lane, request)) {
+        for failure in queue.pump(|lane, request| {
+            let seq = request.seq;
+            let sent = workers.send(lane, request);
+            if sent {
+                progress(seq, "processing");
+            }
+            sent
+        }) {
             let _ = web.evaluate_script(&deliver("receiveMcp", &failure));
         }
     };
@@ -253,7 +268,10 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
                 let _ = web.evaluate_script(&deliver("receiveFile", &result));
             }
             Event::UserEvent(EventMessage::Request(raw)) => match queue.submit(&raw) {
-                Ok(()) => pump(&mut queue),
+                Ok(seq) => {
+                    progress(seq, "queued");
+                    pump(&mut queue);
+                }
                 Err(failure) => {
                     let _ = web.evaluate_script(&deliver("receiveMcp", &failure));
                 }

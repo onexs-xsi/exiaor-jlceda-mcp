@@ -161,7 +161,7 @@ impl Queue {
             || self.waiting.iter().any(|job| job.request.seq == seq)
     }
 
-    pub(super) fn submit(&mut self, raw: &str) -> Result<(), Value> {
+    pub(super) fn submit(&mut self, raw: &str) -> Result<u64, Value> {
         let request = Prepared::parse(raw).map_err(|mut failure| {
             if failure["seq"].as_u64().is_some_and(|id| self.contains(id)) {
                 failure["seq"] = json!(0);
@@ -199,8 +199,9 @@ impl Queue {
                 "The local queue is full. No call was started.",
             ));
         }
+        let seq = request.seq;
         self.waiting.push_back(Waiting { class, request });
-        Ok(())
+        Ok(seq)
     }
 
     fn ready(&mut self) -> Option<(Lane, Prepared)> {

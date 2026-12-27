@@ -2,6 +2,7 @@
   'use strict';
   const structure = typeof window==='undefined' ? require('./outcomes.js').structureEvidence : window.structureEvidence;
   const pageSave = typeof window==='undefined' ? require('./save_pages.js') : window.savePages;
+  const interrupted = typeof window==='undefined' ? require('./outcomes.js').interruptedReplacements : window.interruptedReplacements;
 
   // 文字只用于展示。执行入口、参数结构和操作类型以服务返回为准。
   const titles = {
@@ -633,6 +634,8 @@
       return { view: 'records', initial };
     }
     if (result.plan_id !== plan || result.code) return null;
+    if (id==='schematic.apply' && result.verified===false && interrupted?.(result,submitted))
+      return {view:'records',initial:{...initial,project_id:request.project_id}};
     if (id === 'operation.cancel') {
       return result.state === 'cancelled' && result.project_verified === false ?
         { view: 'records', initial } : null;
