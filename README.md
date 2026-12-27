@@ -559,6 +559,8 @@ $target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
 {"id":"schematic.drc","args":{"project":"示例电源板"}}
 ```
 
+在中控台的「桌面工程」选择「保存 DRC 观察」，或用 `review.drc_capture` 对活动原理图或 PCB 重新执行检查，将必要的规则和对象信息写入新的本机 JSON。用 `review.drc_compare` 读取一份留档，或对比同一范围的两次结果。详见 [DRC 留档、查询与前后对照](docs/drc-reviews.md)。
+
 `schematic.drc` 检查当前原理图，不打开 DRC 面板，不修改或保存工程。`gate_passed` 是原生严格判定。严格判定前后分别读取一次完整明细，要求内容和顺序相同。`total` 按顶层分组计数。判定失败时 `passed` 为 `false`，通过且没有分组时为 `true`，通过却仍有分组时为 `null`，需要查看明细。这些观察来自多次调用，仅核对活动图页的源内容。原生 DRC 与几何审查、网表观察项相互独立。
 
 续页时保留工程和图页，将 `offset` 设为 `next_offset` 并带回上次的 `batch_id`。每页都会重新运行检查。窗口、活动图页、页源、严格判定或完整明细发生变化时，不能拼接前后结果。请清空 `batch_id`，回到偏移量 0 重新检查。

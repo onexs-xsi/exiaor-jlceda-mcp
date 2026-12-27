@@ -53,7 +53,7 @@ return readPcb(async () => {
         bounded(encoded.length, 65536);
         return encoded;
     };
-    const sourceRevision = async () => {
+    const sourceRevision = async (archiveRows=null) => {
         await requireTab();
         const source = await eda.sys_FileManager.getDocumentSource();
         await requireTab();
@@ -75,10 +75,11 @@ return readPcb(async () => {
         if (meta?.type !== "DOCHEAD" || head?.docType !== "PCB" || head.uuid !== pcb.uuid)
             stop("drc_source_unavailable");
         for (const key of ["client", "updateTime", "version"]) delete head[key];
+        if(archiveRows)archiveBindPcbObjects(source,archiveRows);
         const body = await digest(end < 0 ? "" : source.slice(end + 1));
         return digest(JSON.stringify([canonical(meta), canonical(head), body]));
     };
-    const snapshot = async check => {
+    const snapshot = async (check,keepArchive=false) => {
         const natural = n => Number.isSafeInteger(n) && n >= 0;
         if (!check || !["notChecked","checking","passed","failed","incomplete"].includes(check.state) ||
             !natural(check.totalCount) || !natural(check.failedItems) || !Array.isArray(check.violations) ||
@@ -103,7 +104,9 @@ return readPcb(async () => {
             size += entry.length;
             bounded(size, 8 * 1024 * 1024);
             encoded.push(entry);
-            if (i >= q.offset && i < q.offset + q.limit) {
+            if(q.archive===true){
+                if(keepArchive)items.push(archivePcbRow(JSON.parse(entry)));
+            }else if (i >= q.offset && i < q.offset + q.limit) {
                 pageSize += entry.length;
                 bounded(pageSize, 512 * 1024);
                 items.push(JSON.parse(entry));
@@ -135,13 +138,15 @@ return readPcb(async () => {
             refreshed = await snapshot(await eda.pcb_Drc.checkDetailed());
             await requireTab();
         }
-        const {signature, ...observed} = await snapshot(await eda.pcb_Drc.getDrcResult());
-        if (await sourceRevision() !== before) stop("drc_source_changed");
+        const {signature, ...observed} = await snapshot(await eda.pcb_Drc.getDrcResult(),true);
+        if (await sourceRevision(q.archive===true?observed.items:null) !== before) stop("drc_source_changed");
         if (refreshed && refreshed.signature !== signature) stop("drc_result_changed");
         const batch = observed.checked_at > 0 ?
             await digest(JSON.stringify(["pcb-drc-v1", uuid, pcb.uuid, before, signature])) : null;
         if (q.batch_id != null && batch !== q.batch_id) stop("drc_batch_changed");
-        return {mode:q.mode, batch_id:batch, source_stable:true, ...observed};
+        if(q.archive===true)bounded(new globalThis.TextEncoder().encode(JSON.stringify(observed.items)).length,6*1024*1024);
+        return {mode:q.mode, batch_id:batch, source_stable:true, ...observed,
+            ...(q.archive===true?{archive_source_revision:before,archive_result_digest:signature}:{})};
     } catch (error) {
         if (error?.[marker]) return {issue:error[marker]};
         if (error?.code === "INCOMPLETE_RESULT") return {issue:"incomplete_drc"};

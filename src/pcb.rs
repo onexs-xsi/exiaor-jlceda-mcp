@@ -528,6 +528,36 @@ const DRC_BATCH_CHANGED: Problem = Problem {
     message: "This observation does not match the supplied DRC batch_id. Read again from offset zero.",
 };
 
+/// The archive captures one refresh and cache readback; normal pcb.drc remains paginated.
+pub(crate) async fn capture_drc(target: Target, pcb_id: &str) -> Outcome {
+    const SCRIPT: &str = concat!(
+        include_str!("editor/pcb_guard.js"),
+        "\n",
+        include_str!("editor/source_guard.js"),
+        "\n",
+        include_str!("review/archive/projection.js"),
+        "\n",
+        include_str!("editor/pcb_drc.js")
+    );
+    let request = Drc {
+        target,
+        pcb_id: Some(pcb_id.to_owned()),
+        mode: DrcMode::Run,
+        batch_id: None,
+        paging: Paging {
+            offset: 0,
+            limit: 32768,
+        },
+    };
+    let (info, data) = editor::query(
+        &request.target,
+        SCRIPT,
+        json!({"pcb_id":pcb_id,"archive":true,"mode":"run","offset":0,"limit":32768}),
+    )
+    .await?;
+    request.result(info, data)
+}
+
 fn pcb_digest(id: &str) -> bool {
     id.len() == 64
         && id

@@ -280,7 +280,7 @@
       function openTool(tool,doc) {
         if (!bound()) {ui.notify("工程选择已变化，请重新核对目录。","error");return;}
         const args = {...projectArgs,[doc.kind === "pcb" ? "pcb_id" : "page_id"]:doc.id};
-        if (tool !== "schematic.audit") args.view = "summary";
+        if (!["schematic.audit","review.drc_capture"].includes(tool)) args.view = "summary";
         ui.go("tools",{id:tool,args});
       }
       function activeDisplay(active,rows) {
@@ -298,6 +298,7 @@
         const pcb = active.kind === "pcb";
         tools.append(button(pcb ? "读取 PCB" : "读取图页","primary",() => openTool(pcb ? "pcb.inspect" : "schematic.page",active),"arrow"),
           button(pcb ? "审查 PCB 几何" : "审查导线与引脚","",() => openTool(pcb ? "pcb.audit" : "schematic.audit",active),"tools"));
+        tools.append(button("保存 DRC 观察","",()=>openTool("review.drc_capture",active),"file"));
         if (pcb) {
           const capture=window.boardCompare?.lookup(projectArgs,active.parent_id);
           tools.append(button("对照原理图网表","",()=>ui.go("tools",{id:"board.compare_netlist",

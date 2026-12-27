@@ -63,7 +63,8 @@ return readPage(async () => {
         const header=canonical([doc.meta,doc.head],{entries:0,chars:0});
         return sha(JSON.stringify([header,await sha(doc.body)]));
     };
-    const details = async groups => {
+    let firstSheets=null;
+    const details = async (groups,keepArchive=false) => {
         if (!Array.isArray(groups)) fail("invalid_drc");
         limit(groups.length,32768);
         const ordered=[], budget={entries:0,chars:0};
@@ -80,6 +81,12 @@ return readPage(async () => {
         // Preserve host group order and its multiplicity. A reordering is a
         // different observation, so offsets from the old result cannot be mixed in.
         const digest=await sha("["+ordered.join(",")+"]");
+        if(query.archive===true){
+            const lastSheets=keepArchive && ordered.length?await archiveSheets():null;
+            const items=keepArchive?ordered.map(r=>archiveSchematicRow(JSON.parse(r),firstSheets,lastSheets)):[];
+            if(keepArchive)limit(new TextEncoder().encode(JSON.stringify(items)).length,6*1024*1024);
+            return {digest,rows:{total:ordered.length,offset:0,items,next_offset:null}};
+        }
         const rows=slice(ordered);
         limit(rows.items.reduce((sum,r)=>sum+r.length,0),512*1024);
         rows.items=rows.items.map(r=>JSON.parse(r));
@@ -87,6 +94,7 @@ return readPage(async () => {
     };
     try {
         const revision=await sourceStamp();
+        if(query.archive===true){await requirePage();firstSheets=await archiveSheets();}
         await requirePage();
         const first=await details(await eda.sch_Drc.check(true,false,true));
         if (await sourceStamp() !== revision) fail("drc_source_changed");
@@ -95,7 +103,7 @@ return readPage(async () => {
         if (await sourceStamp() !== revision) fail("drc_source_changed");
         if (typeof gate !== "boolean") fail("invalid_drc");
         await requirePage();
-        const last=await details(await eda.sch_Drc.check(true,false,true));
+        const last=await details(await eda.sch_Drc.check(true,false,true),true);
         if (await sourceStamp() !== revision) fail("drc_source_changed");
         if (first.digest!==last.digest) fail("drc_result_changed");
         return {gate_passed:gate,active_page_revision:revision,detail_digest:last.digest,

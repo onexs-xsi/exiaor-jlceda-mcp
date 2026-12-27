@@ -178,6 +178,40 @@ impl Action for Drc {
     }
 }
 
+/// Private full-batch request. The public action continues to validate its normal page limit.
+pub(super) async fn capture(target: Target, page_id: &str) -> Outcome {
+    const SCRIPT: &str = concat!(
+        include_str!("../editor/page.js"),
+        "\n",
+        include_str!("../editor/source_guard.js"),
+        "\n",
+        include_str!("archive/projection.js"),
+        "\n",
+        include_str!("../editor/drc.js")
+    );
+    let request = Drc {
+        target,
+        page_id: Some(page_id.to_owned()),
+        batch_id: None,
+        paging: Paging {
+            offset: 0,
+            limit: 32768,
+        },
+    };
+    let (info, data) = editor::query(
+        &request.target,
+        SCRIPT,
+        json!({"page_id":page_id,"archive":true,"offset":0,"limit":32768}),
+    )
+    .await?;
+    let source = data["active_page_revision"].clone();
+    let details = data["detail_digest"].clone();
+    let mut checked = request.result(info, data)?;
+    checked["archive_source_revision"] = source;
+    checked["archive_result_digest"] = details;
+    Ok(checked)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

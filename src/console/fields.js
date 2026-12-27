@@ -21,7 +21,7 @@
   const pageTools = 'parts.instance schematic.page schematic.netlist schematic.drc schematic.audit schematic.interfaces schematic.substitution schematic.index';
   const boardTools = 'pcb.inspect pcb.drc pcb.audit pcb.assembly_compare';
   const fileTools = 'file.inspect file.records file.diff file.library file.compare_library file.review file.connections file.board file.verify file.requirements';
-  const paged = [pageTools, boardTools, fileTools, 'parts.inspect parts.asset parts.compare parts.binding board.compare_netlist editor.tabs editor.selection project.documents operation.history'].join(' ');
+  const paged = [pageTools, boardTools, fileTools, 'parts.inspect parts.asset parts.compare parts.binding board.compare_netlist review.drc_compare editor.tabs editor.selection project.documents operation.history'].join(' ');
   add(paged, {
     offset: ['跳过条数', '从 0 开始。继续查看同一查询时可填上次返回的 next_offset。'],
     limit: ['每次返回上限', '限制本次返回条数，不改变筛选范围。']
@@ -29,7 +29,7 @@
 
   // 桌面目标、查询和导出。
   add([pageTools, boardTools, 'editor.info editor.map editor.viewport editor.tabs editor.selection editor.navigate editor.view editor.save_scope editor.review_pages operation.recheck project.documents project.page_preview project.structure_preview parts.search parts.inspect',
-    'schematic.module schematic.connections schematic.preview schematic.export schematic.report pcb.preview pcb.export pcb.route pcb.route_pads pcb.placement pcb.arrange board.capture_schematic board.compare_netlist parts.compare parts.select parts.binding parts.libraries parts.assets parts.asset'].join(' '), {
+    'schematic.module schematic.connections schematic.preview schematic.export schematic.report pcb.preview pcb.export pcb.route pcb.route_pads pcb.placement pcb.arrange board.capture_schematic board.compare_netlist review.drc_capture parts.compare parts.select parts.binding parts.libraries parts.assets parts.asset'].join(' '), {
     project: ['桌面工程名称', '填写用户已打开的可见窗口中的完整工程名。重名时带上窗口标识。'],
     window_id: ['窗口标识', '从 editor.windows 或上次核验结果复制完整标识。切换窗口或模式后请重新查询。'],
     project_id: ['桌面工程标识', '使用工程文档目录中的工程 UUID，名称与标识须指向同一工程。']
@@ -228,6 +228,18 @@
   });
 
   // 桌面编辑。同名动作须按所属工具及嵌套路径分别处理。
+  add('review.drc_capture',{
+    page_id:['当前图页标识','与 PCB 标识二选一。原生检查面向整份当前原理图，前后只核对活动页源码。'],
+    pcb_id:['当前 PCB 标识','与图页标识二选一。本次检查将刷新原生 PCB 检查缓存。'],
+    output:['新留档文件','本机现有目录内的新 .json 绝对路径。文件包含对象标识与规则信息，请妥善保管。']
+  });
+  add('review.drc_compare',{
+    current:['本次留档','提供本机 JSON 路径 path 和独立保存的 sha256。'],
+    previous:['上次留档','可选。提供同一工程和检查范围的 path 与 sha256。'],
+    rule:['原生规则','按完整规则名匹配。'],object_id:['对象标识','按完整原生标识筛选。'],
+    net:['网络名称','精确匹配留档记录里的网络。'],status:['状态','observed 单次观察，appeared 新出现，persisted 仍有，disappeared 本次未见，unknown 证据不足。'],
+    expected_snapshot:['对照摘要','续页使用上次结果中的 snapshot_id，保持文件与条件不变。']
+  });
   add('board.compare_netlist',{
     view:['对照视图','findings 只看发现，components 与 terminals 分看器件和端子，all 查看全部，changes 整理为只读变更清单。'],
     change_category:['变更类别','仅 changes 可用。candidate 查待复核候选，ambiguous 查歧义，unknown 查证据不足。省略则列出这三类。']

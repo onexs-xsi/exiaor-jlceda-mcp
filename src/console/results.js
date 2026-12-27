@@ -446,6 +446,7 @@
     if (id === 'file.board') return globalThis.boardResult?.(id, v) ?? null;
     if (['pcb.arrange','pcb.route_pads','pcb.route','pcb.placement'].includes(id)) return globalThis.pcbSteps?.workflowResult(id,v,submitted) ?? null;
     if (id === 'pcb.audit') return globalThis.auditResult?.(id, v) ?? null;
+    if (id==='review.drc_compare') return globalThis.drcArchive?.compare(v,submitted)??null;
     if (id === 'pcb.drc') return globalThis.drcResult?.(id, v) ?? null;
     if (id === 'schematic.drc') return globalThis.schematicDrcResult?.(id, v) ?? null;
     if (id === 'schematic.audit') return globalThis.schematicAuditResult?.(id, v) ?? null;

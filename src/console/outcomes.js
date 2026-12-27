@@ -3,7 +3,7 @@
   const editors = ['editor.save','editor.save_pages','project.page_apply','project.structure_apply', 'schematic.apply', 'pcb.apply'];
   const projects = ['file.create', 'file.design', 'file.apply', 'file.wiring', 'file.board_apply','file.batch_apply'];
   const exports = ['schematic.report','file.export', 'schematic.export', 'pcb.export'];
-  const supported = ['file.manifest','editor.review_pages','editor.navigate','editor.view',...editors, ...projects, ...exports];
+  const supported = ['review.drc_capture','file.manifest','editor.review_pages','editor.navigate','editor.view',...editors, ...projects, ...exports];
   const obj = x => x !== null && typeof x === 'object' && !Array.isArray(x);
   const text = x => typeof x === 'string' && x.trim().length > 0;
   const count = x => Number.isSafeInteger(x) && x >= 0;
@@ -598,6 +598,7 @@
   }
 
   function exported(id,v,s) {
+    if (id==='review.drc_capture') return window.drcArchive?.receipt(v,s)??null;
     if (id==='file.manifest') {
       if (v.issue || v.error || v.ok===false || !localPath(s.path) || !localPath(s.output) || !sameOutput(v.output,s.output) ||
           !hash(v.manifest_sha256) || !hash(v.source_sha256) || v.readback_verified!==true || !text(v.entry) ||

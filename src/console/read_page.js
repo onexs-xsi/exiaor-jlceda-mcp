@@ -119,6 +119,7 @@
   }
 
   function boundReadPage(id, args, result) {
+    if (id==='review.drc_compare') return globalThis.drcArchive?.next(result,args)??null;
     if (typeof id !== 'string' || !Object.hasOwn(queries, id) || !object(args) || !object(result) ||
         result.issue != null || result.error != null || result.code != null || result.ok === false) return null;
     if (id==='parts.assets') return nextAssetPage(args,result);

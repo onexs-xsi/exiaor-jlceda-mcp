@@ -40,6 +40,7 @@
     'operation.status': '查询计划状态', 'operation.history': '本机操作历史',
     'operation.cancel': '取消未执行计划', 'parts.search': '搜索系统器件',
     'parts.inspect': '查看系统器件详情', 'pcb.inspect': '读取当前 PCB',
+    'review.drc_capture':'保存 DRC 观察','review.drc_compare':'查询与比较 DRC 留档',
     'pcb.drc': 'PCB 规则检查', 'pcb.audit': '审查 PCB 几何',
     'pcb.export': '导出 PCB 资料', 'pcb.preview': '预览 PCB 编辑',
     'pcb.assembly_compare':'核对 PCB、BOM 和贴片表',
@@ -200,6 +201,7 @@
   }
 
   function effect(id, args, before) {
+    if (id==='review.drc_capture') return '重新执行原生检查并写入新的 JSON，包含规则、对象标识和网络证据。'+(args?.pcb_id?'PCB 检查会刷新编辑器缓存。':'只核对活动页源码，检查范围为当前原理图。')+'不主动保存设计。';
     if (id==='file.manifest') return '写入工程目录外的新 JSON 文件，包含已识别文件的相对路径、字节数和摘要。请另行保管清单摘要。';
     if (id === 'pcb.drc') {
       return args?.mode === 'last' ? '只读取宿主缓存。原检查的板和修订无法确认，不能据此判定当前设计通过。' :
@@ -1049,13 +1051,13 @@
             }, 'tool-link'));
           }
         }
-        if (['schematic.export','schematic.report','pcb.export','file.export'].includes(id) &&
+        if (['schematic.export','schematic.report','pcb.export','file.export','file.manifest','review.drc_capture'].includes(id) &&
             typeof ui.pickOutput === 'function' && active.some(f=>f.key==='output' && f.keys.length===1)) {
           panel.append(action('选择输出文件','file',async ()=>{
             if (busy || !valid()) return;
             try {
               const original=readArgs();
-              const ext=window.exportChoices.extension(id, original.format);
+              const ext=['file.manifest','review.drc_capture'].includes(id)?'json':window.exportChoices.extension(id, original.format);
               if (!ext) throw new Error('请先选择导出格式，再指定新的输出文件。');
               const path=await ui.pickOutput(ext);
               if (!valid() || busy || !path || typeof path!=='string') return;
@@ -1243,6 +1245,23 @@
             }
           }
           function offerLookup(value, failed = false) {
+            const followup=!failed && id==='review.drc_capture' && window.drcArchive?.receipt(value,data)
+              ? {title:'查询这份留档',id:'review.drc_compare',args:{current:{path:value.output,sha256:value.sha256}}}
+              : !failed && id==='file.manifest' && value?.readback_verified===true && value.output===data.output &&
+                typeof data.path==='string' && /^[0-9a-f]{64}$/.test(value.manifest_sha256) && !value.code && !value.error
+              ? {title:'填写交付核对',id:'file.verify',args:{path:data.path,manifest_path:value.output,manifest_sha256:value.manifest_sha256}}
+              : null;
+            if (followup) {
+              const open=button(followup.title,()=>{
+                if (!valid() || busy || open.parentNode!==actions) return;
+                try {
+                  if(!sameValues(data,readArgs(false))) throw new Error('表单已变更，请核对回执。');
+                  ui.go('tools',{id:followup.id,args:followup.args});
+                } catch(e) { message.textContent=errorText(e); }
+              },'primary');
+              actions.append(open);
+              return;
+            }
             const target = resultTarget(id, data, value, failed);
             if (!target) return;
             const files = target.view === 'files';
