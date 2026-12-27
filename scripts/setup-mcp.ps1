@@ -1,0 +1,389 @@
+#Requires -Version 7.2
+# PowerShell 7 on Windows. Preview never changes a client file.
+[CmdletBinding(DefaultParameterSetName='Setup', PositionalBinding=$false)]
+param(
+    [Parameter(ParameterSetName='Setup', Mandatory)]
+    [ValidateSet('Json','VSCode','Codex')] [string]$Client,
+    [Parameter(ParameterSetName='Setup', Mandatory)] [string]$Executable,
+    [Parameter(ParameterSetName='Setup')] [string]$Sha256,
+    [Parameter(ParameterSetName='Setup')] [string]$Python,
+    [Parameter(ParameterSetName='Setup')] [string]$ExpectedConfig,
+    [Parameter(ParameterSetName='Setup')]
+    [Parameter(ParameterSetName='Restore', Mandatory)] [string]$ConfigPath,
+    [Parameter(ParameterSetName='Setup')]
+    [Parameter(ParameterSetName='Restore')] [switch]$Apply,
+    [Parameter(ParameterSetName='Restore', Mandatory)] [string]$Restore,
+    [Parameter(ParameterSetName='Build', Mandatory)] [switch]$Build,
+    [Parameter(ParameterSetName='Build', Mandatory)] [string]$SourceCommit,
+    [Parameter(ParameterSetName='Build', Mandatory)] [string]$BuildDir,
+    [Parameter(ParameterSetName='Build')] [switch]$AllowCargoFetch
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$server = 'exiaor-jlceda-mcp'
+$utf8 = [Text.UTF8Encoding]::new($false, $true)
+$failure = '无法完成本机部署，请核对路径、权限和输入。'
+$recovery = $null
+
+function Stop-Setup([string]$Reason) {
+    $script:failure = $Reason
+    throw 'setup_failed'
+}
+
+function Get-ByteHash([byte[]]$Bytes) {
+    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Bytes)).ToLowerInvariant()
+}
+
+# Only accept literal paths on local drives. Inspect ancestors as well as the leaf.
+function Get-LocalPath([string]$Path, [switch]$MayCreate, [switch]$Directory) {
+    $p = $Path.Replace('/', '\')
+    if ($p -notmatch '^[A-Za-z]:\\[^\\]' -or $p.Substring(3) -match '[:*?"<>|\p{Cc}]' -or
+        $p -match '\$\{|%[^%\\]+%' -or [IO.Path]::GetFullPath($p) -cne $p -or
+        [IO.DriveInfo]::new($p.Substring(0,3)).DriveType -notin 'Fixed','Removable') {
+        Stop-Setup '请使用本地磁盘上的完整绝对路径，不能含变量、通配符或设备路径。'
+    }
+    $cursor = $p.Substring(0,3)
+    foreach ($name in $p.Substring(3).Split('\')) {
+        if (!$name -or $name -match '[. ]$|^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³]) *(?:\.|$)') {
+            Stop-Setup '路径含有 Windows 保留名称或不明确的路径段。'
+        }
+        $cursor = [IO.Path]::Combine($cursor,$name)
+        $leaf = $cursor -ceq $p
+        try { $attrs = [IO.File]::GetAttributes($cursor) }
+        catch [IO.FileNotFoundException] {
+            if ($leaf -and $MayCreate) { return $p }
+            Stop-Setup '找不到指定文件或父目录。'
+        }
+        if (($attrs -band [IO.FileAttributes]::ReparsePoint) -or
+            [bool]($attrs -band [IO.FileAttributes]::Directory) -ne (!$leaf -or $Directory)) {
+            Stop-Setup '不接受链接、重解析点或类型不符的路径。'
+        }
+    }
+    return $p
+}
+
+function New-PrivateDirectory([string]$Parent) {
+    $path = [IO.Path]::Combine($Parent, '.mcp-setup-' + [guid]::NewGuid().ToString('N'))
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetAccessRuleProtection($true,$false)
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+        [Security.Principal.WindowsIdentity]::GetCurrent().User, 'FullControl',
+        'ContainerInherit,ObjectInherit','None','Allow'))
+    [IO.FileSystemAclExtensions]::Create([IO.DirectoryInfo]::new($path),$acl)
+    return Get-LocalPath $path -Directory
+}
+
+function Write-NewBytes([string]$Path,[byte[]]$Bytes) {
+    $stream = [IO.File]::Open($Path,'CreateNew','Write','None')
+    try { $stream.Write($Bytes,0,$Bytes.Length); $stream.Flush($true) }
+    finally { $stream.Dispose() }
+}
+
+function Read-Config([string]$Path) {
+    $p = Get-LocalPath $Path -MayCreate
+    if (![IO.File]::Exists($p)) { return @{hash='absent'; bytes=$null} }
+    if ([IO.FileInfo]::new($p).Length -gt 4MB) { Stop-Setup '配置超过 4 MiB，未处理。' }
+    $bytes = [IO.File]::ReadAllBytes($p)
+    return @{hash=Get-ByteHash $bytes; bytes=$bytes}
+}
+
+# Pass data through stdin, not the argument list. Never relay another process's diagnostics
+# or parse errors: they can contain unrelated service definitions and credentials.
+function Invoke-LocalProbe([string]$Program,[string[]]$Arguments,[string]$Data='') {
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = $Program
+    $start.WorkingDirectory = [IO.Path]::GetDirectoryName($Program)
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $start.RedirectStandardOutput = $start.RedirectStandardError = $true
+    $start.StandardInputEncoding = $start.StandardOutputEncoding = $utf8
+    foreach ($arg in $Arguments) { $start.ArgumentList.Add($arg) }
+    $proc = [Diagnostics.Process]::Start($start)
+    try {
+        $out = $proc.StandardOutput.ReadToEndAsync()
+        $err = $proc.StandardError.ReadToEndAsync()
+        $proc.StandardInput.Write($Data)
+        $proc.StandardInput.Close()
+        if (!$proc.WaitForExit(25000)) { $proc.Kill($true); Stop-Setup '本机校验超时，未修改配置。' }
+        if ($proc.ExitCode -ne 0 -or $err.Result.Length -gt 0) {
+            Stop-Setup '本机校验未通过。请单独检查程序的 check 应答或 TOML 解析环境。'
+        }
+        return $out.Result.Trim()
+    } finally { $proc.Dispose() }
+}
+
+function Test-Stdio([string]$Program) {
+    $reply = (Invoke-LocalProbe $Program @('check')) | ConvertFrom-Json -AsHashtable
+    if ($reply.ping -isnot [bool] -or !$reply.ping -or $reply.shutdown -isnot [bool] -or !$reply.shutdown -or
+        $reply.version -isnot [string] -or $reply.version -cnotmatch '^\d+\.\d+\.\d+([.-][A-Za-z0-9.-]+)?\z' -or
+        $reply.protocol -isnot [string] -or $reply.protocol -cnotmatch '^\d{4}-\d{2}-\d{2}\z' -or
+        $reply.entries -isnot [array] -or $reply.entries.Length -ne 4 -or
+        ($reply.entries -join ',') -cne 'eda_find,eda_read,eda_schema,eda_write') {
+        Stop-Setup 'check 未确认预期版本、stdio 握手、四个入口和正常退出。'
+    }
+    return @{version=$reply.version;protocol=$reply.protocol;entries=$reply.entries;ping=$true;shutdown=$true}
+}
+
+function Build-Server {
+    if (!$Build -or $SourceCommit -notmatch '^[a-fA-F0-9]{40}\z') { Stop-Setup '构建需要完整的 40 位 Git 提交号。' }
+    $dir = Get-LocalPath $BuildDir -MayCreate -Directory
+    if ([IO.Directory]::Exists($dir)) { Stop-Setup '构建目录必须是尚不存在的新目录。' }
+    $root = [IO.Path]::GetDirectoryName($PSScriptRoot)
+    $git = (Get-Command git.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $cargo = (Get-Command cargo.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $head = & $git --no-replace-objects -C $root rev-parse --verify HEAD
+    if ($LASTEXITCODE -ne 0 -or $head -ne $SourceCommit) { Stop-Setup '当前 HEAD 与指定提交不一致，未构建。' }
+    # Archive only commit contents. Do not build untracked or locally modified source.
+    $stage = New-PrivateDirectory ([IO.Path]::GetDirectoryName($dir))
+    [IO.Directory]::Move($stage,$dir)
+    $archive = [IO.Path]::Combine($dir,'source.zip')
+    $source = [IO.Path]::Combine($dir,'source')
+    & $git --no-replace-objects -C $root archive --format=zip "--output=$archive" $head
+    if ($LASTEXITCODE -ne 0) { Stop-Setup '无法提取指定提交。' }
+    [IO.Compression.ZipFile]::ExtractToDirectory($archive,$source)
+    $lock = [IO.Path]::Combine($source,'Cargo.lock')
+    $lockHash = Get-ByteHash ([IO.File]::ReadAllBytes($lock))
+    $mode = if ($AllowCargoFetch) { '--locked' } else { '--frozen' }
+    $triple = 'x86_64-pc-windows-msvc'
+    $target = [IO.Path]::Combine($dir,'target')
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = $cargo
+    $start.WorkingDirectory = $source
+    $start.UseShellExecute = $false
+    $start.Environment['EXIAOR_SOURCE_REVISION'] = $head.ToLowerInvariant()
+    foreach ($arg in @('build',$mode,'--release','--no-default-features','--target',$triple,
+                       '--target-dir',$target,'--bin',$server)) { $start.ArgumentList.Add($arg) }
+    $proc = [Diagnostics.Process]::Start($start)
+    try {
+        $proc.WaitForExit()
+        if ($proc.ExitCode -ne 0) { Stop-Setup '构建失败，请查看 Cargo 提示和本机工具链。不会自动切换到联网构建。' }
+    } finally { $proc.Dispose() }
+    if ((Get-ByteHash ([IO.File]::ReadAllBytes($lock))) -cne $lockHash) { Stop-Setup '构建时锁文件已变化。' }
+    $exe = [IO.Path]::Combine($dir,"$server.exe")
+    [IO.File]::Copy([IO.Path]::Combine($target,$triple,'release',"$server.exe"),$exe,$false)
+    $receipt = [ordered]@{operation='build';commit=$head;lock_sha256=$lockHash;target=$triple;cargo_mode=$mode
+        executable=$exe;sha256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+        check=Test-Stdio $exe}
+    Write-NewBytes ([IO.Path]::Combine($dir,'origin.json')) ($utf8.GetBytes(($receipt|ConvertTo-Json -Depth 6)))
+    return $receipt
+}
+
+# JsonDocument validates syntax without coercing other services' dates or numbers.
+# Reject duplicate decoded keys, including those escaped with \u.
+function Assert-UniqueJson([Text.Json.JsonElement]$Element) {
+    if ($Element.ValueKind -eq 'Object') {
+        $keys = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($item in $Element.EnumerateObject()) {
+            if (!$keys.Add($item.Name)) { Stop-Setup '现有 JSON 含重复键，拒绝合并。' }
+            Assert-UniqueJson $item.Value
+        }
+    } elseif ($Element.ValueKind -eq 'Array') {
+        foreach ($item in $Element.EnumerateArray()) { Assert-UniqueJson $item }
+    }
+}
+
+function Merge-JsonConfig([string]$Text,[string]$Group,[string]$Command) {
+    $options = [Text.Json.JsonDocumentOptions]::new()
+    if ($Group -ceq 'servers') {
+        $options.CommentHandling = 'Skip'
+        $options.AllowTrailingCommas = $true
+    }
+    $bom = if ($Text.StartsWith([char]0xFEFF)) { 1 } else { 0 }
+    try { $doc = [Text.Json.JsonDocument]::Parse($Text.Substring($bom),$options) }
+    catch { Stop-Setup 'JSON 配置无法解析，请先核对现有文件和客户端类型。' }
+    try {
+        $root = $doc.RootElement
+        if ($root.ValueKind -ne 'Object') { Stop-Setup 'JSON 配置必须是对象。' }
+        Assert-UniqueJson $root
+        $container = $root
+        $raw = $root.GetRawText()
+        $key = $server | ConvertTo-Json -Compress
+        $entry = [ordered]@{command=$Command;args=@('serve')}
+        if ($Group -ceq 'servers') { $entry.type = 'stdio' }
+        $member = $key + ': ' + ($entry | ConvertTo-Json -Compress)
+        $insert = '"' + $Group + '": {' + $member + '}'
+        foreach ($item in $root.EnumerateObject()) {
+            if ($item.Name -notin 'servers','mcpServers') { continue }
+            if ($item.Name -cne $Group -or $item.Value.ValueKind -ne 'Object') {
+                Stop-Setup '已有服务集合与所选客户端不匹配。'
+            }
+            $container = $item.Value
+            $raw = $item.ToString()
+            $insert = $member
+            foreach ($service in $container.EnumerateObject()) {
+                if ($service.Name -ne $server) { continue }
+                $v = $service.Value
+                try {
+                    if ($service.Name -ceq $server -and $v.ValueKind -eq 'Object' -and
+                        @($v.EnumerateObject()).Count -eq $entry.Count -and
+                        [string]::Equals($v.GetProperty('command').GetString(),$Command) -and
+                        $v.GetProperty('args').GetArrayLength() -eq 1 -and
+                        $v.GetProperty('args')[0].GetString() -ceq 'serve' -and
+                        ($Group -cne 'servers' -or $v.GetProperty('type').GetString() -ceq 'stdio')) {
+                        return $Text
+                    }
+                } catch { }
+                Stop-Setup '同名服务已存在且内容不完全相同，未覆盖。'
+            }
+        }
+        # Insert in the original object. Preserve all existing whitespace, comments and values.
+        $at = $Text.IndexOf($raw,[StringComparison]::Ordinal)
+        if ($at -lt 0 -or $at -ne $Text.LastIndexOf($raw,[StringComparison]::Ordinal)) {
+            Stop-Setup '无法唯一定位目标 JSON 对象，未修改。'
+        }
+        $at += $raw.Length - $container.GetRawText().Length
+        if ($Text[$at] -cne '{') { Stop-Setup '未找到 JSON 对象起点。' }
+        if (@($container.EnumerateObject()).Count) { $insert += ',' }
+        return $Text.Insert($at + 1, [Environment]::NewLine + '  ' + $insert + [Environment]::NewLine)
+    } finally { $doc.Dispose() }
+}
+
+function Merge-TomlConfig([string]$Text,[string]$Snippet) {
+    if (!$Python) { Stop-Setup '检查已有 Codex 配置需要 -Python 指向受信任的 Python 3.11+ 解释器。' }
+    $interpreter = Get-LocalPath $Python
+    if ([IO.Path]::GetFileName($interpreter) -ne 'python.exe') { Stop-Setup '请指定 python.exe。' }
+    # Parse in isolated mode with the standard library. Python never receives a path to edit.
+    $code = @'
+import json, sys, tomllib
+text, snippet, name = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+conf = tomllib.loads(text)
+want = tomllib.loads(snippet)["mcp_servers"][name]
+group = conf.get("mcp_servers", {})
+if (not isinstance(group, dict) or any(k.casefold() == "mcp_servers" and k != "mcp_servers" for k in conf)
+        or any(k.casefold() == name and k != name for k in group)):
+    print("conflict")
+elif name in group:
+    print("same" if group[name] == want else "conflict")
+elif tomllib.loads(text + "\n" + snippet)["mcp_servers"][name] == want:
+    print("add")
+'@
+    $payload = ConvertTo-Json -InputObject @($Text,$Snippet,$server) -Compress
+    $status = Invoke-LocalProbe $interpreter @('-I','-B','-S','-c',$code) $payload
+    if ($status -ceq 'same') { return $Text }
+    if ($status -cne 'add') { Stop-Setup 'Codex 配置含冲突的服务定义，未覆盖。' }
+    return $Text + [Environment]::NewLine + $Snippet
+}
+
+# The staged file and backup are on the same volume as the target. On a race or
+# failed read-back keep the evidence instead of attempting another replacement.
+function Publish-Config([string]$Path,[string]$Folder,[string]$Archive,
+                        [string]$Before,[string]$After,[byte[]]$Bytes) {
+    $script:recovery = $Folder
+    $stage = [IO.Path]::Combine($Folder,'pending')
+    $save = [IO.Path]::Combine($Folder,$Archive)
+    if ((Read-Config $save).hash -ne 'absent') { Stop-Setup '备份位置已使用，请先核对现状。' }
+    if ($After -ne 'absent') {
+        Write-NewBytes $stage $Bytes
+        if ((Read-Config $stage).hash -cne $After) { Stop-Setup '临时文件校验失败。' }
+    }
+    if ((Read-Config $Path).hash -cne $Before) { Stop-Setup '配置已变化，未执行替换。' }
+    $script:failure = '配置替换或读回失败，请先检查目标和备份，勿直接重试。'
+    if ($Before -eq 'absent') { [IO.File]::Move($stage,$Path,$false) }
+    elseif ($After -eq 'absent') { [IO.File]::Move($Path,$save,$false) }
+    else { [IO.File]::Replace($stage,$Path,$save,$false) }
+    if ((Read-Config $Path).hash -cne $After -or (Read-Config $save).hash -cne $Before) {
+        Stop-Setup '目标或备份与预期不同，可能发生并发修改。请保留现场并人工核对。'
+    }
+}
+
+function Restore-Config {
+    $path = Get-LocalPath $ConfigPath
+    $parts = $Restore.Split('.')
+    if ($Restore -cnotmatch '^v1\.[0-9a-f]{32}\.[0-9a-f]{64}\.(absent|[0-9a-f]{64})\.[0-9a-f]{64}\z' -or
+        [IO.Path]::GetExtension($path) -notin '.json','.toml' -or
+        $parts[2] -cne (Get-ByteHash $utf8.GetBytes($path))) {
+        Stop-Setup '还原标识无效或与配置路径不符。'
+    }
+    $folder = Get-LocalPath ([IO.Path]::Combine([IO.Path]::GetDirectoryName($path),".mcp-setup-$($parts[1])")) -Directory
+    $saved = Read-Config ([IO.Path]::Combine($folder,'before'))
+    $token = Read-Config ([IO.Path]::Combine($folder,'undo.txt'))
+    if ($token.hash -cne (Get-ByteHash $utf8.GetBytes($Restore)) -or $saved.hash -cne $parts[3] -or
+        (Read-Config $path).hash -cne $parts[4]) {
+        Stop-Setup '当前文件或备份与部署记录不符，未还原。'
+    }
+    if ($Apply) { Publish-Config $path $folder 'after' $parts[4] $saved.hash $saved.bytes }
+    return [ordered]@{operation='restore';config_path=$path;before_sha256=$parts[4]
+        after_sha256=$saved.hash;applied=[bool]$Apply;backup=$folder}
+}
+
+function Set-ClientConfig([string]$Program,[string]$Hash) {
+    if ($Apply -and (!$ConfigPath -or !$ExpectedConfig -or !$Sha256)) {
+        Stop-Setup '合并需要 -ConfigPath、-Sha256 和预览返回的 -ExpectedConfig。'
+    }
+    if ($Sha256 -and ($Sha256 -notmatch '^[0-9a-f]{64}\z' -or $Sha256 -ne $Hash)) {
+        Stop-Setup '可执行文件 SHA-256 不符，未执行。'
+    }
+    $before = @{hash=$null}
+    $path = $null
+    if ($ConfigPath) {
+        $path = Get-LocalPath $ConfigPath -MayCreate
+        if (($Client -eq 'Json' -and [IO.Path]::GetExtension($path) -ne '.json') -or
+            ($Client -eq 'VSCode' -and [IO.Path]::GetFileName($path) -ne 'mcp.json') -or
+            ($Client -eq 'Codex' -and [IO.Path]::GetFileName($path) -ne 'config.toml')) {
+            Stop-Setup '目标文件名与所选客户端不符。'
+        }
+        $before = Read-Config $path
+    }
+    if ($ExpectedConfig -and $ExpectedConfig -ne $before.hash) { Stop-Setup '配置与预览时不同，请重新核对。' }
+    if ($Client -eq 'Codex') {
+        $snippet = @("[mcp_servers.$server]",('command = "' + $Program.Replace('\','\\') + '"'),
+                     'args = ["serve"]','') -join [Environment]::NewLine
+    } else {
+        $group = if ($Client -eq 'VSCode') { 'servers' } else { 'mcpServers' }
+        $snippet = (Merge-JsonConfig '{}' $group $Program) + [Environment]::NewLine
+    }
+    $result = [ordered]@{operation='setup';client=$Client;service=$server;executable=$Program;sha256=$Hash
+        check=$null;snippet=$snippet;config_path=$path;before_sha256=$before.hash
+        after_sha256=$null;change='snippet';applied=$false}
+    if ($path) {
+        if ($before.hash -eq 'absent') { $next = $snippet; $result.change = 'create' }
+        else {
+            $text = $utf8.GetString($before.bytes)
+            $next = if ($Client -eq 'Codex') { Merge-TomlConfig $text $snippet }
+                    else { Merge-JsonConfig $text $group $Program }
+            $result.change = 'merge'
+        }
+        if ($Client -ne 'Codex' -and ![string]::Equals((Merge-JsonConfig $next $group $Program),$next)) {
+            Stop-Setup '新配置未能读回预期的服务定义。'
+        }
+        $bytes = $utf8.GetBytes($next)
+        if ($bytes.Length -gt 4MB) { Stop-Setup '合并后配置超过 4 MiB，未修改。' }
+        $result.after_sha256 = Get-ByteHash $bytes
+        if ($result.after_sha256 -ceq $before.hash) { $result.change = 'unchanged' }
+    }
+    if ($Sha256) { $result.check = Test-Stdio $Program }
+    if ($Apply -and $result.change -ne 'unchanged') {
+        $folder = New-PrivateDirectory ([IO.Path]::GetDirectoryName($path))
+        $nonce = [IO.Path]::GetFileName($folder).Substring('.mcp-setup-'.Length)
+        $token = @('v1',$nonce,(Get-ByteHash $utf8.GetBytes($path)),$before.hash,$result.after_sha256) -join '.'
+        Write-NewBytes ([IO.Path]::Combine($folder,'undo.txt')) ($utf8.GetBytes($token))
+        Publish-Config $path $folder 'before' $before.hash $result.after_sha256 $bytes
+        $result.applied = $true
+        $result.backup = $folder
+        $result.restore_token = $token
+    }
+    return $result
+}
+
+try {
+    if (!$IsWindows) { Stop-Setup '请在 Windows 的 PowerShell 7.2 或更新版本运行。' }
+    $answer = switch ($PSCmdlet.ParameterSetName) {
+        'Build'   { Build-Server }
+        'Restore' { Restore-Config }
+        'Setup' {
+            $exe = Get-LocalPath $Executable
+            if ([IO.Path]::GetExtension($exe) -ne '.exe') { Stop-Setup '请指定本地 .exe 文件。' }
+            $handle = [IO.File]::Open($exe,'Open','Read','Read')
+            try {
+                $hash = (Get-FileHash -InputStream $handle -Algorithm SHA256).Hash.ToLowerInvariant()
+                Set-ClientConfig $exe $hash
+            } finally { $handle.Dispose() }
+        }
+    }
+    $answer | ConvertTo-Json -Depth 6 -Compress
+    exit 0
+} catch {
+    [Console]::Error.WriteLine((@{error=$failure;backup=$recovery;line=$_.InvocationInfo.ScriptLineNumber} | ConvertTo-Json -Compress))
+    exit 1
+}

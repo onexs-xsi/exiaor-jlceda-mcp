@@ -1,0 +1,98 @@
+# 本机接入 MCP
+
+在 Windows 上用 PowerShell 7.2 或更新版本，从已核实来源的仓库根目录运行 [setup-mcp.ps1](../scripts/setup-mcp.ps1)。不需要管理员权限、已启动的 EDA 或已发布的安装包。脚本不安装依赖，不猜测客户端路径，不改工具授权。请先查看本地脚本，不要把远程响应直接交给解释器执行。
+
+**给 AI 的操作边界**　先让用户指定要使用的程序来源、客户端和配置路径。没有授权时只生成片段或预览。只在用户已授权的范围内执行程序、构建、联网取依赖、写入或还原配置。授权范围不明时先停在相应步骤。不要把已有配置、凭据、备份或完整本机路径贴进对话。
+
+## 1. 选择程序
+
+**已有可信的本地 exe**　直接指定准备长期使用的完整路径。先看本地摘要和配置片段。这一步不执行该程序，也不读取客户端配置。
+
+```powershell
+$setup = (Resolve-Path -LiteralPath '.\scripts\setup-mcp.ps1').Path
+$exe = Read-Host '本地 exe 的绝对路径'
+$candidate = pwsh -NoProfile -File $setup -Client Json -Executable $exe | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw '生成片段失败' }
+$candidate.sha256
+$candidate.snippet
+$sha = Read-Host '从可信来源独立核实的 64 位 SHA-256'
+```
+
+摘要只能对照字节。未知程序自行算出的哈希不能证明其可信性。没有可核实的二进制来源时，可以选择以下本地构建方式。
+
+**从固定提交构建**　需要可信的本机 Git、Cargo、Rust 和 x64 MSVC 工具链。选一个已核对过的本地仓库，确保 HEAD 对应用户指定的完整提交。构建目录必须尚不存在，父目录已存在且仅由可信用户管理。不要把它放进待提交的源码目录。
+
+```powershell
+$setup = (Resolve-Path -LiteralPath '.\scripts\setup-mcp.ps1').Path
+$revision = Read-Host '已核实的完整 Git 提交号（40 位）'
+$dir = Read-Host '新建构建目录的绝对路径'
+$build = pwsh -NoProfile -File $setup -Build -SourceCommit $revision -BuildDir $dir | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw '请检查工具链、源码或本地依赖缓存' }
+$build
+$exe = $build.executable
+$sha = $build.sha256
+```
+
+脚本用 [Git archive](https://git-scm.com/docs/git-archive) 提取匹配的提交，不打包工作区改动。构建目标为 `x86_64-pc-windows-msvc`，使用 `--release --no-default-features`，包含 CLI 和 MCP，无中控台。经校验的提交号只在构建子进程中设置为 `EXIAOR_SOURCE_REVISION`。构建完成后核对 `Cargo.lock`，执行 `check`，在新目录保留源码、可执行文件与 `origin.json`。回执列出提交、锁文件摘要、构建目标、Cargo 模式、exe 摘要和自检结果。
+
+默认 [Cargo `--frozen`](https://doc.rust-lang.org/cargo/commands/cargo-build.html) 要求锁文件和本地缓存可用。获准联网后，可在上面的构建命令中追加 `-AllowCargoFetch`，改用 `--locked` 获取缺少的依赖，不更新锁文件。失败后保留原目录，重试请选择新目录。构建会运行源码和依赖提供的构建脚本，也会使用本地工具链与配置。离线参数不能替代隔离环境。
+
+## 2. 预览并验证 stdio
+
+按实际配置文件的格式选择 `-Client`。所有模式只添加 `exiaor-jlceda-mcp`，可执行路径和参数分开，唯一参数是 `serve`。
+
+| 客户端模式 | 配置文件 | 使用的服务集合 |
+| --- | --- | --- |
+| `Json` | 接受 [MCP 通用本地服务配置](https://modelcontextprotocol.io/docs/develop/connect-local-servers) 的 `.json` 文件，包括采用该格式的 `.mcp.json` | `mcpServers` |
+| `VSCode` | [VS Code 管理的 mcp.json](https://code.visualstudio.com/docs/agents/reference/mcp-configuration)，例如工作区 `.vscode/mcp.json` | `servers`，每项带 `"type":"stdio"` |
+| `Codex` | [Codex 的 config.toml](https://developers.openai.com/codex/mcp/) | `[mcp_servers.exiaor-jlceda-mcp]` |
+
+在第一步使用的同一个 PowerShell 窗口中继续。关闭会自动写回配置的客户端。目标必须是本地盘的绝对路径，父目录须已存在。脚本拒绝链接、重解析点、设备路径、路径变量和网络盘。配置限 UTF-8，合并前后各不超过 4 MiB。
+
+```powershell
+$client = Read-Host 'Json、VSCode 或 Codex'
+$config = Read-Host '客户端配置文件的绝对路径'
+$options = @('-Client', $client, '-Executable', $exe, '-Sha256', $sha, '-ConfigPath', $config)
+if ($client -eq 'Codex' -and (Test-Path -LiteralPath $config -PathType Leaf)) {
+    $options += @('-Python', (Read-Host '可信 Python 3.11+ 的 python.exe 绝对路径'))
+}
+$preview = pwsh -NoProfile -File $setup @options | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or !$preview.check.shutdown) { throw '未通过预览和自检' }
+$preview
+```
+
+省略 `-ConfigPath` 仅生成片段。省略 `-Sha256` 不运行服务程序。提供摘要时，脚本先比对程序字节，再执行 `check`。它启动同一 exe 的 `serve` 子进程，检查 MCP 初始化、ping、四个工具入口、`eda_read` 读取 `server.info` 以及正常退出。此步骤不连接 EDA，也不能证明外部客户端已经加载新配置。
+
+已有 Codex 文件需要明确指定受信任的 [Python 3.11+](https://docs.python.org/3/library/tomllib.html)。脚本通过标准输入把文本交给本机标准库 `tomllib` 校验，不安装 Python 包。生成片段和全新 Codex 文件不需要 Python。普通 JSON 严格解析，VS Code 模式允许注释与末尾逗号。重复键、同名异配、不能安全追加的 TOML 表都会中止。同名配置完全相同时，`change` 为 `unchanged`，无需写入。
+
+## 3. 明确授权后合并
+
+核对 `config_path`、`snippet`、程序摘要、`check`、`before_sha256` 和 `after_sha256`。首次创建时 `before_sha256` 为 `absent`。只在用户确认 `create` 或 `merge` 的目标和内容后执行。
+
+```powershell
+$receipt = pwsh -NoProfile -File $setup @options -ExpectedConfig $preview.before_sha256 -Apply | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw '请先核对配置和备份，不要直接重试' }
+$receipt
+```
+
+写入前会重新校验程序、stdio 和配置摘要。脚本在同一父目录内创建仅授予当前用户访问权限的 `.mcp-setup-…` 备份目录。通过不覆盖的移动新建文件，或用 [File.Replace](https://learn.microsoft.com/en-us/dotnet/api/system.io.file.replace) 替换已有文件并保留原件。随后重新读取目标和备份核对摘要。不要在操作期间并发编辑或同步配置。替换后发现不符会中止并保留现场，不自动重放。
+
+**保存回执并保护备份。** `backup` 指向的目录可能含有其他服务的完整密钥。不要将其加入版本控制、同步、上传或提交给 AI。若工作区无法满足此条件，使用独立的客户端配置目录或仅生成片段。写入成功后重新加载客户端，由用户完成信任与工具权限确认。通过客户端调用 `eda_read`，参数为 `{"id":"server.info","args":{}}`，确认实际连接的版本。`eda_write` 会出现在服务清单中，不要为此开启自动批准。
+
+## 4. 按同一份回执还原
+
+关闭客户端，在同一路径先核对还原预览。若先前是新增文件，还原将其移至备份目录。若先前是合并，还原会恢复合并前的字节并归档当前文件。配置或备份已改变时拒绝还原，以免丢失后续修改。
+
+```powershell
+$undo = @('-ConfigPath', $receipt.config_path, '-Restore', $receipt.restore_token)
+pwsh -NoProfile -File $setup @undo
+if ($LASTEXITCODE -ne 0) { throw '请人工核对目标和备份' }
+```
+
+本地回执不在当前会话时，可从原备份目录的 `undo.txt` 读取还原标识，并指定原配置路径。仅在用户确认预览后执行还原。
+
+```powershell
+pwsh -NoProfile -File $setup @undo -Apply
+```
+
+更换程序路径时，先保留原程序及其回执。确认可以还原后撤销原接入，再按新路径重新预览。若同名服务由其他方式配置，脚本不会接管或覆盖它。
