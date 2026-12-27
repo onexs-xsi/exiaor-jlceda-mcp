@@ -3,7 +3,7 @@
   const editors = ['editor.save','editor.save_pages','project.page_apply','project.structure_apply', 'schematic.apply', 'pcb.apply'];
   const projects = ['file.create', 'file.design', 'file.apply', 'file.wiring', 'file.board_apply','file.batch_apply'];
   const exports = ['schematic.report','file.export', 'schematic.export', 'pcb.export'];
-  const supported = ['editor.review_pages','editor.navigate','editor.view',...editors, ...projects, ...exports];
+  const supported = ['file.manifest','editor.review_pages','editor.navigate','editor.view',...editors, ...projects, ...exports];
   const obj = x => x !== null && typeof x === 'object' && !Array.isArray(x);
   const text = x => typeof x === 'string' && x.trim().length > 0;
   const count = x => Number.isSafeInteger(x) && x >= 0;
@@ -598,6 +598,16 @@
   }
 
   function exported(id,v,s) {
+    if (id==='file.manifest') {
+      if (v.issue || v.error || v.ok===false || !localPath(s.path) || !localPath(s.output) || !sameOutput(v.output,s.output) ||
+          !hash(v.manifest_sha256) || !hash(v.source_sha256) || v.readback_verified!==true || !text(v.entry) ||
+          !count(v.bytes) || !v.bytes || !count(v.file_count) || !v.file_count || !count(v.ignored_entries) ||
+          v.coverage_complete!==(v.ignored_entries===0) ||
+          s.expected_source_sha256!=null && s.expected_source_sha256!==v.source_sha256) return null;
+      return answer('交付清单已写出并读回',[['输出文件',v.output],['已识别文件',v.file_count],['未识别项',v.ignored_entries],
+        ['工程摘要',v.source_sha256],['清单摘要',v.manifest_sha256]],
+        (v.coverage_complete?'':'清单未覆盖所有条目。')+'请独立保存清单摘要，搬移后用它核对文件。',v.coverage_complete?'good':'warn');
+    }
     if (id==='schematic.report')return reportOutcome(v,s);
     if (!matching(v.format,s.format) || !Object.hasOwn(formatNames,v.format) ||
         !localPath(s.output) || !sameOutput(v.output,s.output) || !hash(v.sha256) || !count(v.bytes) || v.bytes===0) return null;

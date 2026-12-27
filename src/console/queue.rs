@@ -102,6 +102,8 @@ impl Class {
                     "server.info" => Channel::Local,
                     "file.inspect"
                     | "file.records"
+                    | "file.verify"
+                    | "file.requirements"
                     | "file.review"
                     | "file.connections"
                     | "file.library"
@@ -391,6 +393,8 @@ mod tests {
                 "server.info"
                     | "file.inspect"
                     | "file.records"
+                    | "file.verify"
+                    | "file.requirements"
                     | "file.library"
                     | "file.review"
                     | "file.board"

@@ -24,7 +24,8 @@ pub(super) const LIMIT: Problem = Problem {
     message: "A project can have at most 8192 directory entries, 64 MiB of recognized files and 250000 log lines.",
 };
 
-#[derive(Serialize)]
+#[derive(Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Source {
     pub file: String,
     pub bytes: usize,
@@ -228,7 +229,7 @@ impl Snapshot {
         })
     }
 
-    fn fingerprint(files: &[Source]) -> String {
+    pub(super) fn fingerprint(files: &[Source]) -> String {
         let manifest: Vec<_> = files.iter().map(|s| (&s.file, &s.sha256)).collect();
         sha256(&serde_json::to_vec(&manifest).expect("manifest strings"))
     }

@@ -10,6 +10,8 @@ pub mod edit;
 pub mod export;
 pub mod library;
 mod log;
+pub mod manifest;
+pub mod requirements;
 pub mod review;
 mod source;
 #[cfg(test)]

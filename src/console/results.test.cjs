@@ -4,6 +4,28 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { model, page } = require('./results.js');
 
+test('交付清单一致且有未识别项时展示覆盖不足，拒绝自相矛盾的通过标记',()=>{
+  const digest='a'.repeat(64);
+  const v={view:'differences',items:[],offset:0,total:0,next_offset:null,counts:{same:2,added:0,changed:0,missing:0},
+    recognized_match:true,verified:false,coverage_complete:false,expected_ignored_entries:0,actual_ignored_entries:3,
+    expected_sha256:digest,actual_sha256:digest,manifest_sha256:digest};
+  assert.match(model('file.verify',v).title,/覆盖不完整/);
+  assert.equal(model('file.verify',{...v,verified:true}),null);
+  assert.equal(model('file.verify',v,{manifest_sha256:'b'.repeat(64)}),null);
+});
+
+test('核对要求显示实际料号与未定的引脚，不擅自判为符合',()=>{
+  const v={project:{name:'示例',sha256:'a'.repeat(64)},items:[
+    {index:0,status:'mismatch',check:{kind:'material',document_id:'a',designator:'R1',supplier_part:'C1'},
+      fields:{supplier_part:{actual:'C2',status:'mismatch'}}},
+    {index:1,status:'unknown',check:{kind:'pin',document_id:'a',designator:'R1',pin_number:'01',net:'GND'}}],
+    offset:0,total:2,next_offset:null,summary:{matched:0,mismatch:1,unknown:1,ambiguous:0,conflict:0,missing:0},all_matched:false};
+  const m=model('file.requirements',v);
+  assert.match(m.rows[0][2][0],/C2/);
+  assert.equal(m.rows[1][3][0],'证据不足');
+  assert.equal(model('file.requirements',{...v,all_matched:true}),null);
+});
+
 test('装配对账保留全量统计、单项冲突及外部来源提示',()=>{
   const data={view:'items',pcb:{id:'A'},source:{bom:{origin:'user_selected_csv'},placement:{origin:'native_active_pcb'}},
     summary:{rows:10,manufacturing_verified:false,status_counts:{matched:9,side_conflict:1,duplicate:0,missing:0,excluded:0,unknown:0}},

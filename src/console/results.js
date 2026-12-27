@@ -372,7 +372,56 @@
     return m;
   }
 
+  const digest = s => typeof s==='string' && /^[0-9a-f]{64}$/.test(s);
+  function verifyFiles(m,v,a) {
+    const states={same:'相同',changed:'变化',missing:'缺失',added:'新增'};
+    if (!['differences','files'].includes(v.view) || !digest(v.manifest_sha256) || !digest(v.actual_sha256) ||
+        !digest(v.expected_sha256) || !count(v.expected_ignored_entries) || !count(v.actual_ignored_entries) ||
+        a && (a.manifest_sha256!==v.manifest_sha256 || (a.view??'differences')!==v.view ||
+          a.expected_source_sha256!=null && a.expected_source_sha256!==v.actual_sha256) ||
+        !counts(m,v.counts,states)) return null;
+    const c=v.counts, differences=c.changed+c.missing+c.added;
+    const complete=!v.expected_ignored_entries && !v.actual_ignored_entries;
+    const match=!differences && v.expected_sha256===v.actual_sha256;
+    if (v.recognized_match!==match || v.coverage_complete!==complete || v.verified!==(match && complete) ||
+        v.total!==differences+(v.view==='files'?c.same:0) || !v.items.every(r=>text(r.file) &&
+        has(states,r.status) && c[r.status]>0 && (v.view==='files' || r.status!=='same'))) return null;
+    m.title=v.verified?'工程与清单一致':match?'已识别文件一致，覆盖不完整':'工程与清单有差异';
+    if (!complete) m.warnings.push('未识别项在原清单中有 '+v.expected_ignored_entries+' 项，当前工程中有 '+v.actual_ignored_entries+' 项。');
+    m.notes.push('清单摘要 '+v.manifest_sha256+'。请独立核实清单来源。');
+    m.headers=['相对路径','结果','清单记录','当前文件'];
+    const detail=(bytes,hash)=>cell(count(bytes)?bytes+' 字节':null,hash??'');
+    m.rows=v.items.map(r=>[cell(r.file),cell(states[r.status]),detail(r.expected_bytes,r.expected_sha256),detail(r.actual_bytes,r.actual_sha256)]);
+    return m;
+  }
+
+  function requirements(m,v,a) {
+    const states={matched:'符合',mismatch:'不符',missing:'缺失',conflict:'冲突',ambiguous:'有歧义',unknown:'证据不足'};
+    const names={supplier_part:'供应商料号',manufacturer_part:'制造商型号',footprint_id:'封装标识',
+      footprint_title:'封装名称',add_into_bom:'加入物料表',convert_to_pcb:'转入 PCB'};
+    if (!digest(v.project.sha256) || !counts(m,v.summary,states) || v.total<1 || v.total>100 ||
+        Object.keys(states).reduce((n,k)=>n+v.summary[k],0)!==v.total || v.all_matched!==(v.summary.matched===v.total) ||
+        a && (a.checks?.length!==v.total || a.expected_source_sha256!=null && a.expected_source_sha256!==v.project.sha256) ||
+        !v.items.every((r,i)=>r.index===v.offset+i && has(states,r.status) && v.summary[r.status]>0 &&
+          ['pin','material'].includes(r.check?.kind) && text(r.check.document_id) && text(r.check.designator))) return null;
+    m.title=v.all_matched?'所列要求全部符合':'物料与引脚核对';
+    m.notes.push('按图页分别核对，汇总包含全部要求。端点几何无法证明实际电气连通。');
+    if (v.project.ignored_entries) m.warnings.push('工程另有 '+show(v.project.ignored_entries)+' 项未识别。');
+    m.headers=['序号 / 位号','要求','文件中的证据','结果'];
+    m.rows=v.items.map(r=>{
+      const c=r.check, pin=c.kind==='pin', keys=Object.keys(names).filter(k=>has(c,k));
+      const ask=pin?cell('引脚 '+show(c.pin_number),c.unconnected?'无接触证据':label('网络',c.net)):
+        keys.map(k=>names[k]+' '+show(c[k]));
+      const found=pin?cell(r.observed_net,status(r.contact),position(r.point),group(r)):
+        keys.map(k=>names[k]+' '+show(r.fields?.[k]?.actual)+(r.fields?.[k]?' · '+show(states[r.fields[k].status]):''));
+      return [cell((r.index+1)+' · '+c.designator,pageId(c),label('分部',r.part_id??c.part_id)),ask,found,
+        cell(states[r.status],r.reason?show(r.reason):'')];
+    });
+    return m;
+  }
+
   const formatters = {
+    'file.verify':verifyFiles,'file.requirements':requirements,
     'pcb.assembly_compare':assemblyCompare,
     'schematic.index':schematicIndex,
     'parts.inspect': inspectPart, 'parts.search': search, 'schematic.page': schematic,
@@ -406,20 +455,20 @@
         || !Array.isArray(v.items) || v.items.length > 500 || !v.items.every(object)) return null;
     const m = { facts: [], notes: [], warnings: [], headers: [], rows: [], subject: '' };
     if (id !== 'parts.search') {
-      if (!text(v.view) || !count(v.total) || !count(v.offset) || v.items.length > 100) return null;
+      if ((id!=='file.requirements' && !text(v.view)) || !count(v.total) || !count(v.offset) || v.items.length > 100) return null;
       const end = v.offset + v.items.length;
       if (v.items.length > 0 ? end > v.total : v.offset < v.total) return null;
       if (v.next_offset !== (end < v.total ? end : null)) return null;
       m.range = '共 ' + v.total + ' 项' + (v.items.length && v.items.length !== v.total
         ? ' · 已取 ' + (v.offset + 1) + '–' + end + ' 项' : '');
     }
-    if (id.startsWith('file.')) {
+    if (id.startsWith('file.') && id!=='file.verify') {
       if (!text(v.project?.name)) return null;
       m.subject = show(v.project.name);
       if (v.project.conflicts) m.warnings.push('工程有 ' + show(v.project.conflicts) + ' 条冲突。');
     }
-    if (!v.items.length && v.view!=='summary') m.notes.push(v.total ? '当前偏移量已超出结果范围。' : '本次没有返回条目。');
-    return formatters[id](m, v);
+    if (!v.items.length && v.view!=='summary' && id!=='file.verify') m.notes.push(v.total ? '当前偏移量已超出结果范围。' : '本次没有返回条目。');
+    return formatters[id](m, v, submitted);
   }
 
   // 仅对已收到的表格行分段展示，不发出请求。

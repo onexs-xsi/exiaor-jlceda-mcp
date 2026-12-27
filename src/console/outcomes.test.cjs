@@ -48,6 +48,14 @@ function show(id,data,submitted,expected) {
   assert.equal(findAll(root,n=>["a","button","script","img"].includes(n.localName)).length,0);
   return root;
 }
+test("交付清单回执必须有读回与目标绑定",()=>{
+  const s={path:'/input',output:'/delivery.json',expected_source_sha256:digest};
+  const v={output:s.output,bytes:135,entry:'one.eprj3',manifest_sha256:'b'.repeat(64),source_sha256:digest,
+    readback_verified:true,coverage_complete:false,ignored_entries:1,file_count:3};
+  show("file.manifest",v,s,["交付清单已写出并读回","未覆盖",v.manifest_sha256]);
+  show("file.manifest",{...v,readback_verified:false},s);
+  show("file.manifest",v,{...s,output:'/other.json'});
+});
 test("原生贴片工作簿回执只确认包结构、工作表关联和毫米请求",()=>{
   const s={project:editor.project,project_id:editor.project_id,window_id:digest,pcb_id:"b",
     format:"pick_place_xlsx",output:drive+"\\out\\贴片.XLSX"};

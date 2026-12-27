@@ -58,7 +58,7 @@ pub(in crate::eprj) fn destination(
     Ok(full)
 }
 
-fn valid_relative(file: &str) -> bool {
+pub(in crate::eprj) fn valid_relative(file: &str) -> bool {
     let parts: Vec<_> = file.split('/').collect();
     if !parts.iter().all(|n| valid_name(n)) {
         return false;

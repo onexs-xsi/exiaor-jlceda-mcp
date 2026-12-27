@@ -7,6 +7,20 @@ const editor = { project:'Demo', project_id:'pr' };
 const page = { id:'a', schematic_id:'sch' }, pcb = { id:'board' };
 const project = { entry:'sample.eprj3', sha256:'a'.repeat(64) };
 
+test('清单与要求续页保留条件，绑定上次读取的目标摘要',()=>{
+  const a={path:'/input',manifest_path:'/receipt.json',manifest_sha256:'b'.repeat(64),limit:1};
+  const v={actual_sha256:project.sha256,manifest_sha256:a.manifest_sha256,view:'differences',
+    items:[{file:'one'}],total:2,next_offset:1,offset:0};
+  assert.deepEqual(boundReadPage('file.verify',a,v),{...a,offset:1,expected_source_sha256:project.sha256});
+  assert.equal(boundReadPage('file.verify',{...a,expected_source_sha256:'c'.repeat(64)},v),null);
+  const check={kind:'pin',document_id:'p',pin_number:'01',net:'GND',designator:'R1'};
+  const b={path:'/input',limit:1,checks:[check,{...check,designator:'R2'}]};
+  const w={project,items:[{check:{...check,unconnected:false},index:0}],total:2,next_offset:1,offset:0};
+  assert.deepEqual(boundReadPage('file.requirements',b,w),{...b,offset:1,expected_source_sha256:project.sha256});
+  w.items[0].check.designator='R3';
+  assert.equal(boundReadPage('file.requirements',b,w),null);
+});
+
 test('装配对账保留指定文件，只在原板相同来源和摘要上续查',()=>{
   const a={...editor,pcb_id:'board',status:'missing',bom_csv:'/chosen/materials.csv',limit:1};
   const snapshot_id='a'.repeat(64),window_id='b'.repeat(64);

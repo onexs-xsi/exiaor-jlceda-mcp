@@ -25,6 +25,8 @@
     'pcb.assembly_compare':['items summary','status designator bom_csv placement_csv expected_snapshot'],
     'operation.history': [null, 'project_id'],
     'file.inspect': ['documents profile files', 'doc_type document_id'],
+    'file.verify': ['differences files', 'manifest_path manifest_sha256 expected_source_sha256'],
+    'file.requirements': [null, 'checks expected_source_sha256'],
     'file.records': [null, 'document_id doc_type record_type record_id parent_id history include_large_data'],
     'file.review': ['components pages attributes materials nets duplicates references', 'document_id designator net'],
     'file.connections': ['nets pins segments contacts issues', 'document_id net designator'],
@@ -144,6 +146,22 @@
     if (!Object.keys(args).every(k => keys.includes(k)) || !items.every(r => rowMatches(id,args,result,r))) return null;
 
     const following = { ...args, offset:next };
+    if (id==='file.verify') {
+      if (!text(args.path) || !text(args.manifest_path) || !hash(args.manifest_sha256) ||
+          args.manifest_sha256!==result.manifest_sha256 || !hash(result.actual_sha256) ||
+          !optional(args.expected_source_sha256,result.actual_sha256)) return null;
+      return {...following,expected_source_sha256:result.actual_sha256};
+    }
+    if (id==='file.requirements') {
+      if (!fileMatches(id,args,result) || !optional(args.expected_source_sha256,result.project.sha256) ||
+          !Array.isArray(args.checks) || args.checks.length!==total || !items.every((r,i)=>{
+            const c=args.checks[i+offset], actual=r.check;
+            return r.index===i+offset && object(c) && object(actual) && c.kind===actual.kind &&
+              Object.keys(c).every(k=>Object.hasOwn(actual,k) && c[k]===actual[k]) &&
+              Object.keys(actual).every(k=>Object.hasOwn(c,k) || k==='unconnected' && actual[k]===false);
+          })) return null;
+      return {...following,expected_source_sha256:result.project.sha256};
+    }
     if (file) return fileMatches(id, args, result) ? following : null;
     if (local) return same(args.project_id, result.project_id) && typeof result.incomplete === 'boolean' ? following : null;
     const editor = result.editor;

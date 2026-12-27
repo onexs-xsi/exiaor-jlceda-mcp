@@ -20,7 +20,7 @@
   };
   const pageTools = 'parts.instance schematic.page schematic.netlist schematic.drc schematic.audit schematic.interfaces schematic.substitution schematic.index';
   const boardTools = 'pcb.inspect pcb.drc pcb.audit pcb.assembly_compare';
-  const fileTools = 'file.inspect file.records file.diff file.library file.compare_library file.review file.connections file.board';
+  const fileTools = 'file.inspect file.records file.diff file.library file.compare_library file.review file.connections file.board file.verify file.requirements';
   const paged = [pageTools, boardTools, fileTools, 'parts.inspect parts.asset parts.compare board.compare_netlist editor.tabs editor.selection project.documents operation.history'].join(' ');
   add(paged, {
     offset: ['跳过条数', '从 0 开始。继续查看同一查询时可填上次返回的 next_offset。'],
@@ -271,7 +271,7 @@
   });
   add('pcb.route_pads',{
     path:['路径方向','direct 为直线，x 先横后竖，y 先竖后横。avoid 在同层搜索正交折线，必须填写异网铜净距，板边净距默认 0 mil。'],
-    min_foreign_copper_gap_mil:['异网铜最小净距（mil）','avoid 模式必填，其他路径可选。非负数。无法确定障碍范围或未通过逐段核对时不会交接避障路径。'],
+    min_foreign_copper_gap_mil:['异网铜最小净距（mil）','avoid 模式必填，其他路径可选。按非负数核对同层异网铜外缘，无法确定障碍范围或未通过逐段核对时不提供路径。仍需原生 DRC。'],
     layer:['铜层','填写两个器件焊盘所在的同一铜层编号。'],
     net:['网络','两个焊盘必须属于同一具名网络。'],
     width_mil:['线宽（mil）','每段共用此正数线宽。'],
@@ -533,7 +533,7 @@
   }
 
   // 文件渠道。区分入口、源文档、导出文件、新工程目录与副本目录。
-  add(fileTools + ' file.preview file.wiring_preview file.board_preview file.batch_preview file.export', {
+  add(fileTools + ' file.preview file.wiring_preview file.board_preview file.batch_preview file.export file.manifest', {
     path: ['文件工程路径', '本机 .eprj3 入口文件或仅含一个入口的工程目录，使用绝对路径。']
   });
   add('file.diff file.compare_library', {
@@ -578,6 +578,20 @@
     number: ['对比编号', '仅用于 numbers、pins 或 pads。按去除首尾空白后的文本匹配，保留前导零。'],
     device_id: ['原器件标识', '从第一份工程的内嵌库中选择 DEVICE 文档 UUID。'],
     other_device_id: ['对比器件标识', '从第二份工程的内嵌库中选择 DEVICE 文档 UUID。']
+  });
+  add('file.manifest file.verify file.requirements',{
+    expected_source_sha256:['预期工程摘要','可选。填写所读工程的 SHA-256。核对副本续页时使用上次返回的 actual_sha256。']
+  });
+  add('file.manifest',{
+    output:['交付清单','工程目录外的新 .json 文件绝对路径，父目录须已存在。']
+  });
+  add('file.verify',{
+    manifest_path:['原始交付清单','选择 file.manifest 输出的 JSON 文件，填写绝对路径。'],
+    manifest_sha256:['原始清单摘要','独立保存的 manifest_sha256，64 位小写十六进制。'],
+    view:['文件范围','differences 只查差异，files 列出全部已识别文件。']
+  });
+  add('file.requirements',{
+    checks:['核对清单','填写 1～100 项 JSON 数组。每项列出 document_id、designator。material 可指定 supplier_part 等字段，pin 须指定 pin_number 和 net 或 unconnected 为 true。']
   });
   add('file.export', {
     format: ['文件导出格式', 'materials_csv 导出组件明细，未判定是否纳入物料清单。connections_json 导出各页独立的端点证据。'],

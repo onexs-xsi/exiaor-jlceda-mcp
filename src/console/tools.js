@@ -44,6 +44,7 @@
     'pcb.assembly_compare':'核对 PCB、BOM 和贴片表',
     'pcb.apply': '应用 PCB 编辑', 'file.inspect': '查看文件工程',
     'file.records': '查询原语与历史', 'file.review': '审查原理图与物料',
+    'file.manifest':'生成交付清单','file.verify':'核对工程与交付清单','file.requirements':'核对物料和引脚要求',
     'file.diff': '比较工程差异', 'file.preview': '预览文字与属性替换',
     'file.batch_preview':'预览跨页批量修订','file.batch_apply':'写出批量修订副本',
     'file.apply': '写出替换副本', 'file.create_preview': '预览新建工程',
@@ -198,6 +199,7 @@
   }
 
   function effect(id, args, before) {
+    if (id==='file.manifest') return '写入工程目录外的新 JSON 文件，包含已识别文件的相对路径、字节数和摘要。请另行保管清单摘要。';
     if (id === 'pcb.drc') {
       return args?.mode === 'last' ? '只读取宿主缓存。原检查的板和修订无法确认，不能据此判定当前设计通过。' :
         '运行并刷新原生结果。只在首页执行，续页请使用 last 和上次返回的批次标识。';

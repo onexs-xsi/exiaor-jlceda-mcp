@@ -3,7 +3,7 @@ mod attribute;
 mod output;
 #[cfg(test)]
 mod tests;
-pub(super) use output::{UNVERIFIED, destination, publish, validate};
+pub(super) use output::{UNVERIFIED, destination, publish, valid_relative, validate};
 
 use super::{
     Action, Outcome, Problem, Project,

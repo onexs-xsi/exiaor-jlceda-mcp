@@ -206,6 +206,8 @@ $projectName = Read-Host '输入已打开的完整工程名'
 {"id":"file.records","args":{"path":"<absolute-path>/example.eprj3","document_id":"<page-id>","record_type":"COMPONENT","limit":10}}
 ```
 
+- 用 [交付清单](docs/file-manifest.md) 的 `file.manifest` 将文件名、字节数和摘要写入工程外的新文件。独立保留回执中的清单摘要，搬移后用 `file.verify` 查缺失、新增或变化的文件。存在未识别项时不判定整份通过。
+- 用 [需求核对](docs/file-requirements.md) 的 `file.requirements` 按图页和位号检查物料属性或指定针脚的同页端点证据。每次可列 1 至 100 项，分页返回明细，汇总包含全部要求。
 - `file.inspect` 默认按文档列出来源、标题、有效记录数、冲突和删除状态。索引声明选 `view: "profile"`，已识别文件及其原始字节摘要选 `view: "files"`。索引声明和实际日志可分别核对。
 - 入口索引、记录头和正文中的 JSON 对象必须使用唯一字段名。发现重复字段会停止读取，避免误判文档身份、锁定状态和删除标记。
 - `file.records` 默认返回有效记录。相同文档、类型和 ID 保留最高 `ticket`，同票且客户端信息齐全时优先较小的 `client`。仍有不同内容则标记冲突。删除标记、冲突、过期记录和文档头可用 `history: true` 查询。可按 `record_id` 或 `parent_id` 精确筛选。数字和文本 ID 分开处理。
