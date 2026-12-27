@@ -54,7 +54,7 @@ async fn redirected_default_command_prints_help_without_waiting_for_stdin() {
         assert!(output.stderr.is_empty());
         let help = String::from_utf8(output.stdout).unwrap();
         assert!(help.contains("read: 1 MiB, write: 2 MiB"));
-        for command in ["serve", "find", "schema", "read", "write"] {
+        for command in ["serve", "find", "schema", "read", "plan", "write"] {
             assert!(help.contains(&format!("{} {command}", env!("CARGO_PKG_NAME"))));
         }
     }
@@ -306,14 +306,76 @@ fn output_file_is_the_original_result_and_stdout_is_only_a_receipt() {
         &serde_json::to_vec(&request).unwrap(),
         0,
     );
-    let preview: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let preview: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(preview["request"]["schematic"], "private-value");
     assert_eq!(preview["request"]["pages"][0]["wires"], json!([]));
     assert!(receipt["plan_id"].is_string());
     assert_eq!(receipt["plan_id"], preview["plan_id"]);
     assert_eq!(receipt["expires_unix"], preview["expires_unix"]);
+    assert_eq!(preview["preview_id"], "file.create_preview");
+    assert_eq!(preview["write_id"], "file.create");
+    assert_eq!(receipt["preview_id"], preview["preview_id"]);
+    assert_eq!(receipt["write_id"], preview["write_id"]);
     assert!(!receipt.to_string().contains("private-value"));
+    let plain = invoke(
+        &["read", "file.create_preview", "--stdin"],
+        &serde_json::to_vec(&request).unwrap(),
+        0,
+    );
+    assert!(plain.get("preview_id").is_none() && plain.get("write_id").is_none());
+    let expected = receipt["plan_id"].as_str().unwrap();
+    let command = ["plan", "file.create", "--expect-plan", expected, "--stdin"];
+    let mut piped = b"\xef\xbb\xbf".to_vec();
+    piped.extend_from_slice(&bytes);
+    piped.extend_from_slice(b"\r\n");
+    let args = invoke(&command, &piped, 0);
+    assert_eq!(
+        args,
+        json!({"request":preview["request"],"plan_id":expected})
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    for rejected in [&plain, &receipt, &args] {
+        let err = invoke(&command, &serde_json::to_vec(rejected).unwrap(), 1);
+        assert_eq!(err["code"], "invalid_plan");
+        assert!(!err.to_string().contains("private-value"));
+    }
     assert!(!dir.path().join("generated").exists());
+}
+
+#[test]
+fn plan_only_reads_stdin_with_an_explicit_target_and_expected_id() {
+    let mut id = "1-".to_owned();
+    id.push_str(&"a".repeat(64));
+    let err = invoke(
+        &["plan", "file.create", "--expect-plan", &id, "--stdin"],
+        b"{}",
+        1,
+    );
+    assert_eq!(err["code"], "expired_plan");
+    for args in [
+        &["plan", "file.create", "--stdin"][..],
+        &["plan", "file.create", "--expect-plan", &id, "--json", "{}"],
+        &[
+            "plan",
+            "file.create",
+            "--expect-plan",
+            &id,
+            "--stdin",
+            "--allow-write",
+        ],
+        &[
+            "plan",
+            "file.create",
+            "--expect-plan",
+            &id,
+            "--stdin",
+            "--output",
+            "file.json",
+        ],
+    ] {
+        assert_eq!(invoke(args, b"", 2)["code"], "invalid_arguments");
+    }
 }
 
 #[test]

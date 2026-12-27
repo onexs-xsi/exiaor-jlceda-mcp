@@ -15,7 +15,7 @@ use crate::{
     pcb::export::png_size,
 };
 
-const MAX_JSON: usize = 32 * 1024 * 1024;
+pub(super) const MAX_JSON: usize = 32 * 1024 * 1024;
 const MAX_PNG: usize = 8 * 1024 * 1024;
 const INVALID_IMAGE: Problem = Problem {
     code: "invalid_viewport",
@@ -41,6 +41,7 @@ pub(super) struct Output<'a> {
     path: &'a Path,
     resolved: PathBuf,
     extension: &'static str,
+    read_id: Option<&'a str>,
 }
 
 impl<'a> Output<'a> {
@@ -71,6 +72,7 @@ impl<'a> Output<'a> {
             path,
             resolved,
             extension,
+            read_id: (args[0] == "read").then_some(args[1]),
         }))
     }
 
@@ -117,15 +119,10 @@ impl<'a> Output<'a> {
         Ok(())
     }
 
-    pub(super) fn save(self, value: Value) -> Outcome {
+    pub(super) fn save(self, mut value: Value) -> Outcome {
         let (bytes, receipt) = if self.extension == "png" {
             viewport(&value)?
         } else {
-            let mut buffer = JsonBuffer(Vec::new());
-            serde_json::to_writer(&mut buffer, &value).map_err(|_| Problem {
-                code: "output_too_large",
-                message: "JSON exceeds the 32 MiB file limit. Reduce the requested detail or page size.",
-            })?;
             let mut meta = json!({});
             if value["applied"] == false
                 && value["request"].is_object()
@@ -134,10 +131,39 @@ impl<'a> Output<'a> {
                 meta["plan_id"] = value["plan_id"].clone();
                 meta["expires_unix"] = value["expires_unix"].clone();
             }
-            (buffer.0, meta)
+            let mut bytes = None;
+            if let Some(preview) = self.read_id
+                && let Some(write) = super::plan::destination(preview, &value)
+            {
+                value["preview_id"] = json!(preview);
+                value["write_id"] = json!(write);
+                if let Ok(tagged) = encode(&value) {
+                    meta["preview_id"] = json!(preview);
+                    meta["write_id"] = json!(write);
+                    bytes = Some(tagged);
+                } else if let Some(object) = value.as_object_mut() {
+                    // Never lose a previously publishable preview to extra metadata.
+                    object.remove("preview_id");
+                    object.remove("write_id");
+                }
+            }
+            let bytes = match bytes {
+                Some(bytes) => bytes,
+                None => encode(&value)?,
+            };
+            (bytes, meta)
         };
         export::publish(self.path, &self.resolved, self.extension, &bytes, receipt)
     }
+}
+
+fn encode(value: &Value) -> Result<Vec<u8>, Problem> {
+    let mut buffer = JsonBuffer(Vec::new());
+    serde_json::to_writer(&mut buffer, value).map_err(|_| Problem {
+        code: "output_too_large",
+        message: "JSON exceeds the 32 MiB file limit. Reduce the requested detail or page size.",
+    })?;
+    Ok(buffer.0)
 }
 
 // Stop encoding at the limit even for a large result with many escaped strings.

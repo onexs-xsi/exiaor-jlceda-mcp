@@ -63,9 +63,58 @@ $saved = Get-Content -LiteralPath $file -Raw -Encoding utf8 | ConvertFrom-Json -
 $saved.inputSchema
 ```
 
-- `.json` 保存本次调用的原结果，紧凑 UTF-8，最多 32 MiB。分页只保存本次返回的页，后续页须另行查询。预览的完整 `request`、`plan_id` 留在文件中。提交前仍需检查目标和有效期，不能把整个预览或文件回执当作写入参数。
+- `.json` 保留本次调用的完整结果，紧凑 UTF-8，最多 32 MiB。分页只保存本次返回的页，后续页须另行查询。预览的完整 `request`、`plan_id` 留在文件中。受支持的单次只读预览会在文件和回执顶层补充能力标识，供下方 `plan` 核对。提交前仍需检查目标和有效期，不能把整个预览或文件回执当作写入参数。
 - 对 `read file.*`，结果文件须在本次请求指定的工程目录之外，比较时两边都要避开。预览时不能用 `--output` 占用计划新建的工程目录名，包括 `file.design_preview` 的 `project.output_dir`。
 - 仅 `read editor.viewport` 另可使用 `.png`，保存所选模式的图像，最多 8 MiB、3200 万像素。程序检查图片尺寸、分块校验值和 SHA-256。原生画面可能滞后，几何模式按已观察到的图元绘制，不能凭图像确认几何正确。需要文档身份和完整捕获信息时用 `.json`。
 - 成功时标准输出只给文件回执，含 `output`、`format`、`bytes`、`sha256`、`verified`。待执行的预览还带计划编号和到期时间。这里的 `verified` 仅说明文件读回一致。工具失败不发布结果，发布后校验失败应先检查目标文件。错误写入标准错误，不把原结果回送到标准输出。
 - `--output` 只保存终端查询结果。要生成桌面原理图的单页图纸、合并图纸或物料表，使用 [原生导出](parts-and-report.md) 的 `output` 参数。单次 `write` 和批量写入都可能调用宿主保存。即使输出失败，也要核对编辑器中原有修改。避免用 `>` 写入计划目标，Shell 可在程序启动前截断已有文件。
 - 选择受信任的本地目录，避免链接和重解析点。文件可能包含完整图纸信息、用户输入和计划参数。输出路径会出现在命令历史、进程参数及成功回执里。
+
+## 从保存的预览提取写入参数
+
+使用 `plan <write-id> --expect-plan <完整计划编号> --stdin` 可避免手抄、转义或重新组装请求。它只从标准输入读取一份由单次 `read --output` 保存的预览文件内容，向标准输出给出紧凑的 `{"request":{…},"plan_id":"…"}`。命令不打开路径、不调用编辑器、不提交写入、不登记计划，也不生成确认字段。
+
+以下 PowerShell 7 示例只生成预览并取出待核对的参数。请选用可信的本地工作目录。先核对本次输出目录、预览中的页面和计划号，再执行第二段。
+
+```powershell
+$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$stem = [guid]::NewGuid().ToString("N")
+$preview = Join-Path $PWD.Path ("预览-" + $stem + ".json")
+$target = Join-Path $PWD.Path ("新工程-" + $stem)
+$inputJson = @{output_dir=$target;schematic='电源';pages=@(@{title='首页'})} | ConvertTo-Json -Depth 10 -Compress
+$reply = $inputJson | & .\exiaor-jlceda-mcp.exe read file.create_preview --stdin --output $preview
+if ($LASTEXITCODE -ne 0) { throw '预览失败，请检查错误' }
+$receipt = $reply | ConvertFrom-Json
+$receipt
+Get-Content -LiteralPath $preview -Raw -Encoding utf8
+```
+
+```powershell
+$expected = Read-Host '输入刚核对过的完整计划编号'
+if (!$receipt.verified -or $expected -cne $receipt.plan_id) { throw '请核对原回执' }
+$raw = Get-Content -LiteralPath $preview -Raw -Encoding utf8
+if ((Get-FileHash -LiteralPath $preview -Algorithm SHA256).Hash -ne $receipt.sha256) { throw '文件已变化' }
+$arguments = $raw | & .\exiaor-jlceda-mcp.exe plan file.create --expect-plan $expected --stdin
+if ($LASTEXITCODE -ne 0) { throw '提取失败，请检查原预览和有效期' }
+$arguments
+```
+
+**禁止将 `plan` 直接管道接入 `write`。** 请再次确认完整的 `request`、目标工程、文档、输出路径、修改及保存范围。确实要执行时，单独调用已核对的 `write <write-id> --stdin` 并传入这份紧凑 JSON。服务端还会重新核实原计划和目标。结果不明时先检查实际状态，切勿自动重放。
+
+- 文件和短回执中的 `preview_id`、`write_id` 必须匹配下表及命令指定的写入 ID。标识可被修改，不能证明文件来源或内容真实。提取只检查格式、配对、请求类型、编号及本机时钟下的有效期，无法判断目标是否变化、计划是否已用或已取消。
+- 只接受顶层 `applied:false` 的待执行预览。使用 UTF-8 原始文本，避免通过脚本反序列化再重建 JSON。文件上限 32 MiB，管道可额外带一个 LF 或 CRLF。提取的紧凑参数最多 2 MiB，单次写入还须给管道换行留出空间。
+- 旧文件、未带标识的超大预览、文件回执、普通 `read` 输出、批量行、历史回执、模块与多步工作流都不能直接提取。请核对原结果，必要时重新预览。`plan` 仅作为单独命令使用，原有批处理写入仍逐项确认。
+- 计划号会出现在命令行和历史中，持有它的人可能在同一状态目录取消计划。请妥善保护计划号、预览文件和提取结果。
+
+| 单次读取 `preview_id` | 写入目标 `write_id` |
+|---|---|
+| `file.preview` | `file.apply` |
+| `file.create_preview` | `file.create` |
+| `file.design_preview` | `file.design` |
+| `file.wiring_preview` | `file.wiring` |
+| `file.board_preview` | `file.board_apply` |
+| `schematic.preview` | `schematic.apply` |
+| `pcb.preview` | `pcb.apply` |
+| `project.page_preview` | `project.page_apply` |
+| `editor.save_scope` | `editor.save` |
+| `project.structure_preview` | `project.structure_apply` |

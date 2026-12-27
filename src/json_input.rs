@@ -25,22 +25,31 @@ const PREVIEW_TOO_LARGE: Problem = Problem {
     message: "The normalized plan exceeds the 2 MiB local write limit. Reduce the request and preview again.",
 };
 
-fn console_overhead(preview: &str) -> usize {
-    let id = match preview {
+/// Direct read previews with exactly one matching write. Other workflows
+/// need their own confirmation and step handling even if a plan is present.
+pub(crate) fn preview_target(preview: &str) -> Option<&'static str> {
+    Some(match preview {
         "file.preview" => "file.apply",
         "file.create_preview" => "file.create",
         "file.design_preview" => "file.design",
         "file.wiring_preview" => "file.wiring",
         "file.board_preview" => "file.board_apply",
-        "schematic.preview" | "schematic.module" => "schematic.apply",
+        "schematic.preview" => "schematic.apply",
         "pcb.preview" => "pcb.apply",
         "project.page_preview" => "project.page_apply",
         "editor.save_scope" => "editor.save",
-        "editor.review_pages" => "editor.save_pages",
         "project.structure_preview" => "project.structure_apply",
+        _ => return None,
+    })
+}
+
+fn console_overhead(preview: &str) -> usize {
+    let id = preview_target(preview).unwrap_or(match preview {
+        "schematic.module" => "schematic.apply",
+        "editor.review_pages" => "editor.save_pages",
         // Leave room for the longest current write ID on other plan results.
         _ => "project.structure_apply",
-    };
+    });
     // A later submission can have a longer sequence number. Reserve all 16
     // digits and replace the empty object with the compact arguments below.
     let envelope = serde_json::json!({

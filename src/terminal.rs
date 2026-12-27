@@ -1,6 +1,7 @@
 //! Direct terminal calls and sequential JSON Lines, without an MCP session.
 mod batch;
 mod output;
+mod plan;
 
 use std::{
     io::{self, Read, Write},
@@ -34,6 +35,7 @@ Capability diagnostics:
   {NAME} find <query> [--channel <channel>] [--access read|write] [--offset N] [--limit 1..25] [--output <file>]
   {NAME} schema <id> [--kind <operation>] [--output <file>]
   {NAME} read <id> (--stdin | --json <object>) [--output <file>]
+  {NAME} plan <write-id> --expect-plan <complete-plan-id> --stdin
   {NAME} write <id> (--stdin | --json <object>)
   {NAME} batch --stdin [--allow-write]
 
@@ -41,11 +43,15 @@ find      Search by keywords or ID. Use next_offset for the next page.
 schema    Show one input schema and its effects. Use --kind for one operation.
           Neither find nor schema contacts EDA.
 read      Call an eda_read capability. Use {{}} for an empty argument object.
+plan      Extract request and plan_id (2 MiB) from one tagged read --output
+          preview via stdin through EOF (32 MiB). No project or EDA operations.
+          Tags do not prove origin. Review the full request and confirm separately.
+          Never pipe plan into write. The write rechecks the plan and target.
 write     Call an eda_write capability. May create files, edit or save a document.
 
 For single calls pass one UTF-8 JSON object with unique keys (read: 1 MiB, write: 2 MiB).
 read/write --stdin reads through EOF. Return request and plan_id as compact JSON.
-The byte limits include any UTF-8 BOM and trailing newline.
+Read/write limits include any UTF-8 BOM and trailing newline.
 Prefer --stdin for private arguments. --json may appear in history and process lists.
 Single calls use stdout for results and stderr for errors (1 tool, 2 usage).
 An unverified write keeps its receipt on stdout and exits 1. Do not replay it.
@@ -179,32 +185,33 @@ fn unpack(
     Ok(value)
 }
 
+fn reject(problem: Problem) -> ExitCode {
+    let _ = writeln!(io::stderr().lock(), "{}", error(problem));
+    if matches!(problem, USAGE | INVALID_INPUT) {
+        ExitCode::from(2)
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
 pub(crate) async fn run(args: &[&str]) -> ExitCode {
     if let ["batch", options @ ..] = args {
         return batch::run(options).await;
     }
+    if let ["plan", options @ ..] = args {
+        return match plan::extract(options, io::stdin().lock()) {
+            Ok(args) => finish(Ok(args), false, io::stdout().lock(), io::stderr().lock()),
+            Err(problem) => reject(problem),
+        };
+    }
     let mut args = args.to_vec();
     let output = match output::Output::extract(&mut args) {
         Ok(destination) => destination,
-        Err(problem) => {
-            let _ = writeln!(io::stderr().lock(), "{}", error(problem));
-            return if problem == USAGE {
-                ExitCode::from(2)
-            } else {
-                ExitCode::FAILURE
-            };
-        }
+        Err(problem) => return reject(problem),
     };
     let result = match dispatch(&args, output.as_ref()).await {
         Ok(result) => result,
-        Err(err) => {
-            let _ = writeln!(io::stderr().lock(), "{}", error(err));
-            return if matches!(err, USAGE | INVALID_INPUT) {
-                ExitCode::from(2)
-            } else {
-                ExitCode::FAILURE
-            };
-        }
+        Err(err) => return reject(err),
     };
     let preview = (args.first() == Some(&"read")).then_some(json_input::LocalInput::Terminal);
     let response = unpack(result, preview).and_then(|value| match output {

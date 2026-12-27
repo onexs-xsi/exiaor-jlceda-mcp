@@ -123,7 +123,8 @@ fn classify(file: &str, line: u32) -> (Module, u16) {
     let file = file.replace('\\', "/");
     let module = match file.strip_prefix("src/").unwrap_or_default() {
         "main.rs" | "build_info.rs" => Main,
-        "terminal.rs" | "terminals.rs" | "terminal/batch.rs" | "terminal/output.rs" => Terminal,
+        "terminal.rs" | "terminals.rs" | "terminal/batch.rs" | "terminal/output.rs"
+        | "terminal/plan.rs" => Terminal,
         "mcp.rs" | "connection.rs" | "json_input.rs" => Mcp,
         "console.rs" | "console/bridge.rs" | "console/queue.rs" | "console/picker.rs" => Console,
         "catalog.rs" | "catalog/hints.rs" | "schema.rs" | "schema/constraints.rs" | "paging.rs" => {
