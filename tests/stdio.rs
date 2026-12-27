@@ -61,7 +61,7 @@ impl Client {
             .unwrap();
     }
 
-    async fn request(&mut self, method: &str, params: Value) -> Value {
+    async fn exchange(&mut self, method: &str, params: Value) -> Value {
         self.id += 1;
         self.send(json!({"jsonrpc":"2.0","id":self.id,"method":method,"params":params}))
             .await;
@@ -73,6 +73,11 @@ impl Client {
         let reply: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(reply["jsonrpc"], "2.0");
         assert_eq!(reply["id"], self.id);
+        reply
+    }
+
+    async fn request(&mut self, method: &str, params: Value) -> Value {
+        let reply = self.exchange(method, params).await;
         assert!(reply.get("error").is_none(), "{reply}");
         reply["result"].clone()
     }
@@ -563,6 +568,74 @@ async fn whole_task_search_routes_only_the_matching_channel_and_operation() {
     }
     // Looking up the new routes neither dispatches them nor records success.
     assert_eq!(c.call("eda_find", json!({"recent":true})).await, recent);
+    c.close().await;
+}
+
+#[tokio::test]
+async fn malformed_tool_envelopes_are_private_and_do_not_enter_recent() {
+    let mut c = Client::connect().await;
+    let before = c.call("eda_find", json!({"recent":true})).await;
+    for (name, args) in [
+        (
+            "eda_find",
+            json!({"query":"server.info","channel":"PRIVATE_INPUT"}),
+        ),
+        (
+            "eda_find",
+            json!({"query":"server.info","access":"PRIVATE_INPUT"}),
+        ),
+        (
+            "eda_find",
+            json!({"query":"server.info","limit":"PRIVATE_INPUT"}),
+        ),
+        ("eda_schema", json!({"id":"server.info","PRIVATE_INPUT":1})),
+        (
+            "eda_read",
+            json!({"id":"server.info","args":"PRIVATE_INPUT"}),
+        ),
+        (
+            "eda_write",
+            json!({"id":"server.info","args":{},"PRIVATE_INPUT":true}),
+        ),
+        ("eda_read", json!({"args":{"project":"PRIVATE_INPUT"}})),
+    ] {
+        let reply = c.call(name, args).await;
+        let hint = correction(&reply, "invalid_tool_args");
+        assert!(hint.contains("tools/list"));
+        assert!(hint.contains(match name {
+            "eda_find" => "query",
+            "eda_schema" => "kind",
+            _ => "args",
+        }));
+        let message: Value =
+            serde_json::from_str(reply["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(message, reply["structuredContent"]);
+    }
+
+    // Capability validation, typed tool errors and protocol errors are distinct.
+    let invalid = c
+        .call(
+            "eda_read",
+            json!({"id":"server.info","args":{"PRIVATE_INPUT":true}}),
+        )
+        .await;
+    assert!(correction(&invalid, "invalid_args").contains("eda_schema"));
+    let limit = c
+        .call("eda_find", json!({"query":"PRIVATE_INPUT","limit":0}))
+        .await;
+    correction(&limit, "invalid_limit");
+    let missing = c
+        .exchange(
+            "tools/call",
+            json!({"name":"unregistered","arguments":{"id":"PRIVATE_INPUT"}}),
+        )
+        .await;
+    assert_eq!(missing["error"]["code"], -32602);
+    assert!(missing.get("result").is_none());
+    assert!(!missing.to_string().contains("PRIVATE_INPUT"));
+    assert_eq!(c.call("eda_find", json!({"recent":true})).await, before);
+    let ok = c.call("eda_read", json!({"id":"server.info"})).await;
+    assert_eq!(ok["isError"], false);
     c.close().await;
 }
 

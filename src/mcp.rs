@@ -362,6 +362,36 @@ fn viewport_response(mut value: Value) -> CallToolResult {
 
 #[tool_handler]
 impl ServerHandler for Server {
+    // rmcp converts outer Parameters decode failures into text-only tool
+    // errors. Those serde diagnostics can quote caller-owned keys and values.
+    // All four application handlers already return structured failures.
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+        let guidance = match call.name() {
+            "eda_find" => {
+                "Provide a query string or recent:true. Check tools/list for channel, access and paging types."
+            }
+            "eda_schema" => {
+                "Provide an exact capability ID in id and optionally one operation in kind. See tools/list."
+            }
+            _ => {
+                "Use an exact capability ID in id. Put capability fields in the args object. See tools/list."
+            }
+        };
+        let reply = Self::tool_router().call(call).await?;
+        if let rmcp::model::CallToolResponse::Complete(result) = &reply
+            && result.is_error == Some(true)
+            && result.structured_content.is_none()
+        {
+            return Ok(failure("invalid_tool_args", guidance).into());
+        }
+        Ok(reply)
+    }
+
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(NAME, VERSION))
