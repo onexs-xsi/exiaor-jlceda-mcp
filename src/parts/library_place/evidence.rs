@@ -78,6 +78,7 @@ impl Apply {
             "creation_plan_id":r.creation_plan_id,"library_id":"project","device_id":s.binding["device_id"],
             "symbol_id":s.binding["symbol_id"],"footprint_id":s.binding["footprint_id"],
             "readback_sha256":s.binding["readback_sha256"],"pins_sha256":digest(&s.pins),
+            "pin_order_v1":s.pins.as_array().map(|rows| super::pin_order_v1(rows)),
             "terminal_count":s.binding["terminal_count"],"designator_template":s.designator,
             "x":r.x,"y":r.y,"rotation":r.rotation,"mirror":r.mirror})
     }
@@ -156,6 +157,7 @@ pub(crate) fn consistent(intent: &Value, result: &Value) -> bool {
         .filter(|s| (1..=8).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_uppercase()))
         .and_then(|s| result["designator"].as_str()?.strip_prefix(s));
     intent["operation"] == OP
+        && super::pin_order(intent).is_ok()
         && result["operation"] == OP
         && intent["save"] == false
         && result["state"] == "verified"

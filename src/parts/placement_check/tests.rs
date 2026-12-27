@@ -86,3 +86,69 @@ fn no_upstream_receipt_still_allows_an_exact_direct_pin_digest_but_no_guessing()
     status["result"]["primitive_id"] = Value::Null;
     assert!(request.input(&status, &Value::Null).is_err());
 }
+
+#[test]
+fn reordered_ic_pins_need_the_original_digest_even_when_the_library_is_unavailable() {
+    let (request, mut status, mut data) = fixture();
+    let pins: Vec<_> = (1..=14)
+        .map(|n| json!({"number":n.to_string(),"x":n * 10,"y":30.5}))
+        .collect();
+    status["intent"]["terminal_count"] = json!(14);
+    status["intent"]["pins_sha256"] = json!(digest(&json!(pins)));
+    data["library"] = Value::Null;
+    data["library_scope"] = json!("not_bound");
+    data["count"] = json!(14);
+    data["pins"] = json!(pins.iter().rev().collect::<Vec<_>>());
+    let q = request.input(&status, &Value::Null).unwrap();
+    let legacy = report::summarize(&status, &q, &data).unwrap();
+    assert_eq!(legacy["checks"]["pins"], "unknown");
+
+    let order = library_place::pin_order_v1(&pins);
+    assert_eq!(order, [0, 9, 10, 11, 12, 13, 1, 2, 3, 4, 5, 6, 7, 8]);
+    status["intent"]["pin_order_v1"] = json!(order);
+    let q = request.input(&status, &Value::Null).unwrap();
+    let v = report::summarize(&status, &q, &data).unwrap();
+    assert_eq!(v["checks"]["pins"], "matches");
+    assert_eq!(v["pins_sha256"], status["intent"]["pins_sha256"]);
+    assert_eq!(v["items"][9]["number"], "10");
+    assert_eq!(v["original_state"], "unknown");
+    assert_eq!(v["current"], "unknown");
+    assert_eq!(v["record_updated"], false);
+    assert_eq!(v["replay_authorized"], false);
+
+    for (field, value) in [("number", json!("014")), ("x", json!(140.5))] {
+        let mut changed = data.clone();
+        changed["pins"][0][field] = value;
+        let v = report::summarize(&status, &q, &changed).unwrap();
+        assert_eq!(v["checks"]["pins"], "unknown");
+        assert!(v["items"][0]["expected_x"].is_null());
+    }
+    data["pins"][0]["number"] = json!("13");
+    assert!(report::summarize(&status, &q, &data).is_err());
+}
+
+#[test]
+fn placement_order_must_be_a_complete_permutation_if_present() {
+    let (request, mut status, data) = fixture();
+    for order in [
+        Value::Null,
+        json!([1]),
+        json!([0, 0]),
+        json!([0, 2]),
+        json!(["1", 0]),
+    ] {
+        status["intent"]["pin_order_v1"] = order;
+        assert!(request.input(&status, &Value::Null).is_err());
+    }
+    status["intent"]["pin_order_v1"] = json!([1, 0]);
+    request.placement(&status).unwrap();
+    // This fixture includes a library projection, so the read needs its upstream binding.
+    let q = json!({"readback_sha256":status["intent"]["readback_sha256"]});
+    assert_eq!(
+        report::summarize(&status, &q, &data).unwrap()["checks"]["pins"],
+        "matches"
+    );
+    // A different valid permutation contradicts the original, digest-verified layout.
+    status["intent"]["pin_order_v1"] = json!([0, 1]);
+    assert!(report::summarize(&status, &q, &data).is_err());
+}

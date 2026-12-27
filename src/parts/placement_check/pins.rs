@@ -1,4 +1,4 @@
-use super::{INVALID_REPLY, Outcome, digest, grid};
+use super::{INVALID_REPLY, Outcome, digest, grid, library_place};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -29,6 +29,7 @@ fn points(value: &Value, expected: bool) -> Result<Vec<Value>, super::Problem> {
 
 pub(super) fn evidence(intent: &Value, data: &Value) -> Outcome {
     let wanted = intent["pins_sha256"].as_str().ok_or(INVALID_REPLY)?;
+    let order = library_place::pin_order(intent)?;
     let count = intent["terminal_count"].as_u64().ok_or(INVALID_REPLY)? as usize;
     let quality = &data["quality"];
     let observed = &data["count"];
@@ -55,6 +56,12 @@ pub(super) fn evidence(intent: &Value, data: &Value) -> Outcome {
     if !projected.is_null() {
         let values = points(projected, true)?;
         if count == values.len() && wanted == digest(&json!(values)) {
+            if order
+                .as_ref()
+                .is_some_and(|o| *o != library_place::pin_order_v1(&values))
+            {
+                return Err(INVALID_REPLY);
+            }
             expected = Some(values);
         }
     }
@@ -64,12 +71,23 @@ pub(super) fn evidence(intent: &Value, data: &Value) -> Outcome {
         && let Some(rows) = &actual
         && count == rows.len()
     {
-        let mut sorted = rows.clone();
-        sorted.sort_by(|a, b| a["number"].as_str().cmp(&b["number"].as_str()));
-        if wanted == digest(&json!(rows)) {
+        if let Some(order) = order {
+            let mut restored = vec![Value::Null; count];
+            for (target, source) in order.into_iter().zip(library_place::pin_order_v1(rows)) {
+                restored[target] = rows[source].clone();
+            }
+            if wanted == digest(&json!(restored)) {
+                expected = Some(restored);
+            }
+        } else if wanted == digest(&json!(rows)) {
             expected = Some(rows.clone());
-        } else if wanted == digest(&json!(sorted)) {
-            expected = Some(sorted);
+        } else {
+            // Older intents contain only the ordered digest.
+            let mut sorted = rows.clone();
+            sorted.sort_by(|a, b| a["number"].as_str().cmp(&b["number"].as_str()));
+            if wanted == digest(&json!(sorted)) {
+                expected = Some(sorted);
+            }
         }
     }
     let mut by_number = BTreeMap::new();

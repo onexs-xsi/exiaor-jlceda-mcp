@@ -102,6 +102,40 @@ struct Snapshot {
 fn digest(v: &Value) -> String {
     sha256(v.to_string().as_bytes())
 }
+
+// For each pin in exact ASCII number order, keep only its original row index.
+// This lets a later, differently ordered getter reproduce the original digest
+// without retaining pin labels or positions in the operation record.
+pub(super) fn pin_order_v1(pins: &[Value]) -> Vec<usize> {
+    let mut order: Vec<_> = (0..pins.len()).collect();
+    order.sort_unstable_by_key(|&index| pins[index]["number"].as_str());
+    order
+}
+
+pub(crate) fn pin_order(intent: &Value) -> Result<Option<Vec<usize>>, Problem> {
+    let Some(order) = intent.get("pin_order_v1") else {
+        return Ok(None);
+    };
+    let rows = order.as_array().ok_or(INVALID_REPLY)?;
+    if !(1..=128).contains(&rows.len()) || intent["terminal_count"] != rows.len() {
+        return Err(INVALID_REPLY);
+    }
+    let mut seen = [false; 128];
+    let mut indices = Vec::with_capacity(rows.len());
+    for row in rows {
+        let index = row
+            .as_u64()
+            .filter(|&n| n < rows.len() as u64)
+            .ok_or(INVALID_REPLY)? as usize;
+        if seen[index] {
+            return Err(INVALID_REPLY);
+        }
+        seen[index] = true;
+        indices.push(index);
+    }
+    Ok(Some(indices))
+}
+
 fn hash(v: &str) -> bool {
     v.len() == 64
         && v.bytes()

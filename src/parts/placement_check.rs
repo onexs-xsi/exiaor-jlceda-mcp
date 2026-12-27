@@ -93,6 +93,7 @@ impl Inspect {
             || previous == self.plan_id
             || parse_plan(previous).is_err()
             || i["operation"] != "place_project_device"
+            || library_place::pin_order(i).is_err()
             || i["save"] != false
             || i["library_id"] != "project"
             || i["project_id"] != self.project_id

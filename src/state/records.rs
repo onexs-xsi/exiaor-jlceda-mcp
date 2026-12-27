@@ -35,6 +35,12 @@ fn metadata(dir: &Path, file: &str) -> Result<Option<Value>, Problem> {
             if key == "eco_manifest" {
                 return file == "intent.json" && crate::board_compare::eco::evidence::valid(&value);
             }
+            if key == "pin_order_v1" {
+                return file == "intent.json"
+                    && value["operation"] == "place_project_device"
+                    && digest(&value["pins_sha256"])
+                    && matches!(crate::parts::library_place::pin_order(&value), Ok(Some(_)));
+            }
             if key == "pcb_manifest" {
                 return file == "intent.json"
                     && value["document_type"] == "pcb"
@@ -750,6 +756,25 @@ impl Action for History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_placement_intents_may_store_a_bounded_pin_permutation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut row = json!({"operation":"place_project_device","terminal_count":3,
+            "pins_sha256":sha256(b"pins"),"pin_order_v1":[0,2,1]});
+        let put = |file: &str, data: &Value| {
+            std::fs::write(dir.join(file), serde_json::to_vec(data).unwrap()).unwrap();
+            metadata(dir, file)
+        };
+        assert_eq!(put("intent.json", &row).unwrap().as_ref(), Some(&row));
+        assert!(put("result.json", &row).is_err());
+        row["operation"] = json!("add_page");
+        assert!(put("intent.json", &row).is_err());
+        row["operation"] = json!("place_project_device");
+        row["pin_order_v1"] = json!([0, 0, 2]);
+        assert!(put("intent.json", &row).is_err());
+    }
 
     #[test]
     fn pcb_receipts_bind_the_original_id_and_reported_network_effect() {
