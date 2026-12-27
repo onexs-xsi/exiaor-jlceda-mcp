@@ -43,10 +43,32 @@ async fn check_reports_the_verified_stdio_session_and_clean_shutdown() {
     let output = invoke(&["check"]).await;
     assert!(output.status.success(), "{output:?}");
     assert!(output.stderr.is_empty());
+    let reply = one_line(&output.stdout);
+    let revision = reply["revision"].as_str().unwrap();
+    if revision != "unknown" {
+        assert_eq!(revision.len(), 12);
+        assert!(
+            revision
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        );
+        assert!(
+            option_env!("EXIAOR_SOURCE_REVISION")
+                .unwrap()
+                .starts_with(revision)
+        );
+    } else {
+        assert!(option_env!("EXIAOR_SOURCE_REVISION").is_none_or(|s| {
+            !matches!(s.len(), 12 | 40)
+                || !s
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        }));
+    }
     assert_eq!(
-        one_line(&output.stdout),
+        reply,
         json!({
-            "protocol":"2025-11-25","version":env!("CARGO_PKG_VERSION"),
+            "protocol":"2025-11-25","version":env!("CARGO_PKG_VERSION"),"revision":revision,
             "entries":["eda_find","eda_read","eda_schema","eda_write"],
             "ping":true,"shutdown":true
         })

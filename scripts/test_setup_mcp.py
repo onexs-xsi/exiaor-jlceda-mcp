@@ -49,6 +49,15 @@ def exercise(base, pwsh, exe, also_check):
     def setup(client, file, *extra):
         return ["-Client", client, "-Executable", binary, "-ConfigPath", file, *extra]
 
+    def revision(program):
+        probe = subprocess.run([program, "check"], env=env, cwd=home, timeout=30,
+                               capture_output=True, encoding="utf-8", check=True)
+        value = json.loads(probe.stdout).get("revision", "unknown")
+        assert value == "unknown" or (len(value) == 12 and all(c in "0123456789abcdef" for c in value))
+        return value
+
+    expected_revision = revision(binary)
+
     def deploy(params, *, bind=True):
         preview = invoke(*params)
         assert preview["sha256"] == sha and not preview["applied"] and not preview["check"]
@@ -58,6 +67,7 @@ def exercise(base, pwsh, exe, also_check):
                          "-Sha256", sha, *extra, "-Apply")
         assert receipt["check"]["entries"] == ["eda_find", "eda_read", "eda_schema", "eda_write"]
         assert receipt["check"]["ping"] and receipt["check"]["shutdown"]
+        assert receipt["check"]["revision"] == expected_revision
         assert receipt["plan_id"] == preview["plan_id"]
         assert receipt["applied"] and receipt["after_sha256"] == preview["after_sha256"]
         assert digest(Path(receipt["config_path"]).read_bytes()) == preview["after_sha256"]
@@ -69,6 +79,7 @@ def exercise(base, pwsh, exe, also_check):
         shutil.copyfile(also_check, other)
         verification = invoke("-Client", "Json", "-Executable", other, "-Sha256", digest(other.read_bytes()))
         assert verification["check"]["shutdown"] and not verification["applied"]
+        assert verification["check"]["revision"] == revision(other)
         print("Additional stdio check:", verification["check"]["version"], verification["sha256"])
 
     path = home / "服务.json"
@@ -134,7 +145,45 @@ def exercise(base, pwsh, exe, also_check):
     assert invoke(*params)["change"] == "unchanged"
     invoke(*undo, "-Apply")
     assert path.read_bytes() == original
-    print(f"JSON, VS Code, Codex: stdio, merge, refusal, restore OK. Server SHA-256 {sha}")
+
+    # Another configured alias may have its own environment. Never name it
+    # in an answer or reuse a plan that did not request a second service.
+    alias_path = binary.as_posix().upper()
+    alias = {"command": alias_path, "args": ["serve"], "env": {"key": PRIVATE}}
+    for client, group, filename in (("Json", "mcpServers", "aliases.json"),
+                                    ("VSCode", "servers", "mcp.json"),
+                                    ("Codex", "mcp_servers", "config.toml")):
+        path = home / filename
+        params = setup(client, path)
+        if client == "Codex":
+            params += ["-Python", sys.executable]
+            original = (f'[mcp_servers."{PRIVATE}"]\ncommand = {json.dumps(alias_path, ensure_ascii=False)}\n'
+                        f'args = ["serve"]\nenv = {{key = "{PRIVATE}"}}\n').encode()
+        else:
+            entry = dict(alias, type="stdio") if client == "VSCode" else alias
+            original = json.dumps({group: {PRIVATE: entry, "unrelated": {"url": PRIVATE},
+                                           "different": dict(entry, args=["check"])}}).encode()
+        path.write_bytes(original)
+        preview = invoke(*params)
+        assert preview["alias_count"] == 1 and not preview["allow_additional_service"]
+        assert "-AllowAdditionalService" in preview["alias_warning"]
+        apply = ["-Apply", "-ExpectedConfig", digest(original), "-Sha256", sha]
+        invoke(*params, *apply, "-ExpectedPlan", preview["plan_id"], blocked=True)
+        params += ["-AllowAdditionalService"]
+        invoke(*params, *apply, blocked=True)
+        invoke(*params, *apply, "-ExpectedPlan", preview["plan_id"], blocked=True)
+        second = invoke(*params)
+        assert second["allow_additional_service"] and second["plan_id"] != preview["plan_id"]
+        assert path.read_bytes() == original
+        undo = deploy(params)
+        parsed = (tomllib if client == "Codex" else json).loads(path.read_text(encoding="utf-8"))
+        assert parsed[group][PRIVATE]["env"] == {"key": PRIVATE}
+        assert parsed[group][SERVICE]["command"] == str(binary)
+        same = invoke(*params[:-1])
+        assert same["alias_count"] == 1 and same["change"] == "unchanged"
+        invoke(*undo, "-Apply")
+        assert path.read_bytes() == original
+    print(f"JSON, VS Code, Codex: stdio, revision, aliases, plan binding, merge, refusal, restore OK. Server SHA-256 {sha}")
 
 
 if __name__ == "__main__":

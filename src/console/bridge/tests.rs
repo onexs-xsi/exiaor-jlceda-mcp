@@ -79,6 +79,7 @@ async fn hello_reports_local_metadata_without_using_the_recent_list() {
     let info = &packet["data"];
     assert_eq!(info["name"], NAME);
     assert_eq!(info["version"], VERSION);
+    assert_eq!(info["revision"], crate::build_info::source_revision());
     assert!(info["executable"].is_string());
     assert_eq!(info["cli_path"].is_string(), info["cli_available"]);
     assert_eq!(info["transport"], "stdio");
@@ -109,7 +110,8 @@ async fn one_server_shares_focus_and_remembers_only_successful_calls() {
         let raw = json!({"seq":seq,"op":"read","args":{"id":"server.info"}}).to_string();
         assert_eq!(
             dispatch(&server, &raw).await,
-            json!({"seq":seq,"ok":true,"data":{"name":NAME,"version":VERSION}})
+            json!({"seq":seq,"ok":true,"data":{"name":NAME,"version":VERSION,
+                "revision":crate::build_info::source_revision()}})
         );
     }
     let query = r#"{"seq":5,"op":"find","args":{"recent":true}}"#;

@@ -95,6 +95,7 @@ impl Client {
         if info["isError"] != false
             || info["structuredContent"]["name"] != NAME
             || info["structuredContent"]["version"] != VERSION
+            || info["structuredContent"]["revision"] != crate::build_info::source_revision()
         {
             return Err(FAILED);
         }
@@ -138,7 +139,10 @@ async fn probe(child: &mut Child) -> Outcome {
     {
         return Err(FAILED);
     }
-    Ok(json!({"protocol":PROTOCOL,"version":VERSION,"entries":names,"ping":true,"shutdown":true}))
+    Ok(json!({
+        "protocol":PROTOCOL,"version":VERSION,"revision":crate::build_info::source_revision(),
+        "entries":names,"ping":true,"shutdown":true
+    }))
 }
 
 pub(crate) async fn check() -> Outcome {

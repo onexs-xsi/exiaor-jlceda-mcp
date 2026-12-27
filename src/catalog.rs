@@ -99,7 +99,7 @@ struct ServerInfo {}
 
 impl Action for ServerInfo {
     async fn run(self) -> Outcome {
-        Ok(json!({"name":NAME,"version":VERSION}))
+        Ok(json!({"name":NAME,"version":VERSION,"revision":crate::build_info::source_revision()}))
     }
 }
 
@@ -120,9 +120,9 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<ServerInfo>(
             "server.info",
             Channel::Local,
-            "Read the local MCP server name and version. Does not contact EDA.",
-            "server service mcp local version name 服务 本机 版本 服务版本",
-            &["name", "version"],
+            "Read the local MCP server name, version and declared source revision (12 hex characters or unknown). Does not contact EDA.",
+            "server service mcp local version name revision build commit 服务 本机 版本 服务版本 构建 源码提交",
+            &["name", "version", "revision"],
         ),
         entry::<editor::Windows>(
             "editor.windows",

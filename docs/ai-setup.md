@@ -78,6 +78,22 @@ $result.snippet
 
 普通 JSON 严格解析，VS Code 模式允许注释与末尾逗号。重复键、同名异配、不能安全追加的 TOML 表都会中止。同名配置完全相同时，`change` 为 `unchanged`，无需写入。
 
+### 已经用其他名称接入
+
+预览时查看 `alias_count` 和 `alias_warning`。脚本只在指定配置的服务集合中对照本地程序路径和唯一参数 `serve`，忽略 Windows 路径的大小写及斜杠方向。只返回数量和提示，不显示别名、环境变量或其他服务配置。没有指定配置文件时，`alias_count` 为 `null`。脚本不会展开变量、查找其他客户端的配置或执行这些别名。数量为零也不能排除使用了包装器或其他路径的服务。
+
+发现其他名称已使用同一程序时，优先沿用原服务，停在预览即可。脚本不接管旧服务。即使不同别名各有独立的环境设置，也会给出提示。只有用户明确要求再增加一项时，才在原窗口执行下面这段重新预览。请重新核对返回的配置及标识。
+
+```powershell
+if ($preview.alias_count -lt 1 -or $preview.change -ne 'merge') { throw '没有待确认的额外服务' }
+$options += '-AllowAdditionalService'
+$preview = pwsh -NoProfile -File $setup @options | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or !$preview.check.shutdown -or !$preview.allow_additional_service) { throw '请重新检查预览' }
+$preview
+```
+
+使用 `-AllowAdditionalService` 时，写入必须保留此开关并携带**重新预览**得到的 `-ExpectedPlan`。原计划不能授权增加第二个服务。程序和参数相同也不会复制别名的环境或权限设置。
+
 ## 3. 明确授权后合并
 
 核对 `config_path`、`snippet`、程序摘要、`check`、`before_sha256` 和 `after_sha256`。首次创建时 `before_sha256` 为 `absent`。`-ExpectedConfig` 只核对修改前的内容。建议同时传入本次预览的 `plan_id`，把客户端类型、两条路径、程序摘要和配置前后摘要一起锁定，避免两个尚未创建或内容相同的文件混用。这个标识只作比对，不能替代用户授权。只在用户确认 `create` 或 `merge` 的目标和内容后执行。
@@ -91,6 +107,8 @@ $receipt
 写入前会重新校验程序、stdio 和配置摘要。脚本在同一父目录内创建仅授予当前用户访问权限的 `.mcp-setup-…` 备份目录。通过不覆盖的移动新建文件，或用 [File.Replace](https://learn.microsoft.com/en-us/dotnet/api/system.io.file.replace) 替换已有文件并保留原件。随后重新读取目标和备份核对摘要。不要在操作期间并发编辑或同步配置。替换后发现不符会中止并保留现场，不自动重放。
 
 **保存回执并保护备份。** `backup` 指向的目录可能含有其他服务的完整密钥。不要将其加入版本控制、同步、上传或提交给 AI。若工作区无法满足此条件，使用独立的客户端配置目录或仅生成片段。写入成功后重新加载客户端，由用户完成信任与工具权限确认。通过客户端调用 `eda_read`，参数为 `{"id":"server.info","args":{}}`，确认实际连接的版本。`eda_write` 会出现在服务清单中，不要为此开启自动批准。
+
+对照 `$preview.check.version`、`$preview.check.revision` 和客户端 `server.info` 中的同名字段。若两个程序版本相同，可再比对 `revision` 与可信提交的前 12 位小写十六进制字符。标记不符时请先核对配置路径并重新加载正确的服务。旧程序可能没有 `revision`，脚本将其显示为 `unknown`。这时不能确认提交是否相同。源码标记由构建时声明，不能替代独立的程序摘要和来源核验。
 
 ## 4. 按同一份回执还原
 

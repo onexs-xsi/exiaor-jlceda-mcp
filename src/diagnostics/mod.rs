@@ -14,6 +14,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::build_info::{revision, source_revision};
 use crate::catalog::{Access, CATALOG, Channel};
 
 // Use the same local-only path policy in the console's automatic greeting
@@ -115,22 +116,6 @@ fn hour() -> Option<u64> {
     (now <= MAX_HOUR).then_some(now)
 }
 
-fn revision(input: Option<&str>) -> &str {
-    match input {
-        Some(id)
-            if matches!(id.len(), 12 | 40)
-                && id
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')) =>
-        {
-            &id[..12]
-        }
-        _ => "unknown",
-    }
-}
-
-const REVISION: Option<&str> = option_env!("EXIAOR_SOURCE_REVISION");
-
 // Only fixed source groups can produce a site. Never hash an arbitrary file
 // name. A site is a coarse 16-line bucket within the group, zero if unknown.
 fn classify(file: &str, line: u32) -> (Module, u16) {
@@ -197,7 +182,7 @@ impl Event {
         Self {
             kind: Kind::Panic,
             version: VERSION.to_owned(),
-            revision: revision(REVISION).to_owned(),
+            revision: source_revision().to_owned(),
             os,
             arch,
             scene,
@@ -259,7 +244,7 @@ fn snapshot(candidate: Option<&Path>, root: Option<&Path>) -> Value {
         "other"
     };
     json!({
-        "schema":2,"version":VERSION,"revision":revision(REVISION),"os":os,"arch":arch,
+        "schema":2,"version":VERSION,"revision":source_revision(),"os":os,"arch":arch,
         "target_env":target_env,"pointer_bits":usize::BITS,
         "desktop":cfg!(all(windows, feature="desktop")),"debug":cfg!(debug_assertions),
         "panic":if cfg!(panic="abort") {"abort"} else {"unwind"},

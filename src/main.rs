@@ -1,5 +1,6 @@
 mod audit;
 mod board_compare;
+mod build_info;
 mod catalog;
 mod connection;
 #[cfg(all(windows, feature = "desktop"))]

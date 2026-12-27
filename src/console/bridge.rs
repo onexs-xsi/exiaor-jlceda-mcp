@@ -37,7 +37,8 @@ fn hello() -> Value {
     let executable = std::env::current_exe().ok();
     let cli = editor::candidate().filter(|p| diagnostics::local_cli_candidate(p));
     json!({
-        "name":NAME, "version":VERSION, "platform":std::env::consts::OS,
+        "name":NAME, "version":VERSION, "revision":crate::build_info::source_revision(),
+        "platform":std::env::consts::OS,
         "executable":executable.as_ref().map(|p|p.to_string_lossy()),
         "cli_path":cli.as_ref().map(|p|p.to_string_lossy()),
         "cli_available":cli.is_some(), "transport":"stdio"

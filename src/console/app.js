@@ -267,6 +267,7 @@
     if (!box) return;
     const p=panel('运行状态',chip);
     p.append(line('本机程序',info?'v'+info.version:'正在读取'),
+        line('构建提交',info?.revision==='unknown'?'未声明':info?.revision||'—','mono'),
         line('传输方式',info?.transport||'—','mono'),
         line('MCP 协议',probe?.protocol||'—','mono'),
         line('桌面客户端',documents?'V'+documents.editor.editor_version:!info?'—':info.cli_available?'已找到程序':'未找到程序',info?.cli_available?'good':''),
@@ -477,7 +478,7 @@
     health.dataset.health='';aside.append(health);
     const block=panel('本机自检');
     if (probe) {
-      block.append(element('p','tip','已核对 MCP 握手、响应、四个入口和程序版本。测试进程已正常退出。'));
+      block.append(element('p','tip','已核对 MCP 握手、四个入口、版本和提交标记。测试进程已正常退出。'));
       for (const id of probe.entries) block.append(element('span','tag',id));
     }
     block.append(element('p','tip','自检确认本机程序可以启动，不表示其他客户端已接入。'));
