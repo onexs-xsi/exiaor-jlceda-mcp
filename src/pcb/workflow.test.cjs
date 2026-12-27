@@ -320,3 +320,23 @@ test("placement uses exact source and getter for each ID, rechecks and never inf
     f.eda.pcb_PrimitiveComponent.get=async id=>{if(++calls>2) return undefined;return different(id);};
     plan=await f.placement(changes);assert.equal(plan.issue,"workflow_unavailable");
 });
+
+test("placement tolerates native coordinate roundoff for the moved and stationary parts only",async()=>{
+    const f=board(),x=1000,peerX=2000;
+    f.component("a","U1",x+2**-43,10).getState_X=()=>x;
+    const peer=f.component("b","U2",peerX+2**-42,10);
+    peer.getState_X=()=>peerX;
+    const change={kind:"move_component",id:"a",at:point(1100,10),rotation:0,
+        expected_pose:{at:point(x,10),rotation:0,layer:1,designator:"U1"},placement_limits:{min_component_gap_mil:10}};
+    const ready=await f.placement([change]);
+    assert.equal(ready.state,"ready");
+    assert.equal(ready.steps[0].clearance.phases[0].compared,1);
+    assert.equal(ready.steps[0].clearance.phases[0].unverified,0);
+
+    const wrongPose={...change,expected_pose:{...change.expected_pose,at:point(x+2**-43,10)}};
+    assert.equal((await f.placement([wrongPose])).steps[0].reason,"source_getter_or_starting_pose_mismatch");
+    peer.getState_X=()=>peerX+0.01;
+    const blocked=await f.placement([change]);
+    assert.equal(blocked.state,"blocked");
+    assert.equal(blocked.steps[0].clearance.phases[0].unverified,1);
+});

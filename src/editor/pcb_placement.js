@@ -64,9 +64,8 @@ const pcbPlacementScene=async(source,changes,seen)=>{
             const s=pcbSnapshot("component",p);
             if (!s || !pcbRouteNamed(s.id) || parts.has(s.id)) throw Error();
             const raw=sourceIndex.parts.get(s.id),d=raw?.[0];
-            const pairs=[["x","y"],["positionX","positionY"]].filter(([x,y])=>d && (Object.hasOwn(d,x)||Object.hasOwn(d,y)));
-            const sourcePose=raw?.length===1 && d.layerId===s.layer && pairs.length>0 &&
-                pairs.every(([x,y])=>d[x]===s.at.x && d[y]===s.at.y) && Number.isFinite(d.angle) && (d.angle-s.rotation)%360===0;
+            const sourcePose=raw?.length===1 && d?.layerId===s.layer && pcbSourcePoseAt(d,s.at) &&
+                Number.isFinite(d.angle) && (d.angle-s.rotation)%360===0;
             parts.set(s.id,{s,pose_agrees:!!sourcePose,box:null});
         }
         complete=parts.size===sourceIndex.parts.size && [...sourceIndex.parts].every(([id,rows])=>rows.length===1 && parts.has(id));

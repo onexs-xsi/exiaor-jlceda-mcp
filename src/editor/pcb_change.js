@@ -597,6 +597,13 @@ const pcbPoseIndex = source => {
     },true);
     return ok?{parts,labels}:null;
 };
+// Compare independent native source/getter coordinates only. A submitted
+// starting pose, intended destination, identity and layer stay exact.
+const pcbSourcePoseAt = (row,at) => {
+    if (!row || !at) return false;
+    const pairs=[["x","y"],["positionX","positionY"]].filter(([x,y])=>Object.hasOwn(row,x)||Object.hasOwn(row,y));
+    return pairs.length>0 && pairs.every(([x,y])=>pcbRouteNumeric(row[x],at.x) && pcbRouteNumeric(row[y],at.y));
+};
 const pcbPoseAgrees = (index,s,expected) => {
     if (!index || !s || s.type!=="Component" || s.locked!==false || s.designator!==expected.designator ||
         s.layer!==expected.layer || !pcbEqual(s.at,expected.at) || !Number.isFinite(s.rotation) ||
@@ -604,8 +611,7 @@ const pcbPoseAgrees = (index,s,expected) => {
     const rows=index.parts.get(s.id),labels=index.labels.get(s.id),d=rows?.[0];
     if (rows?.length!==1 || labels?.length!==1 || labels[0]!==expected.designator || !pcbStandaloneUnlocked(d) ||
         d.layerId!==s.layer || !Number.isFinite(d.angle) || (d.angle-s.rotation)%360!==0) return false;
-    const pairs=[["x","y"],["positionX","positionY"]].filter(([x,y])=>Object.hasOwn(d,x)||Object.hasOwn(d,y));
-    return pairs.length>0 && pairs.every(([x,y])=>d[x]===s.at.x && d[y]===s.at.y);
+    return pcbSourcePoseAt(d,s.at);
 };
 
 const pcbPathAgrees = async (item,category,nativePath,sourcePath) => {
