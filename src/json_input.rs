@@ -39,6 +39,7 @@ pub(crate) fn preview_target(preview: &str) -> Option<&'static str> {
         "schematic.preview" => "schematic.apply",
         "pcb.preview" => "pcb.apply",
         "project.page_preview" => "project.page_apply",
+        "parts.create_preview" => "parts.create_apply",
         "editor.save_scope" => "editor.save",
         "project.structure_preview" => "project.structure_apply",
         _ => return None,

@@ -3,7 +3,7 @@
   const phases={submitted:'已提交',queued:'排队中',processing:'处理中',returned:'已返回',
     failed:'失败',unsent:'未发送',review:'待核对'};
   const receipts=new Set(['editor.save','editor.save_pages','project.page_apply','project.structure_apply',
-    'schematic.apply','pcb.apply','operation.cancel']);
+    'schematic.apply','pcb.apply','parts.create_apply','operation.cancel']);
   const canLookup=(op,id,plan)=>op==='write' && receipts.has(id) && typeof plan==='string' &&
     /^(?:0|[1-9][0-9]{0,19})-[0-9a-f]{64}$/.test(plan);
   const finished=t=>t.ended!==null;

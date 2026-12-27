@@ -325,6 +325,9 @@ fn confirmed(intent: &Value, result: &Value) -> bool {
     if result["verified"] != true {
         return false;
     }
+    if intent["operation"] == "create_project_device" {
+        return crate::parts::library_create::consistent(intent, result);
+    }
     if crate::structure::is_operation(intent) {
         return crate::structure::consistent(intent, result);
     }

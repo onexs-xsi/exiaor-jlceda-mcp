@@ -20,6 +20,10 @@
     const link=(title,id,fields)=>out.push({title,next:{id,args:{...target,...fields}}});
     if(id==='parts.libraries'){
       const row=index===null?null:v.items[index];
+      if(row?.status==='available' && row.role==='project' && row.library_id==='project' &&
+          typeof context.page_id==='string' && context.page_id.trim() && !context.pcb_id &&
+          Object.keys(target).every(k=>!!target[k] && context[k]===target[k]))
+        link('预览自建器件','parts.create_preview',{library_id:row.library_id,page_id:context.page_id});
       if(row?.status==='available') for(const [asset_type,label] of Object.entries(types))
         link('查'+label,'parts.assets',{library_id:row.library_id,asset_type});
     } else if(id==='parts.assets'){

@@ -561,6 +561,18 @@ impl Capability {
             | "筛选候选器件"
             | "按条件筛选候选器件"
             | "系统库选型" => &["parts.select"],
+            "自建器件"
+            | "自建工程库器件"
+            | "新建工程库器件"
+            | "工程库自建器件"
+            | "新建自定义器件"
+            | "创建工程库器件"
+            | "创建自建器件"
+            | "工程库建件"
+            | "工程库新建器件"
+            | "create_project_device"
+            | "create_project_library_device"
+            | "custom_project_device" => &["parts.create_preview", "parts.create_apply"],
             "parts_binding"
             | "check_symbol_footprint"
             | "project_library_binding"
@@ -973,6 +985,8 @@ mod tests {
             ("check file requirements", "file.requirements"),
             ("按条件筛选候选器件", "parts.select"),
             ("核对符号与封装编号", "parts.binding"),
+            ("预览自建器件", "parts.create_preview"),
+            ("写入工程库自建器件", "parts.create_apply"),
             ("跨页查找器件、引脚和网络", "schematic.index"),
             ("核对 PCB、BOM 和贴片表", "pcb.assembly_compare"),
             ("核对 BOM 和贴片 Excel", "pcb.assembly_compare"),

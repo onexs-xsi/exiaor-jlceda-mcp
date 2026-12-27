@@ -1,0 +1,29 @@
+.toolspace .libmake { min-width:0; container-type:inline-size; }
+.toolspace .lm-design { margin:12px 0; padding:14px; border-radius:10px; background:var(--canvas); }
+.toolspace .lm-design p { font-size:.8rem; margin:.4rem 0 .7rem; }
+.toolspace .lm-design p:empty { display:none; }
+.toolspace .libmake .btn,.toolspace .libmake .select,.toolspace .libmake .input { padding:7px 9px; font-size:.83rem; min-height:34px; }
+.toolspace .lm-actions { display:flex; gap:7px; flex-wrap:wrap; }
+.toolspace .lm-actions select { flex:1; min-width:105px; }
+.toolspace .lm-scenes { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+.toolspace .lm-scenes:not(:empty) { margin-top:12px; }
+.toolspace .lm-scenes figure { background:var(--paper); border:1px solid var(--line); margin:0; border-radius:8px; overflow:hidden; }
+.toolspace .lm-scenes figcaption { font-size:.78rem; font-weight:600; text-align:center; margin:10px 4px 0; }
+.toolspace .lm-scenes svg { width:100%; display:block; max-height:250px; }
+.toolspace .lm-scenes text { font:600 13px var(--mono); fill:var(--ink); }
+.toolspace .lm-axis { stroke:#bacacb; stroke-dasharray:4 3; }
+.toolspace .lm-body { fill:var(--tint); stroke:var(--accent); stroke-width:1.8; }
+.toolspace .lm-wire { stroke:var(--ink); stroke-width:1.8; }
+.toolspace .lm-pad { fill:#ffd694; stroke:#b27125; stroke-width:1.4; }
+.toolspace .lm-end { fill:var(--paper); stroke:var(--accent-dark); stroke-width:1.7; }
+.toolspace .lm-origin { fill:#ac5940; }
+.toolspace .lm-list { display:grid; gap:6px; margin:6px 0 10px; }
+.toolspace .lm-list details { padding:9px 11px; background:var(--canvas); border:1px solid var(--line); border-radius:8px; min-width:0; }
+.toolspace .lm-list summary { overflow-wrap:anywhere; }
+.toolspace .lm-list .btn { color:var(--danger); }
+.toolspace .lm-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:9px; margin:12px 0; }
+.toolspace .lm-grid label { display:grid; gap:4px; min-width:0; font-size:.77rem; }
+@container (max-width:440px) {
+  .toolspace .lm-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .toolspace .lm-scenes { grid-template-columns:minmax(0,1fr); }
+}

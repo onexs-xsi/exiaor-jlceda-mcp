@@ -1,0 +1,330 @@
+(() => {
+  'use strict';
+  const obj = v => v && typeof v === 'object' && !Array.isArray(v);
+  const text = v => typeof v === 'string' && !!v.trim();
+  const integer = (v,min,max) => Number.isSafeInteger(v) && v>=min && v<=max;
+  const hash = v => typeof v==='string' && /^[0-9a-f]{64}$/.test(v);
+  const plan = v => typeof v==='string' && /^[1-9]\d{0,19}-[a-f0-9]{64}$/.test(v);
+  const asset = v => typeof v==='string' && /^[A-Za-z0-9_-]{1,128}$/.test(v);
+  const same = (a,b) => Object.is(a,b) || !!(a && b && typeof a==='object' && typeof b==='object'
+    && Array.isArray(a)===Array.isArray(b) && Object.keys(a).length===Object.keys(b).length
+    && Object.keys(a).every(k=>Object.hasOwn(b,k) && same(a[k],b[k])));
+  const names = {undefined:'未定义',input:'输入',output:'输出',bidirectional:'双向',passive:'无源',power:'电源',ground:'地'};
+  const codes = {undefined:'Undefined',input:'IN',output:'OUT',bidirectional:'BI',passive:'Passive',power:'Power',ground:'Ground'};
+  const sides = {left:'左侧',right:'右侧'};
+  const phases = {prepare:'写入前检查',create_symbol:'创建符号',inspect_symbol:'核对新符号及空模板',
+    write_symbol:'写入符号原文',verify_symbol:'复核引脚和符号几何',create_footprint:'创建封装',
+    inspect_footprint:'核对新封装和顶层铜层',write_footprint:'写入封装原文',verify_footprint:'复核焊盘和封装几何',
+    save_symbol:'保存新符号',save_footprint:'保存新封装',
+    bind_device:'新建器件并绑定',verify_device:'复核器件属性和绑定',verify_anchor:'复核活动页',
+    transport:'未收到可核对的宿主回复',complete:'宿主返回后复核'};
+  const templates = {pair:'双端无源',four:'四端模块',eight:'八端双列'};
+  function template(base,kind) {
+    if (!obj(base) || !Object.hasOwn(templates,kind)) throw Error('请选择一种设计模板。');
+    if (base.library_id!=null && base.library_id!=='' && base.library_id!=='project')
+      throw Error('仅可选择当前工程库。请先核对 library_id。');
+    const size = {pair:2,four:4,eight:8}[kind],half=size/2;
+    const out={...base,library_id:'project',designator:size===2?'R?':'U?',body_width:60,
+      body_height:half*20+20,pin_length:20,name:templates[kind]+'_示例',
+      terminals:Array.from({length:size},(_,i)=>{
+        const left=i<half,level=half-1-2*(left?i:size-1-i);
+        return {number:String(i+1),name:size===2?(left?'A':'B'):'P'+(i+1),side:left?'left':'right',
+          direction:size===2?'passive':'undefined',pin_y:level*10,
+          pad_x:(left?-1:1)*(size===2?40:100),pad_y:level*25,pad_width:40,pad_height:26};
+      })};
+    delete out.supplier_part;
+    delete out.continue_plan_id;
+    return out;
+  }
+
+  function geometry(r) {
+    if (!obj(r) || !integer(r.body_width,2,10000) || r.body_width%2 ||
+        !integer(r.body_height,2,10000) || r.body_height%2 || !integer(r.pin_length,1,10000))
+      throw Error('请填写符号本体的偶数宽高（2–10000）和引脚长度（1–10000）。');
+    if (!Array.isArray(r.terminals) || !integer(r.terminals.length,1,128))
+      throw Error('请添加 1 到 128 个端子。');
+    const seen=new Set(), pins=new Set(), reach=r.body_width/2+r.pin_length;
+    return r.terminals.map((t,i)=>{
+      const message='端子 '+(i+1)+' · ';
+      if (!obj(t) || !asset(t.number) || !/^[A-Za-z0-9_]{1,32}$/.test(t.number) ||
+          seen.has(t.number.toUpperCase()) || !text(t.name) || t.name!==t.name.trim() ||
+          [...t.name].length>64 || /[\x00-\x1f\x7f-\x9f|]/.test(t.name)) throw Error(message+'请核对编号、重号与名称。');
+      seen.add(t.number.toUpperCase());
+      if (!Object.hasOwn(sides,t.side) || !Object.hasOwn(names,t.direction??'undefined') ||
+          !integer(t.pin_y,-4999,4999) || Math.abs(t.pin_y)>=r.body_height/2 || pins.has(t.side+t.pin_y))
+        throw Error(message+'引脚须在对应一侧内，不能重合或位于四角。');
+      pins.add(t.side+t.pin_y);
+      if (![t.pad_x,t.pad_y].every(v=>integer(v,-100000,100000)) ||
+          ![t.pad_width,t.pad_height].every(v=>integer(v,1,10000)))throw Error(message+'请检查焊盘中心和宽高。');
+      if (r.terminals.slice(0,i).some(v=>2*Math.abs(t.pad_x-v.pad_x)<=t.pad_width+v.pad_width &&
+          2*Math.abs(t.pad_y-v.pad_y)<=t.pad_height+v.pad_height))throw Error(message+'焊盘与另一端子接触或重叠。');
+      const left=t.side==='left';
+      return {number:t.number,name:t.name,direction:codes[t.direction??'undefined'],pin_x:left?-reach:reach,
+        pin_y:t.pin_y,pin_rotation:left?180:0,length:r.pin_length,pad_x:t.pad_x,pad_y:t.pad_y,
+        pad_width:t.pad_width,pad_height:t.pad_height};
+    });
+  }
+
+  function preview(v,a) {
+    const r=v?.request, e=v?.editor;
+    if (!obj(a)||!obj(r)||!obj(e)||v.applied!==false||v.issue||v.error||v.code||
+        !plan(v.plan_id)||!Number.isSafeInteger(v.expires_unix)||!v.plan_id.startsWith(v.expires_unix+'-')||
+        !hash(v.inventory_sha256)||!hash(v.revision)||!text(r.name)||!text(r.project)||!text(r.project_id)||
+        !text(r.page_id)||r.page_id!==v.page_id||r.library_id!=='project'||v.library_id!=='project'||
+        e.project!==r.project||e.project_id!==r.project_id||!hash(e.window_id)||
+        r.window_id!=null&&r.window_id!==e.window_id||v.symbol_unit!=='10 mil'||v.footprint_unit!=='mil'||
+        !Array.isArray(a.terminals))return null;
+    const sent={...a,terminals:a.terminals.map(t=>({direction:'undefined',...t}))};
+    for(const k of ['window_id','supplier_part'])if(sent[k]==null)delete sent[k];
+    if(!same(r,sent))return null;
+    let layout;
+    try { layout=geometry(r); } catch { return null; }
+    if(!same(layout,v.layout))return null;
+    const c=v.continuation, existing=[];
+    if(Object.hasOwn(r,'continue_plan_id')) {
+      if(!plan(r.continue_plan_id)||r.continue_plan_id===v.plan_id||!obj(c?.created)||!hash(v.continuation_sha256))return null;
+      const n=Object.keys(c.created).length;
+      const allowed=[[],['inspect_symbol','verify_symbol'],['inspect_footprint','verify_symbol','verify_footprint'],
+        ['verify_symbol','verify_footprint','verify_device']];
+      if(!allowed[n]?.includes(c.phase)||c.pending_source!==(c.phase==='inspect_symbol'?'symbol':c.phase==='inspect_footprint'?'footprint':null))return null;
+      const keys=['symbol_id','footprint_id','device_id'].slice(0,n);
+      if(!keys.every(k=>asset(c.created[k]))||new Set(Object.values(c.created)).size!==n)return null;
+      existing.push(['原计划',r.continue_plan_id],['前次停在',phases[c.phase]]);
+      keys.forEach((k,i)=>existing.push([['已有符号','已有封装','已有器件'][i],c.created[k]]));
+    } else if(c!=null||v.continuation_sha256!=null)return null;
+    return {title:c?'继续创建器件 · 等待确认':'新器件设计 · 等待确认',subject:r.project+' · '+r.name,range:layout.length+' 个端子',
+      facts:[['工程库',r.library_id],['备份图页',r.page_id],['位号模板',r.designator],
+        ['符号本体',r.body_width+' × '+r.body_height+'（10 mil）'],['供应商料号',r.supplier_part??'未声明'],...existing],
+      warnings:['将打开并保存新建的工程库图形，核对后返回原图页，保留库标签。各步可能立即生效。只备份活动图页，不能撤销库修改。',
+        ...(c?['将复用已核实的标识，只继续尚未发出的步骤。确认后本次续建依据只能使用一次。']:[])],
+      notes:['一套单分部符号、顶层矩形贴片封装和器件。未放置到图页，未进行生产或装配检查。'],
+      targets:[], headers:['编号 / 名称','引脚 · 10 mil','焊盘中心 · mil','宽 × 高 · mil'],
+      rows:layout.map((t,i)=>[[t.number,t.name],['('+t.pin_x+', '+t.pin_y+')',t.pin_rotation+'° · '+names[r.terminals[i].direction]],
+        ['('+t.pad_x+', '+t.pad_y+')'],[t.pad_width+' × '+t.pad_height]])};
+  }
+
+  function receipt(v,a) {
+    const r=a?.request;
+    if (!obj(r)||!obj(v)||v.code||v.error||v.issue||v.operation!=='create_project_device'||
+        !plan(a.plan_id)||v.plan_id!==a.plan_id||!text(r.project_id)||r.project_id!==v.project_id||
+        !hash(v.window_id)||r.window_id!=null&&r.window_id!==v.window_id||
+        !text(r.page_id)||r.page_id!==v.page_id||r.library_id!=='project'||v.library_id!=='project'||
+        !hash(v.before_revision)||v.saved!==false||v.independent_persistence_verified!==false||
+        !Object.hasOwn(phases,v.phase)||!text(r.name))return null;
+    const rows=[['名称',r.name],['备份图页',r.page_id],['工程库',v.library_id]];
+    if(Object.hasOwn(r,'continue_plan_id')){
+      if(!plan(r.continue_plan_id)||r.continue_plan_id===v.plan_id||r.continue_plan_id!==v.continue_plan_id||
+          !['inspect_symbol','verify_symbol','inspect_footprint','verify_footprint','verify_device'].includes(v.continued_from_phase))return null;
+      rows.push(['原计划',r.continue_plan_id],['续建起点',phases[v.continued_from_phase]]);
+    }else if(v.continue_plan_id!=null||v.continued_from_phase!=null)return null;
+    const ids=new Set();
+    for(const [label,k] of [['符号','symbol_id'],['封装','footprint_id'],['器件','device_id']]){
+      if(v[k]==null)continue;
+      if(!asset(v[k])||ids.has(v[k]))return null;
+      ids.add(v[k]);
+      rows.push([label+'标识',v[k]]);
+    }
+    if(v.state==='unknown'&&v.verified===false) {
+      rows.push(['最后报告阶段',phases[v.phase]]);
+      return {title:'创建结果待核对',rows,tone:'warn',
+        note:'部分对象可能已保存。请在原工程库按名称、标识和操作记录逐项核实，勿自动重试或清理。若已确认中断位置，可用原始参数和本计划号预览续建。'};
+    }
+    if(v.state!=='verified'||v.phase!=='complete'||v.verified!==true||v.name!==r.name||
+        ids.size!==3||![v.layout_sha256,v.definition_sha256,v.readback_sha256].every(hash)||v.after_revision!==v.before_revision||
+        !integer(v.terminal_count,1,128)||v.terminal_count!==r.terminals?.length||
+        !['project_search','get'].includes(v.device_evidence))return null;
+    rows.push(['几何读回',v.terminal_count+' 对引脚与顶层焊盘'],['器件绑定',v.device_evidence==='get'?'器件详情已核对':'工程清单已核对，未取得详情']);
+    return {title:'工程库新器件已读回',tone:'good',rows,
+      note:'活动页内容未变。没有放置实例或显式保存图页，未核实关闭重开后的持久化、装配或制造条件。'};
+  }
+
+  const el=(tag,cls='',value)=>{
+    const node=document.createElement(tag);
+    if(cls)node.className=cls;
+    if(value!=null)node.textContent=value;
+    return node;
+  };
+  const button=(label,fn)=>{
+    const b=el('button','btn',label);
+    b.type='button';
+    b.addEventListener('click',fn);
+    return b;
+  };
+  const fields=[['number','编号'],['name','引脚名'],['side','位置',sides],['direction','电气类型',names],
+    ['pin_y','引脚 Y',true],['pad_x','焊盘 X',true],['pad_y','焊盘 Y',true],
+    ['pad_width','焊盘宽',true],['pad_height','焊盘高',true]];
+  function terminals(value) {
+    if (value!==undefined && (!Array.isArray(value) || value.length>128 || value.some(t=>!obj(t)||
+        Object.keys(t).some(key=>!fields.some(([k])=>k===key))))) throw Error('端子结构无法在这里呈现，请在 JSON 模式核对。');
+    const label=el('section','libmake tool-field'),input=el('div','lm-pins'),list=el('div','lm-list');
+    input.tabIndex=-1;
+    const caption=el('strong','label');
+    const items=[];
+    const read=()=>items.map(({controls},i)=>{
+      const data={};
+      for (const [key,title,kind] of fields) {
+        const raw=controls[key].value;
+        if(raw==='')continue;
+        if(kind===true) {
+          if(!/^-?(?:0|[1-9]\d*)$/.test(raw)||!Number.isSafeInteger(Number(raw)))throw Error('端子 '+(i+1)+' 的'+title+' 需要整数。');
+          data[key]=Number(raw);
+        } else data[key]=raw;
+      }
+      return data;
+    });
+    function refresh() {
+      caption.textContent='引脚与焊盘 · '+items.length+' / 128';
+      add.disabled=items.length>=128;
+      for(const [i,row] of items.entries()){
+        const v=row.controls;
+        row.summary.textContent=(i+1)+' · '+(v.number.value||'待填编号')+'　'+(v.name.value||'待填名称')+
+          (v.side.value?' · '+sides[v.side.value]:'');
+        row.remove.setAttribute('aria-label','移除端子 '+(i+1));
+      }
+    }
+    function changed(){
+      refresh();
+      input.dispatchEvent(new Event('input',{bubbles:true}));
+    }
+    function insert(t,focus) {
+      const controls={},node=el('details'),summary=el('summary'),grid=el('div','lm-grid');
+      node.open=focus;
+      const remove=button('移除这一行',()=>{
+        const i=items.findIndex(v=>v.node===node);
+        if(i<0)return;
+        items.splice(i,1);
+        list.replaceChildren(...items.map(x=>x.node));
+        changed();
+        (items[i]?.summary||add).focus();
+      });
+      for(const [key,title,kind] of fields) {
+        const l=el('label'),pick=obj(kind);
+        const c=el(pick?'select':'input',pick?'select':'input');
+        if(pick){
+          for(const [v,label] of [['',key==='direction'?'默认 · 未定义':'请选择'],...Object.entries(kind)]){
+            const option=el('option','',label);
+            option.value=v;c.append(option);
+          }
+        }
+        c.value=String(t[key]??'');
+        c.autocomplete='off';
+        c.spellcheck=false;
+        c.addEventListener('input',refresh);
+        controls[key]=c;
+        l.append(el('span','muted',title),c);
+        grid.append(l);
+      }
+      node.append(summary,grid,remove);
+      items.push({node,summary,controls,remove});
+      list.append(node);
+      if(focus)controls.number.focus();
+    }
+    const add=button('添加端子',()=>{
+      if(items.length>=128)return;
+      insert({},true);
+      changed();
+    });
+    label.append(caption,el('span','muted tool-hint','端子按编号一一对应。引脚 Y 的单位为 10 mil，焊盘中心与尺寸为 mil。'));
+    input.append(list,add);
+    label.append(input);
+    for(const t of value??[])insert(t,false);
+    refresh();
+    return {input,label,value:read};
+  }
+
+  function diagram(r,rows,pad) {
+    const node=el('figure');
+    const svg=(name,attributes,label)=>{
+      const e=document.createElementNS('http://www.w3.org/2000/svg',name);
+      for(const [k,v] of Object.entries(attributes))e.setAttribute(k,String(v));
+      if(label!=null)e.textContent=label;
+      return e;
+    };
+    const title=pad?'顶层焊盘 · mil':'符号 · 10 mil';
+    const scene=svg('svg',{viewBox:'0 0 320 220',role:'img','aria-label':title});
+    const w=r.body_width/2,h=r.body_height/2;
+    let ex=w+r.pin_length,ey=h;
+    if(pad){
+      ex=Math.max(...rows.map(t=>Math.abs(t.pad_x)+t.pad_width/2));
+      ey=Math.max(...rows.map(t=>Math.abs(t.pad_y)+t.pad_height/2));
+    }
+    const scale=Math.min(124/ex,86/ey),x=v=>160+v*scale,y=v=>110-v*scale;
+    const line=(x1,y1,x2,y2,cls)=>scene.append(svg('line',{x1,y1,x2,y2,class:cls}));
+    line(6,110,314,110,'lm-axis');
+    line(160,6,160,214,'lm-axis');
+    if(!pad)scene.append(svg('rect',{x:x(-w),y:y(h),width:2*w*scale,height:2*h*scale,class:'lm-body'}));
+    const labels=[];
+    for(const t of rows){
+      const px=x(pad?t.pad_x:t.pin_x),py=y(pad?t.pad_y:t.pin_y);
+      const width=scale*t.pad_width,height=scale*t.pad_height;
+      const mark=pad?svg('rect',{x:px-width/2,y:py-height/2,width,height,class:'lm-pad'}):
+        svg('circle',{cx:px,cy:py,r:3,class:'lm-end'});
+      if(!pad)line(px,py,x(t.pin_x<0?-w:w),py,'lm-wire');
+      mark.append(svg('title',{},t.number+' · '+t.name));
+      scene.append(mark);
+      const room=t.number.length*7+5;
+      const tx=pad?px:px+(t.pin_x<0?-1:1)*(room/2+4);
+      if(tx-room/2<1||tx+room/2>319||pad&&(width<room||height<14)||
+        labels.some(p=>Math.abs(py-p.y)<14&&Math.abs(tx-p.x)<(p.room+room)/2))continue;
+      labels.push({x:tx,y:py,room});
+      scene.append(svg('text',{x:tx,y:py+4,'text-anchor':'middle'},t.number));
+    }
+    scene.append(svg('circle',{cx:160,cy:110,r:2,class:'lm-origin'}));
+    node.append(el('figcaption','',title),scene);
+    return node;
+  }
+
+  function designer({read,active,commit,confirm}) {
+    const root=el('section','libmake lm-design'),buttons=el('div','lm-actions'),
+      drawings=el('div','lm-scenes'),status=el('p','muted'),picker=el('select','select');
+    status.setAttribute('role','status');
+    picker.setAttribute('aria-label','器件设计模板');
+    for(const [key,name] of Object.entries(templates)){
+      const option=el('option','',name);option.value=key;picker.append(option);
+    }
+    function clear(){
+      drawings.replaceChildren();status.textContent='';
+    }
+    function show(data) {
+      const rows=geometry(data);
+      drawings.replaceChildren(diagram(data,rows,false),diagram(data,rows,true));
+      status.textContent=rows.length+' 对端子 · 两图独立缩放，虚线交点是各自原点。密集编号可能省略。请执行读取核对工程库。';
+    }
+    function fail(error){
+      drawings.replaceChildren();
+      status.textContent=error.message||'请检查输入参数。';
+    }
+    const load=button('带入模板',async()=>{
+      if(!active())return;
+      try{
+        const base=read(),kind=picker.value,next=template(base,kind);
+        if(['name','designator','body_width','body_height','pin_length','terminals','supplier_part','continue_plan_id']
+          .some(k=>base[k]!=null)&&!await confirm('使用设计模板','将替换名称、位号模板、符号尺寸和全部端子，清除供应商料号和续建计划号。工程和图页保持不变，尚未写入。'))return;
+        if(!active()||!root.isConnected)return;
+        if(!same(base,read())||picker.value!==kind)throw Error('当前参数已改变，请重新核对模板。');
+        commit(next);
+        show(next);
+      }catch(e){if(root.isConnected)fail(e);}
+    });
+    const draw=button('查看几何',()=>{
+      if(!active())return;
+      try{ show(read()); }catch(e){fail(e);}
+    });
+    buttons.append(picker,load,draw);
+    root.append(el('strong','label','本地设计示意'),el('p','muted','模板仅填入下方参数。请按实际规格修改名称、引脚与焊盘。'),
+      buttons,drawings,status);
+    // The surrounding tool owns the form, so its input invalidates either sketch.
+    const watch=()=>{
+      if(!root.parentNode)return;
+      root.parentNode.addEventListener('input',event=>{
+        if(!root.contains(event.target))clear();
+      });
+    };
+    Promise.resolve().then(watch);
+    return root;
+  }
+
+  const api={designer,terminals,template,geometry,preview,receipt};
+  if(typeof window!=='undefined')window.libraryCreate=api;
+  if(typeof module!=='undefined'&&module.exports)module.exports=api;
+})();

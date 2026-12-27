@@ -581,6 +581,8 @@ $target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
 
 用 [候选选型](docs/parts-selection.md) 的 `parts.select` 比较系统库中 1～8 件指定器件。将硬性条件和偏好分开列出，规格支持单位、区间和公差。用 [工程库编号核对](docs/parts-binding.md) 的 `parts.binding` 检查已有符号各单元与同库封装的编号关系。两项均为只读查询。
 
+要[自建工程库器件](docs/project-library.md)，从活动图页读取 `parts.libraries`，选择当前工程库。用 `parts.create_preview` 编辑引脚与矩形贴片焊盘，确认后再用 `parts.create_apply` 按编号新建并关联符号、封装和器件。每一步都可能立即保存到工程库。只备份活动页，部分完成时须先按回执核查已有对象。
+
 通过已打开工程的桌面 CLI 访问系统器件库，在线查询可能联系器件库服务。以下两个入口使用 `eda_read`，不会写入个人库或放置元件。另可通过 [库和实例查询](docs/parts-and-report.md) 核实工程器件、符号、封装，或用 `parts.compare` 比较两件候选。
 
 ```json

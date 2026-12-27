@@ -1,9 +1,10 @@
-//! Read-only observations of desktop project instances and scoped library items.
+//! Desktop project instances, scoped library reads and planned project-only creation.
 mod binding;
 mod compare;
 mod filters;
 mod instance;
 mod library;
+pub(crate) mod library_create;
 mod quantity;
 mod select;
 pub use binding::Binding;

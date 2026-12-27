@@ -191,10 +191,18 @@ fn classify(file: &str, line: u32) -> (Module, u16) {
         | "export.rs"
         | "export/formats.rs"
         | "export/transfer.rs" => Project,
-        "parts.rs" | "parts/binding.rs" | "parts/compare.rs" | "parts/filters.rs"
-        | "parts/instance.rs" | "parts/library.rs" | "parts/quantity.rs" | "parts/select.rs" => {
-            Parts
-        }
+        "parts.rs"
+        | "parts/binding.rs"
+        | "parts/compare.rs"
+        | "parts/filters.rs"
+        | "parts/library_create.rs"
+        | "parts/library_create/continuation.rs"
+        | "parts/library_create/design.rs"
+        | "parts/library_create/evidence.rs"
+        | "parts/instance.rs"
+        | "parts/library.rs"
+        | "parts/quantity.rs"
+        | "parts/select.rs" => Parts,
         "eprj.rs"
         | "eprj/batch.rs"
         | "eprj/batch/order.rs"

@@ -17,6 +17,7 @@
   };
   const operations = {
     ...structureNames,
+    create_project_device:"新建工程库器件",
     connect_pins:"按脚号接线",add_graphics:"批量添加图形",save_pages:"核对并保存多个图页",
     save_active:"保存当前文档",save_reopen:"保存并重开核对",save_close:"保存并关闭",
     branch_wire:'引出导线分支',move_net_marker:"移动网络标记",extend_wire:"延伸导线",add_graphic_line:"添加板面直线",add_graphic_arc:"添加板面圆弧",
