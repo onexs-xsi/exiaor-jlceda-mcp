@@ -68,6 +68,10 @@ test("PCB change needs delta evidence; page tree success needs the returned page
     applied:true,phase:"complete",verified:true,state:"verified",saved:false,
     source_delta:{initialized_unassigned_net:false,removed_unused_unassigned_net:true,sequential_tickets:true}};
   show("pcb.apply",receipt,apply(req),["移除未使用","尚未保存"]);
+  const removed={...receipt,source_delta:{...receipt.source_delta,removed_unused_unassigned_net:false,removed_unused_named_net:"SIG"}};
+  show("pcb.apply",removed,apply(req),["已随过孔清除的网络","SIG"]);
+  show("pcb.apply",{...removed,primitive_id:"other"},apply(req),null);
+  show("pcb.apply",{...removed,source_delta:{...removed.source_delta,removed_unused_unassigned_net:true}},apply(req),null);
   show("pcb.apply",{...receipt,source_delta:{...receipt.source_delta,sequential_tickets:false}},apply(req),null);
   show("pcb.apply",receipt,apply({...req,change:{...req.change,primitive:"silkscreen_text"}}),null);
   show("pcb.apply",receipt,apply({...req,save:true}),null);
@@ -81,6 +85,12 @@ test("PCB change needs delta evidence; page tree success needs the returned page
   show("pcb.apply",{...created,source_delta:{...created.source_delta,initialized_unassigned_net:false,sequential_tickets:false}},
     planned({...line,net:"GND"}),["已核实并保存"]);
   show("pcb.apply",{...created,source_delta:receipt.source_delta},planned(line),null);
+  const via={kind:"add_via",net:"VREF",create_named_net:true,at:{x:12,y:20},diameter:20,hole_diameter:8};
+  const newly={...created,operation:"add_via",source_delta:{...created.source_delta,initialized_unassigned_net:false,created_named_net:"VREF"}};
+  show("pcb.apply",newly,planned(via),["已新增网络","VREF"]);
+  show("pcb.apply",newly,planned({...via,create_named_net:false}),null);
+  show("pcb.apply",newly,planned({...via,net:"other"}),null);
+  show("pcb.apply",{...newly,source_delta:{...newly.source_delta,sequential_tickets:false}},planned(via),null);
   const request={...editor,page_id:"p",schematic_id:"sch",kind:"add_page",name:"<img>"};
   const page={plan_id,page_id:"p",schematic_id:"sch",operation:"add_page",state:"verified",verified:true,
     opened_new_tab:true,name:"<img>",before_revision:digest,target_page_id:"p2"};

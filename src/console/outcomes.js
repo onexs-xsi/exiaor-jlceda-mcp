@@ -224,16 +224,30 @@
       const d = v.source_delta;
       const init = op === 'add_npth_pad' || (['add_track','add_via'].includes(op) && r.change.net === '');
       const clear = op === 'remove' && ['npth_pad','copper_line','through_via'].includes(r.change.primitive);
+      const named = op==='add_via' && r.change.create_named_net===true;
+      const dropNamed = obj(d) && Object.hasOwn(d,'removed_unused_named_net');
       if (v.accepted !== true || v.applied !== true || v.phase !== 'complete' || !obj(d) ||
-          Object.keys(d).length !== (op==='rebuild_pour'?4:3) || [d.initialized_unassigned_net,d.removed_unused_unassigned_net,d.sequential_tickets].some(x=>typeof x !== 'boolean') ||
+          Object.keys(d).length !== (op==='rebuild_pour'||named||dropNamed?4:3) || [d.initialized_unassigned_net,d.removed_unused_unassigned_net,d.sequential_tickets].some(x=>typeof x !== 'boolean') ||
           (d.initialized_unassigned_net && !init) || (d.removed_unused_unassigned_net && !clear) ||
           ((d.initialized_unassigned_net || d.removed_unused_unassigned_net) && !d.sequential_tickets)) return null;
+      if (named) {
+        if (!text(r.change.net) || d.created_named_net!==r.change.net || !d.sequential_tickets ||
+            d.initialized_unassigned_net || d.removed_unused_unassigned_net || r.change.route_guard ||
+            r.change.route_constraints!=null)return null;
+        rows.push(['已新增网络',d.created_named_net]);
+      } else if (Object.hasOwn(d,'created_named_net'))return null;
+      if(dropNamed){
+        if(op!=='remove'||r.change.primitive!=='through_via'||r.change.id!==v.primitive_id||
+           !text(d.removed_unused_named_net)||d.initialized_unassigned_net||d.removed_unused_unassigned_net||
+           !d.sequential_tickets)return null;
+        rows.push(['已随过孔清除的网络',d.removed_unused_named_net]);
+      }
       if (op==='rebuild_pour') {
         const p=d.rebuilt_fill;
         if (!obj(p) || !text(p.id) || p.id===r.change.id || !(p.previous_id===null || text(p.previous_id)) ||
             typeof p.derived_record_changed!=='boolean' || p.previous_id!==p.id && !p.derived_record_changed ||
             ![0,1].includes(p.native_fill_count) || p.source_path_nonempty!==(p.native_fill_count===1)) return null;
-        rows.push(['重铺结果标识',p.id],['填充路径',p.source_path_nonempty?'非空':'为空'],
+        rows.push(['生成区源记录标识',p.id],['填充路径',p.source_path_nonempty?'非空':'为空'],
           ['派生记录',p.derived_record_changed?'已更新':'内容保持一致']);
       }
       rows.push(['文档差异','已核对目标及其他源记录']);

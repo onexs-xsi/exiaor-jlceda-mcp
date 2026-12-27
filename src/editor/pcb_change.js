@@ -140,6 +140,84 @@ const pcbDefaultNetKind = (header, body, name) => {
     }
     return null;
 };
+// The explicit new-net intent is limited to a standalone via. The native
+// catalog and the bound source must independently show the name is unused.
+const pcbCreatesNamedNet = c => c.kind==="add_via" && c.create_named_net===true;
+const pcbNamedNetKey = (header,name) => {
+    if (header.type!=="NET" && header.type!=="RULE_SELECTOR") return null;
+    const key=typeof header.id==="string"?JSON.parse(header.id):header.id;
+    if (!Array.isArray(key) || key.length!==2 || key[0]!==header.type ||
+        (key[0]==="NET" && typeof key[1]!=="string")) throw Error("Invalid net record key");
+    if (key[0]==="NET") return key[1]===name?"net":null;
+    return pcbEqual(key[1],["NET",name])?"selector":null;
+};
+const pcbNamedNetCount = async name => {
+    if (!await sameTab()) return null;
+    const names=await eda.pcb_Net.getAllNetsName();
+    if (!Array.isArray(names) || names.length>30000 || !names.every(n=>typeof n==="string") || !await sameTab()) return null;
+    return names.reduce((count,n)=>count+Number(n===name),0);
+};
+const pcbNewNetIssue = async (name,src) => {
+    try {
+        const count=await pcbNamedNetCount(name);
+        if (count===null) return "pcb_net_unverified";
+        if (src==null) src=await eda.sys_FileManager.getDocumentSource();
+        let nets=0,referenced=false,position=0;
+        const valid=pcbVisitRecords(src,r=>{
+            if (r.header.ticket!==++position) return false;
+            const key=pcbNamedNetKey(r.header,name);
+            if (key==="net") nets++;
+            if (key==="selector") referenced=true;
+            const b=r.body();
+            if (b.netName===name || b.padNet===name || b.net===name) referenced=true;
+            return true;
+        },true);
+        if (!valid || !await sameTab() || count!==nets || count>1) return "pcb_net_unverified";
+        if (nets===1) return "pcb_net_exists";
+        return referenced?"pcb_net_unverified":null;
+    } catch {return "pcb_net_unverified";}
+};
+// Only grant the possible two-record cleanup on a source whose record families
+// we can inspect. Other boards remain eligible for the ordinary via-only delta.
+const pcbNetPeerTypes=new Set(["NET","RULE_SELECTOR","CANVAS","LAYER","LAYER_PHYS","ACTIVE_LAYER","META","PRIMITIVE",
+    "RULE_TEMPLATE","RULE","SILK_OPTS","D3_ATTRIBUTE","PREFERENCE","PANELIZE","COMPONENT","ATTR","PAD_NET",
+    "FOOTPRINT_NET","VIA","LINE","ARC","CARC","PAD","POLY","FILL","POUR","POURED","REGION","STRING"]);
+const pcbOnlyViaNetSource=(src,id,net)=>{
+    let nets=0,selectors=0,vias=0,index=0;
+    // A same-name string in otherwise opaque metadata also declines this
+    // optional exception. Never assume the editor can discard that reference.
+    const mentions=v=>v===net || (v!==null && typeof v==="object" && (Array.isArray(v)
+        ? v.some(mentions) : Object.entries(v).some(([key,value])=>key===net || mentions(value))));
+    return pcbVisitRecords(src,r=>{
+        const h=r.header;
+        if(h.ticket!==++index || !pcbNetPeerTypes.has(h.type))return false;
+        const b=r.body(),key=pcbNamedNetKey(h,net);
+        if(key){
+            if(typeof h.id!=="string" || pcbDefaultNetKind(h,()=>b,net)!==key)return false;
+            if(key==="net")return ++nets===1;
+            return ++selectors===1 && pcbEqual(b.ruleKeyValue,{});
+        }
+        if(h.type==="VIA" && h.id===id)
+            return ++vias===1 && pcbStandaloneUnlocked(b) && b.netName===net && b.viaType==="NORMAL";
+        let identity=h.id;
+        if(typeof identity==="string" && identity.trimStart().startsWith("["))identity=JSON.parse(identity);
+        return !mentions(identity) && !mentions(b);
+    },true) && nets===1 && selectors===1 && vias===1;
+};
+const pcbOnlyViaNet=async(src,id,net)=>{
+    try{
+        if(!pcbFillId(net) || !pcbOnlyViaNetSource(src,id,net) || await pcbNamedNetCount(net)!==1)return false;
+        const items=await eda.pcb_Net.getAllPrimitivesByNet(net);
+        if(!Array.isArray(items) || items.length!==1 || !await sameTab())return false;
+        const item=items[0];
+        return item.getState_PrimitiveId()===id && item.getState_PrimitiveType()==="Via" && item.getState_Net()===net;
+    }catch{return false;}
+};
+const pcbNetAfterViaRemoval=async(name,removed)=>{
+    if(await pcbNamedNetCount(name)!==(removed?0:1))return false;
+    const remaining=await eda.pcb_Net.getAllPrimitivesByNet(name);
+    return Array.isArray(remaining) && remaining.length===0 && await sameTab();
+};
 const pcbPadMatchesSource = (c,d) => d?.layerId===12 && d.num===c.number &&
     d.centerX===c.at.x && d.centerY===c.at.y && d.padAngle===0 && d.plated===false &&
     (d.netName==="" || d.netName===null) && d.padType==="NORMAL" &&
@@ -273,6 +351,7 @@ const pcbDelta = (c,id,before,after,evidence={},rebuild) => {
     const type=pcbSourceType(pcbCategory(c));
     const createsUnassigned=c.kind==="add_npth_pad" ||
         (["add_track","add_via"].includes(c.kind) && c.net==="");
+    const createsNamed=pcbCreatesNamedNet(c);
     const removesPossibleDefault=c.kind==="remove" &&
         ["npth_pad","copper_line","through_via"].includes(c.primitive);
     const removesPour=c.kind==="remove" && c.primitive==="copper_pour";
@@ -287,6 +366,11 @@ const pcbDelta = (c,id,before,after,evidence={},rebuild) => {
             if (!line) continue;
             const record=pcbRecord(line);
             if (!record) return null;
+            if (createsNamed) {
+                const [h,b]=sourceFields(line.slice(0,-1));
+                record.header=sourceHeaderObject(h);
+                record.body=()=>sourceHeaderObject(b);
+            }
             const {header,body}=record;
             if (header.type==="DOCHEAD") {
                 if (head) return null;
@@ -306,7 +390,7 @@ const pcbDelta = (c,id,before,after,evidence={},rebuild) => {
                 if (owned) {fill=owned;continue;}
             }
             if (header.type===type && header.id===id) {
-                if (target) return null;
+                if (target || (createsNamed && !Object.keys(header).every(k=>["type","id","ticket"].includes(k)))) return null;
                 target=body();
                 targetHeader=header;
                 targetPosition=position;
@@ -316,7 +400,12 @@ const pcbDelta = (c,id,before,after,evidence={},rebuild) => {
                 if (!header.id || attrs.has(header.id)) return null;
                 attrs.set(header.id,body());
             } else {
-                const kind=(createsUnassigned||removesPossibleDefault) ? pcbDefaultNetKind(header,body,"") : null;
+                let kind=(createsUnassigned||removesPossibleDefault) ? pcbDefaultNetKind(header,body,"") : null;
+                if (createsNamed) {
+                    kind=pcbNamedNetKey(header,c.net);
+                    if (kind && (typeof header.id!=="string" || pcbDefaultNetKind(header,body,c.net)!==kind ||
+                        (kind==="selector" && !pcbEqual(body().ruleKeyValue,{})))) return null;
+                }
                 const stable={...header};
                 delete stable.ticket;
                 const value={line,canonical:JSON.stringify(stable)+record.raw};
@@ -340,7 +429,8 @@ const pcbDelta = (c,id,before,after,evidence={},rebuild) => {
         const removed=removesPossibleDefault && (a.target?.netName==="" || a.target?.netName===null) &&
             a.defaults.size===2 && !b.defaults.size && a.numbered && b.numbered &&
             b.peers.every(peer=>pcbExcludesUnassigned(pcbRecord(peer.line)));
-        if (!initialized && !removed && (a.defaults.size!==b.defaults.size ||
+        if (createsNamed && (a.defaults.size!==0 || b.defaults.size!==2 || !a.numbered || !b.numbered)) return false;
+        if (!createsNamed && !initialized && !removed && (a.defaults.size!==b.defaults.size ||
             [...a.defaults].some(([k,v])=>b.defaults.get(k)?.[field]!==v[field]))) return false;
         evidence.initialized_unassigned_net=initialized;
         evidence.removed_unused_unassigned_net=removed;
@@ -401,7 +491,11 @@ const pcbDelta = (c,id,before,after,evidence={},rebuild) => {
             return c.kind==="modify_track" && pcbEqual({...expected,startX:c.end.x,startY:c.end.y,
                 endX:c.start.x,endY:c.start.y},b.target);
         }
-        if (c.kind!=="move_component") return a.target===null && pcbCreatedMatches(c,b.target);
+        if (c.kind!=="move_component") {
+            if (a.target!==null || !pcbCreatedMatches(c,b.target)) return false;
+            if (createsNamed) evidence.created_named_net=c.net;
+            return true;
+        }
         if (!pcbStandaloneUnlocked(a.target) || !pcbStandaloneUnlocked(b.target) ||
             ![1,2].includes(a.target.layerId) || a.target.layerId!==b.target.layerId ||
             a.attrs.size!==b.attrs.size) return false;
@@ -439,6 +533,23 @@ const pcbDelta = (c,id,before,after,evidence={},rebuild) => {
         }
         return true;
     } catch {return false;}
+};
+// A last-via cleanup must be the exact inverse of the supported three-row
+// creation. Always try the normal delta first so retained nets remain peers.
+const pcbBoundDelta=(c,id,initial,current,before,evidence,fill)=>{
+    if(pcbDelta(c,id,initial,current,evidence,fill))return true;
+    const name=before?.may_remove_unused_named_net;
+    if(c.kind!=="remove" || c.primitive!=="through_via" || before?.id!==id || before.scope!=="direct_pcb" ||
+        before.locked!==false || !pcbFillId(name) || name!==before.net)return false;
+    const add={kind:"add_via",create_named_net:true,net:name,at:before.at,
+        diameter:before.diameter,hole_diameter:before.hole_diameter};
+    const reverse={};
+    if(!pcbDelta(add,id,current,initial,reverse) || reverse.created_named_net!==name)return false;
+    evidence.sequential_tickets=reverse.sequential_tickets;
+    evidence.initialized_unassigned_net=false;
+    evidence.removed_unused_unassigned_net=false;
+    evidence.removed_unused_named_net=name;
+    return true;
 };
 const pcbSnapshot = (category, p) => {
     if (!p) return null;
@@ -870,6 +981,8 @@ const inspectChange = async (c, source) => {
                 const direct = pcbDirectRecord(native,c.id,category);
                 if (!await pcbRemovalAgrees(category,before,direct,item))
                     return {issue:"pcb_ownership_unverified"};
+                if(c.kind==="remove" && category==="through_via" && await pcbOnlyViaNet(native,c.id,before.net))
+                    before.may_remove_unused_named_net=before.net;
                 if (c.kind==="resize_outline_rect") {
                     before.rect_mil=pcbExplicitRect(direct.path);
                     if (!before.rect_mil || direct.polyType!=="NORMAL" || before.net!=="") return {issue:"pcb_ownership_unverified"};
@@ -931,7 +1044,10 @@ const inspectChange = async (c, source) => {
                 return {issue:"pcb_layer_unavailable"};
         }
     }
-    if (c.net != null && c.net!=="") {
+    if (pcbCreatesNamedNet(c)) {
+        const issue=await pcbNewNetIssue(c.net,source);
+        if (issue) return {issue};
+    } else if (c.net != null && c.net!=="") {
         if (!(await sameTab())) return {issue:"pcb_changed"};
         if (!(await eda.pcb_Net.getAllNetsName()).includes(c.net)) return {issue:"pcb_net_missing"};
     }
@@ -1056,6 +1172,11 @@ const applyChange = async (c, before, expires, initial) => {
         break;
     case "remove":
         if (category === "component" || before?.scope !== "direct_pcb" || before.id !== c.id || before.locked !== false) return null;
+        if(category==="through_via" && Object.hasOwn(before,"may_remove_unused_named_net")){
+            if(before.may_remove_unused_named_net!==before.net || !await pcbOnlyViaNet(initial,c.id,before.net) ||
+                !sameNativeSource(initial,await eda.sys_FileManager.getDocumentSource(),pcb.uuid,"PCB") ||
+                !await sameTab() || expires!=null && Date.now()>=expires*1000)return {precondition_failed:true};
+        }
         if(category==="copper_pour"){
             const item=await api.get(c.id),target={...c,layer:before.layer};
             if(!item || !await sameTab() || !Object.hasOwn(before,"derived"))return {precondition_failed:true};
@@ -1075,6 +1196,12 @@ const applyChange = async (c, before, expires, initial) => {
         changed = await api.create(c.net, c.layer, c.start.x, c.start.y, c.end.x, c.end.y, c.line_width, false);
         break;
     case "add_via":
+        if (pcbCreatesNamedNet(c)) {
+            if (await pcbNewNetIssue(c.net,initial) || !await sameTab()) return {precondition_failed:true};
+            const current=await eda.sys_FileManager.getDocumentSource();
+            if (!sameNativeSource(initial,current,pcb.uuid,"PCB") || !await sameTab() ||
+                (expires!=null && Date.now()>=expires*1000)) return {precondition_failed:true};
+        }
         changed = await api.create(c.net, c.at.x, c.at.y, c.hole_diameter, c.diameter, 0, null, null, false);
         break;
     case "add_text":
@@ -1188,6 +1315,7 @@ const verifyChange = async (c, id, before, receipt) => {
         expected = {net:c.net, layer:c.layer, start:c.start, end:c.end, line_width:c.line_width};
         break;
     case "add_via":
+        if (pcbCreatesNamedNet(c) && await pcbNamedNetCount(c.net)!==1) return false;
         expected = {net:c.net, at:c.at, diameter:c.diameter, hole_diameter:c.hole_diameter, via_type:0};
         break;
     case "add_pour_polygon":

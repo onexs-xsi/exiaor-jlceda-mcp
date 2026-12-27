@@ -145,7 +145,19 @@ $graphic = Read-Capability 'pcb.preview' ($pcb + @{
 
 `add_via` 和 `modify_via` 会从板源和原生过孔清单检查目标中心，包括原生清单中的器件内过孔。同中心已有其他过孔时停止。这项检查仅比较中心，不测钻孔边缘净距，也不覆盖焊盘孔。新增闭合板框或调整矩形板框时，会检查板框层已有多段线能否确认与目标周边完全重合。外框和切口相互穿越仍需另行复核。
 
+要在空板上创建第一个具名网络，可在单独的 `pcb.preview` 中使用以下 `change`。中心坐标、孔径和外径均为 mil。
+
+```json
+{"kind":"add_via","net":"SENSOR_A","create_named_net":true,"at":{"x":200,"y":200},"hole_diameter":12,"diameter":24}
+```
+
+预览的 `will_create_named_net` 应等于所填网名。确认预览后，一次原生新增过孔调用会同时创建该网络；成功回执用 `primitive_id` 标识过孔，用 `source_delta.created_named_net` 标识新增网络。可再用 `pcb.inspect` 的 `vias` 和 `nets` 视图分别复查。若该名称已存在，去掉 `create_named_net` 可在已有网上放置过孔；省略此选项时，空网名仍表示未分配。
+
+删除独立过孔使用 `{"kind":"remove","primitive":"through_via","id":"<过孔 ID>"}`。若该过孔是一个具名网在原生清单中的唯一对象，板源中也只有它引用此网，并能确认唯一的默认网络及规则选择器，预览会显示 `may_remove_unused_named_net` 和精确网名。确认后，宿主可随过孔一并清除该网。回执仅在源记录、原生网名及成员三方均确认清理后给出 `source_delta.removed_unused_named_net`。若网保留，回执按普通过孔删除记录。预览未标出网名而实际发生网络删除时，结果为未核实；请按原计划号与当前板核对。
+
 ## 确认、保存与异常核对
+
+在 V4.1.140 中，原生生成区可以与边框共用一个标识。此时 `before.derived.id` 和 `source_delta.rebuilt_fill.id` 表示 `POURED` 的复合源记录键。核对时同时检查边框归属、图层、子填充标识、路径和线宽。调用 `rebuild_pour` 或删除边框仍然使用原边框 ID。填充路径非空不保证电气连通，也不表示通过设计规则检查。
 
 删除覆铜边框时，用 `remove` 指定 `primitive: copper_pour` 和边框 ID。预览的 `before.derived` 为 `null` 表示未观察到该边框的生成区，有生成区时显示其 ID、子填充数量及形状摘要。执行只调用一次边框删除，随后核对边框及其生成区已从板源和原生清单消失，并复查其他生成区的 ID、归属和层。当前支持每个边框至多一个可核实生成区、其中至多一个子填充。读回仍有残留或出现旁路变化时，请查回执与活动 PCB，不要重放删除。
 

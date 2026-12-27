@@ -440,7 +440,7 @@
     'change.id': ['封装实例标识', '填写当前 PCB 上未锁定的封装实例 id。移动和旋转保持原板面。']
   }, 'move_component');
   add('pcb.preview', {
-    'change.primitive': ['待移除原语类别', '须与指定标识的实际板级原语类别一致。仅限未锁定的对象。移除无网络的非金属化孔焊盘、直线走线或贯通过孔时，编辑器可能一并移除不再使用的空网络及默认规则选择器。'],
+    'change.primitive': ['待移除原语类别', '须与指定标识的实际板级原语类别一致。仅限未锁定的对象。移除无网络的非金属化孔焊盘、直线走线或贯通过孔时，编辑器可能一并移除不再使用的空网络及默认规则选择器。删除某网络上的最后一个过孔时也请核对具名网络清理提示。'],
     'change.id': ['待移除原语标识', '填写当前 PCB 上与所选原语类别匹配的完整 id。']
   }, 'remove');
   add('pcb.preview', {
@@ -452,7 +452,7 @@
   }, 'add_text');
   add('pcb.preview', {
     'change.net': ['网络名', '精确匹配已有网络。未分配网络请在 JSON 中填空字符串，编辑器可能初始化空网络及默认规则选择器。']
-  }, 'add_track add_via');
+  }, 'add_track');
   add('pcb.preview', {
     'change.net': ['覆铜网络名', '须为已有的具名网络。本操作只添加区域定义，不重新铺铜。']
   }, 'add_pour_rect');
@@ -460,6 +460,8 @@
     'change.line_width': ['线宽', '填正数，单位为 mil。']
   }, 'add_track add_text add_outline_rect add_outline_polygon');
   add('pcb.preview', {
+    'change.net': ['过孔网络名', '通常填写已有网络。未分配时用空字符串，编辑器可能初始化空网络及默认规则选择器。仅启用建网选项时填写尚不存在的精确网名。'],
+    'change.create_named_net': ['同时创建新网络', '默认关闭。只用于独立贯通过孔。必须提供尚不存在的网名，不与布线保护或端点约束合用。'],
     'change.hole_diameter': ['孔径', '单位为 mil，须为正数并小于过孔外径。'],
     'change.diameter': ['过孔外径', '单位为 mil，须大于孔径。']
   }, 'add_via');

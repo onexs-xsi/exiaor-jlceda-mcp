@@ -41,10 +41,15 @@ return readPcb(async () => {
             const evidence={};
             const rebuild=q.change.kind==="rebuild_pour" || q.change.kind==="remove" && q.change.primitive==="copper_pour" ?
                 {before:receipt.previous_derived,after:receipt.derived}:undefined;
-            if (pcbDelta(q.change,id,initial,source,evidence,rebuild)) {delta=evidence;changedStamp=mark;changedSource=source;break;}
+            if (pcbBoundDelta(q.change,id,initial,source,live.before,evidence,rebuild)) {delta=evidence;changedStamp=mark;changedSource=source;break;}
             if (mark!==q.guard) return unknown();
         }
         if (!changedStamp || !(await matches())) return unknown();
+        if (pcbCreatesNamedNet(q.change) && await pcbNamedNetCount(q.change.net)!==1) return unknown();
+        const lastViaNet=live.before?.may_remove_unused_named_net;
+        const netAfterMatches=async()=>lastViaNet===undefined ||
+            await pcbNetAfterViaRemoval(lastViaNet,delta.removed_unused_named_net===lastViaNet);
+        if (!await netAfterMatches()) return unknown();
         applied = true;
         if (q.save) {
             phase = "before_save";
@@ -58,7 +63,7 @@ return readPcb(async () => {
             phase = "saved_readback";
             if (!await confirmSaveBinding(q.save_binding)) return unknown();
             if (!(await matches()) || !(await verifyChange(q.change, id, live.before, receipt)) ||
-                !(await matches()) || await stamp() !== changedStamp) return unknown();
+                !await netAfterMatches() || !(await matches()) || await stamp() !== changedStamp) return unknown();
         }
         return {state:"verified", id, accepted, applied, saved, verified:true, phase:"complete",delta,source:changedSource};
     } catch {

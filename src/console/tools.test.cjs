@@ -289,6 +289,20 @@ function boardPlan(change, before, save = false) {
 const boardTransfer = (submission, result) =>
   previewTarget('pcb.preview', false, result, submission, submission, 10);
 
+test('only an explicitly requested standalone via may carry a matching new net',()=>{
+  const change={kind:'add_via',net:'SIG',at:{x:90,y:80},hole_diameter:10,diameter:22};
+  const plain=boardPlan(change,null),next=boardPlan({...change,create_named_net:true},null);
+  assert.equal(boardTransfer({...plain.request,change:{...change,create_named_net:false}},plain).id,'pcb.apply');
+  assert.equal(boardTransfer(plain.request,{...plain,will_create_named_net:'SIG'}),null);
+  assert.equal(boardTransfer(next.request,next),null);
+  assert.equal(boardTransfer(next.request,{...next,will_create_named_net:'sig'}),null);
+  assert.equal(boardTransfer(next.request,{...next,will_create_named_net:'SIG'}).id,'pcb.apply');
+  for (const patch of [{route_guard:true},{kind:'add_track'},{net:''}]) {
+    const p=boardPlan({...next.request.change,...patch},null);
+    assert.equal(boardTransfer(p.request,{...p,will_create_named_net:p.request.change.net}),null);
+  }
+});
+
 test('PCB previews bind the active board, plan, units, save scope and empty-net behavior', () => {
   const via = { kind:'add_via', net:'', at:{x:100,y:20}, diameter:24, hole_diameter:12 };
   const v = { ...boardPlan(via, null), may_initialize_unassigned_net:true };
@@ -304,6 +318,18 @@ test('PCB previews bind the active board, plan, units, save scope and empty-net 
     { before:{} }, { revision:'not-a-hash' }, { expires_unix:61 }, { may_initialize_unassigned_net:false },
     { save_scope:saved.save_scope }, { code:'no_active_pcb' }, { request:{ ...v.request, extra:true } }
   ]) assert.equal(boardTransfer(submitted, { ...v, ...patch }), null);
+});
+
+test('a possible named net cleanup belongs to the exact last via and the preview',()=>{
+  const before={id:'v',type:'Via',net:'SIG',via_type:0,scope:'direct_pcb',locked:false,
+    may_remove_unused_unassigned_net:false,may_remove_unused_named_net:'SIG'};
+  const v=boardPlan({kind:'remove',primitive:'through_via',id:'v'},before);
+  assert.equal(boardTransfer(v.request,v),null);
+  assert.equal(boardTransfer(v.request,{...v,may_remove_unused_named_net:'sig'}),null);
+  v.may_remove_unused_named_net='SIG';
+  assert.equal(boardTransfer(v.request,v).id,'pcb.apply');
+  assert.match(effect('pcb.preview',v.request,before),/可能.*SIG.*规则选择器/);
+  assert.equal(boardTransfer(v.request,{...v,before:{...before,net:'other'}}),null);
 });
 
 test('PCB removals use exact unlocked board targets and only verified source pad dimensions', () => {

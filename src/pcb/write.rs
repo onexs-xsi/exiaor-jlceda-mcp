@@ -3,7 +3,7 @@ use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::change::Change;
+use super::change::{Change, Removable};
 use crate::{
     catalog::{Access, Action, Outcome, Problem},
     edit::{STALE, VALID_SECONDS, check_expiry, document_revision, epoch},
@@ -95,6 +95,14 @@ fn host_issue(issue: &str) -> Problem {
         "pcb_net_missing" => Problem {
             code: "pcb_net_missing",
             message: "The selected PCB has no matching named net.",
+        },
+        "pcb_net_exists" => Problem {
+            code: "pcb_net_exists",
+            message: "The named net already exists. To place a via on that net, omit create_named_net and preview again.",
+        },
+        "pcb_net_unverified" => Problem {
+            code: "pcb_net_unverified",
+            message: "The native net list and PCB source could not establish an unused exact name for this new net. Recheck pcb.inspect on the same PCB.",
         },
         "pcb_fill_unverified" => Problem {
             code: "pcb_fill_unverified",
@@ -248,6 +256,11 @@ impl Request {
         } else if !before.is_null() {
             return Err(INVALID_REPLY);
         }
+        if before.get("may_remove_unused_named_net").is_some()
+            && last_via_net(&self.change, &before).is_none()
+        {
+            return Err(INVALID_REPLY);
+        }
         let save_evidence = if self.save {
             let scope = editor::edit_scope(&info, &self.pcb_id, &mut data, &revision)?;
             if scope["binding"]["guard"] != guard || scope["binding"]["tab_id"] != tab {
@@ -314,6 +327,12 @@ impl Action for Request {
             "expires_unix":expires,"request":self,"save_evidence":snapshot.save_evidence["summary"],"units":{"length":"mil","rotation":"degree"},
             "save_scope":if self.save {"entire_active_pcb_including_pending_edits"} else {"none"},
             "applied":false,"may_initialize_unassigned_net":self.change.may_initialize_unassigned_net()});
+        if let Some(net) = self.change.new_net() {
+            response["will_create_named_net"] = json!(net);
+        }
+        if let Some(net) = last_via_net(&self.change, &snapshot.before) {
+            response["may_remove_unused_named_net"] = json!(net);
+        }
         if !snapshot.route_evidence.is_null() {
             response["route_constraints"] = snapshot.route_evidence;
         }
@@ -332,6 +351,27 @@ pub struct Apply {
 
 fn confirmed_delta(data: &Value) -> Option<&Value> {
     checked_delta(data.get("delta")?)
+}
+
+fn last_via_net<'a>(change: &Change, before: &'a Value) -> Option<&'a str> {
+    let Change::Remove {
+        primitive: Removable::ThroughVia,
+        id,
+    } = change
+    else {
+        return None;
+    };
+    let name = before.get("may_remove_unused_named_net")?.as_str()?;
+    (before["id"].as_str() == Some(id.as_str())
+        && before["type"] == "Via"
+        && before["via_type"] == 0
+        && before["locked"] == false
+        && before["scope"] == "direct_pcb"
+        && before["net"] == name
+        && !name.trim().is_empty()
+        && name.len() <= 512
+        && !name.chars().any(char::is_control))
+    .then_some(name)
 }
 
 // Shared with the local operation receipt reader. Only these bounded metadata
@@ -360,6 +400,17 @@ pub(crate) fn checked_delta(delta: &Value) -> Option<&Value> {
             && (previous == &f["id"] || changed)
             && count <= 1
             && f["source_path_nonempty"].as_bool()? == (count != 0)
+    } else if let Some(n) = delta
+        .get("created_named_net")
+        .or_else(|| delta.get("removed_unused_named_net"))
+    {
+        keys == 4
+            && !initialized
+            && !removed
+            && sequential
+            && n.as_str().is_some_and(|s| {
+                !s.trim().is_empty() && s.len() <= 512 && !s.chars().any(char::is_control)
+            })
     } else {
         keys == 3
     };
@@ -380,6 +431,18 @@ fn bound_result_state(data: &Value, req: &Request, before: &Value) -> &'static s
         return "unknown";
     }
     let fill = data["delta"].get("rebuilt_fill");
+    if data["delta"]
+        .get("created_named_net")
+        .and_then(Value::as_str)
+        != req.change.new_net()
+    {
+        return "unknown";
+    }
+    if let Some(name) = data["delta"].get("removed_unused_named_net")
+        && name.as_str() != last_via_net(&req.change, before)
+    {
+        return "unknown";
+    }
     match &req.change {
         Change::RebuildPour { id, .. }
             if fill.is_some_and(|f| {
@@ -467,10 +530,15 @@ impl Action for Apply {
             _ => Value::Null,
         };
         let state = bound_result_state(&data, req, &snapshot.before);
+        let delta = confirmed_delta(&data).filter(|d| {
+            state == "verified"
+                || (d.get("created_named_net").is_none()
+                    && d.get("removed_unused_named_net").is_none())
+        });
         let receipt = json!({
             "plan_id":self.plan_id,"pcb_id":req.pcb_id,"state":state,"operation":operation,
             "primitive_id":data["id"],"accepted":data["accepted"],"applied":data["applied"],"saved":data["saved"],"verified":state=="verified",
-            "phase":data["phase"],"source_delta":confirmed_delta(&data),"before_revision":snapshot.revision,
+            "phase":data["phase"],"source_delta":delta,"before_revision":snapshot.revision,
             "after_revision":data["source"].as_str().and_then(|s|document_revision(s,&req.pcb_id,"PCB").ok())
         });
         lease.finish(&receipt)?;
@@ -516,6 +584,86 @@ mod tests {
             ),
             "save_failed"
         );
+    }
+    #[test]
+    fn named_net_evidence_is_bound_to_the_explicit_via_request() {
+        let parse = |n: &str, create: bool| -> Request {
+            serde_json::from_value(json!({"project":"example","project_id":"p","pcb_id":"b",
+                 "change":{"kind":"add_via","net":n,"at":{"x":10,"y":15},"diameter":20,
+                           "hole_diameter":10,"create_named_net":create}}))
+            .unwrap()
+        };
+        let explicit = parse("网络 1", true);
+        let existing = parse("网络 1", false);
+        assert!(explicit.validate().is_ok());
+        assert!(parse("", true).validate().is_err());
+        assert!(parse("a\nb", true).validate().is_err());
+        assert!(parse(&"网".repeat(171), true).validate().is_err());
+        let serialized = serde_json::to_value(&existing).unwrap();
+        assert!(serialized["change"].get("create_named_net").is_none());
+        let base = json!({"state":"verified","phase":"complete","id":"v","accepted":true,
+            "applied":true,"saved":false,"verified":true,"delta":{"initialized_unassigned_net":false,
+            "removed_unused_unassigned_net":false,"sequential_tickets":true}});
+        assert_eq!(
+            bound_result_state(&base, &explicit, &Value::Null),
+            "unknown"
+        );
+        assert_eq!(
+            bound_result_state(&base, &existing, &Value::Null),
+            "verified"
+        );
+        let mut observed = base.clone();
+        observed["delta"]["created_named_net"] = json!("网络 1");
+        assert_eq!(
+            bound_result_state(&observed, &explicit, &Value::Null),
+            "verified"
+        );
+        assert_eq!(
+            bound_result_state(&observed, &existing, &Value::Null),
+            "unknown"
+        );
+        assert_eq!(
+            bound_result_state(&observed, &parse("different", true), &Value::Null),
+            "unknown"
+        );
+        for (k, v) in [
+            ("sequential_tickets", json!(false)),
+            ("initialized_unassigned_net", json!(true)),
+            ("removed_unused_unassigned_net", json!(true)),
+            ("created_named_net", json!("")),
+        ] {
+            let mut invalid = observed.clone();
+            invalid["delta"][k] = v;
+            assert!(confirmed_delta(&invalid).is_none());
+        }
+    }
+    #[test]
+    fn named_net_cleanup_requires_the_bound_sole_via_and_is_optional() {
+        let req: Request =
+            serde_json::from_value(json!({"project":"example","project_id":"p","pcb_id":"b",
+            "change":{"kind":"remove","primitive":"through_via","id":"v"}}))
+            .unwrap();
+        let before = json!({"id":"v","net":"SIG","may_remove_unused_named_net":"SIG","type":"Via",
+            "via_type":0,"scope":"direct_pcb","locked":false});
+        let mut data = json!({"state":"verified","phase":"complete","accepted":true,"applied":true,
+            "saved":false,"verified":true,"id":"v","delta":{"initialized_unassigned_net":false,
+            "removed_unused_unassigned_net":false,"sequential_tickets":true}});
+        assert_eq!(bound_result_state(&data, &req, &before), "verified");
+        data["delta"]["removed_unused_named_net"] = json!("SIG");
+        assert_eq!(bound_result_state(&data, &req, &before), "verified");
+        for (k, v) in [
+            ("may_remove_unused_named_net", Value::Null),
+            ("net", json!("different")),
+            ("type", json!("Pad")),
+            ("scope", json!("footprint")),
+            ("locked", json!(true)),
+        ] {
+            let mut bad = before.clone();
+            bad[k] = v;
+            assert_eq!(bound_result_state(&data, &req, &bad), "unknown");
+        }
+        data["delta"]["created_named_net"] = json!("SIG");
+        assert!(confirmed_delta(&data).is_none());
     }
     #[test]
     fn rebuilding_requires_bound_native_fill_and_serialized_scope() {

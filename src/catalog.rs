@@ -1398,7 +1398,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::pcb::write::Request>(
             "pcb.preview",
             Channel::Cli,
-            "Preview one edit on the active PCB in mil and degrees. Review locks and ownership for supported geometry, placement, designator, track, via, round NPTH, rectangular or polygonal outline, silkscreen, pour and rebuild actions. A planned save affects pending edits on the active board. Returns the exact ten-minute pcb.apply request. No write, repour or DRC.",
+            "Preview one edit on the active PCB in mil and degrees. Review locks and ownership for supported geometry, placement, designator, track, via, round NPTH, rectangular or polygonal outline, silkscreen, pour and rebuild actions. Only add_via with create_named_net=true creates a previously absent named net. Check may_remove_unused_named_net before removing a last via. A planned save affects pending edits on the active board. Returns the exact ten-minute pcb.apply request. No write, repour or DRC.",
             "PCB 预览 设计 移动 封装 板框 丝印 孔 打孔 走线 过孔 覆铜 铺铜 线路 布线 直线 铜线 预检 placement edit layout outline track via pour silkscreen 修改走线 调整过孔 变更板框 多边形板框 异形板框 调整安装孔 非金属化孔 移动位号 覆铜重铺 修改丝印 多边形覆铜 线宽 线径 rebuild pour modify track via resize outline",
             &[
                 "editor",
@@ -1411,6 +1411,8 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "units",
                 "save_scope",
                 "may_initialize_unassigned_net",
+                "will_create_named_net",
+                "may_remove_unused_named_net",
                 "applied",
                 "save_evidence",
             ],
@@ -1418,7 +1420,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::pcb::write::Apply>(
             "pcb.apply",
             Channel::Cli,
-            "Apply a single pcb.preview plan after a local PCB backup. Check the native primitive and source delta, including any derived fill or changes that initialize or remove an unused empty net and its default rule selector. Saving includes pending edits on this board. Use operation.status and operation.recheck for uncertain results.",
+            "Apply a single pcb.preview plan after a local PCB backup. Check the native primitive and source delta, including derived fill, an explicitly requested new via net or host cleanup of an unused net and default rule selector. Saving includes pending edits on this board. Use operation.status and operation.recheck for uncertain results.",
             "PCB 应用 写入 设计 移动 封装 板框 丝印 孔 打孔 走线 过孔 覆铜 铺铜 线路 布线 直线 铜线 placement edit layout outline track via pour silkscreen",
             &[
                 "plan_id",

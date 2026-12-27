@@ -147,7 +147,7 @@ pub enum Removable {
     NpthPad,
     /// A straight line on a copper layer.
     CopperLine,
-    /// A regular through via.
+    /// A regular through via. For the sole object on a named net, preview may identify the exact net and default selector the editor can also remove.
     ThroughVia,
     /// A copper pour definition, including its boundary.
     CopperPour,
@@ -259,9 +259,12 @@ pub enum Change {
         #[serde(skip_serializing_if = "Option::is_none")]
         route_constraints: Option<RouteConstraints>,
     },
-    /// Add one regular through via. net may be empty for an unassigned via or must match an existing named net. The hole must be smaller than the via.
+    /// Add one regular through via. By default net is empty (unassigned) or names an existing net. The hole must be smaller than the via.
     AddVia {
         net: String,
+        /// Explicitly require creation of this previously absent named net with the via. Independent vias only.
+        #[serde(default, skip_serializing_if = "disabled")]
+        create_named_net: bool,
         at: Point,
         hole_diameter: f64,
         diameter: f64,
@@ -385,6 +388,16 @@ impl Change {
     pub(super) fn may_initialize_unassigned_net(&self) -> bool {
         matches!(self, Self::AddNpthPad { .. })
             || matches!(self,Self::AddTrack{net,..}|Self::AddVia{net,..} if net.is_empty())
+    }
+    pub(super) fn new_net(&self) -> Option<&str> {
+        match self {
+            Self::AddVia {
+                net,
+                create_named_net: true,
+                ..
+            } => Some(net),
+            _ => None,
+        }
     }
     pub(super) fn validate(&self) -> Result<(), Problem> {
         use Change::*;
@@ -574,7 +587,19 @@ impl Change {
             } => named(net),
             _ => true,
         };
-        if valid && guarded_net && self.target_id().is_none_or(named) {
+        let valid_new_net = self.new_net().is_none_or(|net| {
+            named(net)
+                && net.len() <= 512
+                && !net.chars().any(char::is_control)
+                && !matches!(
+                    self,
+                    Self::AddVia {
+                        route_guard: true,
+                        ..
+                    }
+                )
+        });
+        if valid && guarded_net && valid_new_net && self.target_id().is_none_or(named) {
             Ok(())
         } else {
             Err(invalid(

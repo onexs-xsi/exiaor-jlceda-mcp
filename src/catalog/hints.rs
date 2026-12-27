@@ -178,7 +178,10 @@ const PCB: &[Hint] = &[
         "add_track",
         "添加走线 布线 新增走线 画走线 放置走线 添加铜线 add_trace draw_track",
     ),
-    ("add_via", "添加过孔 放置过孔 新增过孔 打过孔 place_via"),
+    (
+        "add_via",
+        "添加过孔 放置过孔 新增过孔 打过孔 过孔建网 新建网络 创建网络 place_via create_named_net",
+    ),
     (
         "add_pour_rect",
         "添加矩形覆铜 覆铜 铺铜 添加铺铜 添加覆铜 矩形覆铜 矩形铺铜",

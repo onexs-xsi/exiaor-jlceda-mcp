@@ -171,6 +171,16 @@
         note.push('源记录的默认焊盘宽高为 ' + pad.width + ' × ' + pad.height + ' mil。');
       }
     }
+    if (c.kind === 'add_via' && c.create_named_net === true) {
+      note.push('将在创建过孔的同时新增网络「'+c.net+'」和默认规则选择器。请核对拼写，删除过孔不保证清除网络。');
+    }
+    if (c.kind==='remove' && c.primitive==='through_via') {
+      if (before?.may_remove_unused_named_net) note.push('当前仅找到这个过孔。编辑器可能同时清理网络「'+before.net+'」及其默认规则选择器。');
+      else if(!before)note.push('若它是某具名网络的最后一个对象，编辑器可能同时移除该网络和默认规则选择器。请核对预览。');
+    }
+    if (c.kind==='remove' && c.primitive==='copper_pour' && before?.derived) {
+      note.push('将连同所属生成区一起删除。已观察到子填充 '+before.derived.fill_count+' 个。');
+    }
     if (createsEmptyNet(c)) note.push('编辑器可能同时创建默认未分配网络及其默认规则选择器。');
     if (mayClearEmptyNet(c) && (!before || before.may_remove_unused_unassigned_net)) {
       note.push('若移除的是无网络对象且空网络不再使用，编辑器可能一并移除未分配网络及其默认规则选择器。');
@@ -456,6 +466,10 @@
       effective.change={...effective.change};
       delete effective.change.route_guard;
     }
+    if (effective.change?.kind==='add_via' && effective.change.create_named_net===false) {
+      effective.change={...effective.change};
+      delete effective.change.create_named_net;
+    }
     if (!object(submitted) || !object(c) || !sameValues(effective,r)
         || (r.expected_revision!=null && r.expected_revision!==v.revision)
         || (c.route_constraints?.min_foreign_copper_gap_mil!=null || v.route_constraints?.foreign_copper!=null) &&
@@ -467,6 +481,14 @@
         || v.units?.length !== 'mil' || v.units.rotation !== 'degree'
         || typeof r.save !== 'boolean' || v.save_scope !== (r.save ? 'entire_active_pcb_including_pending_edits' : 'none')
         || v.may_initialize_unassigned_net !== createsEmptyNet(c)) return false;
+    if (Object.hasOwn(c,'create_named_net')) {
+      if (c.kind!=='add_via' || c.create_named_net!==true || !text(c.net) || c.route_guard ||
+          c.route_constraints!=null || v.will_create_named_net!==c.net)return false;
+    } else if (Object.hasOwn(v,'will_create_named_net')) return false;
+    if (Object.hasOwn(v,'may_remove_unused_named_net')||object(b)&&Object.hasOwn(b,'may_remove_unused_named_net')) {
+      if(c.kind!=='remove'||c.primitive!=='through_via'||!text(b?.net)||
+          b.may_remove_unused_named_net!==b.net||v.may_remove_unused_named_net!==b.net)return false;
+    }
     if (c.kind==='move_designator') return b?.id===c.id && b.locked===false && b.type==='Attribute' &&
       [3,4].includes(b.layer) && b.component_id===c.component_id && b.designator===c.designator && b.value_visible===true;
     const changed={modify_npth_pad:'Pad',modify_track:'Line',modify_via:'Via',rebuild_pour:'Pour',resize_outline_rect:'Polyline',modify_text:'String'};

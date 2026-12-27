@@ -3,6 +3,9 @@ return readPcb(async () => {
     if (typeof source !== "string" || !source) return {issue:"no_source"};
     const inspected = await inspectChange(q.change, source);
     if (inspected.issue) return inspected;
+    if ((pcbCreatesNamedNet(q.change) || inspected.before?.may_remove_unused_named_net!==undefined) && (!await sameTab() ||
+        !sameNativeSource(source,await eda.sys_FileManager.getDocumentSource(),pcb.uuid,"PCB") ||
+        !await sameTab())) return {issue:"pcb_changed"};
     if(inspected.route_constraints){
         const document=raw=>{
             const {meta,head,body}=sourceDocument(raw,pcb.uuid,"PCB");

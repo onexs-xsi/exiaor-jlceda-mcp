@@ -234,6 +234,44 @@ test("designator move binds the visible attribute and its individual owner witho
     assert.deepEqual(f.writes,["attribute"]);
 });
 
+test("a grouped POURED row needs the exact boundary key, child ID and native contour",async()=>{
+    const f=host(),c={kind:"rebuild_pour",id:"boundary",layer:2,net:"N"};
+    const key=JSON.stringify(["POURED",c.id]),child={id:"island",strokeWidth:0,fill:true,path:[ring]};
+    const region=state({PrimitiveId:c.id,PrimitiveType:"Poured",Layer:2,PourPrimitiveId:c.id,
+        PourFills:[{id:child.id,path:polygon(ring),lineWidth:0,fill:true}]});
+    let present=false,body={pourFill:[child]},owner=key;
+    const source=()=>emit([rec("POUR",c.id,sourceBody("POUR")),...(present?[rec("POURED",owner,body)]:[])]);
+    const boundary={...state({PrimitiveId:c.id,PrimitiveType:"Pour",PrimitiveLock:false,Layer:2,Net:c.net,
+        ComplexPolygon:polygon([ring]),PourName:"P",PourPriority:1,PourFillMethod:"solid",PreserveSilos:false,LineWidth:1}),
+        getCopperRegion:async()=>present?region:undefined,
+        rebuildCopperRegion:async()=>{present=true;return region;}};
+    f.eda.pcb_PrimitivePour.get=async()=>boundary;
+    f.eda.sys_FileManager.getDocumentSource=async()=>source();
+    f.eda.pcb_PrimitivePoured={getAll:async()=>present?[region]:[]};
+    const base=source(),first=await f.inspectChange(c);
+    const receipt=await f.applyChange(c,first.before);
+    assert.equal(receipt.derived.id,key);
+    assert.equal(await f.verifyChange(c,c.id,first.before,receipt),true);
+    const delta={},binding={before:null,after:receipt.derived};
+    assert.equal(f.pcbDelta(c,c.id,base,source(),delta,binding),true);
+    assert.equal(delta.rebuilt_fill.id,key);
+    assert.equal((await f.inspectChange(c)).before.derived.id,key);
+    const remove={kind:"remove",id:c.id,primitive:"copper_pour"};
+    assert.equal((await f.inspectChange(remove)).before.derived.id,key);
+    for(const bad of [{pourFill:[]},{pourFill:[child,child]},{pourFill:[{...child,id:"unknown"}]},
+        {pourFill:[{...child,strokeWidth:1}]},{pourFill:[child],targetId:c.id},{pourFill:[{...child,lineWidth:0}]}]){
+        body=bad;
+        assert.equal(f.pcbDelta(c,c.id,base,source(),{},binding),false);
+        assert.ok((await f.inspectChange(remove)).issue);
+    }
+    body={pourFill:[child]};
+    for(const wrong of [c.id,JSON.stringify(["POURED","other"]),JSON.stringify(["POURED",c.id,null])]){
+        owner=wrong;
+        assert.ok((await f.inspectChange(c)).issue);
+        assert.equal(f.pcbDelta(c,c.id,base,source(),{},binding),false);
+    }
+});
+
 test("rebuild is explicit, scoped to one pour and corroborated by its owned source record",async()=>{
     const f=host(),c={kind:"rebuild_pour",id:"boundary",layer:2,net:"N"};
     const boundary=sourceBody("POUR"), row=()=>rec("POUR",c.id,boundary);
@@ -951,6 +989,57 @@ async function exerciseSave({change=cases[0][0],removing,mismatch,collateral=fal
         save:true,save_binding:binding,expires:Date.now()/1000+60}},"pr","Demo","v");
     return {reply,saves,writes:h.writes};
 }
+test("only an explicit via can introduce a named net and its exact source pair",async()=>{
+    const c={kind:"add_via",create_named_net:true,net:"测试 N",at,hole_diameter:10,diameter:20};
+    const peer=rec("ACTIVE_LAYER","active",{layerId:1});
+    const net=rec("NET",JSON.stringify(["NET",c.net]),emptyNet.data);
+    const selector=rec("RULE_SELECTOR",JSON.stringify(["RULE_SELECTOR",["NET",c.net]]),emptySelector.data);
+    const via=rec("VIA","id-1",{...sourceBody("VIA"),netName:c.net});
+    const before=emit([peer]),after=emit([net,selector,via,peer]);
+    const h=host();
+    let listed=[];
+    h.eda.pcb_Net.getAllNetsName=async()=>listed;
+    assert.deepEqual(await h.inspectChange(c,before),{before:null});
+    assert.deepEqual(await h.inspectChange({...c,create_named_net:false},before),{issue:"pcb_net_missing"});
+    for(const src of [emit([net,peer]),emit([selector,peer]),emit([via,peer]),before.replace('"ticket":1','"ticket":2')])
+        assert.deepEqual(await h.inspectChange(c,src),{issue:"pcb_net_unverified"});
+    listed=[c.net];
+    assert.deepEqual(await h.inspectChange(c,before),{issue:"pcb_net_unverified"});
+    assert.deepEqual(await h.inspectChange(c,after),{issue:"pcb_net_exists"});
+    assert.deepEqual(await h.applyChange(c,null,undefined,before),{precondition_failed:true});
+    assert.deepEqual(h.writes,[]);
+    const delta={};
+    assert.equal(h.pcbDelta(c,"id-1",before,after,delta),true);
+    assert.deepEqual(delta,{initialized_unassigned_net:false,removed_unused_unassigned_net:false,sequential_tickets:true,created_named_net:c.net});
+    assert.equal(h.pcbDelta({...c,create_named_net:false},"id-1",before,after),false);
+    for (const rows of [[via,peer],[net,via,peer],[selector,via,peer],[net,net,selector,via,peer],
+        [net,selector,via,peer,emptyNet],[net,selector,via,{...peer,data:{layerId:2}}],
+        [net,{...selector,data:{...selector.data,ruleKeyValue:{NET_LENGTH_TOLERANCE:["default",null]}}},via,peer],
+        [net,selector,{...via,data:{...via.data,netName:"别名"}},peer],
+        [{...net,key:JSON.stringify(["NET","other"])},selector,via,peer]]) {
+        assert.equal(h.pcbDelta(c,"id-1",before,emit(rows)),false);
+    }
+    assert.equal(h.pcbDelta(c,"id-1",emit([net,peer]),after),false);
+    assert.equal(h.pcbDelta(c,"id-1",before,after.replace('"ticket":1','"ticket":5')),false);
+
+    // Exercise the actual mutation, readback and save scripts; the underlying
+    // host keeps its net list, primitive getter and source records independent.
+    async function run(fault){
+        return exerciseSave({change:c,setup:async f=>{
+            f.eda.pcb_Net.getAllNetsName=async()=>f.records.size?(fault==="list"?[]:[c.net]):[];
+            return null;
+        },mapSource:(_s,changed)=>!changed?before:emit([net,selector,
+            {...via,data:{...via.data,...(fault==="source"?{centerX:0}:{})}},peer,
+            ...(fault==="peer"?[emptyNet]:[])])});
+    }
+    const ok=await run();
+    assert.equal(ok.reply.state,"verified"); assert.equal(ok.reply.delta.created_named_net,c.net);
+    assert.equal(ok.saves,1); assert.deepEqual(ok.writes,["create"]);
+    for(const fault of ["list","source","peer"]){
+        const r=await run(fault);
+        assert.equal(r.reply.state,"unknown");assert.equal(r.saves,0);assert.deepEqual(r.writes,["create"]);
+    }
+});
 test("unqualified component moves require a unique unlocked source pose before dispatch and saving",async()=>{
     const change={kind:"move_component",id:"part",at:{x:70,y:20},rotation:90};
     const initial={x:10,y:20,angle:0,layerId:1,locked:false,groupId:0};
@@ -1145,4 +1234,64 @@ test("native text alignment and pour-fill enum values agree with their source na
     raw.Source.pourType={pourType:"UNKNOWN"};
     raw.PourFillMethod="unknown";
     assert.equal((await pour.inspectChange(removePour)).issue,"pcb_ownership_unverified");
+});
+
+test("sole named via removal binds native membership and both default source records",async()=>{
+    const id="id-1",name="N",change={kind:"remove",primitive:"through_via",id};
+    const peer=rec("ACTIVE_LAYER","active",{layerId:1}),via=rec("VIA",id,sourceBody("VIA"));
+    const net=rec("NET",JSON.stringify(["NET",name]),emptyNet.data);
+    const selector=rec("RULE_SELECTOR",JSON.stringify(["RULE_SELECTOR",["NET",name]]),emptySelector.data);
+    const rows=[peer,net,selector,via],initial=emit(rows);
+    const h=host();
+    await h.applyChange(cases[2][0],null);
+    const item=await h.eda.pcb_PrimitiveVia.get(id);
+    let members=[item];
+    h.eda.pcb_Net.getAllPrimitivesByNet=async()=>members;
+    const preview=await h.inspectChange(change,initial);
+    assert.equal(preview.before.may_remove_unused_named_net,name);
+    for(const other of [
+        rec("PAD_NET",'["PAD_NET","p","1","inner"]',{padNet:name}),
+        rec("LINE","wire",{netName:name}),
+        rec("RULE","rule",{nested:{target:["NET",name]}}),
+        rec("UNKNOWN","opaque",{}),selector]){
+        const actual=await h.inspectChange(change,emit([...rows,other]));
+        assert.equal(actual.before.id,id);
+        assert.equal(Object.hasOwn(actual.before,"may_remove_unused_named_net"),false);
+    }
+    for(const list of [[],[item,item],[state({PrimitiveId:"other",PrimitiveType:"Via",Net:name})],
+        [state({PrimitiveId:id,PrimitiveType:"Pad",Net:name})],[state({PrimitiveId:id,PrimitiveType:"Via",Net:"other"})]]){
+        members=list;
+        assert.equal((await h.inspectChange(change,initial)).before.may_remove_unused_named_net,undefined);
+        assert.deepEqual(await h.applyChange(change,preview.before,null,initial),{precondition_failed:true});
+    }
+    assert.deepEqual(h.writes,["create"]);
+    members=[item];
+    const changedRule={...selector,data:{...selector.data,copperValue:{width:8}}};
+    assert.equal((await h.inspectChange(change,emit([peer,net,changedRule,via]))).before.may_remove_unused_named_net,undefined);
+
+    const run=(mode,sourceBefore=initial)=>exerciseSave({change,setup:async f=>{
+        await f.applyChange(cases[2][0],null);
+        const target=await f.eda.pcb_PrimitiveVia.get(id);
+        f.eda.pcb_Net.getAllNetsName=async()=>f.records.has(id)||["kept","stale_name","unwarned_kept"].includes(mode)?[name]:[];
+        f.eda.pcb_Net.getAllPrimitivesByNet=async()=>f.records.has(id)||mode==="stale_member"?[target]:[];
+        return (await f.inspectChange(change,sourceBefore)).before;
+    },mapSource:(_,exists)=>exists?sourceBefore:emit(
+        mode==="kept"?[peer,net,selector]:
+        mode==="unwarned_kept"?[peer,net,changedRule]:
+        mode==="partial"?[peer,selector]:mode==="collateral"?[{...peer,data:{layerId:2}}]:[peer])});
+    const cleaned=await run("removed");
+    assert.equal(cleaned.reply.state,"verified");
+    assert.equal(cleaned.reply.delta.removed_unused_named_net,name);
+    assert.deepEqual(cleaned.writes,["create","delete"]);assert.equal(cleaned.saves,1);
+    for(const [mode,src] of [["kept",initial],["unwarned_kept",emit([peer,net,changedRule,via])]]){
+        const kept=await run(mode,src);
+        assert.equal(kept.reply.state,"verified");assert.equal(kept.saves,1);
+        assert.equal(kept.reply.delta.removed_unused_named_net,undefined);
+    }
+    for(const [mode,src] of [["partial",initial],["stale_name",initial],["stale_member",initial],["collateral",initial],
+        ["unwarned_removed",emit([peer,net,changedRule,via])]]){
+        const r=await run(mode,src);
+        assert.equal(r.reply.state,"unknown",mode);assert.equal(r.saves,0,mode);
+        assert.deepEqual(r.writes,["create","delete"],mode);
+    }
 });

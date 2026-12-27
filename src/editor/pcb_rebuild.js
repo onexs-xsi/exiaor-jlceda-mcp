@@ -7,13 +7,15 @@ const pcbFillState = (region,c) => {
     if (region===undefined) return null;
     if (!region || region.getState_PrimitiveType()!=="Poured" || region.getState_PourPrimitiveId()!==c.id ||
         region.getState_Layer()!==c.layer) return undefined;
-    const id=region.getState_PrimitiveId(),fills=region.getState_PourFills();
-    if (!pcbFillId(id) || id===c.id || !Array.isArray(fills) || fills.length>1) return undefined;
-    if (!fills.length) return {id,fill_count:0,geometry:null};
+    const nativeId=region.getState_PrimitiveId(),fills=region.getState_PourFills();
+    const grouped=nativeId===c.id, id=grouped?pcbGroupKey(c.id):nativeId;
+    if (!pcbFillId(nativeId) || !pcbFillId(id) || !Array.isArray(fills) || fills.length>1) return undefined;
+    if (!fills.length) return {id,grouped,fill_count:0,geometry:null};
     const child=fills[0],path=child?.path?.getSource?.();
     if (!pcbFillId(child?.id) || typeof child.fill!=="boolean" || !Number.isFinite(child.lineWidth) || child.lineWidth<0 ||
         !pcbFillPath(path) || !path.length) return undefined;
-    return {id,fill_count:1,child_id:child.id,geometry:{fill:child.fill,width:child.lineWidth,path:pcbFillContours(path)}};
+    if(grouped && (child.id===id || child.id===c.id))return undefined;
+    return {id,grouped,fill_count:1,child_id:child.id,geometry:{fill:child.fill,width:child.lineWidth,path:pcbFillContours(path)}};
 };
 const pcbFillContours=path=>path.length && !Array.isArray(path[0])?[path]:path;
 const pcbFillPath = path => {
@@ -41,11 +43,34 @@ const pcbCompactFill=async state=>{
     const bytes=await globalThis.crypto.subtle.digest("SHA-256",new globalThis.TextEncoder().encode(JSON.stringify(state)));
     return {id:state.id,fill_count:state.fill_count,shape_sha256:Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,"0")).join("")};
 };
+// For a grouped region the native owner and Poured object share an ID.
+// Its source key is the string encoding ["POURED", owner]. The child ID
+// and geometry must also agree. Never grant deletion rights by name alone.
+const pcbGroupKey=owner=>JSON.stringify(["POURED",owner]);
+const pcbGroupedFill=(record,c,body)=>{
+    const id=record.header.id;
+    if(!pcbFillId(id) || !Array.isArray(body.pourFill) || Object.keys(body).length!==1 ||
+        !Object.keys(record.header).every(k=>["type","ticket","id"].includes(k)))return undefined;
+    let key;
+    try{key=JSON.parse(id);}catch{return undefined;}
+    if(!Array.isArray(key) || key.length!==2 || key[0]!=="POURED" || !pcbFillId(key[1]) ||
+        id!==pcbGroupKey(key[1]))return undefined;
+    if(key[1]!==c.id)return null;
+    if(!body.pourFill.length)return {id,grouped:true,body:{path:[]}};
+    const child=body.pourFill[0];
+    if(body.pourFill.length!==1 || !child || typeof child!=="object" || Array.isArray(child) ||
+        Object.keys(child).length!==4 || !pcbFillId(child.id) || child.id===c.id || child.id===id ||
+        typeof child.fill!=="boolean" || !Number.isFinite(child.strokeWidth) || child.strokeWidth<0 ||
+        !pcbFillPath(child.path) || !child.path.length)return undefined;
+    return {id,grouped:true,body:child};
+};
 const pcbFillRecord = (record,c) => {
     if (record.raw.length>8*1024*1024) return undefined;
     const body=record.body();
-    if (!body || typeof body!=="object" || Array.isArray(body) ||
-        typeof body.targetId!=="string" || !body.targetId.trim()) return undefined;
+    if (!body || typeof body!=="object" || Array.isArray(body))return undefined;
+    if (Object.hasOwn(body,"pourFill"))return pcbGroupedFill(record,c,body);
+    if (typeof body.targetId!=="string" || !body.targetId.trim() ||
+        record.header.id===pcbGroupKey(c.id))return undefined;
     if (body.targetId!==c.id) return null;
     const id=record.header.id;
     if (!pcbFillId(id) || id===c.id ||
@@ -57,8 +82,10 @@ const pcbFillRecord = (record,c) => {
 // records among the protected peers. At preflight require a matching native
 // region without an owner before classifying an unbound row this way.
 const pcbRemovalFillRecord=(record,c,unowned)=>{
+    if(record.raw.length>8*1024*1024)return undefined;
     const d=record.body();
-    if(d && typeof d==="object" && !Array.isArray(d) && (d.targetId==null || d.targetId==="")){
+    if(d && typeof d==="object" && !Array.isArray(d) && !Object.hasOwn(d,"pourFill") &&
+        (d.targetId==null || d.targetId==="")){
         const id=record.header.id;
         return pcbFillId(id) && (unowned===undefined || unowned.has(id))?null:undefined;
     }
@@ -66,7 +93,8 @@ const pcbRemovalFillRecord=(record,c,unowned)=>{
 };
 const pcbDerivedAgrees = (native,source) => {
     if (native===null || source===null) return native===null && source===null;
-    if (!native || !source || native.id!==source.id) return false;
+    if (!native || !source || native.id!==source.id || !!native.grouped!==!!source.grouped)return false;
+    if (source.grouped && native.fill_count && native.child_id!==source.body.id)return false;
     if (native.fill_count===0) return native.geometry===null && !source.body.path.length;
     return native.fill_count===1 && source.body.path.length>0 && pcbEqual(native.geometry,{
         fill:Boolean(source.body.fill),width:source.body.strokeWidth,path:pcbFillContours(source.body.path)});
@@ -86,7 +114,8 @@ const pcbListedFill=async(c,previousId,witness)=>{
         ids.add(id);
         if(owner!==c.id){
             const layer=row.getState_Layer();
-            if(id===previousId || owner!=null && !pcbFillId(owner) || !Number.isSafeInteger(layer))return undefined;
+            if(id===previousId || id===c.id || pcbGroupKey(id)===previousId ||
+                owner!=null && !pcbFillId(owner) || !Number.isSafeInteger(layer))return undefined;
             if(owner==null)witness.unowned.add(id);
             peers.push([id,owner??null,layer]);
             continue;
