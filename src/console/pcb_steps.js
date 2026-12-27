@@ -169,6 +169,15 @@
     return {changes,rows};
   }
 
+  function placementExtras(a,ids){
+    const fixed=a.fixed_components??[],rects=a.forbidden_rects??[];
+    if(!Array.isArray(rects)||rects.length>32||!rects.every(r=>obj(r)&&Object.keys(r).length===2&&
+        xy(r.min)&&xy(r.max)&&r.min.x<r.max.x&&r.min.y<r.max.y)||
+        !Array.isArray(fixed)||fixed.length>32||!fixed.every(f=>obj(f)&&Object.keys(f).length===4&&
+        precise(f.id)&&xy(f.at)&&[1,2].includes(f.layer)&&Number.isFinite(f.rotation))||
+        new Set([...ids,...fixed.map(f=>f.id)]).size!==ids.length+fixed.length)return null;
+    return {...(fixed.length?{fixed_components:fixed}:{}),...(rects.length?{forbidden_rects:rects}:{})};
+  }
   function positions(a,v) {
     const limits={};
     for (const k of ['min_component_gap_mil','min_outline_gap_mil']) {
@@ -179,6 +188,9 @@
     }
     if(!Array.isArray(a.moves) || a.moves.length!==v.steps.length || a.moves.length>64 ||
        new Set(a.moves.map(x=>x?.id)).size!==a.moves.length) return null;
+    const extras=placementExtras(a,a.moves.map(m=>m?.id));
+    if(!extras)return null;
+    Object.assign(limits,extras);
     const changes=[],rows=[];
     for (const [i,m] of a.moves.entries()) {
       const row=v.steps[i];
@@ -193,6 +205,19 @@
       const detail=[];
       if (row.observed && pos(row.observed.at) && Number.isFinite(row.observed.rotation)) detail.push('现场 '+pose(row.observed));
       if (row.reason) detail.push(show(String(row.reason)));
+      if(row.status==='pending' && (limits.forbidden_rects||limits.fixed_components)){
+        const zone=row.clearance?.forbidden_rects,fixed=row.clearance?.fixed_components;
+        if(limits.forbidden_rects){
+          if(zone?.result!=='outside_all'||zone.count!==limits.forbidden_rects.length||zone.intersections!==0||
+            !positive(zone.minimum_gap_mil))return null;
+          detail.push('已避开 '+zone.count+' 个禁放区');
+        }
+        if(limits.fixed_components){
+          if(fixed?.result!=='fixed_poses_agree'||fixed.matched!==limits.fixed_components.length||
+              fixed.matched!==fixed.count||row.clearance.inventory_complete!==true)return null;
+          detail.push('固定件姿态一致 '+fixed.count+' 个');
+        }
+      }
       if (row.clearance) {
         const gap=row.clearance;
         if(row.status==='pending' && gap.blocks_preview!==false)return null;
@@ -428,8 +453,81 @@
       end_pad:{...end_pad},width_mil:a.line_width,path:direction,
       ...(a[copperGap]!==undefined?{[copperGap]:a[copperGap]}:{})}};
   }
-  const workflowResult=(id,v,args)=>(id==='pcb.route_pads'?padDraft(v,args):read(id,v,args))?.m??null;
-  const api={workflowResult,padRouteTarget,padRouteFromMap,target,check,apply,valid,resume,copperReadback};
+  function arrangement(v,a){
+    const names={align:'对齐',distribute:'等距分布',grid:'矩阵摆件'};
+    const states={ready:'可转入清单',already_at_targets:'已在目标位置',no_candidate:'没有可行位置',
+      search_limit:'达到搜索上限',unverified:'无法核实'};
+    const reasons={rectangular_outline_unverified:'矩形板框未核实',component_inventory_incomplete:'器件清单不完整',
+      component_envelope_unverified:'器件包络未核实',fixed_instance_unverified:'指定的固定器件未核实',
+      coordinate_unrepresentable:'坐标超出支持范围',translation_unverified:'位置变换未核实',
+      no_grid_slot:'剩余格点不足',outline_margin:'板边净距不足',forbidden_rectangle:'接触禁放区域',
+      component_gap:'器件间距不满足要求',comparison_budget:'达到包络比较上限',
+      final_placement_preflight_not_ready:'再次读取时未能通过逐项摆件核对'};
+    if(!obj(a)||!obj(v)||v.workflow!=='arrange'||v.electrical_verified!==false||v.three_dimensional_clearance_verified!==false||
+        v.applied!==false||v.saved!==false||!hash(v.revision)||!precise(v.tab)||!hash(v.editor?.window_id)||
+        ![a.project,a.project_id,a.pcb_id].every(precise)||a.project!==v.editor.project||a.project_id!==v.editor.project_id||
+        a.pcb_id!==v.pcb?.id||a.window_id!=null&&a.window_id!==v.editor.window_id||v.units?.position!=='mil'||v.units.rotation!=='degree'||
+        !Object.hasOwn(states,v.state)||!Object.hasOwn(names,a.layout?.kind)||!same(a.layout,v.layout)||
+        !Array.isArray(a.component_ids)||!a.component_ids.length||a.component_ids.length>64||!a.component_ids.every(precise)||
+        !same(a.component_ids,v.component_ids)||!Array.isArray(v.fixed_ids)||!same(v.fixed_ids,a.fixed_ids??[])||
+        !Array.isArray(v.forbidden_rects)||!same(v.forbidden_rects,a.forbidden_rects??[])||
+        v.stats?.selected_instances!==a.component_ids.length||
+        !['min_component_gap_mil','min_outline_gap_mil'].every(k=>validGap(v[k])&&v[k]===(a[k]??0)))return null;
+    const m={title:names[a.layout.kind]+' · '+states[v.state],subject:show(a.project),range:'单位 mil',
+      facts:[['选中器件',a.component_ids.length],['固定器件',v.fixed_ids.length],['禁放矩形',v.forbidden_rects.length],
+        ['器件净距',v.min_component_gap_mil+' mil'],['板边净距',v.min_outline_gap_mil+' mil']],
+      headers:[],rows:[],warnings:[],notes:['本次只读。移动后仍需检查走线、电气连接和立体干涉。']};
+    if(v.state!=='ready'&&(v.placement!==null||v.next!==null))return null;
+    if(!['ready','already_at_targets'].includes(v.state)){
+      if(v.moves!==null||!Object.hasOwn(reasons,v.reason))return null;
+      m.warnings.push((uint(v.at_index)?'第 '+(v.at_index+1)+' 个器件 · ':'')+reasons[v.reason]);
+      return {m,handoff:null};
+    }
+    if(!Array.isArray(v.moves)||v.moves.length!==a.component_ids.length||v.reason!==null)return null;
+    m.headers=['位号 / 标识','原位置','目标位置'];
+    let slot=0;
+    for(const [i,p] of v.moves.entries()){
+      if(p?.id!==a.component_ids[i]||!precise(p.designator)||![1,2].includes(p.from?.layer)||!xy(p.from.at)||
+          !xy(p.to?.at)||!Number.isFinite(p.from.rotation)||p.from.rotation!==p.to.rotation)return null;
+      const l=a.layout,t=p.to.at;
+      if(l.kind==='grid'){
+        if(!xy(l.origin)||![l.rows,l.columns].every(n=>uint(n)&&n>0)||l.rows*l.columns>4096||
+            !positive(l.pitch_x_mil)||!positive(l.pitch_y_mil))return null;
+        let found=false;
+        while(slot<l.rows*l.columns){
+          const n=slot++;
+          if(t.x===l.origin.x+(n%l.columns)*l.pitch_x_mil&&t.y===l.origin.y+Math.floor(n/l.columns)*l.pitch_y_mil){
+            found=true;break;
+          }
+        }
+        if(!found)return null;
+      }else{
+        if(!['x','y'].includes(l.axis))return null;
+        const last=v.moves.length-1;
+        const n=l.kind==='align'?l.coordinate_mil:i===last?l.end_mil:l.start_mil+(l.end_mil-l.start_mil)*(i/last);
+        if(!same(t,{...p.from.at,[l.axis]:n}))return null;
+      }
+      m.rows.push([[show(p.designator),show(p.id)],[pose(p.from)],[pose(p.to)]]);
+    }
+    if(v.state==='already_at_targets'){
+      return v.moves.every(p=>same(p.from.at,p.to.at))?{m,handoff:null}:null;
+    }
+    const fixed=v.placement?.args?.fixed_components??[];
+    if(!Array.isArray(fixed)||!same(fixed.map(f=>f?.id),v.fixed_ids))return null;
+    const extras=placementExtras({fixed_components:fixed,forbidden_rects:v.forbidden_rects},a.component_ids);
+    if(!extras||v.next?.id!=='pcb.preview'||v.next.args?.expected_revision!==v.revision)return null;
+    const handoff={id:'pcb.placement',args:{project:a.project,project_id:a.project_id,pcb_id:a.pcb_id,window_id:v.editor.window_id,
+      moves:v.moves,min_component_gap_mil:v.min_component_gap_mil,min_outline_gap_mil:v.min_outline_gap_mil,...extras}};
+    return same(v.placement,handoff)?{m,handoff}:null;
+  }
+  function arrangementTarget(id,v,submitted,current,context){
+    if(id!=='pcb.arrange'||!same(submitted,current)||!obj(context)||context.page_id)return null;
+    const result=arrangement(v,submitted)?.handoff;
+    if(!result||['project','project_id','window_id','pcb_id'].some(k=>context[k]&&context[k]!==result.args[k]))return null;
+    return deepFreeze(structuredClone(result));
+  }
+  const workflowResult=(id,v,args)=>(id==='pcb.arrange'?arrangement(v,args):id==='pcb.route_pads'?padDraft(v,args):read(id,v,args))?.m??null;
+  const api={workflowResult,padRouteTarget,arrangementTarget,padRouteFromMap,target,check,apply,valid,resume,copperReadback};
   if(typeof window==='undefined')module.exports=api;
   else window.pcbSteps=Object.freeze(api);
 })();

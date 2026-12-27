@@ -23,6 +23,21 @@ const pcbPlacementGap=(a,b)=>{
     const gap=Math.hypot(Math.max(0,-ox),Math.max(0,-oy));
     return {gap_mil:gap,relation:ox>0&&oy>0?"overlap":gap===0?"touch":"separated",overlap_x_mil:Math.max(0,ox),overlap_y_mil:Math.max(0,oy)};
 };
+const pcbPlacementRegionCheck=(box,zones)=>{
+    let minimum=null,intersections=0;
+    if(!box)return {count:zones.length,result:"unverified",minimum_gap_mil:null,intersections:0};
+    for(const z of zones){
+        const r=pcbPlacementBox(z.min?.x,z.min?.y,z.max?.x,z.max?.y);
+        if(!r)return {count:zones.length,result:"unverified",minimum_gap_mil:null,intersections:0};
+        const gap=pcbPlacementGap(box,r).gap_mil;
+        if(!Number.isFinite(gap))return {count:zones.length,result:"unverified",minimum_gap_mil:null,intersections:0};
+        const eps=128*Number.EPSILON*Math.max(1,...Object.values(box).map(Math.abs),...Object.values(r).map(Math.abs));
+        if(gap===0)intersections++;
+        else if(gap<=eps)return {count:zones.length,result:"unverified",minimum_gap_mil:null,intersections};
+        minimum=minimum===null?gap:Math.min(minimum,gap);
+    }
+    return {count:zones.length,result:intersections?"violated":"outside_all",minimum_gap_mil:minimum,intersections};
+};
 const pcbSingleOutline = async (source,decode,matches)=>{
     try {
         let row=null;
@@ -151,10 +166,26 @@ const pcbPlacementAssess=async(source,changes,seen)=>{
                 status=margin<edgeLimit?"violated":margin>edgeLimit && margin-edgeLimit<=eps?"unverified":"within_requested_box_limit";
             }
         }
+        const restrictions={};
+        if(limits.forbidden_rects?.length)
+            restrictions.forbidden_rects=pcbPlacementRegionCheck(goal?.exact?goal.box:null,limits.forbidden_rects);
+        if(limits.fixed_components?.length){
+            let matched=0;
+            for(const f of limits.fixed_components){
+                const p=scene.parts.get(f.id),s=p?.s;
+                if(!scene.subjects.has(f.id) && p?.pose_agrees && s?.id===f.id && pcbEqual(s.at,f.at) &&
+                    s.layer===f.layer && (s.rotation-f.rotation)%360===0)matched++;
+            }
+            restrictions.fixed_components={count:limits.fixed_components.length,matched,
+                result:scene.complete && matched===limits.fixed_components.length?"fixed_poses_agree":"unverified"};
+        }
         return {current_bbox_mil:current,target_bbox_mil:goal?.box??null,target_basis:goal?.basis??"unavailable",
             inventory_complete:scene.complete,inventory_issue:scene.reason,phases,
             outline:{id:scene.outline?.id??null,strict_limit_mil:edgeLimit,result:status,signed_margin_mil:margin,sides_mil:sides,
                 basis:scene.outline?"single_rectangle_centerline":"outline_unverified"},
-            blocks_preview:phases.some(p=>p.result==="unverified" || p.result==="violated") || status==="unverified" || status==="violated"};
+            ...restrictions,blocks_preview:phases.some(p=>p.result==="unverified" || p.result==="violated") ||
+                status==="unverified" || status==="violated" || !!(restrictions.forbidden_rects &&
+                    restrictions.forbidden_rects.result!=="outside_all") ||
+                !!(restrictions.fixed_components && restrictions.fixed_components.result!=="fixed_poses_agree")};
     });
 };

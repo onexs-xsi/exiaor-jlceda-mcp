@@ -6,6 +6,7 @@
   // 文字只用于展示。执行入口、参数结构和操作类型以服务返回为准。
   const titles = {
     'pcb.route_pads':'按焊盘生成走线草稿', 'pcb.route':'核对手动布线路径', 'pcb.placement':'核对摆件清单',
+    'pcb.arrange':'对齐、等距或矩阵摆件',
     'board.capture_schematic':'采集原理图网表摘要',
     'board.compare_netlist':'对照原理图与 PCB 网表',
     'parts.compare':'比较系统库候选器件',
@@ -1193,7 +1194,7 @@
           const treeContext=id==='project.structure_preview'?moduleContext():null;
           const context = id === 'schematic.module' ? moduleContext() : null;
           const wiringContext = id==='schematic.connections'?moduleContext():null;
-          const padContext=id==='pcb.route_pads'?moduleContext():null;
+          const padContext=['pcb.route_pads','pcb.arrange'].includes(id)?moduleContext():null;
           const listContext = ['pcb.route','pcb.placement'].includes(id) ? moduleContext() : null;
           const choiceContext = id === 'file.connections' ? () => ({path:ui.context().path || ''}) :
             id==='editor.save_scope'?pageContext:moduleContext;
@@ -1364,14 +1365,15 @@
               return;
             }
             if (padContext) {
-              const toRoute=()=>window.pcbSteps?.padRouteTarget(id,response,data,readArgs(),moduleContext());
-              if (window.pcbSteps?.padRouteTarget(id,response,data,data,padContext)) {
-                const take=button('带入手动布线清单',()=>{
+              const arrange=id==='pcb.arrange';
+              const takeDraft=arrange?window.pcbSteps?.arrangementTarget:window.pcbSteps?.padRouteTarget;
+              if (takeDraft?.(id,response,data,data,padContext)) {
+                const take=button(arrange?'带入摆件清单':'带入手动布线清单',()=>{
                   if(!valid()||busy||take.parentNode!==actions)return;
                   try {
-                    const route=toRoute();
+                    const route=takeDraft(id,response,data,readArgs(),moduleContext());
                     if(!route || !sameValues(padContext,moduleContext()) || !sameValues(data,readArgs()))
-                      throw new Error('焊盘参数或工程已改变，请重新读取。');
+                      throw new Error('草稿参数或工程已改变，请重新读取。');
                     detail(route.id,undefined,route.args);
                   } catch(e){message.textContent=errorText(e);}
                 },'primary');

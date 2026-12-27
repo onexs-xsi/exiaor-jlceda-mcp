@@ -28,7 +28,7 @@
 
   // 桌面目标、查询和导出。
   add([pageTools, boardTools, 'editor.info editor.map editor.viewport editor.tabs editor.selection editor.navigate editor.view editor.save_scope editor.review_pages operation.recheck project.documents project.page_preview project.structure_preview parts.search parts.inspect',
-    'schematic.module schematic.connections schematic.preview schematic.export schematic.report pcb.preview pcb.export pcb.route pcb.route_pads pcb.placement board.capture_schematic board.compare_netlist parts.compare parts.libraries parts.assets parts.asset'].join(' '), {
+    'schematic.module schematic.connections schematic.preview schematic.export schematic.report pcb.preview pcb.export pcb.route pcb.route_pads pcb.placement pcb.arrange board.capture_schematic board.compare_netlist parts.compare parts.libraries parts.assets parts.asset'].join(' '), {
     project: ['桌面工程名称', '填写用户已打开的可见窗口中的完整工程名。重名时带上窗口标识。'],
     window_id: ['窗口标识', '从 editor.windows 或上次核验结果复制完整标识。切换窗口或模式后请重新查询。'],
     project_id: ['桌面工程标识', '使用工程文档目录中的工程 UUID，名称与标识须指向同一工程。']
@@ -36,7 +36,7 @@
   add(pageTools + ' schematic.module schematic.connections schematic.preview schematic.export schematic.report project.page_preview', {
     page_id: ['当前图页标识', '填写桌面当前活动原理图页的 UUID，用于核对操作前的目标。']
   });
-  add(boardTools + ' pcb.preview pcb.export pcb.route pcb.route_pads pcb.placement', {
+  add(boardTools + ' pcb.preview pcb.export pcb.route pcb.route_pads pcb.placement pcb.arrange', {
     pcb_id: ['当前 PCB 标识', '使用活动 PCB 文档的 UUID，注意与逻辑板标识区分。']
   });
   add('editor.windows',{project:['完整工程名','只列出与名称完全一致的可见用户窗口，列表不会打开工程。']});
@@ -297,9 +297,19 @@
     completed_ids:['已核实的原语标识','连续前几步的标识数组。仅在核对后手动提供，或从刚才的成功回执带回。']
   });
   add('pcb.placement', {
+    fixed_components:['固定器件姿态','逐项填写 id、at、layer 和 rotation。后续各步都重新核对，任何元件改变位置、板面或角度时请重新规划。'],
+    forbidden_rects:['禁放矩形','每项填 min、max 两个 {x,y} 点，绝对坐标，单位 mil。目标包络不能接触矩形边缘。'],
     moves:['摆件顺序','1～64 颗器件，按顺序提供 id、designator、from 和 to。两处均要 at（x、y，单位 mil）和 rotation（绝对角度），from 另需 layer。'],
     min_component_gap_mil:['器件最小净距','可选。按平面投影比较实例外接框，含异面器件。给定后必须证实净距。'],
     min_outline_gap_mil:['板边最小净距','可选。比较器件外接框和可确认的矩形板边中心线，不含刀径。']
+  });
+  add('pcb.arrange',{
+    component_ids:['器件标识清单','按摆放顺序输入 1～64 个实例 ID。保留方向和板面。'],
+    fixed_ids:['固定器件','选填至多 32 个固定实例 ID。与待摆放清单不得重复，后续移动都核对原位姿态。'],
+    layout:['排布方式','align 沿指定轴对齐，distribute 在起终坐标之间等距分布，grid 从原点按行试放，最多 4096 格。单位 mil。'],
+    forbidden_rects:['禁放矩形','绝对坐标，单位 mil。每项填 min、max 两个 {x,y} 点。接触边界也会阻止试放。'],
+    min_component_gap_mil:['器件最小净距','平面包络间隔，单位 mil。默认 0，仍不允许重叠。'],
+    min_outline_gap_mil:['板边最小净距','外框到可核实矩形板边的最小距离，单位 mil。默认 0。']
   });
   add('schematic.preview', {
     'change.edit.wire_id':['关联导线','从网络标记读取同一图页的明确端点记录，核对网名与导线。'],

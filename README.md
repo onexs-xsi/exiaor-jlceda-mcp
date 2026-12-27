@@ -628,6 +628,8 @@ $target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
 
 ### 按几何核对走线和孔距
 
+要重新排列器件，可以先用 [布局草稿](docs/pcb-placement.md) 中的 `pcb.arrange` 对齐、等距分布或按矩阵放置。固定器件、禁放矩形和净距限制会带入 `pcb.placement`。工具只返回草稿，逐步预览并确认后才移动器件。原有走线的连接需要重新检查。
+
 ```json
 {"id":"pcb.audit","args":{"project":"示例电源板","view":"contacts","relation":"different_nets","limit":10}}
 ```

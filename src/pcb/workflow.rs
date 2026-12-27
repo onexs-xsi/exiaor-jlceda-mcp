@@ -1,7 +1,8 @@
 //! Read a user-specified route or group of placements. Return at most one
 //! single-object preview request bound to the observed native board revision.
 use super::change::{
-    Change, PadRef, PlacementLimits, Point, RouteAnchor, RouteConstraints, copper,
+    Change, FixedInstance, PadRef, PlacementLimits, Point, Rect, RouteAnchor, RouteConstraints,
+    copper,
 };
 use crate::{
     catalog::{Action, Outcome, Problem},
@@ -119,6 +120,14 @@ pub struct Placement {
     min_component_gap_mil: Option<f64>,
     /// Enforce this nonnegative inward gap in mil to a single verified rectangular board-outline centerline.
     min_outline_gap_mil: Option<f64>,
+    /// Target instance envelopes must stay outside these closed rectangles in board coordinates (mil).
+    #[serde(default)]
+    #[schemars(length(max = 32))]
+    forbidden_rects: Vec<Rect>,
+    /// Exact protected instances and observed poses. Their IDs cannot be moved by this plan.
+    #[serde(default)]
+    #[schemars(length(max = 32))]
+    fixed_components: Vec<FixedInstance>,
     /// Absolute start/end placements in mil and degrees. Keep each instance on its explicitly selected side.
     #[schemars(length(min = 1, max = 64))]
     moves: Vec<Move>,
@@ -301,6 +310,26 @@ fn placement_evidence(row: &Value, change: &Value) -> bool {
     if check["blocks_preview"] != false || row["pose_status"] != row["status"] {
         return false;
     }
+    if let Some(zones) = limits["forbidden_rects"].as_array() {
+        let found = &check["forbidden_rects"];
+        if found["result"] != "outside_all"
+            || found["count"].as_u64() != Some(zones.len() as u64)
+            || found["intersections"] != 0
+            || !found["minimum_gap_mil"].as_f64().is_some_and(|g| g > 0.)
+        {
+            return false;
+        }
+    }
+    if let Some(fixed) = limits["fixed_components"].as_array() {
+        let found = &check["fixed_components"];
+        if found["result"] != "fixed_poses_agree"
+            || found["count"].as_u64() != Some(fixed.len() as u64)
+            || found["matched"] != found["count"]
+            || check["inventory_complete"] != true
+        {
+            return false;
+        }
+    }
     if let Some(min) = limits["min_component_gap_mil"].as_f64() {
         let Some([step, last]) = check["phases"].as_array().map(Vec::as_slice) else {
             return false;
@@ -438,11 +467,18 @@ impl Placement {
         let limits = PlacementLimits {
             min_component_gap_mil: self.min_component_gap_mil,
             min_outline_gap_mil: self.min_outline_gap_mil,
+            forbidden_rects: self.forbidden_rects.clone(),
+            fixed_components: self.fixed_components.clone(),
         };
+        if limits.fixed_components.iter().any(|f| ids.contains(&f.id)) {
+            return Err(invalid(
+                "A fixed component cannot be one of the selected moves.",
+            ));
+        }
         self.moves.iter().map(|m|{
             let mut value=json!({"kind":"move_component","id":m.id,"at":m.to.at,"rotation":m.to.rotation,
                 "expected_pose":{"at":m.from.at,"rotation":m.from.rotation,"layer":m.from.layer,"designator":m.designator}});
-            if self.min_component_gap_mil.is_some() || self.min_outline_gap_mil.is_some() {value["placement_limits"]=json!(limits);}
+            if self.min_component_gap_mil.is_some() || self.min_outline_gap_mil.is_some() || !self.forbidden_rects.is_empty() || !self.fixed_components.is_empty() {value["placement_limits"]=json!(limits);}
             checked(value)
         }).collect()
     }
@@ -850,6 +886,32 @@ mod tests {
         );
         let same = args["moves"][0].clone();
         args["moves"].as_array_mut().unwrap().push(same);
+        assert!(
+            serde_json::from_value::<Placement>(args)
+                .unwrap()
+                .changes()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn fixed_poses_and_closed_rectangles_survive_single_move_handoff() {
+        let fixed = json!([{"id":"F","at":{"x":40,"y":10},"rotation":0,"layer":1}]);
+        let rects = json!([{"min":{"x":60,"y":60},"max":{"x":80,"y":90}}]);
+        let mut args = json!({"project":"work","project_id":"p","pcb_id":"b","fixed_components":fixed,"forbidden_rects":rects,
+            "moves":[{"id":"A","designator":"R1","from":{"at":{"x":0,"y":0},"rotation":0,"layer":1},"to":{"at":{"x":10,"y":20},"rotation":0}}]});
+        let p: Placement = serde_json::from_value(args.clone()).unwrap();
+        let changes = p.changes().unwrap();
+        let limits = &changes[0]["placement_limits"];
+        assert_eq!(limits["fixed_components"][0]["id"], "F");
+        assert_eq!(limits["forbidden_rects"][0]["max"]["y"].as_f64(), Some(90.));
+        let mut row = json!({"status":"pending","pose_status":"pending","clearance":{"blocks_preview":false,"inventory_complete":true,
+            "fixed_components":{"count":1,"matched":1,"result":"fixed_poses_agree"},
+            "forbidden_rects":{"count":1,"result":"outside_all","intersections":0,"minimum_gap_mil":30}}});
+        assert!(placement_evidence(&row, &changes[0]));
+        row["clearance"]["fixed_components"]["matched"] = json!(0);
+        assert!(!placement_evidence(&row, &changes[0]));
+        args["fixed_components"][0]["id"] = json!("A");
         assert!(
             serde_json::from_value::<Placement>(args)
                 .unwrap()

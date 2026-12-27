@@ -106,14 +106,50 @@ pub struct PlacementLimits {
     /// Minimum inward gap to the centerlines of a single corroborated rectangular board outline in mil.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) min_outline_gap_mil: Option<f64>,
+    /// Closed user-defined board rectangles in mil. A target instance envelope must stay strictly outside each rectangle.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 32))]
+    pub(super) forbidden_rects: Vec<Rect>,
+    /// Placed instances that must still be observed at these fixed poses, and cannot be selected for this move.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 32))]
+    pub(super) fixed_components: Vec<FixedInstance>,
 }
 impl PlacementLimits {
     pub(super) fn valid(&self) -> bool {
-        (self.min_component_gap_mil.is_some() || self.min_outline_gap_mil.is_some())
+        (self.min_component_gap_mil.is_some()
+            || self.min_outline_gap_mil.is_some()
+            || !self.forbidden_rects.is_empty()
+            || !self.fixed_components.is_empty())
+            && self.forbidden_rects.len() <= 32
+            && self.forbidden_rects.iter().all(Rect::valid)
+            && self.fixed_components.len() <= 32
+            && self.fixed_components.iter().enumerate().all(|(i, f)| {
+                f.valid() && self.fixed_components[..i].iter().all(|old| old.id != f.id)
+            })
             && [self.min_component_gap_mil, self.min_outline_gap_mil]
                 .into_iter()
                 .flatten()
                 .all(|v| v.is_finite() && v >= 0.)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FixedInstance {
+    pub(super) id: String,
+    at: Point,
+    rotation: f64,
+    layer: u32,
+}
+impl FixedInstance {
+    fn valid(&self) -> bool {
+        !self.id.trim().is_empty()
+            && self.id.len() <= 512
+            && !self.id.chars().any(char::is_control)
+            && self.at.finite()
+            && self.rotation.is_finite()
+            && matches!(self.layer, 1 | 2)
     }
 }
 
@@ -127,7 +163,7 @@ pub struct Rect {
 }
 
 impl Rect {
-    fn valid(&self) -> bool {
+    pub(super) fn valid(&self) -> bool {
         self.min.finite() && self.max.finite() && self.min.x < self.max.x && self.min.y < self.max.y
     }
 }

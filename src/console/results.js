@@ -395,7 +395,7 @@
     if (id === 'file.library' || id === 'file.compare_library') return globalThis.libraryResult?.(id, v) ?? null;
     if (id === 'editor.map') return globalThis.nativeMap?.observe(v,submitted)?.model ?? null;
     if (id === 'file.board') return globalThis.boardResult?.(id, v) ?? null;
-    if (id === 'pcb.route_pads' || id === 'pcb.route' || id === 'pcb.placement') return globalThis.pcbSteps?.workflowResult(id,v,submitted) ?? null;
+    if (['pcb.arrange','pcb.route_pads','pcb.route','pcb.placement'].includes(id)) return globalThis.pcbSteps?.workflowResult(id,v,submitted) ?? null;
     if (id === 'pcb.audit') return globalThis.auditResult?.(id, v) ?? null;
     if (id === 'pcb.drc') return globalThis.drcResult?.(id, v) ?? null;
     if (id === 'schematic.drc') return globalThis.schematicDrcResult?.(id, v) ?? null;
