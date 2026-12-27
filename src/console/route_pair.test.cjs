@@ -43,6 +43,17 @@ test('disputed layers, bounds, phase or writable targets cannot yield an action'
     assert.equal(target(id,value,args,args,context),null);
   }
 });
+test('显示实板缺框原因并保留只读核对提示',()=>{
+  const {args,value:v}=fixture();
+  v.state='board_preflight_not_ready';v.next=null;
+  const issue={index:0,status:'blocked',reason:'requested_route_constraint_not_met',outline_state:'unverified',
+    outline_reason:'single_outline_unverified',outline_detail:'outline_missing'};
+  Object.assign(v.lanes[0],{all_steps_corroborated:false,state:'blocked',issues:[issue]});
+  assert.match(JSON.stringify(result(id,v,args).rows[0]),/未找到板框.*pcb\.inspect/);
+  assert.equal(target(id,v,args,args,context),null);
+  delete issue.outline_detail;
+  assert.equal(result(id,v,args),null);
+});
 
 test('来源绑定同时复核窗口、标签、修订和原参数，只将已核实的单步编号带回正确线路',()=>{
   const {args,value}=fixture(),binding=bind(id,value,args,structuredClone(args),context,0);

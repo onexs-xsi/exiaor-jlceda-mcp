@@ -55,6 +55,9 @@ test('拒绝超限、已有待绑定或未核实的步骤后，不提供下一�
   v.state='board_preflight_not_ready';v.lanes[0].corroborated=false;v.lanes[0].board_state='needs_binding';
   v.lanes[0].issues=[{step_index:0,status:'needs_binding',reason:'endpoint_or_clearance_unconfirmed'}];v.next=null;
   assert.match(result(id,v,args).title,/未就绪/);assert.equal(target(id,v,args,args,context),null);
+  Object.assign(v.lanes[0].issues[0],{outline_state:'unverified',outline_reason:'single_outline_unverified',
+    outline_detail:'outline_source_mismatch'});
+  assert.match(JSON.stringify(result(id,v,args).rows[0]),/板框证据不一致/);
   v.spacing.met=false;Object.assign(v.spacing.pairs[0],{violations:1,met:false,nominal_gap_mil:0});
   v.state='bundle_spacing_not_met';
   assert.match(result(id,v,args).title,/线间距/);assert.equal(target(id,v,args,args,context),null);

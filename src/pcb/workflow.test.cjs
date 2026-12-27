@@ -115,7 +115,26 @@ test("a concave notch catches an outside middle; through via radius and unknown 
     outlineFor(contradicted,path,[0,0,"L",100,0,100,80,0,80,0,0]);
     report=await contradicted.route([edge(segment,0)]);
     assert.equal(report.steps[0].route_constraints.outline.state,"unverified");
+    assert.equal(report.steps[0].route_constraints.outline.detail,"outline_source_mismatch");
     assert.equal((await contradicted.route([segment])).state,"ready");
+});
+test("manual route preserves the reason a real board outline could not be established",async()=>{
+    const fixtures={
+        outline_missing:f=>f.row("LAYER","11",{layerId:11}),
+        outline_unsupported:f=>outlineFor(f,[0,0,"ARC",4,2,0,0]),
+        outline_structure_unverified:f=>outlineFor(f,[0,0,"L",50,0,50,50]),
+        outline_read_failed:f=>{f.eda.pcb_PrimitivePolyline.getAll=async()=>{throw Error("unavailable");};}
+    };
+    for(const [detail,configure] of Object.entries(fixtures)){
+        const f=board();
+        f.eda.pcb_PrimitiveArc=gettersFor([]);f.eda.pcb_PrimitivePolyline=gettersFor([]);
+        configure(f);
+        const r=await f.route([{...track(point(5,5),point(15,5)),route_constraints:{min_outline_gap_mil:0}}]);
+        assert.equal(r.state,"blocked",detail);
+        assert.equal(r.next_index,null);
+        assert.deepEqual(r.steps[0].route_constraints.outline,{state:"unverified",reason:"single_outline_unverified",detail,
+            requested_gap_mil:0,outline_id:null,vertex_count:0,nominal_gap_mil:null,basis:"copper_outer_edge_to_single_outline_centerline"});
+    }
 });
 test("the real preview and apply both reject a stale remote endpoint before native create",async()=>{
     const f=board(),a=point(10,10),b=point(40,10),z=point(80,10);

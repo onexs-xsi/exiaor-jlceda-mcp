@@ -56,8 +56,9 @@ return readPcb(async()=>{
                 changes.some(c=>c.route_constraints?.min_foreign_copper_gap_mil!=null));
             if (!inventory) return {issue:"workflow_unavailable",stage:diagnostic.stage};
             if (inventory.obs.length*changes.length>400000) return {issue:"workflow_size"};
+            const outlineDiagnostic={};
             const outline=changes.some(c=>c.route_constraints?.min_outline_gap_mil!=null)?
-                await pcbRouteOutline(initial.source,inventory):null;
+                await pcbRouteOutline(initial.source,inventory,outlineDiagnostic):null;
             const planned=changes.map((c,i)=>({...pcbRouteProposed(c),trusted:true,type:"planned",index:i}));
             for (const [i,c] of changes.entries()) {
                 const id=q.completed_ids[i]??null,match=id===null?[]:
@@ -84,7 +85,7 @@ return readPcb(async()=>{
                     if(relation.blocked || Math.abs(i-j)>1) reason="planned_step_overlap_crossing_or_nonadjacent_contact";
                 }
                 if (reason) status="blocked";
-                const constraints=pcbCheckRouteConstraints(c,inventory,outline);
+                const constraints=pcbCheckRouteConstraints(c,inventory,outline,outlineDiagnostic);
                 if(constraints && !constraints.met) {reason??="requested_route_constraint_not_met";status="blocked";}
                 steps.push({index:i,kind:c.kind,from_layer,to_layer,geometry:c.kind==="add_via"?{at:c.at,diameter:c.diameter,
                     hole_diameter:c.hole_diameter}:{start:c.start,end:c.end,line_width:c.line_width},

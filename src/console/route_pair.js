@@ -125,6 +125,9 @@
       sequence.push(transitions);
       const full=r.steps===r.bound_prefix;
       if(r.all_steps_corroborated&&(r.issues.length||r.state!==(full?'complete':'ready')))return null;
+      const edgeNotes=r.issues.some(s=>s?.outline_reason==='single_outline_unverified'||s?.outline_detail!=null)?
+        (typeof window==='undefined'?require('./pcb_steps.js'):window.pcbSteps)?.outlineIssueMessages(r.issues):[];
+      if(!edgeNotes)return null;
       clear&&=r.all_steps_corroborated;
       if(!full&&!next){
         const args={project:a.project,project_id:a.project_id,pcb_id:a.pcb_id,window_id:v.editor.window_id,
@@ -137,7 +140,7 @@
         '平行覆盖 '+distance(parallel.covered_mil[i])],[l.layer+' 层起步',
         ...transitions.map(([a,b])=>'贯穿孔 '+a+' → '+b)],[
         r.all_steps_corroborated?'本次轨迹已核对':'仍需单线复核',
-        ...r.issues.map(s=>uint(s?.index)&&s.index<r.steps?'第 '+(s.index+1)+' 步需复核':'未识别的步骤')]]);
+        ...r.issues.map(s=>uint(s?.index)&&s.index<r.steps?'第 '+(s.index+1)+' 步需复核':'未识别的步骤'),...edgeNotes]]);
     }
     const matched=a.lanes[0].layer===a.lanes[1].layer&&same(sequence[0],sequence[1]);
     const total=v.lanes[0].steps*v.lanes[1].steps;

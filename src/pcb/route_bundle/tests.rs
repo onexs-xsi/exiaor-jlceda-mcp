@@ -133,4 +133,19 @@ fn ready_is_insufficient_without_owner_local_identity_and_the_expected_prefix() 
     assert!(q.lane_observation(0, &d.points[0], &r).unwrap().0);
     r["steps"][0]["route_constraints"]["end_pad"]["source_local_id"] = json!("different");
     assert!(!q.lane_observation(0, &d.points[0], &r).unwrap().0);
+    r["steps"][0]["route_constraints"]["end_pad"]["source_local_id"] = json!("p0");
+    r["state"] = json!("blocked");
+    r["next"] = Value::Null;
+    let s = &mut r["steps"][0];
+    s["status"] = json!("blocked");
+    s["reason"] = json!("requested_route_constraint_not_met");
+    s["route_constraints"]["met"] = json!(false);
+    s["route_constraints"]["outline"] = json!({"state":"unverified","reason":"single_outline_unverified","detail":"outline_read_failed"});
+    let (clear, lane) = q.lane_observation(0, &d.points[0], &r).unwrap();
+    assert!(!clear);
+    assert_eq!(lane["issues"][0]["outline_detail"], "outline_read_failed");
+    assert_eq!(
+        lane["issues"][0]["outline_reason"],
+        "single_outline_unverified"
+    );
 }

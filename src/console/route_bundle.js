@@ -70,6 +70,9 @@
         r.minimum_reported_outline_gap_mil!==null&&!Number.isFinite(r.minimum_reported_outline_gap_mil)||
         r.corroborated&&(r.issues.length||r.board_state!==(prefix.length===count?'complete':'ready')))return null;
       for(const id of prefix){if(!text(id)||ids.has(id))return null;ids.add(id);}
+      const edgeNotes=r.issues.some(x=>x.outline_reason==='single_outline_unverified'||x.outline_detail!=null)?
+        (typeof window==='undefined'?require('./pcb_steps.js'):window.pcbSteps)?.outlineIssueMessages(r.issues):[];
+      if(!edgeNotes)return null;
       all&&=r.corroborated;
       if(!next&&prefix.length<count){
         const args={project:a.project,project_id:a.project_id,window_id:v.editor.window_id,pcb_id:a.pcb_id,
@@ -81,7 +84,7 @@
       }
       rows.push([[l.net,'线宽 '+distance(l.line_width)],[distance(r.planar_length_mil),count+' 个线段'],
         [prefix.length+' / '+count+' 段已绑定',r.corroborated?'单线已核对':'需检查原生读回'],
-        ['板边最小已报告值 '+(r.minimum_reported_outline_gap_mil===null?'未知':distance(r.minimum_reported_outline_gap_mil))]]);
+        ['板边最小已报告值 '+(r.minimum_reported_outline_gap_mil===null?'未知':distance(r.minimum_reported_outline_gap_mil)),...edgeNotes]]);
     }
     // Reconstruct the selected shared bend window from the submitted banks;
     // a plausible but independently shifted lane is a different proposal.

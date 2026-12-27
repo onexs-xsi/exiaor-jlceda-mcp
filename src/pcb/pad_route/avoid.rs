@@ -32,16 +32,7 @@ pub(super) const SCRIPT: &str = concat!(
 
 // Only return a host diagnostic from this closed set, never an exception or record payload.
 pub(super) fn outline_detail(row: &Value) -> bool {
-    matches!(
-        row["detail"].as_str(),
-        Some(
-            "outline_missing"
-                | "outline_unsupported"
-                | "outline_structure_unverified"
-                | "outline_source_mismatch"
-                | "outline_read_failed"
-        )
-    )
+    crate::pcb::workflow::known_outline_detail(row)
 }
 
 pub(super) fn validate(plan: &Value) -> Result<(), Problem> {

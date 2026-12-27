@@ -303,7 +303,10 @@ impl Inspect {
                 let insufficient=["start_pad","end_pad"].into_iter().zip([&l.start_pad,&l.end_pad])
                     .any(|(k,p)|!bound_pad(&s["route_constraints"][k],p,&l.net));
                 (!matches!(s["status"].as_str(),Some("bound"|"pending"))||s["route_constraints"]["met"]!=true||insufficient)
-                    .then(||json!({"index":s["index"],"status":s["status"],"reason":s["reason"].as_str()
+                    .then(||json!({"index":s["index"],"status":s["status"],
+                        "outline_state":s["route_constraints"]["outline"]["state"],
+                        "outline_reason":s["route_constraints"]["outline"]["reason"],
+                        "outline_detail":s["route_constraints"]["outline"]["detail"],"reason":s["reason"].as_str()
                         .or(if insufficient{Some("pad_source_unverified")}else{None})}))
             }).collect();
             lanes.push(json!({"index":i,"net":l.net,"state":r["state"],"all_steps_corroborated":clear,

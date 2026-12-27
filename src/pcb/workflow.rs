@@ -228,6 +228,18 @@ fn foreign_gap_evidence(r: &Value, minimum: &Value) -> Option<bool> {
     (shown_below <= below && examples.len() as u64 - shown_below <= unknown)
         .then_some(expected.0 == "met")
 }
+pub(super) fn known_outline_detail(row: &Value) -> bool {
+    matches!(
+        row["detail"].as_str(),
+        Some(
+            "outline_missing"
+                | "outline_unsupported"
+                | "outline_structure_unverified"
+                | "outline_source_mismatch"
+                | "outline_read_failed"
+        )
+    )
+}
 pub(super) fn constraints_match(row: &Value, c: &Value, net: &Value) -> bool {
     if !same_host_value(&row["requested"], c) {
         return false;
@@ -264,8 +276,18 @@ pub(super) fn constraints_match(row: &Value, c: &Value, net: &Value) -> bool {
     }
     if let Some(minimum) = c.get("min_outline_gap_mil") {
         let r = &row["outline"];
+        let diagnostic_ok = if r["reason"] == "single_outline_unverified" {
+            r["state"] == "unverified"
+                && known_outline_detail(r)
+                && r.get("outline_id") == Some(&Value::Null)
+                && r["vertex_count"] == 0
+                && r.get("nominal_gap_mil") == Some(&Value::Null)
+        } else {
+            r.get("detail").is_none()
+        };
         if !same_host_value(&r["requested_gap_mil"], minimum)
             || r["basis"] != "copper_outer_edge_to_single_outline_centerline"
+            || !diagnostic_ok
         {
             return false;
         }

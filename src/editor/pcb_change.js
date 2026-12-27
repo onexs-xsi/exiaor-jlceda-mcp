@@ -1157,8 +1157,9 @@ const inspectChange = async (c, source) => {
         const inventory=await pcbRoutingInventory(src,c.net,{},c.route_constraints?.min_foreign_copper_gap_mil!=null);
         if (!inventory || pcbRouteReview(c,inventory).blocked) return {issue:"pcb_route_uncertain"};
         if(c.route_constraints){
-            const outline=c.route_constraints.min_outline_gap_mil!=null?await pcbRouteOutline(src,inventory):null;
-            routeEvidence=pcbCheckRouteConstraints(c,inventory,outline);
+            const outlineDiagnostic={};
+            const outline=c.route_constraints.min_outline_gap_mil!=null?await pcbRouteOutline(src,inventory,outlineDiagnostic):null;
+            routeEvidence=pcbCheckRouteConstraints(c,inventory,outline,outlineDiagnostic);
             if(!routeEvidence?.met) return {issue:"pcb_route_constraints"};
         }
     }

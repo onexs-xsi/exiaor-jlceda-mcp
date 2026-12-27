@@ -74,6 +74,14 @@ test('a constrained route carries one reviewed step, requires its full evidence 
   const pinnedReview=route.apply(pinnedStep,target,preview,{id:'pcb.apply',args:{request:args,plan_id}},1000);
   assert.equal(route.resume(pinnedReview,pinnedReview.args,value).expected_revision,value.after_revision);
   assert.equal(route.resume(reviewed,reviewed.args,{...value,verified:false}),null);
+  const blocked=structuredClone(v);
+  blocked.state='blocked';blocked.next=null;
+  const row=blocked.steps[0];
+  row.status='blocked';row.reason='requested_route_constraint_not_met';row.route_constraints.met=false;
+  Object.assign(row.route_constraints.outline,{state:'unverified',outline_id:null,vertex_count:0,nominal_gap_mil:null,
+    reason:'single_outline_unverified',detail:'outline_missing'});
+  assert.match(JSON.stringify(route.workflowResult('pcb.route',blocked,a).rows),/未找到板框.*pcb\.inspect/);
+  assert.equal(route.target('pcb.route',blocked,a,a,target),null);
   constraints.start_pad.observed_net='GND';
   assert.equal(route.target('pcb.route',v,a,a,target),null);
 });

@@ -152,6 +152,21 @@ fn only_bound_prefixes_can_advance_the_second_lane_changes_suppress_the_handoff(
         "pad_source_unverified"
     );
     assert!(disputed["next"].is_null());
+    let mut without_outline = observed(&q, 1);
+    without_outline["state"] = json!("blocked");
+    without_outline["next"] = Value::Null;
+    let s = &mut without_outline["steps"][0];
+    s["status"] = json!("blocked");
+    s["reason"] = json!("requested_route_constraint_not_met");
+    s["route_constraints"]["met"] = json!(false);
+    s["route_constraints"]["outline"] = json!({"state":"unverified","reason":"single_outline_unverified","detail":"outline_missing"});
+    let blocked = q
+        .result([observed(&q, 0), without_outline], pair.clone())
+        .unwrap();
+    let issue = &blocked["lanes"][1]["issues"][0];
+    assert_eq!(issue["outline_reason"], "single_outline_unverified");
+    assert_eq!(issue["outline_detail"], "outline_missing");
+    assert!(blocked["next"].is_null());
     let mut bad = observed(&q, 0);
     bad["steps"][0]["status"] = json!("needs_binding");
     assert!(q.result([bad, observed(&q, 1)], pair.clone()).unwrap()["next"].is_null());

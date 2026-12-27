@@ -233,7 +233,7 @@ test('多网试排只能带入对应的只读复核表单，保留同层预留�
   assert.equal(m.rows[1][2][0],'1 条 · 2 段');
   const missing=structuredClone(v);
   Object.assign(missing.items[1],{reason:'single_outline_unverified',detail:'outline_missing'});
-  assert.match(workflowResult(id,missing,a).rows[1][3][1],/第 11 层未见板框/);
+  assert.match(workflowResult(id,missing,a).rows[1][3][1],/未找到板框.*pcb\.inspect/);
   const next=groupRoutes(id,v,a,a,context);
   assert.deepEqual(next,[{index:0,route:v.items[0].route}]);
   assert.ok(Object.isFrozen(next[0].route.args.steps));

@@ -231,7 +231,8 @@ impl Inspect {
                 issues.push(json!({"step_index":j,"status":s["status"],
                 "reason":s["reason"].as_str().unwrap_or("endpoint_or_clearance_unconfirmed"),
                 "start_pad_confirmed":bound("start_pad",&l.start_pad,l.start),"end_pad_confirmed":bound("end_pad",&l.end_pad,l.end),
-                "outline_state":c["outline"]["state"].as_str(),"foreign_copper_state":copper["state"].as_str(),
+                "outline_state":c["outline"]["state"].as_str(),"outline_reason":c["outline"]["reason"].as_str(),
+                "outline_detail":c["outline"]["detail"].as_str(),"foreign_copper_state":copper["state"].as_str(),
                 "below_minimum":copper["below_minimum"].as_u64(),"unverified_candidates":copper["unverified_candidates"].as_u64(),
                 "blocking_contact_examples":contacts,"foreign_copper_examples":foreign}));
             }

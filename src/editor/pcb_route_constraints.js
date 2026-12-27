@@ -204,13 +204,17 @@ const pcbForeignCopper=(c,inventory,gap)=>{
         modeled_pairs,envelope_exclusions,below_minimum,unverified_candidates,examples,
         examples_omitted:below_minimum+unverified_candidates-examples.length};
 };
-const pcbCheckRouteConstraints=(c,inventory,outline)=>{
+const pcbCheckRouteConstraints=(c,inventory,outline,outlineDiagnostic)=>{
     const q=c.route_constraints;
     if(!q) return null;
     const result={requested:q};
     if(q.start_pad) result.start_pad=pcbRouteAnchorCheck(q.start_pad,inventory,c.net);
     if(q.end_pad) result.end_pad=pcbRouteAnchorCheck(q.end_pad,inventory,c.net);
-    if(q.min_outline_gap_mil!=null) result.outline=pcbRouteEdgeCheck(c,outline,q.min_outline_gap_mil);
+    if(q.min_outline_gap_mil!=null){
+        result.outline=pcbRouteEdgeCheck(c,outline,q.min_outline_gap_mil);
+        if(result.outline.reason==="single_outline_unverified" && outlineDiagnostic?.detail)
+            result.outline.detail=outlineDiagnostic.detail;
+    }
     if(q.min_foreign_copper_gap_mil!=null)result.foreign_copper=pcbForeignCopper(c,inventory,q.min_foreign_copper_gap_mil);
     result.met=[result.start_pad,result.end_pad,result.outline,result.foreign_copper].filter(Boolean).every(r=>r.state==="met");
     return result;

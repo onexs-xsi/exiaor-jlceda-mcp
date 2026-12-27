@@ -157,8 +157,10 @@
           if(!precise(edge.outline_id) || !Number.isFinite(edge.nominal_gap_mil) ||
              edge.nominal_gap_mil+1e-8<edge.requested_gap_mil)return null;
         }else met=false;
+        const cause=edge.reason==='single_outline_unverified'?outlineMessage(edge.detail):reasons[edge.reason];
+        if(edge.reason==='single_outline_unverified'?edge.state!=='unverified'||!cause:edge.detail!=null)return null;
         const dist=Number.isFinite(edge.nominal_gap_mil)?Number(edge.nominal_gap_mil.toFixed(4))+' mil':'未核实';
-        detail.push('板边净距 '+dist+(edge.state==='met'?'':' · '+(reasons[edge.reason]??'未通过')));
+        detail.push('板边净距 '+dist+(edge.state==='met'?'':' · '+(cause??'未通过')));
       }else if(edge!=null)return null;
       if(restrictions[copperGap]!=null){
         if(!foreignGap(e.foreign_copper,restrictions[copperGap],detail))return null;
@@ -342,15 +344,28 @@
     return a;
   }
   const outlineReasons={
-    outline_missing:'第 11 层未见板框，请先确认板框图元',
-    outline_unsupported:'板框使用了当前尚未支持的图元或路径',
-    outline_structure_unverified:'无法核实板框为单一闭合轮廓',
-    outline_source_mismatch:'板源与编辑器报告的板框不一致',
-    outline_read_failed:'未能完整读取板框'
+    outline_missing:'未找到板框。请用 pcb.inspect 的 outline 视图核对当前 PCB 的第 11 层。',
+    outline_unsupported:'第 11 层含不支持的板框图元或路径。请在 outline 视图核对线、弧和多段线类型。',
+    outline_structure_unverified:'无法核实单一闭合板框。请核对轮廓数量、闭合处、重复点和自交。',
+    outline_source_mismatch:'板源与原生图元的板框证据不一致。请重读同一活动 PCB 的 outline 视图，核对数量与图元 ID。',
+    outline_read_failed:'未能完整读取板框。请确认活动窗口与 PCB 后重读 pcb.inspect 的 outline 视图。'
   };
+  function outlineMessage(detail){
+    return typeof detail==='string'&&Object.hasOwn(outlineReasons,detail)?outlineReasons[detail]:null;
+  }
+  function outlineIssueMessages(issues){
+    const notes=new Set();
+    for(const row of issues){
+      if(row?.outline_reason==='single_outline_unverified'){
+        const message=outlineMessage(row.outline_detail);
+        if(!message||row.outline_state!=='unverified')return null;
+        notes.add(message);
+      }else if(row?.outline_detail!=null)return null;
+    }
+    return [...notes];
+  }
   function planReason(row){
-    return row.reason==='single_outline_unverified'&&Object.hasOwn(outlineReasons,row.detail)?
-      outlineReasons[row.detail]:planReasons[row.reason];
+    return row.reason==='single_outline_unverified'?outlineMessage(row.detail):planReasons[row.reason];
   }
   const planStates={planning_unverified:'资料不足',no_candidate:'未找到通道',search_limit:'已达搜索上限'};
   const planReasons={inventory_or_layer_unverified:'铜层或图元清单未核实',single_outline_unverified:'无法核对单一板框',
@@ -488,7 +503,7 @@
           (p.multilayer?' · '+viaDetails.length+' 个贯穿孔':''),
           '两端焊盘 '+[r.draft.start_pad.number,r.draft.end_pad.number].map(show).join(' → '),...viaDetails];
       }else{
-        if(!Object.hasOwn(planStates,r.state)||!Object.hasOwn(planReasons,r.reason)||r.route!==null||r.draft!==null||
+        if(!Object.hasOwn(planStates,r.state)||!Object.hasOwn(planReasons,r.reason)||!planReason(r)||r.route!==null||r.draft!==null||
            r.planning!=null&&(r.planning.state!==r.state||r.planning.reason!==r.reason||r.planning.drc_run!==false||
              (p.multilayer?!layerPlan(r.planning,p.multilayer,false):r.planning.method!=='bounded_orthogonal_envelopes')))return null;
         status=[planStates[r.state],planReason(r)];
@@ -534,7 +549,7 @@
           !uint(plan.states_examined)||!uint(plan.rounds)||!uint(plan.obstacles)||plan.drc_run!==false)return null;
       if(v.state!=='ready'){
         const labels=planStates,why=planReasons;
-        if(!Object.hasOwn(labels,v.state)||!Object.hasOwn(why,plan.reason)||v.route!==null||v.next!==null||v.draft!==null)return null;
+        if(!Object.hasOwn(labels,v.state)||!Object.hasOwn(why,plan.reason)||!planReason(plan)||v.route!==null||v.next!==null||v.draft!==null)return null;
         return {m:{title:'焊盘避障 · '+labels[v.state],range:layerRange+' · '+show(a.net),
           subject:show(a.project),facts:[...layerFacts,['异网净距',a[copperGap]+' mil'],['障碍范围',plan.obstacles],['已查状态',plan.states_examined]],
           headers:[],rows:[],warnings:[planReason(plan)],notes:['本次没有写入。未运行原生 DRC。']},handoff:null};
@@ -702,7 +717,7 @@
     return deepFreeze(structuredClone(result));
   }
   const workflowResult=(id,v,args)=>(id==='pcb.route_group'?groupDraft(v,args):id==='pcb.arrange'?arrangement(v,args):id==='pcb.route_pads'?padDraft(v,args):read(id,v,args))?.m??null;
-  const api={workflowResult,groupRoutes,padRouteTarget,arrangementTarget,padRouteFromMap,target,check,apply,valid,resume,copperReadback};
+  const api={workflowResult,groupRoutes,padRouteTarget,arrangementTarget,padRouteFromMap,target,check,apply,valid,resume,copperReadback,outlineIssueMessages};
   if(typeof window==='undefined')module.exports=api;
   else window.pcbSteps=Object.freeze(api);
 })();
