@@ -71,6 +71,72 @@ fn validate_one_contact_per_number_without_crossing_pad_edges() {
 }
 
 #[test]
+fn pad_grid_preserves_integer_json_and_rejects_off_grid_values_without_rounding() {
+    let mut original = example();
+    original["terminals"][0]["direction"] = json!("undefined");
+    let old: Preview = serde_json::from_value(original.clone()).unwrap();
+    assert_eq!(json!(old), original);
+    let mut as_floats = original.clone();
+    as_floats["terminals"][0]["pad_x"] = json!(-30.0);
+    as_floats["terminals"][0]["pad_y"] = json!(-0.0);
+    let normalized: Preview = serde_json::from_value(as_floats).unwrap();
+    assert_eq!(json!(normalized), original);
+    assert_eq!(
+        digest(&old.layout().unwrap()),
+        digest(&normalized.layout().unwrap())
+    );
+
+    for (key, value) in [
+        ("pad_x", -30.0001),
+        ("pad_y", 0.0001),
+        ("pad_width", 19.6851),
+        ("pad_height", 25.5909),
+        ("pad_x", 100000.001),
+        ("pad_height", 10000.001),
+        ("pad_width", 0.999),
+    ] {
+        let mut changed = original.clone();
+        changed["terminals"][0][key] = json!(value);
+        let r: Preview = serde_json::from_value(changed).unwrap();
+        assert!(r.layout().is_err(), "{key} = {value}");
+    }
+    original["terminals"][0]["pin_y"] = json!(10.001);
+    assert!(serde_json::from_value::<Preview>(original).is_err());
+}
+
+#[test]
+fn thousandth_mil_edges_count_corner_contact_and_preserve_one_tick_clearance() {
+    let mut args = example();
+    for (i, x, y) in [(0usize, -9.842, -12.795), (1, 9.843, 12.796)] {
+        let t = &mut args["terminals"][i];
+        t["pad_x"] = json!(x);
+        t["pad_y"] = json!(y);
+        t["pad_width"] = json!(19.685);
+        t["pad_height"] = json!(25.591);
+    }
+    let touching: Preview = serde_json::from_value(args.clone()).unwrap();
+    assert!(touching.layout().is_err());
+    args["terminals"][1]["pad_x"] = json!(9.844);
+    let separated: Preview = serde_json::from_str(&args.to_string()).unwrap();
+    let s = snapshot(&separated);
+    assert_eq!(s.layout[0]["pad_y"], -12.795);
+    assert_eq!(s.layout[1]["pad_width"], 19.685);
+    assert_eq!(s.layout[1]["pad_height"], 25.591);
+    let normalized: Preview =
+        serde_json::from_str(&serde_json::to_string(&separated).unwrap()).unwrap();
+    assert_eq!(
+        normalized.plan(&snapshot(&normalized), 1000),
+        separated.plan(&s, 1000)
+    );
+    args["terminals"][1]["pad_x"] = json!(9.845);
+    let moved: Preview = serde_json::from_value(args).unwrap();
+    assert_ne!(
+        moved.plan(&snapshot(&moved), 1000),
+        separated.plan(&s, 1000)
+    );
+}
+
+#[test]
 fn plan_and_receipt_bind_both_geometry_and_library_identity() {
     let request: Preview = serde_json::from_value(example()).unwrap();
     let mut s = snapshot(&request);

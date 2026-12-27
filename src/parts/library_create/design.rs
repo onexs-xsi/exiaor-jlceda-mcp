@@ -4,7 +4,7 @@ use crate::{
     parts::{library::text, part},
 };
 use rmcp::schemars;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -42,6 +42,32 @@ impl Direction {
     }
 }
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(transparent)]
+struct Mil(f64);
+
+impl Mil {
+    fn scaled(self) -> i64 {
+        (self.0 * 1000.0).round() as i64
+    }
+
+    fn valid(self, min: f64, max: f64) -> bool {
+        (min..=max).contains(&self.0) && self.scaled() as f64 / 1000.0 == self.0
+    }
+}
+
+// Keep integer plans and digests byte-compatible with the original records
+// and with JSON.stringify, including negative zero.
+impl Serialize for Mil {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.0.fract() == 0.0 && self.0.abs() <= 100000.0 {
+            serializer.serialize_i64(self.0 as i64)
+        } else {
+            serializer.serialize_f64(self.0)
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Terminal {
@@ -58,18 +84,18 @@ pub(super) struct Terminal {
     /// Pin connection Y relative to the centred symbol, in 10 mil units.
     #[schemars(range(min = -5000, max = 5000))]
     pin_y: i32,
-    /// Top copper rectangular pad centre X, in mil relative to the footprint origin.
-    #[schemars(range(min = -100000, max = 100000))]
-    pad_x: i32,
-    /// Top copper rectangular pad centre Y, in mil relative to the footprint origin.
-    #[schemars(range(min = -100000, max = 100000))]
-    pad_y: i32,
-    /// Rectangular copper width in mil.
-    #[schemars(range(min = 1, max = 10000))]
-    pad_width: i32,
-    /// Rectangular copper height in mil.
-    #[schemars(range(min = 1, max = 10000))]
-    pad_height: i32,
+    /// Top copper pad centre X relative to the footprint origin, in mil on a 0.001 mil grid.
+    #[schemars(with = "f64", range(min = -100000, max = 100000), extend("multipleOf" = 0.001))]
+    pad_x: Mil,
+    /// Top copper pad centre Y relative to the footprint origin, in mil on a 0.001 mil grid.
+    #[schemars(with = "f64", range(min = -100000, max = 100000), extend("multipleOf" = 0.001))]
+    pad_y: Mil,
+    /// Rectangular copper width in mil on a 0.001 mil grid.
+    #[schemars(with = "f64", range(min = 1, max = 10000), extend("multipleOf" = 0.001))]
+    pad_width: Mil,
+    /// Rectangular copper height in mil on a 0.001 mil grid.
+    #[schemars(with = "f64", range(min = 1, max = 10000), extend("multipleOf" = 0.001))]
+    pad_height: Mil,
 }
 
 impl Terminal {
@@ -82,15 +108,21 @@ impl Terminal {
             && text(&self.name, 64)
             && self.name.trim() == self.name
             && !self.name.contains('|')
-            && (-100000..=100000).contains(&self.pad_x)
-            && (-100000..=100000).contains(&self.pad_y)
-            && (1..=10000).contains(&self.pad_width)
-            && (1..=10000).contains(&self.pad_height)
+    }
+
+    fn valid_pad(&self) -> bool {
+        self.pad_x.valid(-100000.0, 100000.0)
+            && self.pad_y.valid(-100000.0, 100000.0)
+            && self.pad_width.valid(1.0, 10000.0)
+            && self.pad_height.valid(1.0, 10000.0)
     }
 
     fn touches(&self, other: &Self) -> bool {
-        2 * self.pad_x.abs_diff(other.pad_x) <= (self.pad_width + other.pad_width) as u32
-            && 2 * self.pad_y.abs_diff(other.pad_y) <= (self.pad_height + other.pad_height) as u32
+        // Compare doubled distances so odd dimensions keep their half-grid edges.
+        2 * (self.pad_x.scaled() - other.pad_x.scaled()).abs()
+            <= self.pad_width.scaled() + other.pad_width.scaled()
+            && 2 * (self.pad_y.scaled() - other.pad_y.scaled()).abs()
+                <= self.pad_height.scaled() + other.pad_height.scaled()
     }
 }
 
@@ -151,7 +183,12 @@ impl Preview {
                 || t.pin_y.unsigned_abs() >= (self.body_height / 2) as u32
             {
                 return Err(invalid(
-                    "Each terminal needs a unique alphanumeric or underscore number, a readable name, a distinct pin inside its side and bounded pad dimensions.",
+                    "Each terminal needs a unique alphanumeric or underscore number, a readable name and a distinct pin inside its side.",
+                ));
+            }
+            if !t.valid_pad() {
+                return Err(invalid(
+                    "Use the exact 0.001 mil grid for pad centers within ±100000 mil and widths and heights from 1 through 10000 mil.",
                 ));
             }
             if self.terminals[..index].iter().any(|other| t.touches(other)) {

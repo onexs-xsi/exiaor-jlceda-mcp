@@ -144,7 +144,7 @@ test('a continuation button is single-use and rechecks edits, returned IDs and a
   }
 });
 
-test('terminal rows round-trip optional fields and reject a fractional pad position',()=>{
+test('pad fields preserve 0.001 mil values while symbol pin Y remains an integer',()=>{
   const {root,window}=dom();
   const data=structuredClone(base.terminals);
   delete data[0].direction;
@@ -152,9 +152,112 @@ test('terminal rows round-trip optional fields and reject a fractional pad posit
   root.append(row.label);
   assert.deepEqual(JSON.parse(JSON.stringify(row.value())),data);
   const input=findAll(root,n=>n.localName==='input' && n.value==='-40')[0];
-  input.value='1.5';
+  for(const value of ['1.5','-19.685','-100000','100000','0.001']){
+    input.value=value;
+    assert.equal(row.value()[0].pad_x,Number(value));
+  }
+  for(const value of ['1.0001','9.99999999999999999','1e-4','Infinity','100000.001','-100000.001']){
+    input.value=value;
+    assert.throws(()=>row.value(),/mil/);
+  }
+  input.value='-40';
+  const size=findAll(root,n=>n.localName==='input'&&n.inputMode==='decimal'&&n.value==='40')[0];
+  size.value='39.975';
+  assert.equal(row.value()[0].pad_width,39.975);
+  size.value='0.999';
+  assert.throws(()=>row.value(),/mil/);
+  size.value='1';
+  const pin=findAll(root,n=>n.localName==='input'&&n.inputMode!=='decimal'&&n.value==='0')[0];
+  pin.value='0.5';
   assert.throws(()=>row.value(),/整数/);
   assert.throws(()=>window.libraryCreate.terminals([{other:1}]),/JSON/);
+});
+
+test('fractional pads preserve preview identity and continuation; off-grid values cannot be applied',()=>{
+  const r=structuredClone(base);
+  Object.assign(r.terminals[0],{pad_x:-99999.999,pad_y:0.001,pad_width:1.001,pad_height:9999.999});
+  Object.assign(r.terminals[1],{pad_x:100000,pad_y:-100000,pad_width:10000,pad_height:1});
+  const v={...read,request:r,layout:api.geometry(r)};
+  assert.match(JSON.stringify(api.preview(v,r).rows),/-99999\.999/);
+  const sent={request:r,plan_id};
+  assert.deepEqual(api.resume(paused,sent,project).args.terminals,r.terminals);
+  const changed=structuredClone(v);
+  changed.layout[0].pad_width=1.002;
+  assert.equal(api.preview(changed,r),null);
+  for(const delta of [{pad_x:0.0001},{pad_y:1.00001},{pad_y:100000.001},{pad_x:NaN},
+      {pad_width:1.0005},{pad_width:10000.001},{pad_height:Infinity},{pad_width:'1.001'},{pad_height:0.999},
+      {pin_y:0.001}]){
+    const bad=structuredClone(r);
+    Object.assign(bad.terminals[0],delta);
+    assert.throws(()=>api.geometry(bad));
+    assert.equal(api.resume(paused,{request:bad,plan_id},project),null);
+  }
+});
+
+test('scaled integers reject a touching pad at either axis and preserve a single grid gap',()=>{
+  for(const axis of ['pad_x','pad_y']){
+    const r=structuredClone(base);
+    for(const t of r.terminals)Object.assign(t,{pad_width:1.002,pad_height:1.002,pad_x:0,pad_y:0});
+    r.terminals[0][axis]=1.001;
+    r.terminals[1][axis]=2.003;
+    assert.throws(()=>api.geometry(r),/接触/);
+    r.terminals[1][axis]=2.004;
+    assert.equal(api.geometry(r).length,2);
+    r.terminals[1][axis]=2.002;
+    assert.throws(()=>api.geometry(r),/重叠/);
+  }
+});
+
+function assistant(data,confirm){
+  const path=require.resolve('./library_create.js');
+  const {root,window}=createDom('document.createElementNS=(_,tag)=>document.createElement(tag);\n'+readFileSync(path,'utf8'),path);
+  const commits=[];
+  root.append(window.libraryCreate.designer({read:()=>data,active:()=>true,confirm,
+    commit:next=>commits.push(JSON.parse(JSON.stringify(next)))}));
+  const pitch=findAll(root,n=>n.attributes.get('aria-label')==='同列焊盘脚距')[0];
+  return {root,pitch,commits,apply:named(root,'带入焊盘 Y')};
+}
+test('dual-column spacing quantizes each offset from the centre without accumulating pitch error',async()=>{
+  for(const [pitch,top,near] of [['0.5',29.528,9.843],['0.65',38.386,12.795],['1.27',75,25]]){
+    const input=api.template({...project,supplier_part:'C001'},'eight');
+    input.terminals.forEach(t=>{t.pad_height=12.345;t.pad_width=31.111;});
+    input.terminals.reverse();
+    const original=structuredClone(input);
+    const {root,commits,apply,pitch:control}=assistant(input,async()=>true);
+    control.value=pitch;
+    await control.fire('input');
+    assert.equal(commits.length,0);
+    await apply.fire();
+    assert.equal(commits.length,1);
+    const expected=[top,near,-near,-top,-top,-near,near,top];
+    assert.deepEqual(commits[0],{...original,terminals:original.terminals.map(t=>({...t,pad_y:expected[Number(t.number)-1]}))});
+    assert.deepEqual(input,original);
+    assert.doesNotThrow(()=>api.geometry(commits[0]));
+    assert.match(root.textContent,/标称脚距/);
+    assert.equal(findAll(root,n=>n.localName==='svg').length,2);
+  }
+});
+test('spacing is opt-in and preserves edited, resumed and incompatible layouts',async()=>{
+  for(const scenario of ['cancel','drift','spacing','clash','uneven','resume','single']){
+    const data=api.template(project,scenario==='single'?'pair':'four');
+    if(scenario!=='clash')for(const t of data.terminals)t.pad_height=10;
+    if(scenario==='uneven')data.terminals[0].pad_x+=0.001;
+    if(scenario==='resume')data.continue_plan_id=plan_id;
+    const original=structuredClone(data);
+    let asked=0;
+    const {root,commits,apply,pitch}=assistant(data,async()=>{
+      asked++;
+      if(scenario==='drift')data.terminals[0].name='修改';
+      if(scenario==='spacing')pitch.value='1.27';
+      return scenario!=='cancel';
+    });
+    pitch.value='0.5';
+    await apply.fire();
+    assert.equal(commits.length,0);
+    assert.equal(asked,['cancel','drift','spacing'].includes(scenario)?1:0);
+    if(scenario==='clash')assert.match(root.textContent,/接触或重叠/);
+    if(scenario!=='drift')assert.deepEqual(data,original);
+  }
 });
 
 test('a delayed template confirmation cannot overwrite newer edits',async()=>{

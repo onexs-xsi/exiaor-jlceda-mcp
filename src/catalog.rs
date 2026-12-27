@@ -998,8 +998,8 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::parts::library_create::Preview>(
             "parts.create_preview",
             Channel::Cli,
-            "Design one project-library device. Supply an active schematic page, library_id=project, a symbol body and pins in 10 mil units and rectangular top SMD pads in mil. Pair one pin per pad. For a verified checkpoint after an interruption, repeat the unchanged design with continue_plan_id to inspect the previous objects. Check conflicts and return layout, exact request and ten-minute plan. No creation, placement or save.",
-            "project library device create preview custom part symbol footprint resume 引脚 焊盘 自建器件 工程库建件 新建工程库器件 自定义器件 新建符号 新建封装 预览自建器件 继续建件 续建设计",
+            "Design one project-library device. Supply an active schematic page, library_id=project, a symbol body and pins in 10 mil units and rectangular top SMD pads in mil on a 0.001 mil grid. Pair one pin per pad. For a verified checkpoint after an interruption, repeat the unchanged design with continue_plan_id to inspect the previous objects. Check conflicts and return layout, exact request and ten-minute plan. No creation, placement or save.",
+            "project library device create preview custom part 细脚距 贴片封装 双列焊盘 symbol footprint resume 引脚 焊盘 自建器件 工程库建件 新建工程库器件 自定义器件 新建符号 新建封装 预览自建器件 继续建件 续建设计",
             &[
                 "editor",
                 "page_id",

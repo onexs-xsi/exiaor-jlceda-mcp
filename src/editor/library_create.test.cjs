@@ -18,7 +18,7 @@ const layout=[
         pad_x:20,pad_y:-5,pad_width:20,pad_height:30}
 ];
 
-function fixture(){
+function fixture(padGeometry=layout){
     const project={uuid:"p",friendlyName:"示例",teamUuid:"team"};
     const query={library_id:"project",page_id:"page",name:"演示器件",designator:"U?",
         body_width:40,body_height:40,pin_length:10};
@@ -67,7 +67,7 @@ function fixture(){
                 x:t.pin_x,y:s.changedPin?0:t.pin_y,rotation:t.pin_rotation,
                 side:i?"right":"left",length:t.length,direction:t.direction}))};
             if(s.delayedPads){s.delayedPads--;return {uuid:key,pads:[]};}
-            return {uuid:key,pads:layout.map((t,i)=>({padId:"p"+i,padNumber:t.number,layerIds:[1],
+            return {uuid:key,pads:padGeometry.map((t,i)=>({padId:"p"+i,padNumber:t.number,layerIds:[1],
                 x:t.pad_x,y:t.pad_y,rotation:0,width:t.pad_width,height:t.pad_height,type:"NORMAL",shape:"RECT"}))};
         }
     });
@@ -148,6 +148,25 @@ test("new singleton assets keep native coordinates and project-search associatio
     assert.deepEqual(body(result.symbol_id,"PIN").map(p=>[p.x,p.y,p.rotation]),[[-30,-10,0],[30,10,180]]);
     assert.deepEqual(body(result.footprint_id,"PAD").map(p=>[p.num,p.centerY]),[["01",5],["02",-5]]);
     assert.equal((await s.preview()).issue,"library_conflict");
+});
+
+test("fractional mil SMD coordinates must survive both source and geometry readback",async()=>{
+    const pads=layout.map((t,i)=>({...t,pad_x:i?9.843:-9.842,pad_y:i?12.796:-12.795,
+        pad_width:15.001,pad_height:25.591}));
+    const s=fixture(pads);
+    const result=await s.apply(null,{layout:pads});
+    assert.equal(result.state,"verified");
+    assert.deepEqual(result.layout,pads);
+    const rows=s.source[result.footprint_id].trim().split("\n")
+        .filter(line=>line.includes('"type":"PAD"'))
+        .map(line=>JSON.parse(line.replace(/\|$/,"").split("||")[1]));
+    assert.deepEqual(rows.map(p=>[p.centerX,p.centerY,p.defaultPad.width,p.defaultPad.height]),
+        [[-9.842,-12.795,15.001,25.591],[9.843,12.796,15.001,25.591]]);
+    const changed=fixture([{...pads[0],pad_width:15},pads[1]]);
+    const stopped=await changed.apply(null,{layout:pads});
+    assert.equal(stopped.state,"unknown");
+    assert.equal(stopped.phase,"verify_footprint");
+    assert.ok(!changed.writes.includes("create_device"));
 });
 
 test("foreign selector, expired approval or changed inventory cannot create anything",async()=>{

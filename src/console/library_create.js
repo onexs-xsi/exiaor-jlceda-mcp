@@ -3,6 +3,12 @@
   const obj = v => v && typeof v === 'object' && !Array.isArray(v);
   const text = v => typeof v === 'string' && !!v.trim();
   const integer = (v,min,max) => Number.isSafeInteger(v) && v>=min && v<=max;
+  const padLimits={pad_x:[-100000,100000],pad_y:[-100000,100000],pad_width:[1,10000],pad_height:[1,10000]};
+  const ticks=v=>Math.round(v*1000);
+  const validPad=(key,v)=>{
+    const [min,max]=padLimits[key];
+    return Number.isFinite(v) && v>=min && v<=max && ticks(v)/1000===v;
+  };
   const hash = v => typeof v==='string' && /^[0-9a-f]{64}$/.test(v);
   const plan = v => typeof v==='string' && /^[1-9]\d{0,19}-[a-f0-9]{64}$/.test(v);
   const asset = v => typeof v==='string' && /^[A-Za-z0-9_-]{1,128}$/.test(v);
@@ -43,7 +49,7 @@
       throw Error('请填写符号本体的偶数宽高（2–10000）和引脚长度（1–10000）。');
     if (!Array.isArray(r.terminals) || !integer(r.terminals.length,1,128))
       throw Error('请添加 1 到 128 个端子。');
-    const seen=new Set(), pins=new Set(), reach=r.body_width/2+r.pin_length;
+    const seen=new Set(), pins=new Set(), pads=[], reach=r.body_width/2+r.pin_length;
     return r.terminals.map((t,i)=>{
       const message='端子 '+(i+1)+' · ';
       if (!obj(t) || !asset(t.number) || !/^[A-Za-z0-9_]{1,32}$/.test(t.number) ||
@@ -54,15 +60,45 @@
           !integer(t.pin_y,-4999,4999) || Math.abs(t.pin_y)>=r.body_height/2 || pins.has(t.side+t.pin_y))
         throw Error(message+'引脚须在对应一侧内，不能重合或位于四角。');
       pins.add(t.side+t.pin_y);
-      if (![t.pad_x,t.pad_y].every(v=>integer(v,-100000,100000)) ||
-          ![t.pad_width,t.pad_height].every(v=>integer(v,1,10000)))throw Error(message+'请检查焊盘中心和宽高。');
-      if (r.terminals.slice(0,i).some(v=>2*Math.abs(t.pad_x-v.pad_x)<=t.pad_width+v.pad_width &&
-          2*Math.abs(t.pad_y-v.pad_y)<=t.pad_height+v.pad_height))throw Error(message+'焊盘与另一端子接触或重叠。');
+      if(!Object.keys(padLimits).every(k=>validPad(k,t[k])))
+        throw Error(message+'焊盘中心须在 ±100000 mil 内，宽高为 1–10000 mil，均须落在 0.001 mil 网格上。');
+      // Twice the centre distance keeps half-grid edges exact, including
+      // touches where subtracting the original floating values would drift.
+      const x=ticks(t.pad_x),y=ticks(t.pad_y),w=ticks(t.pad_width),h=ticks(t.pad_height);
+      const other=pads.findIndex(v=>2*Math.abs(x-v.x)<=w+v.w && 2*Math.abs(y-v.y)<=h+v.h);
+      if(other>=0)throw Error(message+'焊盘与端子 '+(other+1)+' 接触或重叠，请核对宽高和间距。');
+      pads.push({x,y,w,h});
       const left=t.side==='left';
       return {number:t.number,name:t.name,direction:codes[t.direction??'undefined'],pin_x:left?-reach:reach,
         pin_y:t.pin_y,pin_rotation:left?180:0,length:r.pin_length,pad_x:t.pad_x,pad_y:t.pad_y,
         pad_width:t.pad_width,pad_height:t.pad_height};
     });
+  }
+
+  const pitches={'0.5':500,'0.65':650,'1.27':1270};
+  function columns(base,pitch) {
+    if(!obj(base) || !Object.hasOwn(pitches,pitch) || !Array.isArray(base.terminals) ||
+        !integer(base.terminals.length,4,128))throw Error('请选择脚距并填写左右两列，每列至少两个端子。');
+    if(base.continue_plan_id!=null)throw Error('续建须沿用原设计，不能重排焊盘。');
+    const terminals=base.terminals.map(t=>({...t}));
+    const left=terminals.filter(t=>t.side==='left'),right=terminals.filter(t=>t.side==='right');
+    if(left.length+right.length!==terminals.length || left.length<2 || right.length<2 ||
+        left[0].pad_x>=right[0].pad_x || [left,right].some(col=>col.some(t=>
+          !validPad('pad_x',t.pad_x) || t.pad_x!==col[0].pad_x)))
+      throw Error('请核对左右位置。每列需至少两个端子、列内焊盘 X 相同，左列 X 小于右列。');
+    for (const col of [left,right]){
+      col.sort((a,b)=>b.pin_y-a.pin_y);
+      col.forEach((t,i)=>{
+        // 1 mil = 25.4 micrometres. Quantize each absolute position
+        // independently, including the half-pitch offset of an even column.
+        const halfSteps=col.length-1-2*i;
+        const scaled=Math.round(Math.abs(halfSteps)*pitches[pitch]*5000/254);
+        t.pad_y=Math.sign(halfSteps)*scaled/1000;
+      });
+    }
+    const next={...base,terminals};
+    geometry(next);
+    return next;
   }
 
   const assetKeys=['symbol_id','footprint_id','device_id'];
@@ -103,7 +139,7 @@
         ['符号本体',r.body_width+' × '+r.body_height+'（10 mil）'],['供应商料号',r.supplier_part??'未声明'],...existing],
       warnings:['将打开并保存新建的工程库图形，核对后返回原图页，保留库标签。各步可能立即生效。只备份活动图页，不能撤销库修改。',
         ...(c?['将复用已核实的标识，只继续尚未发出的步骤。确认后本次续建依据只能使用一次。']:[])],
-      notes:['一套单分部符号、顶层矩形贴片封装和器件。未放置到图页，未进行生产或装配检查。'],
+      notes:['一套单分部符号、顶层矩形贴片封装和器件。焊盘中心及宽高按 0.001 mil 网格核对。未放置到图页，未进行生产或装配检查。'],
       targets:[], headers:['编号 / 名称','引脚 · 10 mil','焊盘中心 · mil','宽 × 高 · mil'],
       rows:layout.map((t,i)=>[[t.number,t.name],['('+t.pin_x+', '+t.pin_y+')',t.pin_rotation+'° · '+names[r.terminals[i].direction]],
         ['('+t.pad_x+', '+t.pad_y+')'],[t.pad_width+' × '+t.pad_height]])};
@@ -220,7 +256,12 @@
       for (const [key,title,kind] of fields) {
         const raw=controls[key].value;
         if(raw==='')continue;
-        if(kind===true) {
+        if(Object.hasOwn(padLimits,key)){
+          const value=Number(raw);
+          if(!/^-?(?:0|[1-9]\d*)(?:\.\d{1,3})?$/.test(raw) || !validPad(key,value))
+            throw Error('端子 '+(i+1)+' 的'+title+' 须在 '+padLimits[key].join(' 至 ')+' mil 内，最多三位小数。');
+          data[key]=value;
+        } else if(kind===true) {
           if(!/^-?(?:0|[1-9]\d*)$/.test(raw)||!Number.isSafeInteger(Number(raw)))throw Error('端子 '+(i+1)+' 的'+title+' 需要整数。');
           data[key]=Number(raw);
         } else data[key]=raw;
@@ -261,12 +302,13 @@
             option.value=v;c.append(option);
           }
         }
+        if(Object.hasOwn(padLimits,key))c.inputMode='decimal';
         c.value=String(t[key]??'');
         c.autocomplete='off';
         c.spellcheck=false;
         c.addEventListener('input',refresh);
         controls[key]=c;
-        l.append(el('span','muted',title),c);
+        l.append(el('span','muted',title+(Object.hasOwn(padLimits,key)?' · mil':'')),c);
         grid.append(l);
       }
       node.append(summary,grid,remove);
@@ -279,7 +321,7 @@
       insert({},true);
       changed();
     });
-    label.append(caption,el('span','muted tool-hint','端子按编号一一对应。引脚 Y 的单位为 10 mil，焊盘中心与尺寸为 mil。'));
+    label.append(caption,el('span','muted tool-hint','引脚与焊盘按编号对应。引脚 Y 为整数，单位为 10 mil。焊盘中心和宽高可填到 0.001 mil。'));
     input.append(list,add);
     label.append(input);
     for(const t of value??[])insert(t,false);
@@ -315,7 +357,8 @@
       const mark=pad?svg('rect',{x:px-width/2,y:py-height/2,width,height,class:'lm-pad'}):
         svg('circle',{cx:px,cy:py,r:3,class:'lm-end'});
       if(!pad)line(px,py,x(t.pin_x<0?-w:w),py,'lm-wire');
-      mark.append(svg('title',{},t.number+' · '+t.name));
+      const placement=pad?' · 中心 ('+t.pad_x+', '+t.pad_y+') · '+t.pad_width+' × '+t.pad_height+' mil':'';
+      mark.append(svg('title',{},t.number+' · '+t.name+placement));
       scene.append(mark);
       const room=t.number.length*7+5;
       const tx=pad?px:px+(t.pin_x<0?-1:1)*(room/2+4);
@@ -365,9 +408,33 @@
       if(!active())return;
       try{ show(read()); }catch(e){fail(e);}
     });
+    const guide=el('details'),spacing=el('select','select'),actions=el('div','lm-actions');
+    spacing.setAttribute('aria-label','同列焊盘脚距');
+    for(const value of Object.keys(pitches)){
+      const option=el('option','',value+' mm');option.value=value;spacing.append(option);
+    }
+    const arrange=button('带入焊盘 Y',async()=>{
+      if(arrange.disabled || !active())return;
+      arrange.disabled=true;
+      try{
+        const base=read(),original=JSON.stringify(base),pitch=spacing.value,next=columns(base,pitch);
+        if(!await confirm('重排双列焊盘中心','将按 '+pitch+' mm 脚距重算本表全部焊盘 Y，逐点量化到 0.001 mil。'+
+          '保留各列 X、宽高和符号参数。应用后可继续修改，尚未写入工程库。'))return;
+        if(!active() || !root.isConnected)return;
+        if(original!==JSON.stringify(read()) || spacing.value!==pitch)throw Error('参数或脚距已改变，请重新核对。');
+        commit(next);
+        show(next);
+        status.textContent='已带入 '+pitch+' mm 标称脚距。请逐项核对焊盘坐标并手动预览。两图独立缩放。';
+      }catch(e){if(root.isConnected)fail(e);}
+      finally{arrange.disabled=false;}
+    });
+    actions.append(spacing,arrange);
+    guide.append(el('summary','label','双列焊盘脚距'),el('p','muted',
+      '左右各至少两个端子，同列焊盘 X 相同。按各侧引脚 Y 从大到小排布，焊盘以 Y=0 居中。'+
+      '每个坐标独立取到 0.001 mil，相邻间距可能略有差异。细脚距请先按实物规格核对焊盘高度。'),actions);
     buttons.append(picker,load,draw);
     root.append(el('strong','label','本地设计示意'),el('p','muted','模板仅填入下方参数。请按实际规格修改名称、引脚与焊盘。'),
-      buttons,drawings,status);
+      buttons,guide,drawings,status);
     // The surrounding tool owns the form, so its input invalidates either sketch.
     const watch=()=>{
       if(!root.parentNode)return;

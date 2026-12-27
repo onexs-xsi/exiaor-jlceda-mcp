@@ -581,7 +581,7 @@ $target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
 
 用 [候选选型](docs/parts-selection.md) 的 `parts.select` 比较系统库中 1～8 件指定器件。将硬性条件和偏好分开列出，规格支持单位、区间和公差。用 [工程库编号核对](docs/parts-binding.md) 的 `parts.binding` 检查已有符号各单元与同库封装的编号关系。两项均为只读查询。
 
-要[自建工程库器件](docs/project-library.md)，从活动图页读取 `parts.libraries`，选择当前工程库。用 `parts.create_preview` 编辑引脚与矩形贴片焊盘，确认后再用 `parts.create_apply` 按编号新建并关联符号、封装和器件。每一步都可能立即保存到工程库。只备份活动页，部分完成时须先按回执核查已有对象。
+要[自建工程库器件](docs/project-library.md)，从活动图页读取 `parts.libraries`，选择当前工程库。用 `parts.create_preview` 编辑引脚与矩形贴片焊盘。焊盘可用 0.001 mil 网格，中控台可按常用双列脚距带入中心坐标。确认后再用 `parts.create_apply` 按编号新建并关联符号、封装和器件。每一步都可能立即保存到工程库。只备份活动页，部分完成时须先按回执核查已有对象。
 
 已有符号和封装时，用 [工程库关联](docs/project-library-link.md) 核对两份原文、几何和端子编号。通过 `parts.link_preview` 和 `parts.link_apply` 只创建新器件，保留原有定义。
 
