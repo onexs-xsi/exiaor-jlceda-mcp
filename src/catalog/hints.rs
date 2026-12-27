@@ -363,6 +363,9 @@ fn hints(id: &str) -> &'static [Hint] {
         "editor.view" => VIEW,
         "schematic.preview" | "schematic.apply" => SCHEMATIC,
         "pcb.preview" | "pcb.apply" => PCB,
+        "board.eco_preview" | "board.eco_apply" => {
+            &[("rename_designator", "同步位号 单件同步位号 修改pcb位号")]
+        }
         "file.board_preview" | "file.board_apply" => FILE_BOARD,
         "file.wiring_preview" | "file.wiring" => FILE_WIRES,
         "project.structure_preview" | "project.structure_apply" => STRUCTURE,
@@ -522,7 +525,16 @@ impl Capability {
             | "比较drc"
             | "drc差异"
             | "对比检查结果" => &["review.drc_compare"],
-            "变更清单" | "查看变更清单" | "图板变更" | "板级变更清单" | "eco" | "网表变更清单" => {
+            "eco" | "工程变更" | "原理图到pcb" => &[
+                "board.compare_netlist",
+                "board.eco_preview",
+                "board.eco_apply",
+            ],
+            "pcb单件改号" | "单件改号" | "位号变更" | "同步位号" | "单件同步位号"
+            | "eco_designator" | "修改pcb位号" | "rename_designator" => {
+                return Some(focused("rename_designator"));
+            }
+            "变更清单" | "查看变更清单" | "图板变更" | "板级变更清单" | "网表变更清单" => {
                 &["board.compare_netlist"]
             }
             "generate_manifest" | "create_manifest" | "write_manifest" | "生成交付清单"
@@ -827,7 +839,10 @@ impl Capability {
             | ("计划", Some("id" | "状态")) => self.id == "operation.status",
             ("project_id" | "project_uuid", None) => self.id == "editor.info",
             ("capture_id" | "原理图采集标识", None) => {
-                matches!(self.id, "board.capture_schematic" | "board.compare_netlist")
+                matches!(
+                    self.id,
+                    "board.capture_schematic" | "board.compare_netlist" | "board.eco_preview"
+                )
             }
             ("scope_id" | "confirmed_scope" | "保存范围标识", None) => {
                 self.id == "editor.save_scope"

@@ -132,6 +132,15 @@
         nets.push(...detail);
       }
       const assignment=r.evidence?.pad_assignment;
+      if(r.status==='reference_change_candidate' && r.evidence?.eco){
+        const step=r.evidence.eco;
+        const reasons=typeof window==='undefined'?require('./board_eco.js').reasons:window.boardEco?.reasons;
+        const why=reasons && Object.hasOwn(reasons,step.reason)?reasons[step.reason]:'证据不足';
+        nets.push(step.eligible===true && step.requires_preview===true && step.reason===null &&
+          step.change?.unique_id===r.pcb_unique_id && r.schematic_unique_id===r.pcb_unique_id &&
+          step.change.from===r.pcb_designator && step.change.to===r.schematic_designator
+          ? '可逐件预检位号 · 需另行确认':'不能直接带入 · '+why);
+      }
       if(assignment)nets.push('板源 · '+(assignment.net==null?'未取得':assignment.net||'明确无网名'));
       if(r.status==='part_scope_incomplete'){
         const e=r.evidence;

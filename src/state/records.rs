@@ -32,6 +32,9 @@ fn metadata(dir: &Path, file: &str) -> Result<Option<Value>, Problem> {
                     && value["operation"] == "reorder_pages"
                     && page_ids(v);
             }
+            if key == "eco_manifest" {
+                return file == "intent.json" && crate::board_compare::eco::evidence::valid(&value);
+            }
             if key == "pcb_manifest" {
                 return file == "intent.json"
                     && value["document_type"] == "pcb"
@@ -209,6 +212,8 @@ fn valid_intent(intent: &Value) -> bool {
         }
     };
     target
+        && (intent["operation"] != crate::board_compare::eco::evidence::OP
+            || crate::board_compare::eco::evidence::valid(intent))
         && (!crate::structure::is_operation(intent) || crate::structure::valid_intent(intent))
         && matching_order(intent)
         && (intent["operation"] != "replace_parts"
@@ -333,6 +338,9 @@ fn confirmed(intent: &Value, result: &Value) -> bool {
     }
     if intent["operation"] == "place_project_device" {
         return crate::parts::library_place::consistent(intent, result);
+    }
+    if intent["operation"] == crate::board_compare::eco::evidence::OP {
+        return crate::board_compare::eco::evidence::confirmed(intent, result);
     }
     if crate::structure::is_operation(intent) {
         return crate::structure::consistent(intent, result);

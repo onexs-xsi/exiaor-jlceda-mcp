@@ -1,0 +1,149 @@
+(() => {
+  'use strict';
+  const object = v=>!!v && typeof v==='object' && !Array.isArray(v);
+  const text = v=>typeof v==='string' && !!v.trim() && v.length<=512 &&
+    !/[\x00-\x1f\x7f-\x9f]/.test(v) && !/^data:/i.test(v);
+  const digest=v=>typeof v==='string' && /^[a-f0-9]{64}$/.test(v);
+  const same=(a,b)=>Object.is(a,b) || object(a) && object(b) && Object.keys(a).length===Object.keys(b).length &&
+    Object.keys(a).every(k=>Object.hasOwn(b,k) && same(a[k],b[k]));
+  const capture=(token,at)=>Number.isSafeInteger(at) && at>0 && typeof token==='string' &&
+    token.startsWith('net-'+at+'-') && digest(token.slice(('net-'+at+'-').length));
+  const plan=(s,n)=>typeof s==='string' && /^[1-9]\d{0,19}-[a-f0-9]{64}$/.test(s) &&
+    (n==null || Number.isSafeInteger(n) && s.startsWith(n+'-'));
+  const operation='eco_designator';
+  const change=c=>object(c) && c.kind==='rename_designator' && text(c.unique_id) &&
+    c.unique_id===c.unique_id.trim() && Object.keys(c).length===4 &&
+    [c.from,c.to].every(s=>typeof s==='string' && /^[a-z]{1,16}[0-9]{1,12}$/i.test(s)) &&
+    c.from.toUpperCase()!==c.to.toUpperCase();
+  const request=r=>object(r) && [r.project,r.project_id,r.board_id,r.pcb_id].every(text) &&
+    (r.window_id==null || digest(r.window_id)) && (r.save===undefined || r.save===false) &&
+    (r.expected_pcb_revision==null || digest(r.expected_pcb_revision)) &&
+    typeof r.capture_id==='string' && /^net-[1-9]\d{0,19}-[a-f0-9]{64}$/.test(r.capture_id) &&
+    change(r.change) && Object.keys(r).every(k=>['project','project_id','board_id','pcb_id','window_id',
+      'capture_id','change','save','expected_pcb_revision'].includes(k));
+  function preview(v,a) {
+    const r=v?.request, b=v?.before, e=v?.editor;
+    if(!request(a) || !request(r) || r.save!==false || !object(b) || v.operation!==operation ||
+        v.error || v.code || v.issue || v.applied!==false || v.saved!==false || v.save_scope!=='none' ||
+        !plan(v.plan_id,v.expires_unix) || !capture(r.capture_id,v.captured_at) ||
+        v.capture_expires_at!==v.captured_at+900 || v.expires_unix>v.capture_expires_at ||
+        !['project_or_parent_netlist','loaded_parent_uid_subset'].includes(v.schematic_scope) ||
+        v.schematic_live_verified!==false || v.simultaneous!==false || v.pcb?.id!==r.pcb_id ||
+        ![v.schematic_id,v.page_id,b.component_id,b.attribute_id].every(text) || b.component_id===b.attribute_id ||
+        ![v.revision,v.pcb_revision,v.schematic_revision,b.other_evidence,e?.window_id].every(digest) ||
+        r.expected_pcb_revision!=null && v.pcb_revision!==r.expected_pcb_revision ||
+        r.project!==e.project || r.project_id!==e.project_id || r.window_id!=null && r.window_id!==e.window_id ||
+        b.component_locked!==false || b.attribute_locked!==false || !Number.isSafeInteger(b.pads) || b.pads<0 ||
+        b.designator!==r.change.from || b.unique_id!==r.change.unique_id) return null;
+    const sent={save:false,...a},returned={...r};
+    for(const obj of [sent,returned]) for(const k of ['window_id','expected_pcb_revision'])if(obj[k]==null)delete obj[k];
+    const now=Date.now()/1000;
+    if(!same(sent,returned) || now<v.captured_at || now>=v.expires_unix ||
+        !Number.isSafeInteger(v.expires_unix))return null;
+    return {title:'PCB 单件位号变更 · 待确认',subject:r.project+' · '+r.pcb_id,
+      range:r.change.from+' → '+r.change.to,facts:[['变更器件',1],['已读焊盘',b.pads],['保存','否']],
+      warnings:['目标位号来自先前采集的原理图。若期间有新修改，请重新采集。改号后仍需检查丝印间距。'],
+      notes:['本步只修改 PCB 编辑器中的一个位号。请核对活动板、器件唯一标识和目标位号，再手动确认。',
+        '计划有效至 '+new Date(v.expires_unix*1000).toLocaleTimeString('zh-CN',{hour12:false})+'。'],
+      headers:['器件唯一标识 / 板上对象','当前 PCB','原理图捕获值'],targets:[],
+      rows:[[[b.unique_id,b.component_id],[r.change.from],[r.change.to]]]};
+  }
+  function receipt(v,a) {
+    const r=a?.request;
+    if(!request(r) || !object(v) || v.code || v.error || v.issue || v.operation!==operation ||
+        !plan(a.plan_id) || v.plan_id!==a.plan_id || !same(v.change,r.change) ||
+        v.project_id!==r.project_id || !digest(v.window_id) || r.window_id!=null && r.window_id!==v.window_id ||
+        v.pcb_id!==r.pcb_id || !text(v.primitive_id) || v.saved!==false || v.verified!==true ||
+        v.state!=='verified' || v.phase!=='complete' || v.accepted!==true || v.applied!==true ||
+        v.designator_verified!==true || v.other_records_unchanged!==true || v.transport_stage!==null ||
+        v.schematic_live_verified!==false || v.independent_persistence_verified!==false ||
+        !digest(v.before_revision) || !digest(v.after_revision) || v.before_revision===v.after_revision) return null;
+    return {title:'PCB 位号已读回 · 未保存',tone:'good',
+      rows:[['工程',r.project],['PCB',v.pcb_id],['器件唯一标识',r.change.unique_id],['器件图元',v.primitive_id],
+        ['位号',r.change.from+' → '+r.change.to],['板源对照','仅目标位号值变化']],
+      note:'仅验证了本次编辑器读回。请复查位号文字间距并重新读取变更清单，再单独决定是否保存。'};
+  }
+
+  const reasons={
+    designator_format:'位号格式或大小写不符合要求',
+    schematic_scope_incomplete:'原理图采集范围不足',
+    netlist_uid_required:'网表未明示唯一标识',
+    schematic_identity_or_reference_collision:'原理图身份或位号冲突',
+    pcb_identity_or_reference_collision:'PCB 身份或位号冲突',
+    designator_source_unverified:'板源位号未核实', footprint_id_conflict:'同库封装编号不同',
+    pads_reference_unverified:'器件表或端子归属未核实',pad_assignment_unverified:'焊盘分配未核实'
+  };
+  const compare=()=>typeof window==='undefined'?require('./board_compare.js'):window.boardCompare;
+  function reviewTarget(v,a,ctx) {
+    if(!object(ctx) || !object(v) || !object(a) || !compare()?.result('board.compare_netlist',v,a))return null;
+    const e=v.editor, now=Date.now()/1000;
+    if(now<v.captured_at || now>=v.expires_at || ctx.page_id || ctx.pcb_id!==v.pcb_id ||
+        ctx.project!==e.project || ctx.project_id!==e.project_id || ctx.window_id!==e.window_id ||
+        ctx.board_id && ctx.board_id!==v.board_id || ctx.document_id && ctx.document_id!==v.pcb_id)return null;
+    const latest=compare().lookup?.(e,v.board_id,now);
+    if(latest && latest!==v.capture_id)return null;
+    return {id:'board.eco_review',args:{project:e.project,project_id:e.project_id,window_id:e.window_id,
+      board_id:v.board_id,pcb_id:v.pcb_id,capture_id:v.capture_id}};
+  }
+  function target(v,a,ctx,index) {
+    if(!Number.isSafeInteger(index) || index<0 || v?.view!=='changes' || a?.view!=='changes' ||
+        !reviewTarget(v,a,ctx) || v.schematic_coverage.omitted_unscoped_parts!==0 ||
+        v.change_scope.schematic_omitted!==0 || v.change_scope.opaque_pads_part_entries!==0 ||
+        v.change_scope.pads_part_table_present!==true)return null;
+    const e=v.editor, row=v.items[index], evidence=row?.evidence, eco=evidence?.eco;
+    const next={kind:'rename_designator',unique_id:row?.pcb_unique_id,from:row?.pcb_designator,to:row?.schematic_designator};
+    if(row?.kind!=='component' || row.status!=='reference_change_candidate' || row.category!=='candidate' ||
+        row.schematic_unique_id!==next.unique_id || row.schematic_value!==next.to || row.pcb_value!==next.from ||
+        evidence?.matched_by!=='unique_id' || evidence.pcb_source_reference_agrees!==true ||
+        eco?.eligible!==true || eco.reason!==null || eco.requires_preview!==true || !same(next,eco.change) ||
+        v.items.some((r,i)=>i!==index && r.status==='reference_change_candidate' &&
+          (r.pcb_unique_id===next.unique_id || r.schematic_unique_id===next.unique_id ||
+           r.pcb_designator===next.to || r.schematic_designator===next.to)))return null;
+    const args={project:e.project,project_id:e.project_id,window_id:e.window_id,board_id:v.board_id,
+      pcb_id:v.pcb_id,capture_id:v.capture_id,expected_pcb_revision:v.pcb_revision,change:next,save:false};
+    return request(args)?{id:'board.eco_preview',kind:next.kind,args}:null;
+  }
+  function attach(host,v,a,choices) {
+    if(!host || typeof choices?.current!=='function' || typeof choices.open!=='function' ||
+        !Array.isArray(v?.items))return false;
+    const group=document.createElement('div');
+    group.className='tool-row';
+    if(choices.args!=null && !same(choices.args,a))return false;
+    const observed=JSON.stringify([v,a,choices.context]);
+    const add=(get,label,title)=>{
+      const next=get(choices.context);
+      if(!next)return;
+      const button=document.createElement('button');
+      button.type='button';button.className='btn';
+      button.textContent=label;
+      button.title=title;
+      button.addEventListener('click',()=>{
+        if(!button.isConnected || !host.contains(button))return;
+        let current;
+        try{current=choices.current();}catch{current=null;}
+        if(!current || !same(current,choices.context) || observed!==JSON.stringify([v,a,current]) ||
+            choices.args!=null && !same(choices.args,a) || !same(next,get(current))){
+          choices.notify?.('采集已过期，或工程、板与清单已变化。请重新采集并核对。','error');
+          return;
+        }
+        choices.open(next);
+      });
+      group.append(button);
+    };
+    if(typeof window==='undefined'||window.boardEcoReview)add(ctx=>reviewTarget(v,a,ctx),'建立整板复核基线','另读当前 PCB 的完整变更清单，清除筛选和页码。需手动读取。');
+    v.items.forEach((row,i)=>{
+      const c=row?.evidence?.eco?.change;
+      if(c)add(ctx=>target(v,a,ctx,i),'预检位号 '+c.from+' → '+c.to,
+        '器件 '+c.unique_id+' · 只带入预览表单，请重新核对并手动读取。');
+    });
+    if(!group.children.length)return false;
+    const note=document.createElement('p');
+    note.className='rs-note';
+    note.textContent=typeof window!=='undefined'&&!window.boardEcoReview?'仅带入预检，需手动读取并核对。':'仅带入只读表单，需手动读取。整板复核会重新读取此板，覆盖当前筛选以外的记录。';
+    host.append(note,group);
+    return true;
+  }
+  const api={preview,receipt,attach,target,reasons,reviewTarget};
+  if(typeof module!=='undefined'&&module.exports)module.exports=api;
+  if(typeof window!=='undefined')window.boardEco=Object.freeze(api);
+})();

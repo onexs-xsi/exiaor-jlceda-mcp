@@ -12,6 +12,7 @@
   }
   const applies = {
     'parts.create_apply':'parts.create_preview',
+    'board.eco_apply':'board.eco_preview',
     'parts.link_apply':'parts.link_preview',
     'parts.place_apply':'parts.place_preview',
     'editor.save':'editor.save_scope','editor.save_pages':'editor.review_pages',
@@ -33,7 +34,7 @@
 
   // 桌面目标、查询和导出。
   add([pageTools, boardTools, 'editor.info editor.map editor.viewport editor.tabs editor.selection editor.navigate editor.view editor.save_scope editor.review_pages operation.recheck project.documents project.page_preview project.structure_preview parts.search parts.inspect parts.create_preview parts.creation_status parts.place_preview parts.link_preview',
-    'schematic.module schematic.connections schematic.substitution_batch schematic.preview schematic.export schematic.report pcb.preview pcb.export pcb.route pcb.route_pads pcb.route_group pcb.route_pair pcb.placement pcb.arrange board.capture_schematic board.compare_netlist review.drc_capture parts.compare parts.select parts.binding parts.libraries parts.assets parts.asset'].join(' '), {
+    'schematic.module schematic.connections schematic.substitution_batch schematic.preview schematic.export schematic.report pcb.preview pcb.export pcb.route pcb.route_pads pcb.route_group pcb.route_pair pcb.placement pcb.arrange board.capture_schematic board.compare_netlist board.eco_preview review.drc_capture parts.compare parts.select parts.binding parts.libraries parts.assets parts.asset'].join(' '), {
     project: ['桌面工程名称', '填写用户已打开的可见窗口中的完整工程名。重名时带上窗口标识。'],
     window_id: ['窗口标识', '从 editor.windows 或上次核验结果复制完整标识。切换窗口或模式后请重新查询。'],
     project_id: ['桌面工程标识', '使用工程文档目录中的工程 UUID，名称与标识须指向同一工程。']
@@ -260,11 +261,20 @@
     net:['网络名称','精确匹配留档记录里的网络。'],status:['状态','observed 单次观察，appeared 新出现，persisted 仍有，disappeared 本次未见，unknown 证据不足。'],
     expected_snapshot:['对照摘要','续页使用上次结果中的 snapshot_id，保持文件与条件不变。']
   });
+  add('board.eco_preview',{
+    expected_pcb_revision:['板面修订','选填，使用同一份变更清单的 pcb_revision，板面变化时停止。'],
+    change:['单件位号变更','只接受 rename_designator。核对同一器件的唯一标识、当前位号与目标位号。'],
+    'change.kind':['操作','仅修改一个现有 PCB 器件的位号。'],
+    'change.unique_id':['器件唯一标识','取自变更清单的器件 Unique ID，须能在双方唯一对应。'],
+    'change.from':['PCB 原位号','PCB 当前精确位号。'],
+    'change.to':['原理图目标位号','在原理图采集中核实的位号，PCB 不能已被其他器件占用。'],
+    save:['显式保存','此操作只能填 false 或留空。']
+  });
   add('board.compare_netlist',{
     view:['对照视图','findings 只看发现，components 与 terminals 分看器件和端子，all 查看全部，changes 整理为只读变更清单。'],
     change_category:['变更类别','仅 changes 可用。candidate 查待复核候选，ambiguous 查歧义，unknown 查证据不足。省略则列出这三类。']
   });
-  add('board.capture_schematic board.compare_netlist',{
+  add('board.capture_schematic board.compare_netlist board.eco_preview',{
     board_id:['逻辑板标识','原理图与 PCB 的共同上级板标识。请从当前工程目录核对。'],
     page_id:['当前图页标识','选择该逻辑板下的原理图页。'],
     schematic_id:['所属原理图标识','须与活动页的上级原理图一致。'],

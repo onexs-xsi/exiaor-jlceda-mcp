@@ -656,6 +656,8 @@ $target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
 
 `pcb.inspect` 可查 `pad_links`、`netlist`、`net_objects`、`rules` 和 `component_bounds`。这些观察的续页需带回原来的 `expected_snapshot`。要对照同一逻辑板两侧，先在原理图用 `board.capture_schematic` 取得本机 15 分钟有效的标识，再切换到 PCB 读 `board.compare_netlist`。两次读取独立，网名相同不能证明已经布通。选择 [变更清单](docs/board-change-list.md) 的 `view: "changes"`，可按候选、歧义和证据不足筛选器件、位号、封装引用及引脚网络差异。只提供复核依据，不自动执行 ECO。
 
+符合条件的单件位号变更可从[单件 ECO](docs/board-eco.md)进入。先用 `board.eco_preview` 核对同一个 Unique ID 上的原位号和目标位号，再用 `board.eco_apply` 确认改号。写入只涉及当前 PCB 的一个位号，保留未保存状态。
+
 `pcb.route` 核对给定折点、过孔、首尾焊盘及可选板边条件。`pcb.placement` 根据明确起点和目标位置检查移动清单。清单只生成一项可带入的预览参数。执行后需核对回执再继续。详见[手动布线、摆件、图形、原位修改和覆铜](docs/pcb-workflows.md)。
 
 ### 按几何核对走线和孔距

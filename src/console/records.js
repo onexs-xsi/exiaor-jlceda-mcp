@@ -18,6 +18,7 @@
   const operations = {
     ...structureNames,
     create_project_device:"新建工程库器件",
+    eco_designator:"PCB 单件改号",
     place_project_device:"放置工程库器件",
     link_project_device:"关联工程库器件",
     connect_pins:"按脚号接线",add_graphics:"批量添加图形",save_pages:"核对并保存多个图页",

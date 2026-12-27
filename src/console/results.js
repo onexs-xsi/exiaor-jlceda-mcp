@@ -503,6 +503,7 @@
     const id = typeof action === 'string' ? action : action?.id;
     if (id==='schematic.substitution_batch') return globalThis.batchSubstitution?.model(v,submitted)??null;
     if (id==='parts.create_preview') return globalThis.libraryCreate?.preview(v,submitted)??null;
+    if (id==='board.eco_preview') return globalThis.boardEco?.preview(v,submitted)??null;
     if (id==='parts.creation_status') return globalThis.libraryRecheck?.summary(v,submitted)??null;
     if (id==='parts.place_preview') return globalThis.libraryPlace?.preview(v,submitted)??null;
     if (id==='parts.link_preview') return globalThis.libraryLink?.preview(v,submitted)??null;
@@ -647,6 +648,7 @@
       for (const n of m.warnings) block.append(element('div', 'rs-warning', n));
       for (const n of m.notes) block.append(element('div', 'rs-note', n));
       if(action==='pcb.route_pair')window.routePair?.attach(block,value,submitted);
+      if(action==='board.compare_netlist')window.boardEco?.attach(block,value,submitted,choices);
       const attach = (container, index) => action === 'file.connections'
         ? window.wiringChoices?.attach(container, action, value, index, choices)
         : ['parts.search','parts.inspect'].includes(action)

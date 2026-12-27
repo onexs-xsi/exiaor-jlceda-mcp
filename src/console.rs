@@ -73,6 +73,7 @@ fn markup() -> String {
         include_str!("console/fields.js"),
         include_str!("console/board_results.js"),
         include_str!("console/board_compare.js"),
+        include_str!("console/board_eco.js"),
         include_str!("console/audit_results.js"),
         include_str!("console/drc_results.js"),
         include_str!("console/drc_archive.js"),

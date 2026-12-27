@@ -185,6 +185,9 @@ fn classify(file: &str, line: u32) -> (Module, u16) {
         | "board_compare.rs"
         | "board_compare/cache.rs"
         | "board_compare/changes.rs"
+        | "board_compare/eco.rs"
+        | "board_compare/eco/eligibility.rs"
+        | "board_compare/eco/evidence.rs"
         | "board_compare/compare.rs" => Pcb,
         "project.rs"
         | "sheets.rs"

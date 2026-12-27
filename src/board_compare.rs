@@ -1,6 +1,8 @@
 //! Compare two separately acquired native observations of one logical board.
 mod changes;
 mod compare;
+pub(crate) mod eco;
+pub use eco::{EcoApply, EcoPreview};
 #[cfg(test)]
 mod tests;
 
@@ -25,7 +27,9 @@ const SCHEMATIC: &str = concat!(
     "\n",
     include_str!("board_compare/footprints.js"),
     "\n",
-    include_str!("editor/board_capture_schematic.js")
+    "\nconst readBoardCapture=async()=>{\n",
+    include_str!("editor/board_capture_schematic.js"),
+    "\n};\nreturn {...await readBoardCapture(),tab_id:current.tabId};"
 );
 const PCB: &str = concat!(
     include_str!("editor/pcb_guard.js"),
@@ -43,7 +47,7 @@ const PCB: &str = concat!(
     include_str!("editor/board_compare_pcb.js")
 );
 
-#[derive(Deserialize, schemars::JsonSchema)]
+#[derive(Deserialize, Serialize, schemars::JsonSchema)]
 struct Board {
     /// Exact visible project name.
     project: String,
@@ -432,6 +436,10 @@ impl Action for Capture {
             &self.page_id,
             None,
         )?;
+        let tab_id = row["tab_id"]
+            .as_str()
+            .filter(|id| exact(id))
+            .ok_or(INVALID_REPLY)?;
         let counts = observation.counts();
         let (id, issued, expires) = cache::store(Captured {
             project: self.board.project,
@@ -445,7 +453,7 @@ impl Action for Capture {
         })?;
         Ok(
             json!({"editor":info,"board_id":self.board.board_id,"schematic_id":self.schematic_id,"page_id":self.page_id,
-            "capture_id":id,"captured_at":issued,"expires_at":expires,"revision":revision,"coverage":counts,
+            "tab_id":tab_id,"capture_id":id,"captured_at":issued,"expires_at":expires,"revision":revision,"coverage":counts,
             "retention":"Only the projected schematic observations and binding are saved locally. Expiry disables access; a later access removes expired captures.",
             "next":"Manually activate the intended PCB under this logical board and call board.compare_netlist."}),
         )
@@ -533,7 +541,9 @@ impl Action for Compare {
             });
         }
         let result = if self.view == View::Changes {
-            changes::render(&saved.observation, &pcb, &self)
+            let mut page = changes::render(&saved.observation, &pcb, &self);
+            eco::handoff(&mut page, &saved.observation, &pcb);
+            page
         } else {
             compare::render(
                 &saved.observation,

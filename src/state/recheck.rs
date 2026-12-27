@@ -263,6 +263,12 @@ impl Action for Recheck {
         let removal = super::removal::recheck(&base.join(&self.plan_id), &local, &source)?;
         let pcb_evidence =
             super::pcb_evidence::recheck(&base.join(&self.plan_id), &local, &source)?;
+        let eco_evidence = if intent["operation"] == crate::board_compare::eco::evidence::OP {
+            let backup = super::records::verified_source(&base.join(&self.plan_id), intent)?;
+            crate::board_compare::eco::evidence::observe(intent, &backup, &revision)
+        } else {
+            Value::Null
+        };
         if status(&base, &self.plan_id)? != local {
             return Err(Problem {
                 code: "receipt_changed",
@@ -281,6 +287,7 @@ impl Action for Recheck {
             "replacement_evidence":replacement,
             "removal_evidence":removal,
             "pcb_evidence":pcb_evidence,
+            "eco_evidence":eco_evidence,
             "structure_evidence":structure,
             "observed_at":current["observed_at"],"receipt_modified":false,
             "automatic_retry":false,"restored":false,"persistence_verified":false}))
