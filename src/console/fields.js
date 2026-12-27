@@ -585,8 +585,10 @@
     doc_type: ['文档类型', '按完整类型筛选，例如 SCH_PAGE、DEVICE 或 PCB。查看 files 时请省略。']
   });
   add('file.diff', {
-    view: ['比较范围', 'records 比较有效记录，files 比较实际文件，conflicts 单列冲突。汇总不受筛选影响。'],
-    record_type: ['比较的记录类型', '仅限 records 和 conflicts 视图，按完整记录类型筛选，例如 COMPONENT 或 ATTR。']
+    expected_source_sha256:['原工程摘要','可选。填写上次对照的 before.sha256，原目录变化时停止。'],
+    expected_other_sha256:['对照工程摘要','可选。填写上次对照的 after.sha256，对照目录变化时停止。'],
+    view: ['比较范围', 'revisions 查看图页和板级字段的前后值，records 比较有效记录，files 比较实际文件，conflicts 单列冲突。汇总不受筛选影响。'],
+    record_type: ['比较的记录类型', '仅限 records、revisions 和 conflicts 视图，按完整记录类型筛选，例如 COMPONENT 或 ATTR。']
   });
   add('file.records', {
     document_id: ['记录所属文档标识', '按文档 UUID 精确筛选。省略时包含所有文档。'],

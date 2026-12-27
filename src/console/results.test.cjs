@@ -4,6 +4,24 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { model, page } = require('./results.js');
 
+test('修订对照按两个快照显示更改前后与省略项',()=>{
+  const a={path:'/source',other_path:'/copy',view:'revisions'};
+  const b='b'.repeat(64),d='d'.repeat(64);
+  const side=(line,width)=>({file:'PCB/A',line,data_sha256:b,document_conflicts:0,omitted_fields:[],fields:{width}});
+  const row={change:'modified',category:'pcb_line',doc_type:'PCB',record_type:'LINE',record_id:'line1',
+    coordinate_unit:'mil',changed_fields:['width'],other_changed_fields:0,before:side(1,6),after:side(4,8)};
+  const v={total:1,offset:0,items:[row],next_offset:null,view:'revisions',
+    before:{entry:'original.eprj3',sha256:b},after:{entry:'after.eprj3',sha256:d},
+    summary:{records:2,revisions:1,unprojected_records:1,conflicts:0}};
+  const read=(response=v,args=a)=>model('file.diff',response,args);
+  assert.deepEqual(read().rows[0].slice(1).map(c=>c[0]),['线宽  6','线宽  8']);
+  assert.equal(read(v,{...a,expected_other_sha256:b}),null);
+  assert.equal(read({...v,items:[{...row,category:'page_meta'}]}),null);
+  row.after.fields={};
+  row.after.omitted_fields=['width'];
+  assert.match(read().rows[0][2][0],/已省略/);
+});
+
 test('只请求第 101 页时，覆盖摘要先显示所查页并保留页序，数量留给分页面板',()=>{
   const pages=Array.from({length:101},(_,i)=>({name:'图页'+i,page_id:'p'+i,page_number:i+1,status:i===100?'included':'not_requested'}));
   const data={page:{schematic_id:'s'},schematic:{id:'s'},view:'summary',items:[],offset:0,total:0,next_offset:null,

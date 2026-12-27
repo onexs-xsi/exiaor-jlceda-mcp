@@ -117,7 +117,15 @@ test('all paginated file tools preserve submitted paths, views and filters witho
   check('file.records',{...base,history:true,record_id:10},rows({data:{}},{project,history:true}));
   assert.equal(boundReadPage('file.records',{...base,history:true},rows({data:{}},{project,history:false})),null);
   const diff={...base,other_path:'/samples/after',record_type:'META'};
-  check('file.diff',diff,rows({record_id:10},{before:project,after:project,view:'records'}));
+  const other={...project,sha256:'f'.repeat(64)};
+  for(const view of ['records','revisions']){
+    const res=rows({record_id:10,record_type:'META'},{before:project,after:other,view});
+    const request={...diff,view};
+    const expected={...request,offset:1,expected_source_sha256:project.sha256,expected_other_sha256:other.sha256};
+    assert.deepEqual(boundReadPage('file.diff',request,res),expected);
+    assert.equal(boundReadPage('file.diff',{...request,expected_other_sha256:project.sha256},res),null);
+    assert.equal(boundReadPage('file.diff',{...request,expected_source_sha256:other.sha256},res),null);
+  }
   assert.equal(boundReadPage('file.diff',diff,rows({},{before:project,after:{},view:'records'})),null);
   const libs={...base,other_path:base.path,device_id:'d1',other_device_id:'d2',number:'01'};
   const comparison=rows({number:'01'},{view:'numbers',before:{sha256:project.sha256,device_id:'d1'},after:{sha256:project.sha256,device_id:'d2'}});

@@ -922,12 +922,13 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::eprj::diff::Compare>(
             "file.diff",
             Channel::File,
-            "Compare two local .eprj3 projects using absolute path and other_path. Separate effective record changes from document placement, index metadata, physical file changes and unresolved conflicts. No EDA or writes.",
-            "eprj3 file diff compare record history changes layout references 文件比较 工程对比 工程差异 变更记录 比较工程 文件变化",
+            "Compare two local .eprj3 projects using absolute path and other_path. Use revisions for before/after fields of supported schematic and PCB records. Bind both snapshots when paging. Separate effective record changes from document placement, index metadata, physical file changes and unresolved conflicts. No EDA or writes.",
+            "eprj3 file diff compare record history changes layout references 文件比较 工程对比 工程差异 变更记录 比较工程 文件变化 revisions 修订对照 修订前后值 对照副本 字段差异",
             &[
                 "before",
                 "after",
                 "view",
+                "scope",
                 "summary",
                 "total",
                 "offset",

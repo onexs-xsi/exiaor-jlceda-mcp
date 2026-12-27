@@ -376,6 +376,66 @@
   }
 
   const digest = s => typeof s==='string' && /^[0-9a-f]{64}$/.test(s);
+  function revisionChanges(m,v,a) {
+    const s=v.summary;
+    if(v.view!=='revisions'||!object(s)||!digest(v.before?.sha256)||!digest(v.after?.sha256)||
+       !text(v.before.entry)||!text(v.after.entry)||!['records','revisions','unprojected_records','conflicts'].every(k=>count(s[k]))||
+       s.records!==s.revisions+s.unprojected_records||v.total>s.revisions||
+       a&&(a.view!=='revisions'||a.expected_source_sha256!=null&&a.expected_source_sha256!==v.before.sha256||
+          a.expected_other_sha256!=null&&a.expected_other_sha256!==v.after.sha256))return null;
+    const kinds={page_meta:['图页','SCH_PAGE','META',null],page_text:['图页文字','SCH_PAGE','TEXT','10 mil'],
+      attribute:['属性','SCH_PAGE','ATTR','10 mil'],wire:['导线','SCH_PAGE','WIRE',null],
+      schematic_line:['图页线段','SCH_PAGE','LINE','10 mil'],pcb_line:['PCB 走线','PCB','LINE','mil'],
+      pcb_via:['过孔','PCB','VIA','mil'],pcb_string:['板上文字','PCB','STRING','mil']};
+    const titles={key:'属性名',value:'内容',title:'图页标题',schematic:'父原理图',zIndex:'顺序',angle:'角度',rotation:'旋转',
+      parentId:'上级标识',layerId:'图层',netName:'网络',width:'线宽',viaDiameter:'过孔外径',holeDiameter:'孔径',
+      text:'文字',locked:'锁定',fontSize:'字号',mirror:'镜像',centerX:'中心 X',centerY:'中心 Y',
+      startX:'起点 X',startY:'起点 Y',endX:'终点 X',endY:'终点 Y',viaType:'过孔类型',dots:'接点',lineGroup:'线段组',x:'X',y:'Y'};
+    const states={modified:'修改',added:'新增',removed:'移除'},rows=[];
+    let profiles=0,omissions=0,docConflicts=false;
+    for(const r of v.items) {
+      if(!has(kinds,r.category)||!has(states,r.change)||!Array.isArray(r.changed_fields)||
+        r.changed_fields.some(k=>!has(titles,k))||new Set(r.changed_fields).size!==r.changed_fields.length||
+        r.other_changed_fields!==null&&!count(r.other_changed_fields)||
+        a&&['record_type','document_id','doc_type'].some(k=>a[k]!=null&&r[k]!==a[k]))return null;
+      const [type,doc,record,unit]=kinds[r.category];
+      if(r.doc_type!==doc||r.record_type!==record||r.coordinate_unit!==unit||
+        (r.before===null)!==(r.change==='added')||(r.after===null)!==(r.change==='removed'))return null;
+      const side=[];
+      for(const entry of [r.before,r.after]) {
+        if(entry===null){side.push(['无此记录']);continue;}
+        if(!object(entry)||!object(entry.fields)||!Array.isArray(entry.omitted_fields)||
+          !text(entry.file)||!count(entry.line)||!digest(entry.data_sha256)||!count(entry.document_conflicts)||
+          entry.omitted_fields.some(k=>!has(titles,k)||has(entry.fields,k)))return null;
+        if(r.category==='page_meta'){
+          if(!['consistent','inconsistent','missing','ambiguous'].includes(entry.profile_status))return null;
+          if(entry.profile_status!=='consistent')profiles++;
+        }
+        if(entry.document_conflicts)docConflicts=true;
+        const lines=r.changed_fields.map(k=>{
+          const hidden=entry.omitted_fields.includes(k);
+          if(hidden)omissions++;
+          return titles[k]+'  '+(hidden?'已省略':has(entry.fields,k)?show(entry.fields[k]):'无此字段');
+        });
+        if(r.category==='attribute'&&text(entry.fields.key)&&!r.changed_fields.includes('key'))lines.unshift(show(entry.fields.key));
+        if(r.category==='page_meta')lines.push(entry.profile_status==='consistent'?'索引相符':'索引待核对');
+        side.push([...lines,show(entry.file)+' · '+entry.line+' 行']);
+      }
+      const details=[type+' · '+states[r.change],r.record_id_omitted?'标识已省略':show(r.record_id)];
+      if(unit)details.push('坐标单位 '+unit);
+      if(r.other_changed_fields!==0)details.push(r.other_changed_fields==null?'有未展开数据':'另有 '+r.other_changed_fields+' 个字段变化');
+      rows.push([details,...side]);
+    }
+    m.subject=show(v.before.entry)+' → '+show(v.after.entry);
+    m.title='工程副本字段对照';
+    m.facts=[['有效记录变化',s.records],['支持对照',s.revisions],['未展开记录',s.unprojected_records],['冲突变化',s.conflicts]];
+    m.headers=['记录 / 变化','原工程','对照工程'];m.rows=rows;
+    if(profiles)m.warnings.push('部分图页索引与记录无法一致核对。请查看 profile 视图。');
+    if(docConflicts||s.conflicts)m.warnings.push('存在冲突证据，请在 conflicts 视图查看详情。');
+    if(omissions)m.notes.push('省略了部分字段，例如自定义属性值或长文本。');
+    m.notes.push('汇总覆盖两份工程，明细按当前筛选和分页展示。角度单位为度。字段变化不能证明实际连通或制造合规。');
+    return m;
+  }
   function verifyFiles(m,v,a) {
     const states={same:'相同',changed:'变化',missing:'缺失',added:'新增'};
     if (!['differences','files'].includes(v.view) || !digest(v.manifest_sha256) || !digest(v.actual_sha256) ||
@@ -424,7 +484,7 @@
   }
 
   const formatters = {
-    'file.verify':verifyFiles,'file.requirements':requirements,
+    'file.diff':revisionChanges,'file.verify':verifyFiles,'file.requirements':requirements,
     'pcb.assembly_compare':assemblyCompare,
     'schematic.index':schematicIndex,
     'parts.inspect': inspectPart, 'parts.search': search, 'schematic.page': schematic,
@@ -467,7 +527,7 @@
       m.range = '共 ' + v.total + ' 项' + (v.items.length && v.items.length !== v.total
         ? ' · 已取 ' + (v.offset + 1) + '–' + end + ' 项' : '');
     }
-    if (id.startsWith('file.') && id!=='file.verify') {
+    if (id.startsWith('file.') && !['file.verify','file.diff'].includes(id)) {
       if (!text(v.project?.name)) return null;
       m.subject = show(v.project.name);
       if (v.project.conflicts) m.warnings.push('工程有 ' + show(v.project.conflicts) + ' 条冲突。');

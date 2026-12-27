@@ -202,6 +202,33 @@ function Read-DemoPins($copy, $expected) {
     $v.items
 }
 
+function Assert-DemoRevisions($original, $copy) {
+    $delta = Invoke-DemoTool read file.diff @{
+        path=$original.output_dir; other_path=$copy.output_dir; view='revisions'
+        expected_source_sha256=$original.output_sha256; expected_other_sha256=$copy.output_sha256
+    }
+    if ($delta.before.sha256 -cne $original.output_sha256 -or $delta.after.sha256 -cne $copy.output_sha256 -or
+        $delta.view -cne 'revisions' -or $delta.total -ne 2 -or $delta.items.Count -ne 2 -or
+        $delta.summary.records -ne 2 -or $delta.summary.unprojected_records -ne 0 -or $delta.summary.conflicts -ne 0) {
+        throw '整批修订后的有效记录差异范围不符。'
+    }
+    foreach ($want in @(
+        @{page=$j2.document_id; owner=$j2.component_id; id=$j2.value_attribute_id; key='Value'; old='TEST-B'; new='TEST-C'}
+        @{page=$j3.document_id; owner=$wired.change.wire_id; id=$wired.change.attribute_id; key='NET'; old='SIG'; new='SIG_EXT'}
+    )) {
+        $rows = @($delta.items | Where-Object { $_.document_id -ceq $want.page -and $_.record_id -ceq $want.id })
+        $row = $rows[0]
+        if ($rows.Count -ne 1 -or $row.change -cne 'modified' -or $row.category -cne 'attribute' -or
+            ($row.changed_fields -join ',') -cne 'value' -or $row.other_changed_fields -ne 0 -or
+            $row.before.fields.parentId -cne $want.owner -or $row.after.fields.parentId -cne $want.owner -or
+            $row.before.fields.key -cne $want.key -or $row.after.fields.key -cne $want.key -or
+            $row.before.fields.value -cne $want.old -or $row.after.fields.value -cne $want.new) {
+            throw "修订前后差异不符 $($want.key)。"
+        }
+    }
+    Write-Host '两份工程的有效记录只有 J2 的 Value 和扩展页导线的 NET 发生变化。'
+}
+
 function Assert-DemoRequirements($copy, $pins, $expected) {
     $source = @{path=$copy.output_dir; expected_source_sha256=$copy.output_sha256}
     $values = Invoke-DemoTool read file.review @{path=$copy.output_dir; view='materials'}
@@ -387,6 +414,7 @@ try {
               change=@{kind='rename_wire'; wire_id=$wired.change.wire_id; old_net='SIG'; new_net='SIG_EXT'}}
         )
     } $final.output_sha256
+    Assert-DemoRevisions $final $batch
     $expected['J3.02'] = 'SIG_EXT'
     $pins = Read-DemoPins $batch $expected
     Assert-DemoRequirements $batch $pins $expected

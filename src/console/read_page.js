@@ -33,7 +33,7 @@
     'file.connections': ['nets pins segments contacts issues', 'document_id net designator'],
     'file.library': ['devices symbols footprints pins pads attributes models', 'document_id number'],
     'file.board': ['boards layers outlines components nets tracks pads vias mappings issues unknown', 'document_id net layer_id'],
-    'file.diff': ['records documents profile files conflicts', 'other_path document_id doc_type record_type'],
+    'file.diff': ['records revisions documents profile files conflicts', 'other_path document_id doc_type record_type expected_source_sha256 expected_other_sha256'],
     'file.compare_library': ['numbers pins pads attributes models issues', 'device_id other_path other_device_id number']
   };
   const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -45,7 +45,7 @@
 
   function fileMatches(id, a, v) {
     // Results identify file contents, but do not echo the absolute input path
-    // or accept a required revision on the next call. Reuse the submitted paths.
+    // so keep the submitted paths. A two-project diff also binds both digests.
     if (!text(a.path)) return false;
     if (id === 'file.diff') return text(a.other_path) && snapshot(v.before) && snapshot(v.after);
     if (id === 'file.compare_library') return text(a.other_path) &&
@@ -163,6 +163,11 @@
               Object.keys(actual).every(k=>Object.hasOwn(c,k) || k==='unconnected' && actual[k]===false);
           })) return null;
       return {...following,expected_source_sha256:result.project.sha256};
+    }
+    if (id==='file.diff') {
+      if(!fileMatches(id,args,result)||!optional(args.expected_source_sha256,result.before.sha256)||
+         !optional(args.expected_other_sha256,result.after.sha256))return null;
+      return {...following,expected_source_sha256:result.before.sha256,expected_other_sha256:result.after.sha256};
     }
     if (file) return fileMatches(id, args, result) ? following : null;
     if (local) return same(args.project_id, result.project_id) && typeof result.incomplete === 'boolean' ? following : null;

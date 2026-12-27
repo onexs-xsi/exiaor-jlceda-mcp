@@ -230,6 +230,7 @@ $projectName = Read-Host '输入已打开的完整工程名'
 
 ```json
 {"id":"file.diff","args":{"path":"<absolute-path>/before","other_path":"<absolute-path>/after","view":"records"}}
+{"id":"file.diff","args":{"path":"<absolute-path>/before","other_path":"<absolute-path>/after","view":"revisions"}}
 ```
 
 以第一份为修改前，第二份为修改后。默认比较有效记录 JSON，同值的历史更新不计为内容差异。`documents` 看文档归属和位置，`profile` 看索引声明，`files` 看实际文件字节摘要，`conflicts` 查看任一侧仍有争议的键。不会换算单位或检查忽略的外部文件。
@@ -324,6 +325,8 @@ $projectName = Read-Host '输入已打开的完整工程名'
 - `contacts` 列出端点重合、交叉、重叠和内部碰接等观察。`issues` 列出引用缺失、歧义及不支持的几何。内部碰接、同名网络和跨页引用不会自动连接，不能据此判定电气连通。
 
 ### 把文件变更写入新副本
+
+核对副本时，用 [字段对照](docs/file-diff.md) 的 `file.diff` 和 `view="revisions"` 查看图页标题、页序、属性、导线、板级走线、过孔与文字的前后值。续页带回两份快照摘要。部分字段会被省略，公开材料前仍须检查图纸文字和相对路径。
 
 多张图页一起修改时，用 [批量修订](docs/file-batch.md) 的 `file.batch_preview` 和 `file.batch_apply`。一份清单最多包含 32 项文字、属性、单段导线、图页改名或整组页序修订。用 `rename_page` 一起更新副本索引、图页标题和 `.esch2` 文件名，图页 UUID 保持不变。所有目标都按同一份原工程指定，写出后再按预览摘要核对最终副本。
 

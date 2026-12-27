@@ -1,4 +1,5 @@
 //! Compare logical objects by typed identity. Physical file changes are a separate view.
+mod revisions;
 #[cfg(test)]
 mod tests;
 use super::{
@@ -6,6 +7,7 @@ use super::{
     log::{Document, Record, Status},
     matches,
     source::Source,
+    wiring::expected_source,
 };
 use crate::outputs::sha256;
 use rmcp::schemars;
@@ -22,6 +24,8 @@ enum View {
     /// Resolved payload changes by document, type and typed ID, ignoring clocks, paths and history.
     #[default]
     Records,
+    /// 支持的图页 META、文字、属性、导线、PCB 直线、过孔和文字的前后值。只显示选定的短标量字段。
+    Revisions,
     /// Document identity, deletion state, title, parent and layout by relative file name.
     Documents,
     /// Declared profile entries, including their index metadata.
@@ -39,6 +43,14 @@ pub struct Compare {
     path: PathBuf,
     /// After: absolute path to the second .eprj3 index or its project directory.
     other_path: PathBuf,
+    /// 原件已识别文件的指纹，续查时传入前一次的 before.sha256。
+    #[serde(default, deserialize_with = "expected_source")]
+    #[schemars(with = "String", extend("pattern" = "^[0-9a-f]{64}$"))]
+    expected_source_sha256: Option<String>,
+    /// 对照工程已识别文件的指纹，续查时传入前一次的 after.sha256。
+    #[serde(default, deserialize_with = "expected_source")]
+    #[schemars(with = "String", extend("pattern" = "^[0-9a-f]{64}$"))]
+    expected_other_sha256: Option<String>,
     /// Defaults to effective records. Summary totals ignore filters.
     #[serde(default)]
     view: View,
@@ -46,7 +58,7 @@ pub struct Compare {
     document_id: Option<String>,
     /// Exact document type, e.g. SCH_PAGE or SYMBOL. Unavailable for files.
     doc_type: Option<String>,
-    /// Exact record type, e.g. COMPONENT or ATTR. For records or conflicts only.
+    /// Exact record type, e.g. COMPONENT or ATTR. For records, revisions or conflicts.
     record_type: Option<String>,
     #[serde(flatten)]
     page: Paging,
@@ -116,10 +128,16 @@ impl Item<'_> {
     fn differs(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Record(a), Self::Record(b)) => a.data != b.data,
+            (Self::Doc(a), Self::Doc(b)) => {
+                a.title != b.title
+                    || a.parent_id != b.parent_id
+                    || a.deleted != b.deleted
+                    || a.files != b.files
+            }
             (Self::File(a), Self::File(b)) => a.sha256 != b.sha256,
             (Self::Profile(a), Self::Profile(b)) => a != b,
-            (Self::Conflict(_), Self::Conflict(_)) => true,
-            _ => self.describe() != other.describe(),
+            // Keep unresolved conflicts visible even when both sides have them.
+            _ => true,
         }
     }
     fn payload(&self) -> Option<&Value> {
@@ -136,7 +154,7 @@ type Items<'a> = BTreeMap<Key<'a>, Item<'a>>;
 fn collect(project: &Project, view: View) -> Items<'_> {
     let mut result = BTreeMap::new();
     match view {
-        View::Records => {
+        View::Records | View::Revisions => {
             for r in project.log.effective() {
                 result.insert(Key::record(r), Item::Record(r));
             }
@@ -217,7 +235,7 @@ impl Compare {
             .flatten()
             .any(|s| s.trim().is_empty())
             || (self.view == Files && (self.document_id.is_some() || self.doc_type.is_some()))
-            || (self.record_type.is_some() && !matches!(self.view, Records | Conflicts))
+            || (self.record_type.is_some() && !matches!(self.view, Records | Revisions | Conflicts))
         {
             return Err(Problem {
                 code: "invalid_args",
@@ -226,6 +244,18 @@ impl Compare {
         }
         let before = Project::read(&self.path)?;
         let after = Project::read(&self.other_path)?;
+        if self
+            .expected_source_sha256
+            .is_some_and(|hash| hash != before.source.sha256)
+            || self
+                .expected_other_sha256
+                .is_some_and(|hash| hash != after.source.sha256)
+        {
+            return Err(Problem {
+                code: "stale_source",
+                message: "至少一份工程与指定的来源指纹不符。请重新读取两份工程，从第一页开始比较。",
+            });
+        }
         let blocked: BTreeSet<_> = [&before, &after]
             .into_iter()
             .flat_map(|p| &p.log.records)
@@ -234,6 +264,10 @@ impl Compare {
             .collect();
         let mut summary = json!({"scope":"Resolved JSON payloads. No unit conversion, electrical comparison or checks of ignored files."});
         let mut rows = Vec::new();
+        let mut total = 0;
+        let mut projected = 0;
+        // Revisions is a bounded projection of the same resolved changes, not
+        // another pass over the project. Only materialize the requested page.
         for view in [Records, Documents, Profile, Files, Conflicts] {
             let a = collect(&before, view);
             let b = collect(&after, view);
@@ -258,20 +292,44 @@ impl Compare {
                     continue;
                 }
                 count += 1;
-                if view == self.view
+                let revision = if view == Records {
+                    revisions::spec(key)
+                } else {
+                    None
+                };
+                projected += usize::from(revision.is_some());
+                if (view == self.view || (self.view == Revisions && revision.is_some()))
                     && matches(&self.document_id, key.document_id)
                     && matches(&self.doc_type, key.doc_type)
                     && matches(&self.record_type, key.record_type)
                 {
-                    rows.push(row(key, left, right, view));
+                    if total >= self.page.offset as usize && rows.len() < self.page.limit as usize {
+                        rows.push(if self.view == Revisions {
+                            revision
+                                .expect("supported record")
+                                .row(key, left, right, &before, &after)
+                        } else {
+                            row(key, left, right, view)
+                        });
+                    }
+                    total += 1;
                 }
             }
             summary[json!(view).as_str().expect("view")] = json!(count);
+            if view == Records {
+                summary["revisions"] = json!(projected);
+                summary["unprojected_records"] = json!(count - projected);
+            }
         }
-        let mut page = self.page.rows(&rows);
+        let offset = total.min(self.page.offset as usize);
+        let next = offset + rows.len();
+        let mut page = json!({"total":total,"offset":offset,"items":rows,"next_offset":(next<total).then_some(next)});
         page["view"] = json!(self.view);
         page["before"] = before.report(json!({}))["project"].take();
         page["after"] = after.report(json!({}))["project"].take();
+        if self.view == Revisions {
+            revisions::scope(&mut page);
+        }
         page["summary"] = summary;
         Ok(page)
     }
