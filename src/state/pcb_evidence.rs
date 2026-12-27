@@ -284,11 +284,8 @@ fn owned_fill(h: &Value, b: &Value, id: &str) -> Result<bool, ()> {
     let grouped_key = json!(["POURED", id]).to_string();
     if let Some(children) = b.get("pourFill") {
         let pair = serde_json::from_str::<Vec<String>>(key).map_err(|_| ())?;
-        if pair.len() != 2
-            || pair[0] != "POURED"
-            || !valid_id(&pair[1])
-            || key != json!(pair).to_string()
-        {
+        let canonical = serde_json::to_string(&pair).map_err(|_| ())?;
+        if pair.len() != 2 || pair[0] != "POURED" || !valid_id(&pair[1]) || key != canonical {
             return Err(());
         }
         if pair[1] != id {

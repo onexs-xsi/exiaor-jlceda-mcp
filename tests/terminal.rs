@@ -387,6 +387,17 @@ fn output_cannot_contaminate_either_source_or_take_a_planned_directory_name() {
             json!({"output_dir":plan,"schematic":"S","pages":[{"title":"A"}]}),
             plan.clone(),
         ),
+        (
+            "file.design_preview",
+            json!({
+                "project":[plan,"S",[{"title":"A"}]],
+                "page":"A","name":"test","designator":"U1","value":"device",
+                "x":100,"y":100,"body_width":80,"body_height":40,"pin_length":20,
+                "terminals":[{"number":"1","name":"IN","side":"left","pin_y":0,
+                    "pad_x":-50,"pad_y":10,"pad_width":30,"pad_height":40}]
+            }),
+            plan.clone(),
+        ),
     ] {
         assert_eq!(read(id, args, &path, 1)["code"], "invalid_output");
         assert!(!path.exists());

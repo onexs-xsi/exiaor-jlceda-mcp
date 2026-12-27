@@ -76,7 +76,11 @@ impl<'a> Output<'a> {
 
     // Only run after a successful file-channel read. Those handlers have
     // already validated each supplied directory or index and its ancestors.
-    pub(super) fn separate_projects(&self, args: &Value) -> Result<(), Problem> {
+    pub(super) fn separate_projects(
+        &self,
+        args: &Value,
+        reply: Option<&Value>,
+    ) -> Result<(), Problem> {
         let file = comparable(&self.resolved);
         for key in ["path", "other_path"] {
             let Some(input) = args[key].as_str() else {
@@ -93,8 +97,16 @@ impl<'a> Output<'a> {
             }
         }
         // A new project directory can itself have a .json suffix. Never
-        // consume that name by publishing the preview there.
-        for planned in [&args["output_dir"], &args["project"]["output_dir"]] {
+        // consume that name by publishing the preview there. Use the
+        // normalized write request as well. A nested struct can arrive as
+        // a positional sequence, so string indexing the raw input can miss it.
+        let request = reply.and_then(|v| v.get("request")).unwrap_or(&Value::Null);
+        for planned in [
+            &args["output_dir"],
+            &args["project"]["output_dir"],
+            &request["output_dir"],
+            &request["project"]["output_dir"],
+        ] {
             if let Some(name) = planned.as_str() {
                 let target = outputs::local::destination(Path::new(name))?;
                 if file.starts_with(comparable(&target)) {

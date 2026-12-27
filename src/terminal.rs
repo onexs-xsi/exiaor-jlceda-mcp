@@ -148,7 +148,7 @@ async fn dispatch(
                     && reply.is_error != Some(true)
                     && id.starts_with("file.")
                 {
-                    output.separate_projects(&input)?;
+                    output.separate_projects(&input, reply.structured_content.as_ref())?;
                 }
                 reply
             } else {
