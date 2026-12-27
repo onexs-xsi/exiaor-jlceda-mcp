@@ -398,7 +398,32 @@
       details.append(check);
     }
 
-    function checkDocument(reply,snapshot,structure) {
+    // A missing page backup blocks source comparison, not the two independent
+    // read-only library checks. The server validates the full record again.
+    function libraryCheck(reply,scope){
+      const {intent:i,result:r,state,plan_id}=reply;
+      const placement=i.operation==='place_project_device';
+      const text=(s,max=128)=>typeof s==='string' && !!s.trim() && [...s].length<=max && !/[\x00-\x1f\x7f-\x9f]/.test(s);
+      const hash=s=>typeof s==='string' && /^[a-f0-9]{64}$/.test(s);
+      if(!placement && !['create_project_device','link_project_device'].includes(i.operation))return null;
+      if(typeof plan_id!=='string'||!validPlan(plan_id)||i.library_id!=='project'||i.save!==false||!hash(i.revision)||!hash(i.window_id)||
+          !text(i.project_id)||!text(i.page_id)||i.pcb_id||!text(scope.project,256)||
+          scope.window_id!==i.window_id||scope.project_id!==i.project_id||scope.page_id!==i.page_id||
+          scope.document_id!==i.page_id||scope.pcb_id||(project && project!==i.project_id))return null;
+      if(state==='pending_or_unknown' && !placement && r===null)return 'parts.creation_status';
+      if(!r || !['verified','unknown','rejected'].includes(state)||r.state!==state||r.plan_id!==plan_id||
+          r.verified!==(state==='verified')||r.saved!==false||r.before_revision!==i.revision||
+          ['operation','project_id','window_id','page_id','library_id'].some(k=>i[k]!==r[k]))return null;
+      if(!placement)return 'parts.creation_status';
+      if(state==='rejected'||typeof i.creation_plan_id!=='string'||!validPlan(i.creation_plan_id)||
+          i.creation_plan_id===plan_id||!text(i.tab_id,512)||
+          state==='unknown'&&!['place','readback','complete','transport'].includes(r.phase)||
+          !text(r.primitive_id,256)||r.primitive_id.trim()!==r.primitive_id||
+          ['creation_plan_id','device_id','symbol_id','footprint_id'].some(k=>!text(i[k])||i[k]!==r[k]))
+        return null;
+      return 'parts.placement_status';
+    }
+    function checkDocument(reply,snapshot,structure,documentReady,libraryId) {
       const {intent}=reply, {scope}=snapshot;
       const matches=intent.page_id
         ? !intent.pcb_id && !scope.pcb_id && scope.page_id===intent.page_id
@@ -409,31 +434,26 @@
         details.append(note('请在原工程窗口手动激活上方备份对应的图页或 PCB，在桌面工程页刷新目录后重新查询计划号。','warn'));
         return;
       }
-      const check=button(structure?'对照备份锚点':'对照当前文档','rec-text-btn','search',()=>{
-        const now=currentChoice(check,reply,snapshot);
-        if(!now)return;
-        const {project,project_id,window_id,document_id}=now;
-        ui.go('tools',{id:'operation.recheck',args:{project,project_id,window_id,document_id,plan_id:reply.plan_id}});
+      if(documentReady){
+        const check=button(structure?'对照备份锚点':'对照当前文档','rec-text-btn','search',()=>{
+          const now=currentChoice(check,reply,snapshot);
+          if(!now)return;
+          const {project,project_id,window_id,document_id}=now;
+          ui.go('tools',{id:'operation.recheck',args:{project,project_id,window_id,document_id,plan_id:reply.plan_id}});
+        });
+        details.append(check);
+      }
+      if(!libraryId)return;
+      if(!documentReady)details.append(note('图页备份与原修订未能同时核实。仅可带入只读复查参数，原回执状态保持不变。','warn'));
+      const placing=libraryId==='parts.placement_status';
+      const inspect=button(placing?'复查放置实例':'复查自建器件','rec-text-btn','search',()=>{
+        const now=currentChoice(inspect,reply,snapshot);
+        if(!now||libraryCheck(reply,now)!==libraryId)return;
+        const {project,project_id,window_id,page_id}=now;
+        ui.go('tools',{id:libraryId,args:{project,project_id,window_id,page_id,plan_id:reply.plan_id}});
       });
-      details.append(check);
-      if(intent.operation==='place_project_device' && typeof reply.result?.primitive_id==='string' && reply.result.primitive_id.trim()){
-        const inspect=button('复查放置实例','rec-text-btn','search',()=>{
-          const now=currentChoice(inspect,reply,snapshot);
-          if(!now||now.page_id!==intent.page_id||now.window_id!==intent.window_id)return;
-          const {project,project_id,window_id,page_id}=now;
-          ui.go('tools',{id:'parts.placement_status',args:{project,project_id,window_id,page_id,plan_id:reply.plan_id}});
-        });
-        details.append(inspect,note('只检查原回执登记的实例和引脚，不会再放置一次。'));
-      }
-      if(['create_project_device','link_project_device'].includes(intent.operation)){
-        const inspect=button('复查自建器件','rec-text-btn','search',()=>{
-          const now=currentChoice(inspect,reply,snapshot);
-          if(!now||now.page_id!==intent.page_id||now.window_id!==intent.window_id)return;
-          const {project,project_id,window_id,page_id}=now;
-          ui.go('tools',{id:'parts.creation_status',args:{project,project_id,window_id,page_id,plan_id:reply.plan_id}});
-        });
-        details.append(inspect,note('文档对照只能检查活动图页。单独复查工程库可核对当前定义和器件关联，不改变原回执。'));
-      }
+      details.append(inspect,note(placing?'只检查原回执登记的实例和引脚，不会再放置一次。':
+        '只读核对工程库当前定义和器件关联。不会继续创建或重新写入。'));
     }
 
     function receipt(reply,snapshot) {
@@ -549,9 +569,14 @@
       if(Array.isArray(intent.previous_order))dataRow(meta,"原图页次序",intent.previous_order.join(" → "),true);
       details.append(summary,meta);
       const targetDoc=intent.page_id||intent.pcb_id;
-      if(reply.backup_verified===true && recovery.revision_matches===true && intent.project_id && targetDoc && reply.state!=="corrupt") {
-        if (grouped) repeatCheck(reply,snapshot);
-        else checkDocument(reply,snapshot,structure);
+      const documentReady=reply.backup_verified===true && recovery.revision_matches===true;
+      if(intent.project_id && targetDoc && reply.state!=="corrupt"){
+        if(grouped){
+          if(documentReady)repeatCheck(reply,snapshot);
+        }else{
+          const libraryId=libraryCheck(reply,snapshot.scope);
+          if(documentReady||libraryId)checkDocument(reply,snapshot,structure,documentReady,libraryId);
+        }
       }
       if(structure) details.append(note("备份和文档对照只涉及操作前的活动图纸。请另在工程目录核对目标标识、名称与归属。结果不明时不要重复执行。"));
       if (replacement && reply.state === "unknown" && result.source_accepted === true)

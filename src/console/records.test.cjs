@@ -381,6 +381,76 @@ test("换件接收证据只属于同页换件回执，切换目标或取消后�
 
 const selectedSheet={project:'Demo',project_id:'A',window_id:'2'.repeat(64),document_id:'B',
   page_id:'B',schematic_id:'SCH',pcb_id:''};
+
+function libraryRecord(operation,state='unknown',backup='missing'){
+  const entry=receipt(id,state);
+  const placement=operation==='place_project_device';
+  const identity={operation,project_id:'A',page_id:'B',window_id:selectedSheet.window_id,library_id:'project'};
+  if(placement)Object.assign(identity,{creation_plan_id:other,device_id:'device',symbol_id:'symbol',footprint_id:'fp'});
+  entry.intent={...identity,document_type:'page',save:false,tab_id:'page-tab',revision:'1'.repeat(64),
+    terminal_count:9,backup_sha256:'2'.repeat(64),time_unix:now};
+  entry.result=state==='pending_or_unknown'?null:{...identity,plan_id:id,state,verified:state==='verified',
+    saved:false,before_revision:entry.intent.revision,phase:placement?'readback':'verify_footprint',
+    ...(placement?{primitive_id:'placed-part'}:{})};
+  entry.backup_verified=backup==='verified';
+  Object.assign(entry.recovery,{backup,revision_matches:backup==='missing'?null:backup==='verified'});
+  return entry;
+}
+
+test('图页备份缺失或摘要不符时仍能只读复查工程库及实例，文档对照保持关闭',async()=>{
+  for(const [operation,state] of [['create_project_device','unknown'],['link_project_device','verified'],
+      ['create_project_device','pending_or_unknown'],['place_project_device','unknown'],['place_project_device','verified']]){
+    for(const backup of ['missing','mismatch','verified']){
+      const entry=libraryRecord(operation,state,backup),placement=operation==='place_project_device';
+      const app=await mount({initial:{plan_id:id},status:()=>entry,context:()=>({...selectedSheet,path:'unrelated'})});
+      const panel=cls(app.root,'rec-details');
+      assert.equal(panel.textContent.includes('对照当前文档'),backup==='verified');
+      assert.equal(panel.textContent.includes('仅可带入只读复查参数'),backup!=='verified');
+      assert.deepEqual(app.links,[]);
+      await named(panel,placement?'复查放置实例':'复查自建器件').fire();
+      const {project,project_id,window_id,page_id}=selectedSheet;
+      assert.deepEqual(app.links,[['tools',{id:placement?'parts.placement_status':'parts.creation_status',
+        args:{project,project_id,window_id,page_id,plan_id:id}}]]);
+      assert.deepEqual(app.calls,[['read','operation.status',{plan_id:id},false]]);
+      assert.deepEqual(app.prompts,[]);
+    }
+  }
+});
+
+test('只读复查仍需目标和回执身份匹配，缺少原实例 ID 时不能推测',async()=>{
+  for(const mutate of [x=>x.intent.window_id='',x=>x.intent.library_id='external',x=>x.intent.page_id='else',
+      x=>x.intent.pcb_id='board',x=>x.intent.save=true,x=>x.result.project_id='other',x=>x.result.page_id='other',
+      x=>x.result.window_id='3'.repeat(64),x=>x.result.operation='add_part',x=>x.result.before_revision='0'.repeat(64),
+      x=>x.result.state='verified',x=>x.state=x.result.state='corrupt',x=>x.result.verified=true,
+      x=>x.result=null,x=>x.result.plan_id=other,x=>x.result.primitive_id=' ',x=>delete x.result.primitive_id,
+      x=>x.result.footprint_id='else',x=>x.result.creation_plan_id=id,x=>x.result.phase='prepare']){
+    const entry=libraryRecord('place_project_device');
+    mutate(entry);
+    const app=await mount({initial:{plan_id:id},status:()=>entry,context:()=>selectedSheet});
+    assert.doesNotMatch(cls(app.root,'rec-details').textContent,/复查自建器件|复查放置实例|对照当前文档/);
+    assert.deepEqual(app.links,[]);
+  }
+  for(const diff of [{project_id:'C'},{window_id:'e'.repeat(64)},{document_id:'other'},{pcb_id:'B'},{page_id:'other'}]){
+    const app=await mount({initial:{plan_id:id},status:()=>libraryRecord('create_project_device'),
+      context:()=>({...selectedSheet,...diff})});
+    assert.doesNotMatch(cls(app.root,'rec-details').textContent,/复查自建器件/);
+  }
+});
+
+test('复查按钮在图页、窗口或目录变化后不转交旧目标',async()=>{
+  for(const operation of ['create_project_device','place_project_device'])for(const drift of ['document_id','window_id','directory']){
+    const ctx={...selectedSheet};
+    let directory={};
+    const app=await mount({initial:{plan_id:id},status:()=>libraryRecord(operation),
+      context:()=>ctx,directory:()=>directory});
+    const inspect=named(app.root,operation==='place_project_device'?'复查放置实例':'复查自建器件');
+    if(drift==='directory')directory={};
+    else ctx[drift]='changed';
+    await inspect.fire();
+    assert.deepEqual(app.links,[]);
+    assert.deepEqual(app.calls,[['read','operation.status',{plan_id:id},false]]);
+  }
+});
 test('单文档需激活同一窗口及备份图页，只预填当前文档，不携带其他上下文',async()=>{
   const status=()=>{
     const row=receipt(id,'rejected');
