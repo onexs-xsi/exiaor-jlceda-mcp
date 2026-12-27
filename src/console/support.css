@@ -36,6 +36,10 @@
 .support-state { margin-top:12px; font-size:.88rem; }
 .support-state.accepted { color:var(--accent-dark); font-weight:600; }
 .support-state.failed { color:var(--danger); }
+.support-recovery pre {
+  margin:8px 0; padding:10px; background:var(--canvas); border-radius:8px;
+  font-size:.8rem; white-space:pre-wrap; overflow-wrap:anywhere; user-select:all;
+}
 @media (max-width:990px) {
   .support-layout { grid-template-columns:minmax(0,1fr); gap:16px; }
   .support-left { gap:16px; }

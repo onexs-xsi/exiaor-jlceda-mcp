@@ -150,6 +150,7 @@ nav .glyph { width:19px; height:19px; }
 .empty-note p { margin-top:4px; }
 .actions { display:flex; align-items:center; justify-content:flex-end; gap:9px; }
 .setup { display:grid; gap:18px; grid-template-columns:minmax(0,1.5fr) minmax(300px,1fr); }
+.setup > .home-column { align-content:start; }
 .setup .panel { padding:22px; align-self:start; }
 .setup pre { font-size:.89rem; background:#132e32; color:#c6f3df; border-radius:10px; padding:18px; margin:17px 0; user-select:all; }
 .setup .tip { margin:12px 0; }

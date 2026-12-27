@@ -83,6 +83,19 @@ test("序号漂移拒绝发送，清空本机记录须单独确认，部分完�
   assert.match(p.root.textContent,/部分记录无法处理/);
 });
 
+test("同小时同版本的记录分列提交和区段，旧记录的未知提交不能匹配新记录", async () => {
+  const newer={...panic,revision:"abc123def456"};
+  const p=page({...history,events:[panic,newer,{...panic,site:0}]},preview("panic-1",newer));
+  await p.click("查看记录");
+  const rows=findAll(p.root,n=>n.className==="support-event");
+  assert.match(rows[0].textContent,/提交未声明 · 区段 7/);
+  assert.match(rows[1].textContent,/提交 abc123def456 · 区段 7/);
+  assert.match(rows[2].textContent,/区段 未知/);
+  await rows[0].fire();
+  assert.match(p.root.textContent,/预览无法核对/);
+  assert.equal(findAll(p.root,n=>n.textContent==="发送这份报告").length,0);
+});
+
 test("迟到的预览无法覆盖刷新，离开页面后旧确认不生效", async () => {
   const pending = deferred(), answer = deferred();
   const p = page(pending.promise,history,preview("panic-1",panic));
@@ -120,12 +133,16 @@ test("异常报告临时失败后只在再次授权时复用同一编号与摘�
   p.answers.push(true,false,true);
   await p.click("发送这份报告");
   assert.match(p.root.textContent,/沿用同一编号/);
+  assert.deepEqual(p.copied,[]);
+  await p.click("复制重试信息");
+  assert.deepEqual(JSON.parse(p.copied[0]),{target:"panic-1",report_id,sha256});
   await p.click("重新确认并发送");
   assert.equal(p.calls.length,3);
   await p.click("重新确认并发送");
   assert.match(p.prompts[2].message,/序号以预览时为准.*未过期/);
   assert.deepEqual(p.calls[2],p.calls[3]);
   assert.match(p.root.textContent,/已确认收到/);
+  assert.equal(cls(p.root,"support-recovery").textContent,"");
 });
 
 test("未确认时保留原编号，不自动重发，也不把错误细节或不同编号当成回执", async () => {
@@ -137,8 +154,28 @@ test("未确认时保留原编号，不自动重发，也不把错误细节或�
   assert.equal(p.calls.length,2);
   assert.match(p.root.textContent,/未收到确认/);
   assert.doesNotMatch(p.root.textContent,/private-input/);
+  await p.click("复制重试信息");
+  assert.deepEqual(JSON.parse(p.copied[0]),{target:"probe",report_id,sha256});
   await p.click("重新确认并发送");
   assert.equal(p.prompts.length,2);
   assert.deepEqual(p.calls[1],p.calls[2]);
   assert.doesNotMatch(p.root.textContent,/已确认收到/);
+  assert.equal(cls(p.root,"support-recovery").textContent,"");
+});
+
+test("限流后刷新会撤下原重试信息，变化的报告不会生成替代重试参数", async () => {
+  const failure=code=>Object.assign(Error(),{code});
+  const p=page(preview(),failure("report_throttled"),history,preview("panic-1",panic),
+    failure("diagnostic_changed"));
+  p.answers.push(true,true);
+  await p.click("预览环境报告");
+  await p.click("发送这份报告");
+  const key=named(p.root,"复制重试信息");
+  await p.click("查看记录");
+  assert.equal(key.isConnected,false);
+  await cls(p.root,"support-event").fire();
+  await p.click("发送这份报告");
+  assert.match(p.root.textContent,/记录或环境已变化/);
+  assert.equal(cls(p.root,"support-recovery").textContent,"");
+  assert.deepEqual(p.copied,[]);
 });

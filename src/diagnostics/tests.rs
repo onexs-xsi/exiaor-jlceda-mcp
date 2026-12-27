@@ -41,6 +41,45 @@ fn panic_projection_discards_external_locations_and_accepts_only_release_ids() {
 }
 
 #[test]
+fn nested_sites_are_grouped_without_including_file_names_or_matching_unlisted_paths() {
+    for (file, module) in [
+        (r"src\editor\save\group.rs", "editor"),
+        ("src/eprj/log.rs", "file"),
+        ("src/pcb/export/pads.rs", "pcb"),
+        ("src/state/recheck.rs", "state"),
+        ("src/parts/quantity.rs", "parts"),
+        ("src/report/analysis.rs", "schematic"),
+        ("src/structure/evidence.rs", "project"),
+        ("src/eprj/unlisted.rs", "other"),
+        ("external/src/eprj/log.rs", "other"),
+    ] {
+        let item = json!(Event::new(Scene::Serve, Some((file, 33)), NOW));
+        assert_eq!(item["module"], module);
+        assert_eq!(item["site"], if module == "other" { 0 } else { 3 });
+        assert!(!item.to_string().contains(".rs"));
+    }
+}
+
+#[test]
+fn reading_a_journal_never_infers_an_old_revision_from_a_new_event() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("diagnostics");
+    let mut previous = event(NOW);
+    previous.revision = "unknown".into();
+    storage::record(&root, previous);
+    let mut next = event(NOW);
+    next.revision = "abc123def456".into();
+    storage::record(&root, next);
+    let mut revisions: Vec<_> = storage::run(Some(&root), Task::History(NOW))
+        .events
+        .into_iter()
+        .map(|item| item.revision)
+        .collect();
+    revisions.sort();
+    assert_eq!(revisions, ["abc123def456", "unknown"]);
+}
+
+#[test]
 fn manual_probe_counts_catalog_without_executing_candidates_or_creating_state() {
     let tmp = tempfile::tempdir().unwrap();
     let store = tmp.path().join("diagnostics");

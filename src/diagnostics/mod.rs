@@ -122,12 +122,20 @@ fn classify(file: &str, line: u32) -> (Module, u16) {
     use Module::*;
     let file = file.replace('\\', "/");
     let module = match file.strip_prefix("src/").unwrap_or_default() {
-        "main.rs" => Main,
+        "main.rs" | "build_info.rs" => Main,
         "terminal.rs" | "terminals.rs" | "terminal/batch.rs" | "terminal/output.rs" => Terminal,
         "mcp.rs" | "connection.rs" | "json_input.rs" => Mcp,
         "console.rs" | "console/bridge.rs" | "console/queue.rs" | "console/picker.rs" => Console,
-        "catalog.rs" | "catalog/hints.rs" | "schema.rs" | "schema/constraints.rs" => Catalog,
-        "editor.rs" | "editor/windows.rs" | "editor/save.rs" | "editor/workspace.rs" => Editor,
+        "catalog.rs" | "catalog/hints.rs" | "schema.rs" | "schema/constraints.rs" | "paging.rs" => {
+            Catalog
+        }
+        "editor.rs"
+        | "editor/windows.rs"
+        | "editor/save.rs"
+        | "editor/save/group.rs"
+        | "editor/workspace.rs"
+        | "editor/map.rs"
+        | "editor/viewport.rs" => Editor,
         "schematic.rs"
         | "audit.rs"
         | "edit.rs"
@@ -135,21 +143,72 @@ fn classify(file: &str, line: u32) -> (Module, u16) {
         | "edit/module.rs"
         | "edit/connections.rs"
         | "report.rs"
+        | "report/analysis.rs"
+        | "report/html.rs"
         | "review.rs"
+        | "review/drc.rs"
         | "interfaces.rs"
         | "substitution.rs" => Schematic,
-        "pcb.rs" | "pcb/workflow.rs" | "pcb/write.rs" | "pcb/change.rs" | "pcb/audit.rs"
-        | "pcb/pad_route.rs" | "board_compare.rs" => Pcb,
-        "project.rs" | "sheets.rs" | "structure.rs" | "export.rs" => Project,
-        "parts.rs" | "parts/instance.rs" | "parts/library.rs" | "parts/compare.rs" => Parts,
+        "pcb.rs"
+        | "pcb/workflow.rs"
+        | "pcb/write.rs"
+        | "pcb/change.rs"
+        | "pcb/audit.rs"
+        | "pcb/audit/geometry.rs"
+        | "pcb/export.rs"
+        | "pcb/export/csv.rs"
+        | "pcb/export/pads.rs"
+        | "pcb/pad_route.rs"
+        | "board_compare.rs"
+        | "board_compare/cache.rs"
+        | "board_compare/compare.rs" => Pcb,
+        "project.rs"
+        | "sheets.rs"
+        | "structure.rs"
+        | "structure/evidence.rs"
+        | "structure/recheck.rs"
+        | "export.rs"
+        | "export/formats.rs" => Project,
+        "parts.rs" | "parts/instance.rs" | "parts/library.rs" | "parts/compare.rs"
+        | "parts/filters.rs" | "parts/quantity.rs" => Parts,
         "eprj.rs"
         | "eprj/source.rs"
+        | "eprj/log.rs"
+        | "eprj/diff.rs"
+        | "eprj/review.rs"
+        | "eprj/library.rs"
+        | "eprj/compare_library.rs"
+        | "eprj/compare_library/fields.rs"
+        | "eprj/compare_library/terminals.rs"
         | "eprj/create.rs"
+        | "eprj/create/design.rs"
+        | "eprj/create/design/instances.rs"
         | "eprj/edit.rs"
+        | "eprj/edit/attribute.rs"
+        | "eprj/edit/output.rs"
+        | "eprj/export.rs"
+        | "eprj/export/materials.rs"
         | "eprj/board.rs"
+        | "eprj/board/geometry.rs"
+        | "eprj/board/links.rs"
+        | "eprj/board_edit.rs"
+        | "eprj/board_edit/target.rs"
         | "eprj/connections.rs"
-        | "eprj/wiring.rs" => File,
-        "state.rs" | "state/storage.rs" | "state/records.rs" | "outputs.rs" => State,
+        | "eprj/connections/components.rs"
+        | "eprj/connections/geometry.rs"
+        | "eprj/connections/wires.rs"
+        | "eprj/wiring.rs"
+        | "eprj/wiring/impact.rs"
+        | "eprj/wiring/patch.rs" => File,
+        "state.rs"
+        | "state/storage.rs"
+        | "state/records.rs"
+        | "state/observations.rs"
+        | "state/recheck.rs"
+        | "state/removal.rs"
+        | "state/replacement.rs"
+        | "outputs.rs"
+        | "outputs/local.rs" => State,
         "diagnostics/mod.rs"
         | "diagnostics/storage.rs"
         | "diagnostics/windows.rs"

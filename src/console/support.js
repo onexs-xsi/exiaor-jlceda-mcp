@@ -30,7 +30,8 @@
   }
   const integer=v=>Number.isSafeInteger(v) && v>=0;
   const record=v=>v?.kind==='panic' && Object.hasOwn(scenes,v.scene) && Object.hasOwn(modules,v.module) &&
-    integer(v.site) && integer(v.hour_utc) && v.hour_utc<=70389527 && typeof v.version==='string';
+    integer(v.site) && v.site<=65535 && integer(v.hour_utc) && v.hour_utc<=70389527 && typeof v.version==='string' &&
+    (v.revision==='unknown'||(typeof v.revision==='string' && /^[a-f0-9]{12}$/.test(v.revision)));
   const fileVersion=v=>{
     const value=v.cli_file_version;
     if(value===null)return true;
@@ -146,7 +147,9 @@
           row.setAttribute('aria-pressed','false');
           const text=el('div');
           const time=new Date(event.hour_utc*3600000).toISOString().slice(0,13).replace('T',' ')+':00';
-          text.append(el('b','',scenes[event.scene]+' · '+modules[event.module]+' · v'+event.version),el('small','muted',time+' UTC'));
+          const revision=event.revision==='unknown'?'提交未声明':'提交 '+event.revision;
+          text.append(el('b','',scenes[event.scene]+' · '+modules[event.module]+' · v'+event.version),
+            el('small','muted',revision+' · 区段 '+(event.site||'未知')),el('small','muted',time+' UTC'));
           row.append(text,el('span','','预览第 '+(i+1)+' 条'));list.append(row);
         });
         intro();
@@ -195,7 +198,17 @@
         receipt.append(caption,id,copy);
         if(v.send_supported) actions.append(send);
         else state.textContent='当前系统仅支持本机预览。';
-        detail.append(code,el('p','support-note',scope+privacy),receipt,state,actions);
+        const recovery=el('div','support-recovery');
+        detail.append(code,el('p','support-note',scope+privacy),receipt,state,actions,recovery);
+        function offerRecovery(){
+          const key=JSON.stringify({target,report_id:v.report_id,sha256:v.sha256});
+          const text=el('pre','',key);
+          const copyKey=button('复制重试信息',()=>{
+            if(current(n)&&!locked) return ui.copyText(key,text,'重试信息');
+          },'text-button');
+          recovery.replaceChildren(el('p','tip',
+            '离开本页前可保留原预览的重试信息，仅供在本机用终端手动确认重试。不要分享或与其他报告混用。'),text,copyKey);
+        }
         async function submit(){
           if(locked || !current(n) || send.disabled) return;
           lock(true);
@@ -207,6 +220,7 @@
             const ack=await ui.call('support_send',{report_id:v.report_id,sha256:v.sha256},true);
             if(!current(n)) return;
             if(ack?.status!=='accepted' || ack.report_id!==v.report_id || ack.destination!==v.destination) throw Error();
+            recovery.replaceChildren();
             caption.textContent='回执号';
             copy.textContent='复制回执号';
             send.hidden=true;state.className='support-state accepted';state.textContent='接收端已确认收到。请保留回执号。';
@@ -214,12 +228,14 @@
             if(!current(n)) return;
             state.className='support-state failed';
             state.textContent=(messages[e.code] || (e.notSent?'本次未发出。':'无法确认接收结果，请保留编号。'))+' 不会自动重试。';
-            const retry=e.notSent || ['report_unconfirmed','report_throttled','receiver_unavailable'].includes(e.code);
+            const temporary=['report_unconfirmed','report_throttled','receiver_unavailable'].includes(e.code);
+            const retry=e.notSent || temporary;
             send.hidden=!retry;
             if(retry){
               state.textContent+=' 如需重试，请在此重新确认。沿用同一编号和内容，接收端可避免重复入库。';
               send.disabled=false;send.textContent='重新确认并发送';
-            }
+              if(temporary) offerRecovery();
+            }else recovery.replaceChildren();
           }finally{lock(false);}
         }
       }catch(e){if(current(n))show('未能生成预览',messages[e.code] || '请重新核对所选记录。未发送报告。',true);}
