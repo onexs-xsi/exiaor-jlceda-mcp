@@ -107,7 +107,10 @@ const pcbTextMatches = (s,fields) => Object.entries(fields).every(([k,v])=>k==="
     ? Number.isFinite(s.rotation) && (s.rotation-v)%360===0 : pcbEqual(s[k],v));
 const pcbSameSegment = (s,c) => (pcbEqual(s.start,c.start) && pcbEqual(s.end,c.end)) ||
     (pcbEqual(s.start,c.end) && pcbEqual(s.end,c.start));
-const pcbRequestedGeometry = (c,s) => c.kind==="modify_track"
+const pcbRoundHoleMatches = (hole,diameter) => Number.isFinite(diameter) && diameter>0 &&
+    Array.isArray(hole) && hole[0]==="ROUND" && hole[1]===diameter &&
+    (hole.length===2 || (hole.length===3 && hole[2]===diameter));
+const pcbRequestedGeometry = (c,s) => c.kind==="modify_track" || c.kind==="add_track"
     ? s.layer===c.layer && s.net===c.net && s.line_width===c.line_width && pcbSameSegment(s,c)
     : s.net===c.net && pcbEqual(s.at,c.at) && s.hole_diameter===c.hole_diameter && s.diameter===c.diameter;
 const pcbGraphicGeometry=(c,s)=>{
@@ -313,7 +316,7 @@ const pcbCreatedMatches = (c,d) => {
         return pcbPadMatchesSource(c,d) && d.padOffsetX===0 && d.padOffsetY===0 && d.relativeAngle===0;
     case "add_track":
         return d.layerId===c.layer && net(c.net) && d.width===c.line_width &&
-            d.startX===c.start.x && d.startY===c.start.y && d.endX===c.end.x && d.endY===c.end.y;
+            pcbSameSegment({start:{x:d.startX,y:d.startY},end:{x:d.endX,y:d.endY}},c);
     case "add_via":
         return net(c.net) && d.viaType==="NORMAL" && d.centerX===c.at.x && d.centerY===c.at.y &&
             d.holeDiameter===c.hole_diameter && d.viaDiameter===c.diameter &&
@@ -827,9 +830,7 @@ const pcbRemovalAgrees = async (category,s,d,item) => {
             !Array.isArray(d.specialPad) || d.specialPad.length!==0) return false;
         const number=n=>typeof n==="string"?n:Number.isSafeInteger(n) && n>=0?String(n):null;
         if (number(d.num)===null || number(d.num)!==number(s.number) ||
-            h?.holeType!=="ROUND" || !positive(h.width) || h.width!==h.height ||
-            !Array.isArray(raw) || raw[0]!=="ROUND" || raw[1]!==h.width ||
-            !(raw.length===2 || (raw.length===3 && raw[2]===h.width))) return false;
+            h?.holeType!=="ROUND" || h.width!==h.height || !pcbRoundHoleMatches(raw,h.width)) return false;
         if (!p || !["ELLIPSE","RECT","OBLONG"].includes(p.padType) || !positive(p.width) || !positive(p.height) ||
             !Array.isArray(shape) || shape.length!==3 || shape[0]!==p.padType || shape[2]!==p.height) return false;
         return shape[1]===p.width || (p.padType==="ELLIPSE" && p.width===p.height && !!pcbMixedEllipseWidth(shape[1],p.width));
@@ -1324,8 +1325,7 @@ const verifyChange = async (c, id, before, receipt) => {
         return pcbNoSpecialPads(item) && pcbEqual(current,initial) && pcbEqual(position,c.at??at) && default_pad_mil?.type==="ELLIPSE" &&
             Number.isFinite(outer) && outer>=diameter && Array.isArray(pad) && pad.length===3 &&
             pad[0]==="ELLIPSE" && pad[2]===outer && (pad[1]===outer||!!pcbMixedEllipseWidth(pad[1],outer)) &&
-            Array.isArray(drill) && drill[0]==="ROUND" && drill[1]===diameter &&
-            (drill.length===2||drill.length===3&&drill[2]===diameter) && await pcbPadHasNoOwner(id);
+            pcbRoundHoleMatches(drill,diameter) && await pcbPadHasNoOwner(id);
     }
     case "rebuild_pour": {
         if (!receipt?.derived || before?.scope!=="direct_pcb") return false;
@@ -1352,8 +1352,9 @@ const verifyChange = async (c, id, before, receipt) => {
         // The editor can expose the ellipse width in mm and its height
         // in mil. pcbDelta independently requires both exact mil dimensions.
         const width=state.shape?.[1];
-        if (width!==c.pad_diameter && !pcbMixedEllipseWidth(width,c.pad_diameter)) return false;
-        expected = {at:c.at, number:c.number, shape:["ELLIPSE",width,c.pad_diameter], hole:["ROUND",c.hole_diameter],
+        if (!pcbRoundHoleMatches(state.hole,c.hole_diameter) ||
+            (width!==c.pad_diameter && !pcbMixedEllipseWidth(width,c.pad_diameter))) return false;
+        expected = {at:c.at, number:c.number, shape:["ELLIPSE",width,c.pad_diameter],
             plated:false, net:"", layer:12, pad_type:0, rotation:0, offset_x:0, offset_y:0, hole_rotation:0};
         break;
     }
@@ -1367,8 +1368,7 @@ const verifyChange = async (c, id, before, receipt) => {
         expected = {...before, at:c.at, rotation:state.rotation};
         break;
     case "add_track":
-        expected = {net:c.net, layer:c.layer, start:c.start, end:c.end, line_width:c.line_width};
-        break;
+        return pcbRequestedGeometry(c,state);
     case "add_via":
         if (pcbCreatesNamedNet(c) && await pcbNamedNetCount(c.net)!==1) return false;
         expected = {net:c.net, at:c.at, diameter:c.diameter, hole_diameter:c.hole_diameter, via_type:0};

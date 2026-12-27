@@ -1007,6 +1007,53 @@ async function exerciseSave({change=cases[0][0],removing,mismatch,collateral=fal
         save:true,save_binding:binding,expires:Date.now()/1000+60}},"pr","Demo","v");
     return {reply,saves,writes:h.writes};
 }
+// Change only how the two native read paths represent the new object.
+function afterCreation(api,edit) {
+    return h=>{
+        const family=h.eda[api],create=family.create;
+        family.create=async(...args)=>{
+            const item=await create(...args);
+            edit(h.records.get(item.getState_PrimitiveId()));
+            return item;
+        };
+        return null;
+    };
+}
+test("track additions accept independent endpoint ordering but refuse changes to endpoints, layer, width or net",async()=>{
+    const change=cases[1][0],a=change.start,b=change.end;
+    const getter={StartX:b.x,StartY:b.y,EndX:a.x,EndY:a.y};
+    const source={startX:b.x,startY:b.y,endX:a.x,endY:a.y};
+    for(const [native,record,accepted] of [
+        [getter,{},true],[{},source,true],[getter,source,true],
+        [{...getter,StartX:b.x+0.00001},source,false],[getter,{...source,endY:a.y+0.00001},false],
+        [{...getter,Net:"OTHER"},source,false],[getter,{...source,layerId:2},false],
+        [getter,{...source,width:change.line_width+1},false],
+    ]){
+        const run=await exerciseSave({change,setup:afterCreation("pcb_PrimitiveLine",row=>{
+            Object.assign(row,native);Object.assign(row.Source,record);
+        })});
+        assert.deepEqual(run.writes,["create"]);
+        assert.equal(run.reply.state,accepted?"verified":"unknown");
+        assert.equal(run.saves,accepted?1:0);
+    }
+});
+test("new NPTH reads back both exact round tuples, preserving independent native and source checks before save",async()=>{
+    const change=cases[4][0],d=change.hole_diameter;
+    for(const [hole,sourceHole,accepted] of [
+        [["ROUND",d],{},true],[["ROUND",d,d],{},true],
+        [["ROUND",d,d+0.001],{},false],[["ROUND",d,d,d],{},false],
+        [["SLOT",d,d],{},false],[["ROUND",String(d)],{},false],
+        [["ROUND",d,d],{height:d+0.001},false],[["ROUND",d,d],{holeType:"SLOT"},false],
+    ]){
+        const run=await exerciseSave({change,setup:afterCreation("pcb_PrimitivePad",row=>{
+            row.Hole=hole;
+            row.Source.hole={...row.Source.hole,...sourceHole};
+        })});
+        assert.deepEqual(run.writes,["create"]);
+        assert.equal(run.reply.state,accepted?"verified":"unknown");
+        assert.equal(run.saves,accepted?1:0);
+    }
+});
 test("only an explicit via can introduce a named net and its exact source pair",async()=>{
     const c={kind:"add_via",create_named_net:true,net:"测试 N",at,hole_diameter:10,diameter:20};
     const peer=rec("ACTIVE_LAYER","active",{layerId:1});
