@@ -16,9 +16,11 @@ param(
     [Parameter(ParameterSetName='Setup')]
     [Parameter(ParameterSetName='Restore')] [switch]$Apply,
     [Parameter(ParameterSetName='Restore', Mandatory)] [string]$Restore,
+    [Parameter(ParameterSetName='Preflight', Mandatory)] [switch]$Preflight,
     [Parameter(ParameterSetName='Build', Mandatory)] [switch]$Build,
     [Parameter(ParameterSetName='Build', Mandatory)] [string]$SourceCommit,
     [Parameter(ParameterSetName='Build', Mandatory)] [string]$BuildDir,
+    [Parameter(ParameterSetName='Preflight')]
     [Parameter(ParameterSetName='Build')] [switch]$WithDesktop,
     [Parameter(ParameterSetName='Build')] [switch]$AllowCargoFetch
 )
@@ -154,6 +156,75 @@ function Test-Stdio([string]$Program) {
     } catch { $valid = $false }
     if (!$valid) { Stop-Setup 'check 无法确认版本一致、stdio 握手、四个入口和正常退出。旧程序可能不支持自检，请核对来源并更新。' }
     return @{version=$reply.version;revision=$revision;desktop=$desktop;protocol=$reply.protocol;entries=$reply.entries;ping=$true;shutdown=$true}
+}
+
+# This read-only probe never starts PATH candidates, a build, an editor or a client.
+function Get-WebView2Registration {
+    # Microsoft Learn, "Distribute your app and the WebView2 Runtime".
+    # EdgeUpdate records machine installations in the 32-bit Software view.
+    $key = 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+    $denied = $false
+    foreach ($hive in 'CurrentUser','LocalMachine') {
+        $view = if ($hive -eq 'LocalMachine') { 'Registry32' } else { 'Default' }
+        $root = $null
+        $product = $null
+        try {
+            $root = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hive, $view)
+            $product = $root.OpenSubKey($key, $false)
+            if (!$product) { continue }
+            $raw = $product.GetValue('pv', $null, 'DoNotExpandEnvironmentNames')
+            if ($null -eq $raw) { continue }
+            $version = $null
+            if ($product.GetValueKind('pv') -eq 'String' -and $raw -is [string] -and
+                [version]::TryParse($raw,[ref]$version) -and $version -gt [version]'0.0.0.0') {
+                return 'seen'
+            }
+        } catch { $denied = $true }
+        finally {
+            if ($product) { $product.Dispose() }
+            if ($root) { $root.Dispose() }
+        }
+    }
+    if ($denied) { return 'unreadable' }
+    return 'not_seen'
+}
+
+function Get-BuildPreflight {
+    if (!$Preflight) { Stop-Setup '请使用 -Preflight 查询本机构建条件。' }
+    $found = [ordered]@{ git=$false; cargo=$false; rustc=$false; cl_and_link=$false }
+    $source = [IO.Path]::GetDirectoryName($PSScriptRoot)
+    $previousFailure = $script:failure
+    # Match literal, local PATH entries only. Do not resolve network shares,
+    # aliases or links. A candidate's presence does not prove it can run.
+    foreach ($entry in ([string]$env:PATH).Split(';',[StringSplitOptions]::RemoveEmptyEntries)) {
+        try { $path = Get-LocalPath $entry -Directory }
+        catch { continue }
+        foreach ($name in 'git','cargo','rustc','cl') {
+            if ($name -eq 'cl' -and $found.cl_and_link) { continue }
+            if ($name -ne 'cl' -and $found[$name]) { continue }
+            try {
+                $candidate = [IO.Path]::Combine($path, "$name.exe")
+                if (![IO.File]::Exists($candidate)) { continue }
+                $null = Get-LocalPath $candidate
+                if ($name -eq 'cl') {
+                    $null = Get-LocalPath ([IO.Path]::Combine($path,'link.exe'))
+                    $found.cl_and_link = $true
+                } else { $found[$name] = $true }
+            } catch { continue }
+        }
+    }
+    $script:failure = $previousFailure
+    $runtime = if ($WithDesktop) { Get-WebView2Registration } else { 'not_requested' }
+    return [ordered]@{
+        operation='preflight'; schema=1; desktop=[bool]$WithDesktop
+        powershell=('{0}.{1}' -f $PSVersionTable.PSVersion.Major,$PSVersionTable.PSVersion.Minor)
+        os_arch=[Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+        target='x86_64-pc-windows-msvc'
+        local_path_candidates=$found
+        source_files=[ordered]@{manifest=[IO.File]::Exists([IO.Path]::Combine($source,'Cargo.toml'))
+                               lockfile=[IO.File]::Exists([IO.Path]::Combine($source,'Cargo.lock'))}
+        webview2_registration=$runtime; build_verified=$false; client_checked=$false
+    }
 }
 
 function Build-Server {
@@ -483,6 +554,7 @@ function Set-ClientConfig([string]$Program,[string]$Hash) {
 try {
     if (!$IsWindows) { Stop-Setup '请在 Windows 的 PowerShell 7.2 或更新版本运行。' }
     $answer = switch ($PSCmdlet.ParameterSetName) {
+        'Preflight' { Get-BuildPreflight }
         'Build'   { Build-Server }
         'Restore' { Restore-Config }
         'Setup' {

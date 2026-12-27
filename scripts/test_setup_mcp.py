@@ -61,6 +61,18 @@ def exercise(base, pwsh, exe, also_check):
 
     expected_markers = build_markers(binary)
 
+    for desktop in (False, True):
+        preflight = invoke("-Preflight", *(["-WithDesktop"] if desktop else []))
+        assert preflight["operation"] == "preflight" and preflight["desktop"] == desktop
+        assert preflight["build_verified"] is False and preflight["client_checked"] is False
+        assert preflight["source_files"] == {"manifest": True, "lockfile": True}
+        assert set(preflight["local_path_candidates"]) == {"git", "cargo", "rustc", "cl_and_link"}
+        assert all(type(v) is bool for v in preflight["local_path_candidates"].values())
+        assert preflight["webview2_registration"] in (
+            {"seen", "not_seen", "unreadable"} if desktop else {"not_requested"}
+        )
+        assert not any(c in json.dumps(preflight, ensure_ascii=False) for c in ("/", "\\", home.name))
+
     def deploy(params, *, bind=True):
         preview = invoke(*params)
         assert preview["sha256"] == sha and not preview["applied"] and not preview["check"]

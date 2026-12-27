@@ -24,6 +24,18 @@ $sha = Read-Host '从可信来源独立核实的 64 位 SHA-256'
 
 摘要只能对照字节。未知程序自行算出的哈希不能证明其可信性。没有可核实的二进制来源时，可以选择以下本地构建方式。
 
+**先看本机构建条件**　核对脚本后，可在仓库根目录执行以下只读检查。只需要终端和 MCP 时，去掉 `-WithDesktop`。已有可信程序的用户可跳过此步。
+
+```powershell
+pwsh -NoProfile -File .\scripts\setup-mcp.ps1 -Preflight -WithDesktop
+```
+
+输出仅供本机判断。脚本检查 `Cargo.toml` 与 `Cargo.lock` 是否存在、PowerShell 主次版本、系统架构，以及本机 PATH 下是否可见 Git、Cargo、Rust 和同目录的 `cl.exe` 与 `link.exe`。跳过非本机路径与重解析点。不会启动这些候选程序、读取客户端配置或发送数据。请勿因为某项为 `false` 自动安装软件或更改 PATH。
+
+- `cl_and_link:false` 表示当前 PATH 未找到这对程序。构建工具仍可能从别处定位 MSVC。即使为 `true`，也要另行核对 x64 工具链和 Windows SDK。
+- 仅在选择中控台时检查 [WebView2 Evergreen 注册信息](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)。`seen` 表示读到非零版本。未看到、读取受限和未请求分别为 `not_seen`、`unreadable` 和 `not_requested`。不据此判断界面一定能打开。
+- 预检返回成功表示完成了查询。程序来源、提交、依赖缓存、实际编译与客户端连接需要分别核验。预检结果不随环境报告发送。
+
 **从固定提交构建**　需要可信的本机 Git、Cargo、Rust 和 x64 MSVC 工具链。选一个已核对过的本地仓库，确保 HEAD 对应用户指定的完整提交。构建目录必须尚不存在，父目录已存在且仅由可信用户管理。不要把它放进待提交的源码目录。
 
 ```powershell
