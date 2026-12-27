@@ -123,7 +123,12 @@ fn classify(file: &str, line: u32) -> (Module, u16) {
     let file = file.replace('\\', "/");
     let module = match file.strip_prefix("src/").unwrap_or_default() {
         "main.rs" | "build_info.rs" => Main,
-        "terminal.rs" | "terminals.rs" | "terminal/batch.rs" | "terminal/output.rs"
+        "terminal.rs"
+        | "terminals.rs"
+        | "terminal/batch.rs"
+        | "terminal/batch/progress.rs"
+        | "terminal/batch/progress/status.rs"
+        | "terminal/output.rs"
         | "terminal/plan.rs" => Terminal,
         "mcp.rs" | "connection.rs" | "json_input.rs" => Mcp,
         "console.rs" | "console/bridge.rs" | "console/queue.rs" | "console/picker.rs" => Console,
@@ -138,8 +143,11 @@ fn classify(file: &str, line: u32) -> (Module, u16) {
         | "editor/map.rs"
         | "editor/viewport.rs" => Editor,
         "schematic.rs"
+        | "schematic_index.rs"
         | "audit.rs"
         | "edit.rs"
+        | "edit/batch_replace.rs"
+        | "edit/batch_replace/inspect.rs"
         | "edit/drawing.rs"
         | "edit/module.rs"
         | "edit/connections.rs"
@@ -147,10 +155,15 @@ fn classify(file: &str, line: u32) -> (Module, u16) {
         | "report/analysis.rs"
         | "report/html.rs"
         | "review.rs"
+        | "review/archive.rs"
+        | "review/archive/difference.rs"
         | "review/drc.rs"
         | "interfaces.rs"
         | "substitution.rs" => Schematic,
         "pcb.rs"
+        | "pcb/assembly.rs"
+        | "pcb/assembly/table.rs"
+        | "pcb/arrange.rs"
         | "pcb/workflow.rs"
         | "pcb/write.rs"
         | "pcb/change.rs"
@@ -159,9 +172,13 @@ fn classify(file: &str, line: u32) -> (Module, u16) {
         | "pcb/export.rs"
         | "pcb/export/csv.rs"
         | "pcb/export/pads.rs"
+        | "pcb/export/step.rs"
         | "pcb/pad_route.rs"
+        | "pcb/pad_route/avoid.rs"
+        | "pcb/pad_route/group.rs"
         | "board_compare.rs"
         | "board_compare/cache.rs"
+        | "board_compare/changes.rs"
         | "board_compare/compare.rs" => Pcb,
         "project.rs"
         | "sheets.rs"
@@ -169,15 +186,25 @@ fn classify(file: &str, line: u32) -> (Module, u16) {
         | "structure/evidence.rs"
         | "structure/recheck.rs"
         | "export.rs"
-        | "export/formats.rs" => Project,
-        "parts.rs" | "parts/instance.rs" | "parts/library.rs" | "parts/compare.rs"
-        | "parts/filters.rs" | "parts/quantity.rs" => Parts,
+        | "export/formats.rs"
+        | "export/transfer.rs" => Project,
+        "parts.rs" | "parts/binding.rs" | "parts/compare.rs" | "parts/filters.rs"
+        | "parts/instance.rs" | "parts/library.rs" | "parts/quantity.rs" | "parts/select.rs" => {
+            Parts
+        }
         "eprj.rs"
+        | "eprj/batch.rs"
+        | "eprj/batch/order.rs"
+        | "eprj/batch/titles.rs"
         | "eprj/source.rs"
         | "eprj/log.rs"
         | "eprj/diff.rs"
+        | "eprj/diff/revisions.rs"
         | "eprj/review.rs"
         | "eprj/library.rs"
+        | "eprj/manifest.rs"
+        | "eprj/requirements.rs"
+        | "eprj/requirements/evidence.rs"
         | "eprj/compare_library.rs"
         | "eprj/compare_library/fields.rs"
         | "eprj/compare_library/terminals.rs"
@@ -193,6 +220,7 @@ fn classify(file: &str, line: u32) -> (Module, u16) {
         | "eprj/board/geometry.rs"
         | "eprj/board/links.rs"
         | "eprj/board_edit.rs"
+        | "eprj/board_edit/batch.rs"
         | "eprj/board_edit/target.rs"
         | "eprj/connections.rs"
         | "eprj/connections/components.rs"

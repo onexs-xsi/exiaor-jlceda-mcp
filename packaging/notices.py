@@ -85,7 +85,9 @@ def select_license(expression):
     if expression == "(MIT OR Apache-2.0) AND Unicode-3.0":
         return "MIT AND Unicode-3.0"
     choices = expression.replace("/", " OR ").split(" OR ")
-    require(set(choices) <= TERMS.keys() | {"Unlicense", "MIT-0", "Zlib"},
+    # adler2 also offers 0BSD. Select its MIT option and retain all three
+    # accompanying texts. Standalone unselected terms still fail below.
+    require(set(choices) <= TERMS.keys() | {"Unlicense", "MIT-0", "Zlib", "0BSD"},
             "许可表达式含未经核对的选项")
     for kind in TERMS:
         if kind in choices:

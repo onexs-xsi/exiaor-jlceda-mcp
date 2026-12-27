@@ -128,6 +128,10 @@ class NoticesTest(unittest.TestCase):
 
     def test_multiple_required_terms_and_old_cargo_syntax(self):
         self.assertEqual(n.select_license("MIT/Apache-2.0"), "MIT")
+        self.assertEqual(n.select_license("0BSD OR MIT OR Apache-2.0"), "MIT")
+        self.assertEqual(n.select_license("MIT OR Zlib OR Apache-2.0"), "MIT")
+        with self.assertRaises(n.Invalid):
+            n.select_license("0BSD")
         self.assertEqual(n.select_license("CC0-1.0 OR MIT-0 OR Apache-2.0"), "CC0-1.0")
         self.assertEqual(n.select_license("(MIT OR Apache-2.0) AND Unicode-3.0"), "MIT AND Unicode-3.0")
         with self.assertRaises(n.Invalid):

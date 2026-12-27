@@ -50,6 +50,24 @@ fn nested_sites_are_grouped_without_including_file_names_or_matching_unlisted_pa
         ("src/parts/quantity.rs", "parts"),
         ("src/report/analysis.rs", "schematic"),
         ("src/structure/evidence.rs", "project"),
+        (r"src\terminal\batch\progress\status.rs", "terminal"),
+        ("src/schematic_index.rs", "schematic"),
+        ("src/edit/batch_replace/inspect.rs", "schematic"),
+        ("src/review/archive/difference.rs", "schematic"),
+        ("src/export/transfer.rs", "project"),
+        ("src/parts/select.rs", "parts"),
+        ("src/parts/binding.rs", "parts"),
+        ("src/board_compare/changes.rs", "pcb"),
+        ("src/pcb/assembly/table.rs", "pcb"),
+        ("src/pcb/pad_route/group.rs", "pcb"),
+        ("src/pcb/export/step.rs", "pcb"),
+        ("src/eprj/batch/titles.rs", "file"),
+        ("src/eprj/requirements/evidence.rs", "file"),
+        ("src/pcb/pad_route/group/tests.rs", "other"),
+        ("tests/export/transfer.rs", "other"),
+        (r"external\src\export\transfer.rs", "other"),
+        ("src/x/../export/transfer.rs", "other"),
+        ("src/parts/unlisted.rs", "other"),
         ("src/eprj/unlisted.rs", "other"),
         ("external/src/eprj/log.rs", "other"),
     ] {
@@ -57,6 +75,36 @@ fn nested_sites_are_grouped_without_including_file_names_or_matching_unlisted_pa
         assert_eq!(item["module"], module);
         assert_eq!(item["site"], if module == "other" { 0 } else { 3 });
         assert!(!item.to_string().contains(".rs"));
+    }
+}
+
+#[test]
+fn feature_entry_modules_have_reviewed_diagnostic_groups() {
+    // Catch new conventional declarations at these feature entry points.
+    // Use only build-time text in tests, never discover paths while reporting.
+    for (dir, declarations) in [
+        ("src", include_str!("../main.rs")),
+        ("src/edit", include_str!("../edit.rs")),
+        ("src/parts", include_str!("../parts.rs")),
+        ("src/export", include_str!("../export.rs")),
+        ("src/pcb", include_str!("../pcb.rs")),
+        ("src/pcb/pad_route", include_str!("../pcb/pad_route.rs")),
+        ("src/eprj", include_str!("../eprj.rs")),
+    ] {
+        for line in declarations.lines() {
+            let item = line
+                .trim_start_matches("pub(crate) ")
+                .trim_start_matches("pub ");
+            let Some(name) = item.strip_prefix("mod ").and_then(|s| s.strip_suffix(';')) else {
+                continue;
+            };
+            // console_queue is a test alias. diagnostics uses mod.rs.
+            if matches!(name, "tests" | "console_queue" | "diagnostics") {
+                continue;
+            }
+            let file = format!("{dir}/{name}.rs");
+            assert!(!matches!(classify(&file, 1).0, Module::Other), "{file}");
+        }
     }
 }
 
