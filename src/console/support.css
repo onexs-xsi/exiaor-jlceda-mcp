@@ -1,0 +1,42 @@
+.support-layout {
+  display:grid;
+  grid-template-columns:minmax(310px,.85fr) minmax(0,1.35fr);
+  align-items:start;
+  gap:20px;
+}
+.support-left { display:grid; gap:18px; min-width:0; }
+.support-layout .panel { padding:clamp(16px,2vw,24px); }
+.support-layout .tip { margin-top:9px; line-height:1.7; }
+.support-layout .tip:empty { margin-top:0; }
+.support-layout .actions { flex-wrap:wrap; justify-content:flex-start; margin-top:16px; gap:12px; }
+.support-layout .actions:empty { display:none; }
+.support-layout .support-remove { color:var(--danger); }
+.support-event {
+  width:100%; display:flex; gap:10px; align-items:center; justify-content:space-between;
+  text-align:left; border:1px solid var(--line); border-radius:9px; padding:11px 13px; margin-top:10px;
+}
+.support-event:hover { background:#f5f9f8; border-color:#afc7c0; }
+.support-event[aria-pressed=true] { border-color:var(--accent); background:var(--tint); }
+.support-event b,.support-event small { display:block; overflow-wrap:anywhere; }
+.support-event b { font-size:.87rem; font-weight:600; }
+.support-event small { font:.78rem/1.6 var(--mono); margin-top:3px; }
+.support-event span { color:var(--accent-dark); font-size:.85rem; white-space:nowrap; }
+.support-detail { overflow-wrap:anywhere; }
+.support-detail .info-line .mono { font-size:.8rem; }
+.support-steps { padding:0 0 0 1.5em; margin:21px 0; font-size:.92rem; }
+.support-steps li+li { margin-top:12px; }
+.support-steps li::marker { color:var(--accent); font-weight:600; }
+.support-note { padding:12px 14px; border-radius:9px; background:#eef6f3; font-size:.85rem; line-height:1.75; color:#356157; }
+.support-json {
+  overflow:auto; max-height:clamp(215px,38vh,510px); padding:16px;
+  margin:16px 0; font-size:.83rem; background:#132e32; color:#d3fae8; border-radius:10px;
+}
+.support-receipt { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; margin-top:16px; font-size:.85rem; }
+.support-receipt code { user-select:all; min-width:0; }
+.support-state { margin-top:12px; font-size:.88rem; }
+.support-state.accepted { color:var(--accent-dark); font-weight:600; }
+.support-state.failed { color:var(--danger); }
+@media (max-width:990px) {
+  .support-layout { grid-template-columns:minmax(0,1fr); gap:16px; }
+  .support-left { gap:16px; }
+}

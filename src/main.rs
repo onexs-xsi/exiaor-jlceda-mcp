@@ -7,6 +7,7 @@ mod console;
 #[cfg(all(test, not(all(windows, feature = "desktop"))))]
 #[path = "console/queue.rs"]
 mod console_queue;
+mod diagnostics;
 mod edit;
 mod editor;
 mod eprj;
@@ -27,6 +28,7 @@ mod sheets;
 mod state;
 mod structure;
 mod substitution;
+mod support;
 mod terminal;
 mod terminals;
 
@@ -41,11 +43,20 @@ async fn main() -> ExitCode {
     let Some(args) = args.iter().map(|s| s.to_str()).collect::<Option<Vec<_>>>() else {
         return usage_error();
     };
+    // Keep stdio free of panic text and separate an embedded console worker
+    // from a server started by an MCP client.
+    #[cfg(all(windows, feature = "desktop"))]
+    if matches!(args.as_slice(), ["console"]) || (args.is_empty() && console::standalone()) {
+        diagnostics::install(diagnostics::Scene::Console);
+        return console::open();
+    }
+    diagnostics::install(if matches!(args.as_slice(), ["serve"]) {
+        diagnostics::Scene::Serve
+    } else {
+        diagnostics::Scene::Terminal
+    });
     match args.as_slice() {
-        #[cfg(all(windows, feature = "desktop"))]
-        ["console"] => return console::open(),
-        #[cfg(all(windows, feature = "desktop"))]
-        [] if console::standalone() => return console::open(),
+        ["diagnostics", options @ ..] => return support::run(options),
         [] | ["--help" | "-h"] => help(),
         ["--version" | "-V"] => println!("{NAME} {VERSION}"),
         ["check"] => match connection::check().await {
@@ -148,4 +159,5 @@ inspect   Read the editor version and project identity from a user-opened window
     #[cfg(all(windows, feature = "desktop"))]
     println!("\n  {NAME} console\n\nconsole   Open the local Windows control panel.");
     terminal::help();
+    support::help();
 }

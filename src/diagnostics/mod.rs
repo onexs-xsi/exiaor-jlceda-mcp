@@ -1,0 +1,275 @@
+//! Manual technical snapshot and bounded local-only Rust panic journal.
+//! No transport, dump, payload formatting, argument or project inspection.
+mod storage;
+#[cfg(test)]
+mod tests;
+
+use std::{
+    panic,
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::catalog::{Access, CATALOG, Channel};
+
+const VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION_MAJOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_MINOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_PATCH")
+);
+const HOURS: u64 = 14 * 24;
+const LIMIT: usize = 8;
+const MAX_HOUR: u64 = 70_389_527;
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Scene {
+    Terminal,
+    Serve,
+    Console,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Kind {
+    Panic,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Module {
+    Main,
+    Terminal,
+    Mcp,
+    Console,
+    Catalog,
+    Editor,
+    Schematic,
+    Pcb,
+    Project,
+    Parts,
+    File,
+    State,
+    Diagnostics,
+    Other,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Os {
+    Windows,
+    Linux,
+    Macos,
+    Other,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Arch {
+    X86_64,
+    Aarch64,
+    X86,
+    Other,
+}
+
+fn platform() -> (Os, Arch) {
+    let os = match std::env::consts::OS {
+        "windows" => Os::Windows,
+        "linux" => Os::Linux,
+        "macos" => Os::Macos,
+        _ => Os::Other,
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => Arch::X86_64,
+        "aarch64" => Arch::Aarch64,
+        "x86" => Arch::X86,
+        _ => Arch::Other,
+    };
+    (os, arch)
+}
+
+// Revalidate old entries as strictly as newly generated ones. Only the
+// three canonical numeric release fields can cross the storage boundary.
+fn version_ok(s: &str) -> bool {
+    let mut parts = s.split('.');
+    (0..3).all(|_| {
+        parts
+            .next()
+            .is_some_and(|v| v.parse::<u16>().is_ok_and(|n| n.to_string() == v))
+    }) && parts.next().is_none()
+}
+
+fn hour() -> Option<u64> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs() / 3600;
+    (now <= MAX_HOUR).then_some(now)
+}
+
+fn revision(input: Option<&str>) -> &str {
+    match input {
+        Some(id)
+            if matches!(id.len(), 12 | 40)
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')) =>
+        {
+            &id[..12]
+        }
+        _ => "unknown",
+    }
+}
+
+const REVISION: Option<&str> = option_env!("EXIAOR_SOURCE_REVISION");
+
+// Only fixed source groups can produce a site. Never hash an arbitrary file
+// name. A site is a coarse 16-line bucket within the group, zero if unknown.
+fn classify(file: &str, line: u32) -> (Module, u16) {
+    use Module::*;
+    let file = file.replace('\\', "/");
+    let module = match file.strip_prefix("src/").unwrap_or_default() {
+        "main.rs" => Main,
+        "terminal.rs" | "terminals.rs" | "terminal/batch.rs" | "terminal/output.rs" => Terminal,
+        "mcp.rs" | "connection.rs" | "json_input.rs" => Mcp,
+        "console.rs" | "console/bridge.rs" | "console/queue.rs" | "console/picker.rs" => Console,
+        "catalog.rs" | "catalog/hints.rs" | "schema.rs" | "schema/constraints.rs" => Catalog,
+        "editor.rs" | "editor/windows.rs" | "editor/save.rs" | "editor/workspace.rs" => Editor,
+        "schematic.rs"
+        | "audit.rs"
+        | "edit.rs"
+        | "edit/drawing.rs"
+        | "edit/module.rs"
+        | "edit/connections.rs"
+        | "report.rs"
+        | "review.rs"
+        | "interfaces.rs"
+        | "substitution.rs" => Schematic,
+        "pcb.rs" | "pcb/workflow.rs" | "pcb/write.rs" | "pcb/change.rs" | "pcb/audit.rs"
+        | "pcb/pad_route.rs" | "board_compare.rs" => Pcb,
+        "project.rs" | "sheets.rs" | "structure.rs" | "export.rs" => Project,
+        "parts.rs" | "parts/instance.rs" | "parts/library.rs" | "parts/compare.rs" => Parts,
+        "eprj.rs"
+        | "eprj/source.rs"
+        | "eprj/create.rs"
+        | "eprj/edit.rs"
+        | "eprj/board.rs"
+        | "eprj/connections.rs"
+        | "eprj/wiring.rs" => File,
+        "state.rs" | "state/storage.rs" | "state/records.rs" | "outputs.rs" => State,
+        "diagnostics/mod.rs"
+        | "diagnostics/storage.rs"
+        | "diagnostics/windows.rs"
+        | "support.rs"
+        | "support/windows.rs" => Diagnostics,
+        _ => return (Other, 0),
+    };
+    (module, line.div_ceil(16).min(u16::MAX as u32) as u16)
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Event {
+    kind: Kind,
+    version: String,
+    revision: String,
+    os: Os,
+    arch: Arch,
+    scene: Scene,
+    module: Module,
+    site: u16,
+    hour_utc: u64,
+}
+
+impl Event {
+    fn new(scene: Scene, location: Option<(&str, u32)>, hour_utc: u64) -> Self {
+        let (module, site) =
+            location.map_or((Module::Other, 0), |(file, line)| classify(file, line));
+        let (os, arch) = platform();
+        Self {
+            kind: Kind::Panic,
+            version: VERSION.to_owned(),
+            revision: revision(REVISION).to_owned(),
+            os,
+            arch,
+            scene,
+            module,
+            site,
+            hour_utc,
+        }
+    }
+}
+
+/// Replace the default hook: even stderr can be captured by a stdio client.
+/// Includes recoverable panics caught at the worker boundary. Native faults,
+/// process kills and runtime aborts may bypass this hook entirely.
+pub(crate) fn install(scene: Scene) {
+    let base = storage::root();
+    panic::set_hook(Box::new(move |info| {
+        static ACTIVE: AtomicBool = AtomicBool::new(false);
+        if ACTIVE.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        if let (Some(base), Some(now)) = (&base, hour()) {
+            let location = info.location().map(|p| (p.file(), p.line()));
+            storage::record(base, Event::new(scene, location, now));
+        }
+        ACTIVE.store(false, Ordering::Relaxed);
+    }));
+    storage::purge();
+}
+
+/// Manual, in-process inspection only. Neither a live session nor the
+/// contents of a folder project are prerequisites for this snapshot.
+pub(crate) fn probe() -> Value {
+    snapshot(
+        crate::editor::candidate().as_deref(),
+        storage::root().as_deref(),
+    )
+}
+
+fn snapshot(candidate: Option<&Path>, root: Option<&Path>) -> Value {
+    let count = |channel| {
+        let (mut read, mut write) = (0, 0);
+        for item in CATALOG.iter().filter(|item| item.channel == channel) {
+            match item.access {
+                Access::Read => read += 1,
+                Access::Write => write += 1,
+            }
+        }
+        json!({"read":read,"write":write})
+    };
+    let (os, arch) = platform();
+    let cli = candidate.is_some_and(storage::local_file);
+    let target_env = if cfg!(target_env = "msvc") {
+        "msvc"
+    } else if cfg!(target_env = "gnu") {
+        "gnu"
+    } else if cfg!(target_env = "musl") {
+        "musl"
+    } else {
+        "other"
+    };
+    json!({
+        "schema":1,"version":VERSION,"revision":revision(REVISION),"os":os,"arch":arch,
+        "target_env":target_env,"pointer_bits":usize::BITS,
+        "desktop":cfg!(all(windows, feature="desktop")),"debug":cfg!(debug_assertions),
+        "panic":if cfg!(panic="abort") {"abort"} else {"unwind"},
+        "storage":storage::status(root),"cli":if cli {"available"} else {"unavailable"},
+        "capabilities":{"local":count(Channel::Local),"cli":count(Channel::Cli),"file":count(Channel::File)}
+    })
+}
+
+pub(crate) fn history() -> Value {
+    let records = storage::history();
+    json!({"schema":1,"status":records.status,"events":records.events,
+        "limit":LIMIT,"retention_days":HOURS/24})
+}
+
+pub(crate) fn clear() -> Value {
+    let records = storage::clear();
+    json!({"schema":1,"status":records.status,"removed":records.removed})
+}

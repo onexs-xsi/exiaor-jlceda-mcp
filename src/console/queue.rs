@@ -90,7 +90,7 @@ impl Class {
     fn of(request: &Prepared) -> Self {
         let packet = &request.envelope;
         match packet["op"].as_str() {
-            Some("write") => Self::Write,
+            Some("write" | "support_clear" | "support_send") => Self::Write,
             Some("find" | "schema") => Self::Independent,
             Some("read") => {
                 let Some(id) = packet["args"]["id"].as_str() else {
@@ -297,11 +297,12 @@ mod workers {
                 .build()?;
             let (input, requests) = mpsc::sync_channel::<Prepared>(1);
             let thread = thread::Builder::new().name(name.into()).spawn(move || {
+                let mut local = bridge::Support::default();
                 while let Ok(request) = requests.recv() {
                     let seq = request.seq;
-                    let writing = request.envelope["op"] == "write";
+                    let writing = super::Class::of(&request) == super::Class::Write;
                     let reply = catch_unwind(AssertUnwindSafe(||
-                        runtime.block_on(bridge::dispatch_prepared(&server, request))
+                        runtime.block_on(bridge::dispatch_prepared(&server, &mut local, request))
                     )).unwrap_or_else(|_| {
                         let (code, message) = if writing {
                             ("outcome_unknown", "The worker stopped during execution. Check the target and receipt before any retry.")
@@ -412,6 +413,11 @@ mod tests {
             ("schema", "schematic.apply", Class::Independent),
             ("find", "", Class::Independent),
             ("connection", "", Class::Serial),
+            ("support_history", "", Class::Serial),
+            ("support_probe", "", Class::Serial),
+            ("support_preview", "", Class::Serial),
+            ("support_clear", "", Class::Write),
+            ("support_send", "", Class::Write),
             ("read", "file.future", Class::Serial),
             ("read", "file.inspect ", Class::Serial),
             ("READ", "file.inspect", Class::Serial),

@@ -6,7 +6,10 @@ use rmcp::{handler::server::wrapper::Parameters, model::CallToolResult};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 
-use crate::{NAME, VERSION, catalog::Problem, connection, editor, json_input, mcp::Server};
+use crate::{
+    NAME, VERSION, catalog::Problem, connection, diagnostics, editor, json_input, mcp::Server,
+    support,
+};
 
 const INVALID: Problem = Problem {
     code: "invalid_request",
@@ -47,7 +50,77 @@ fn parameters<T: DeserializeOwned>(args: Value) -> Result<Parameters<T>, Problem
         .map_err(|_| BAD_ARGS)
 }
 
-async fn invoke(server: &Server, envelope: Value) -> Result<CallToolResult, Problem> {
+// Console-only operations stay on the serial worker. Do not put a report, URL
+// or a persistent consent flag in the tool server or in the recent list.
+#[derive(Default)]
+pub(super) struct Support {
+    preview: Option<(String, String, String)>,
+}
+
+impl Support {
+    fn request(&mut self, op: &str, args: Value, confirmed: bool) -> Result<Value, Problem> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Select {
+            target: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Approval {
+            report_id: String,
+            sha256: String,
+        }
+
+        let writing = matches!(op, "support_clear" | "support_send");
+        if confirmed != writing {
+            return Err(if writing { UNCONFIRMED } else { INVALID });
+        }
+        // A refresh, a clear or a new selection always supersedes the last
+        // preview, even if preparing the next one fails.
+        let previous = self.preview.take();
+        match op {
+            "support_probe" if args == json!({}) => Ok(diagnostics::probe()),
+            "support_history" if args == json!({}) => Ok(diagnostics::history()),
+            "support_clear" if args == json!({}) => Ok(diagnostics::clear()),
+            "support_preview" => {
+                let Select { target } = serde_json::from_value(args).map_err(|_| BAD_ARGS)?;
+                let result = support::preview(&target)?;
+                let id = result["report_id"].as_str().ok_or(INVALID)?;
+                let sha = result["sha256"].as_str().ok_or(INVALID)?;
+                self.preview = Some((target, id.to_owned(), sha.to_owned()));
+                Ok(result)
+            }
+            "support_send" => {
+                let approval: Approval = serde_json::from_value(args).map_err(|_| BAD_ARGS)?;
+                let (target, id, sha) = previous
+                    .filter(|(_, id, sha)| *id == approval.report_id && *sha == approval.sha256)
+                    .ok_or(Problem {
+                        code: "diagnostic_changed",
+                        message: "Review the current report again. Nothing was sent.",
+                    })?;
+                // The native sender reconstructs the report and checks the
+                // digest again. A retry still requires a fresh confirmation.
+                let result = support::send(&target, &id, &sha);
+                if result.as_ref().is_err_and(|e| {
+                    matches!(
+                        e.code,
+                        "report_unconfirmed" | "report_throttled" | "receiver_unavailable"
+                    )
+                }) {
+                    self.preview = Some((target, id, sha));
+                }
+                result
+            }
+            _ => Err(BAD_ARGS),
+        }
+    }
+}
+
+async fn invoke(
+    server: &Server,
+    local: &mut Support,
+    envelope: Value,
+) -> Result<CallToolResult, Problem> {
     let Message {
         op,
         args,
@@ -55,6 +128,8 @@ async fn invoke(server: &Server, envelope: Value) -> Result<CallToolResult, Prob
     } = serde_json::from_value(envelope).map_err(|_| INVALID)?;
     let args = Value::Object(args);
     Ok(match op.as_str() {
+        "support_probe" | "support_history" | "support_preview" | "support_clear"
+        | "support_send" => CallToolResult::structured(local.request(&op, args, confirmed)?),
         "hello" | "connection" if args != json!({}) => return Err(BAD_ARGS),
         "hello" => CallToolResult::structured(hello()),
         "connection" => CallToolResult::structured(connection::check().await?),
@@ -113,14 +188,18 @@ fn reply(seq: u64, result: Result<CallToolResult, Problem>) -> Value {
     failure(seq, "missing_result", "Check the outcome before retrying.")
 }
 
-pub(super) async fn dispatch_prepared(server: &Server, request: Prepared) -> Value {
-    reply(request.seq, invoke(server, request.envelope).await)
+pub(super) async fn dispatch_prepared(
+    server: &Server,
+    local: &mut Support,
+    request: Prepared,
+) -> Value {
+    reply(request.seq, invoke(server, local, request.envelope).await)
 }
 
 #[cfg(test)]
 async fn dispatch(server: &Server, raw: &str) -> Value {
     match Prepared::parse(raw) {
-        Ok(request) => dispatch_prepared(server, request).await,
+        Ok(request) => dispatch_prepared(server, &mut Support::default(), request).await,
         Err(rejection) => rejection,
     }
 }

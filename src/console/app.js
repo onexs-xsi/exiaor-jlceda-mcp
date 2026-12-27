@@ -182,13 +182,14 @@
   let screen='home';
   const nav=[
     ['home','工作概览','home','工作区'],['project','桌面工程','computer'],['map','图面查看','diagram'],['files','文件工程','folder'],
-    ['tools','工具目录','tools','工具与记录'],['records','操作记录','clock'],['setup','客户端接入','plug','设置']
+    ['tools','工具目录','tools','工具与记录'],['records','操作记录','clock'],['setup','客户端接入','plug','设置'],
+    ['support','诊断与反馈','activity']
   ];
   const workspace=$('#content');
   function go(id,initial={}) {
     const entry=nav.find(x=>x[0]===id);
     if (!entry||dialog.open) return;
-    if ([...pending.values()].some(p=>p.op==='write')) {window.consoleBusy();return;}
+    if ([...pending.values()].some(p=>['write','support_clear','support_send'].includes(p.op))) {window.consoleBusy();return;}
     ++requestId;
     screen=id;
     $('nav [aria-current]')?.removeAttribute('aria-current');
@@ -199,10 +200,10 @@
     $('#surface').scrollTop=0;
     workspace.focus({preventScroll:true});
     const render={home,setup,project:window.renderProject,map:window.renderMap,files:window.renderFiles,
-                  tools:window.renderTools,records:window.renderRecords}[id];
+                  tools:window.renderTools,records:window.renderRecords,support:window.renderSupport}[id];
     render(page,ui,initial);
   }
-  const ui={call,preflight,icon,notify,confirm,go,pickFile,pickOutput,context,connect,disconnect,syncDirectory,invalidateDirectory,setFile,documents:()=>Array.isArray(documents?.items)?documents:null};
+  const ui={call,preflight,icon,notify,confirm,go,pickFile,pickOutput,copyText,context,connect,disconnect,syncDirectory,invalidateDirectory,setFile,documents:()=>Array.isArray(documents?.items)?documents:null};
   function mount() {
     for (const [id,title,name,group] of nav) {
       if (group) $('nav').append(element('div','nav-group',group));
@@ -444,11 +445,11 @@
     recent(main);
     status();
   }
-  async function copyText(value,source) {
+  async function copyText(value,source,label='完整配置') {
     const current=()=>source.isConnected && source.textContent===value;
     try {
       await navigator.clipboard.writeText(value);
-      if (current()) notify('完整配置已复制。');
+      if (current()) notify(label+'已复制。');
     }
     catch {
       if (!current()) return;
@@ -458,11 +459,11 @@
         range.selectNodeContents(source);
         selection.removeAllRanges();selection.addRange(range);
         if (selection.toString()===value) {
-          notify('剪贴板不可用，已选中完整配置，请按 Ctrl+C 复制。');
+          notify('剪贴板不可用，已选中'+label+'，请按 Ctrl+C 复制。');
           return;
         }
       } catch { /* 当前宿主可能同时禁用系统剪贴板和页面选区。 */ }
-      notify('剪贴板不可用，请手动选中上方完整配置后复制。');
+      notify('剪贴板不可用，请手动选中'+label+'后复制。');
     }
   }
   function showDetails(){
@@ -495,7 +496,8 @@
     status();
   }
   function setup(root) {
-    root.append(titlebar('客户端接入','中控台和外部客户端分别管理会话。配置只在点击复制时写入剪贴板。'));
+    root.append(titlebar('客户端接入','中控台和外部客户端分别管理会话。配置只在点击复制时写入剪贴板。',
+      button('诊断与反馈',()=>go('support'),'activity')));
     const box=element('div','setup');box.dataset.setup='';
     root.append(box);showDetails();
   }

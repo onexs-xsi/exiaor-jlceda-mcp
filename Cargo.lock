@@ -520,6 +520,7 @@ name = "exiaor-jlceda-mcp"
 version = "0.1.12"
 dependencies = [
  "base64 0.22.1",
+ "getrandom",
  "rmcp",
  "serde",
  "serde_json",

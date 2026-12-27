@@ -1,5 +1,54 @@
 use super::*;
 
+#[tokio::test]
+async fn support_is_not_a_tool_and_accepts_no_transport_or_report_payload() {
+    let server = Server::default();
+    for op in ["support_clear", "support_send"] {
+        let args = if op == "support_send" {
+            json!({"report_id":"0".repeat(32),"sha256":"0".repeat(64)})
+        } else {
+            json!({})
+        };
+        let raw = json!({"seq":1,"op":op,"args":args}).to_string();
+        assert_eq!(
+            dispatch(&server, &raw).await["error"]["code"],
+            "confirmation_required"
+        );
+        for tool in ["read", "write"] {
+            let raw = json!({"seq":1,"op":tool,"args":{"id":op,"args":args},"confirmed":true})
+                .to_string();
+            assert_eq!(
+                dispatch(&server, &raw).await["error"]["code"],
+                "unknown_capability"
+            );
+        }
+        for key in ["target", "destination", "payload"] {
+            let mut extra = args.clone();
+            extra[key] = json!("private-input");
+            let raw = json!({"seq":1,"op":op,"args":extra,"confirmed":true}).to_string();
+            let result = dispatch(&server, &raw).await;
+            assert_eq!(result["error"]["code"], "invalid_args");
+            assert!(!result.to_string().contains("private-input"));
+        }
+    }
+    let stale = json!({"report_id":"a".repeat(32),"sha256":"b".repeat(64)});
+    let mut local = Support {
+        preview: Some(("probe".into(), "a".repeat(32), "c".repeat(64))),
+    };
+    assert_eq!(
+        local.request("support_send", stale, true).unwrap_err().code,
+        "diagnostic_changed"
+    );
+    assert!(local.preview.is_none());
+    for op in ["support_preview", "support_history", "support_probe"] {
+        assert_eq!(local.request(op, json!({}), true), Err(INVALID));
+        assert_eq!(
+            local.request(op, json!({"destination":"elsewhere"}), false),
+            Err(BAD_ARGS)
+        );
+    }
+}
+
 #[test]
 fn unsafe_integer_identifiers_are_preserved_as_text_only() {
     let safe = json!({"rows":[{"count":MAX_SEQ,"offset":-(MAX_SEQ as i64),"x":1.125}]});

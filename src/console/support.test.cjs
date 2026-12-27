@@ -1,0 +1,100 @@
+"use strict";
+
+const {test} = require("node:test");
+const assert = require("node:assert/strict");
+const {readFileSync} = require("node:fs");
+const {join} = require("node:path");
+const {createDom, cls, named, findAll, deferred} = require("./test_dom.cjs");
+
+const source = readFileSync(join(__dirname, "support.js"), "utf8");
+const caps = {read:2,write:1};
+const probe = {schema:1, version:"1.2.3", cli:"available", storage:"absent", revision:"unknown",
+  os:"windows",arch:"x86_64",target_env:"msvc",pointer_bits:64,capabilities:{cli:caps,file:caps,local:caps}};
+const panic = {kind:"panic",version:"1.2.3",revision:"unknown",os:"windows",arch:"x86_64",
+  scene:"serve",module:"mcp",site:7,hour_utc:490000};
+const history = {schema:1,status:"ok",limit:8,retention_days:14,events:[panic]};
+const destination = "https://example.invalid/reports";
+const report_id = "a".repeat(32), sha256 = "b".repeat(64);
+const preview = (target="probe", data=probe) => ({
+  target, destination, report_id, sha256, send_supported:true, retention_days:90,
+  payload:{schema:1, kind:target==="probe"?"probe":"panic", report_id, consent:"once", data}
+});
+const ack = {status:"accepted", report_id, destination};
+
+function page(...results) {
+  const dom = createDom(source, "support.js");
+  const calls = [], prompts = [], answers = [], copied = [];
+  dom.window.renderSupport(dom.root, {
+    async call(op, args={}, confirmed=false) {
+      calls.push(structuredClone({op,args,confirmed}));
+      const reply = results.shift();
+      if (reply instanceof Error) throw reply;
+      return reply;
+    },
+    async confirm(title,message) {prompts.push({title,message});return answers.shift();},
+    copyText(text) {copied.push(text);}
+  });
+  return {...dom,calls,prompts,answers,copied,click:label=>named(dom.root,label).fire()};
+}
+
+test("打开不采集，预览展示完整 JSON，取消与重复授权相互独立", async () => {
+  const p = page(preview(), ack);
+  assert.equal(p.calls.length,0);
+  await p.click("预览环境报告");
+  assert.deepEqual(JSON.parse(cls(p.root,"support-json").textContent),preview().payload);
+  p.answers.push(false,true);
+  await p.click("发送这份报告");
+  assert.equal(p.calls.length,1);
+  assert.ok(p.prompts[0].message.includes(destination));
+  assert.match(p.prompts[0].message,/90 天/);
+  await p.click("发送这份报告");
+  assert.deepEqual(p.calls[1],{op:"support_send",args:{report_id,sha256},confirmed:true});
+  await p.click("复制回执号");
+  assert.deepEqual(p.copied,[report_id]);
+});
+
+test("序号漂移拒绝发送，清空本机记录须单独确认，部分完成明示", async () => {
+  const p = page(history,preview("panic-1",{...panic,site:9}),{schema:1,status:"partial",removed:1});
+  await p.click("查看记录");
+  await cls(p.root,"support-event").fire();
+  assert.match(p.root.textContent,/预览无法核对/);
+  assert.equal(findAll(p.root,n=>n.textContent==="发送这份报告").length,0);
+  p.answers.push(false,true);
+  await p.click("清空本机记录");
+  assert.equal(p.calls.length,2);
+  await p.click("清空本机记录");
+  assert.deepEqual(p.calls[2],{op:"support_clear",args:{},confirmed:true});
+  assert.match(p.root.textContent,/部分记录无法处理/);
+});
+
+test("迟到的预览无法覆盖刷新，离开页面后旧确认不生效", async () => {
+  const pending = deferred(), answer = deferred();
+  const p = page(pending.promise,history,preview("panic-1",panic));
+  const request = p.click("预览环境报告");
+  await p.click("查看记录");
+  pending.resolve(preview());
+  await request;
+  assert.equal(findAll(p.root,n=>n.textContent==="发送这份报告").length,0);
+  await cls(p.root,"support-event").fire();
+  p.answers.push(answer.promise);
+  const sending = p.click("发送这份报告");
+  p.documentNode.replaceChildren();
+  answer.resolve(true);
+  await sending;
+  assert.equal(p.calls.length,3);
+});
+
+test("未确认时保留原编号，不自动重发，也不把错误细节或不同编号当成回执", async () => {
+  const failure = Object.assign(Error("private-input"),{code:"report_unconfirmed"});
+  const p = page(preview(),failure,{...ack,report_id:"0".repeat(32)});
+  p.answers.push(true,true);
+  await p.click("预览环境报告");
+  await p.click("发送这份报告");
+  assert.equal(p.calls.length,2);
+  assert.match(p.root.textContent,/未收到确认/);
+  assert.doesNotMatch(p.root.textContent,/private-input/);
+  await p.click("重新确认并发送");
+  assert.equal(p.prompts.length,2);
+  assert.deepEqual(p.calls[1],p.calls[2]);
+  assert.doesNotMatch(p.root.textContent,/已确认收到/);
+});

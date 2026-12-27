@@ -101,6 +101,7 @@ fn markup() -> String {
         include_str!("console/records.js"),
         include_str!("console/files.js"),
         include_str!("console/project.js"),
+        include_str!("console/support.js"),
         include_str!("console/app.js"),
     ]
     .join("\n;\n")
@@ -114,6 +115,7 @@ fn markup() -> String {
         include_str!("console/files.css"),
         include_str!("console/project.css"),
         include_str!("console/map.css"),
+        include_str!("console/support.css"),
     ]
     .join("\n");
     let digest = STANDARD.encode(Sha256::digest(js.as_bytes()));
