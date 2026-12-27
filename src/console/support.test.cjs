@@ -255,6 +255,33 @@ test("恢复环境报告后取消重发即清空，不自动读取、复制或�
   assert.deepEqual(p.copied,[]);
 });
 
+test("本机核对失败在粘贴框下提示并回焦，修正后恢复完整报告",async()=>{
+  const p=page(Object.assign(Error("private-input"),{code:"invalid_diagnostic_request"}),preview());
+  const input=await paste(p,"invalid"),error=cls(p.root,"support-retry-error");
+  const panel=cls(p.root,"support-resume");
+  assert.equal(panel.children[panel.children.indexOf(input)+1],error);
+  assert.equal(error.attributes.get("role"),"alert");
+  assert.equal(input.attributes.get("aria-describedby"),error.id);
+  const actions=[];
+  input.focus=()=>actions.push("focus");
+  error.scrollIntoView=options=>actions.push(options.block);
+  for(let attempt=0;attempt<2;attempt++){
+    await p.click("本机核对");
+    assert.equal(input.attributes.get("aria-invalid"),"true");
+    assert.match(error.textContent,/本机核对失败.*未发送/);
+    assert.deepEqual(actions.splice(0),["focus","center"]);
+    noSend(p);
+    await paste(p,retryInfo());
+    assert.equal(error.textContent,"");
+    assert.equal(input.attributes.get("aria-invalid"),"false");
+  }
+  await p.click("本机核对");
+  assert.equal(panel.open,false);
+  assert.equal(error.textContent,"");
+  assert.deepEqual(JSON.parse(cls(p.root,"support-json").textContent).data,probe);
+  assert.deepEqual(p.calls.map(c=>c.op),["support_resume","support_resume"]);
+});
+
 test("输入变化、收起、取消、切换目标和离开页面均废弃未完成的恢复",async()=>{
   for(const action of ["edit","close","cancel","probe","leave"]){
     const reply=deferred(),p=page(reply.promise,probe);

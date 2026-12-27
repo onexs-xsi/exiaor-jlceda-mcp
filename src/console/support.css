@@ -17,6 +17,9 @@
   display:block; width:100%; margin-top:12px; resize:vertical; min-height:6.5rem;
   font-size:.8rem; line-height:1.55; overflow-wrap:anywhere;
 }
+.support-retry-input[aria-invalid=true] { border-color:var(--danger); }
+.support-retry-error { color:var(--danger); font-size:.87rem; line-height:1.6; }
+.support-retry-error:not(:empty) { margin-top:8px; }
 .support-event {
   width:100%; display:flex; gap:10px; align-items:center; justify-content:space-between;
   text-align:left; border:1px solid var(--line); border-radius:9px; padding:11px 13px; margin-top:10px;

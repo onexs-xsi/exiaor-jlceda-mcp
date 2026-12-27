@@ -101,9 +101,13 @@
     input.placeholder='粘贴原预览的重试信息 JSON';
     input.setAttribute('aria-label','重试信息 JSON');
     input.setAttribute('autocomplete','off');
+    const inputError=el('p','support-retry-error');
+    inputError.id='support-retry-error';
+    inputError.setAttribute('role','alert');
+    input.setAttribute('aria-describedby',inputError.id);
     const verify=button('本机核对',resume,'btn primary');
     controls.append(verify,button('取消恢复',cancelResume));
-    restore.append(summary,el('p','tip','仅粘贴此页复制的重试信息，最多 512 字节。只在本机核对，不保存输入。发送前仍须阅读并确认。'),input,controls);
+    restore.append(summary,el('p','tip','仅粘贴此页复制的重试信息，最多 512 字节。只在本机核对，不保存输入。发送前仍须阅读并确认。'),input,inputError,controls);
     left.append(environment,restore,history);
     layout.append(left,detail);
     root.append(heading,layout);
@@ -120,6 +124,8 @@
     function start(label,selected=null,restoreMode=false){
       restoring=restoreMode;
       verify.disabled=false;
+      inputError.textContent='';
+      input.setAttribute('aria-invalid','false');
       if(!restoring){input.value='';restore.open=false;}
       chosen?.setAttribute('aria-pressed','false');
       chosen=selected;
@@ -143,17 +149,19 @@
       else if(!restore.open && restoring) cancelResume();
     });
     input.addEventListener('input',editReceipt);
+    function resumeError(reason){
+      if(!restore.open) return;
+      start('无法恢复预览',null,true);
+      input.setAttribute('aria-invalid','true');
+      inputError.textContent=reason;
+      input.focus({preventScroll:true});
+      inputError.scrollIntoView({block:'center',inline:'nearest'});
+    }
     function resume(){
       if(locked || !restore.open || verify.disabled) return;
       const raw=input.value,key=retryInfo(raw);
       input.value='';
-      if(!key){
-        start('无法恢复预览',null,true);
-        const error=el('p','tip',messages.invalid_diagnostic_request);
-        error.setAttribute('role','alert');
-        detail.append(error);
-        return;
-      }
+      if(!key) return resumeError(messages.invalid_diagnostic_request);
       return preview(key.target,null,null,key,raw);
     }
     function intro(){
@@ -240,7 +248,10 @@
       try{
         const v=retry?await ui.call('support_resume',{receipt:raw}):await ui.call('support_preview',{target});
         if(!current(n) || (retry && !restore.open)) return;
-        if(!validPreview(v,target,event,retry)) return show('预览无法核对','本机核对未通过，请重新查看环境或刷新本机异常记录。未发送报告。',true);
+        if(!validPreview(v,target,event,retry)){
+          const reason='本机核对未通过，请重新查看环境或刷新本机异常记录。未发送报告。';
+          return retry?resumeError(reason):show('预览无法核对',reason,true);
+        }
         if(retry){restoring=false;restore.open=false;}
         const label=target==='probe'?'环境报告':retry?'异常报告（原预览第 '+target.slice(6)+' 条）':'第 '+target.slice(6)+' 条异常报告';
         const scope=target!=='probe'?'序号以预览时为准。即使列表顺序变化，也只发送本机仍保留、未过期且内容与本次预览完全一致的记录。':
@@ -309,7 +320,8 @@
       }catch(e){
         if(current(n)){
           const reason=Object.hasOwn(messages,e?.code)?messages[e.code]:'本机核对未通过，本次未发送报告。';
-          show(retry?'无法恢复预览':'未能生成预览',reason,true);
+          if(retry) resumeError(reason);
+          else show('未能生成预览',reason,true);
         }
       }finally{if(retry&&current(n)) verify.disabled=false;}
     }
