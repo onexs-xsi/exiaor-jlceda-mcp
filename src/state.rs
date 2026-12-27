@@ -24,6 +24,8 @@ pub(crate) mod replacement;
 pub use recheck::Recheck;
 #[path = "board_compare/cache.rs"]
 pub(crate) mod board_observations;
+#[path = "board_compare/review_cache.rs"]
+pub(crate) mod board_reviews;
 mod storage;
 pub use records::History;
 use records::status;

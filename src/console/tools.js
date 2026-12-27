@@ -2,6 +2,7 @@
   'use strict';
   const structure = typeof window==='undefined' ? require('./outcomes.js').structureEvidence : window.structureEvidence;
   const libraryCreate=typeof window==='undefined'?require('./library_create.js'):window.libraryCreate;
+  const nativeEco=typeof window==='undefined'?require('./board_eco_native.js'):window.nativeEco;
   const boardEco=typeof window==='undefined'?require('./board_eco.js'):window.boardEco;
   const libraryPlace=typeof window==='undefined'?require('./library_place.js'):window.libraryPlace;
   const libraryLink=typeof window==='undefined'?require('./library_link.js'):window.libraryLink;
@@ -13,7 +14,9 @@
     'pcb.route_pair':'核对双线长度与间距', 'pcb.route_group':'多网络路径试排', 'pcb.route_pads':'按焊盘生成走线草稿', 'pcb.route':'核对手动布线路径', 'pcb.placement':'核对摆件清单',
     'pcb.arrange':'对齐、等距或矩阵摆件',
     'board.capture_schematic':'采集原理图网表摘要',
+    'board.eco_review':'整板变更复核',
     'board.compare_netlist':'对照原理图与 PCB 网表',
+    'board.import_preview':'预检原生整板导入','board.import_apply':'请求原生整板导入',
     'board.eco_preview':'预览 PCB 单件改号','board.eco_apply':'写入 PCB 单件改号',
     'parts.select':'按条件筛选候选器件','parts.binding':'核对符号与封装编号',
     'parts.compare':'比较系统库候选器件',
@@ -71,6 +74,7 @@
   const channels = { cli: '桌面 EDA', file: '文件工程', local: '本机服务' };
   const destinations = {
     'parts.create_preview':'parts.create_apply',
+    'board.import_preview':'board.import_apply',
     'board.eco_preview':'board.eco_apply',
     'parts.place_preview':'parts.place_apply',
     'parts.link_preview':'parts.link_apply',
@@ -259,6 +263,7 @@
     if (id === 'editor.view' && args?.change?.kind==='set_selection') return '将替换当前选中集合，现有选择可能先被清空。';
     if (id === 'editor.navigate') return '更改桌面 EDA 的活动标签，打开文档时可能增加标签。';
     if (id==='parts.create_apply') return '将在当前工程库创建或续建符号、顶层贴片封装与器件，打开并请求保存待写入的库标签。每一步都可能立即生效。活动页备份无法撤销工程库修改。不会放置或保存图页，部分完成后请先查看回执。';
+    if (id==='board.import_apply') return '将向编辑器发送一次非强制的整板导入请求。器件、封装、网络和已有铜都可能变化。只备份当前 PCB，原生界面由你处理，不自动保存。返回值不能证明已完成，务必按原基线复查，勿重复提交。';
     if (id==='board.eco_apply') return '将只修改所选 PCB 上一个器件的位号。原理图来自较早的采集，确认前请核实是否又有变动。写前备份当前 PCB，读回其它记录，不自动保存。';
     if (id==='parts.place_apply') return '将在当前图页放置一个已核实的自建器件，核对全部引脚和库关联。写前备份该图页，不自动接线或显式保存。';
     if (id==='parts.link_apply') return '将复用两个已核实的库图形，仅在当前工程库新建器件。操作可能立即生效，图页备份不能撤销器件创建。不会修改原有图形、放置实例或保存图页。';
@@ -628,7 +633,7 @@
     return [1, 2].includes(b.layer) || (Number.isInteger(b.layer) && b.layer >= 15 && b.layer <= 44);
   }
 
-  function previewTarget(id, writing, result, submitted, current, now) {
+  function previewTarget(id, writing, result, submitted, current, now, scope) {
     if (id==='editor.save_scope' && (result?.can_save!==true || result.isolated!==true || result.review_request!=null)) return null;
     if (id==='editor.review_pages' && (!writing || !pageSave?.review(result,submitted,{},null,now))) return null;
     if (writing && id!=='editor.review_pages' || !Object.hasOwn(destinations, id) || result?.applied !== false
@@ -639,6 +644,7 @@
     // 预览可补入服务默认值，或省略空的可选项，但不能改动已指定的目标或操作。
     if (id==='project.structure_preview' && !structure?.preview(result,submitted)) return null;
     if (id==='parts.create_preview' && !libraryCreate?.preview(result,submitted)) return null;
+    if (id==='board.import_preview')return nativeEco?.target(result,submitted,current,scope,now)??null;
     if (id==='board.eco_preview' && !boardEco?.preview(result,submitted)) return null;
     if (id==='parts.place_preview' && !libraryPlace?.preview(result,submitted)) return null;
     if (id==='parts.link_preview' && !libraryLink?.preview(result,submitted)) return null;
@@ -688,7 +694,7 @@
     const request = submitted.request;
     const initial = { plan_id: plan };
     // A stale plan may fail before registration or after a recorded host rejection.
-    const desktop = ['editor.save','editor.save_pages','project.page_apply','project.structure_apply','schematic.apply','pcb.apply','parts.create_apply','board.eco_apply','parts.place_apply','parts.link_apply'].includes(id);
+    const desktop = ['editor.save','editor.save_pages','project.page_apply','project.structure_apply','schematic.apply','pcb.apply','parts.create_apply','board.import_apply','board.eco_apply','parts.place_apply','parts.link_apply'].includes(id);
     if (desktop && failed && !result.notSent && result.code==='stale_plan') return {view:'records',initial};
     if (id==='editor.save_pages') {
       const ok=failed ? !result.notSent && (!result.code || ['outcome_unknown','save_failed','plan_consumed','cli_timeout'].includes(result.code))
@@ -712,6 +718,8 @@
     if (id==='parts.place_apply')return libraryPlace?.receipt(result,submitted)?
       {view:'records',initial:{...initial,project_id:request.project_id}}:null;
     if (id==='board.eco_apply')return boardEco?.receipt(result,submitted)?
+      {view:'records',initial:{...initial,project_id:request.project_id}}:null;
+    if (id==='board.import_apply')return nativeEco?.receipt(result,submitted)?
       {view:'records',initial:{...initial,project_id:request.project_id}}:null;
     if (id==='parts.create_apply')return libraryCreate?.receipt(result,submitted)?
       {view:'records',initial:{...initial,project_id:request.project_id}}:null;
@@ -1362,7 +1370,7 @@
             id==='editor.save_scope'?pageContext:id.startsWith('board.')?boardContext:moduleContext;
           const selected=(reviewing || savingPages)?pageContext():null;
           let offered=null, reviewedPlan=null;
-          const choices = ['board.compare_netlist','parts.search','parts.inspect','parts.libraries','parts.assets','parts.asset','parts.instance','parts.compare','parts.select','parts.binding','file.connections','schematic.page','pcb.inspect','editor.tabs','editor.windows','editor.selection','editor.save_scope'].includes(id) ? {
+          const choices = ['board.compare_netlist','board.eco_review','parts.search','parts.inspect','parts.libraries','parts.assets','parts.asset','parts.instance','parts.compare','parts.select','parts.binding','file.connections','schematic.page','pcb.inspect','editor.tabs','editor.windows','editor.selection','editor.save_scope'].includes(id) ? {
             args:data, context:choiceContext(),endpoints,
             current:() => valid() && !busy && sameValues(readArgs(false),data) ? choiceContext() : null,
             open:next => {
@@ -1718,7 +1726,7 @@
               output.prepend(el('p','muted','预览的目标、修订、计划或引脚路径与预检不符，请返回接线清单重新预检。'));
               return;
             }
-            const transfer = current => previewTarget(id, writing, response, data, current, Date.now() / 1000);
+            const transfer = current => previewTarget(id, writing, response, data, current, Date.now() / 1000, ui.context());
             if (transfer(data)) {
               if (id === 'pcb.preview') {
                 const note = effect(id, response.request, response.before);

@@ -3,6 +3,10 @@ mod changes;
 mod compare;
 pub(crate) mod eco;
 pub use eco::{EcoApply, EcoPreview};
+pub(crate) mod native;
+pub(crate) mod review;
+pub use native::{NativeApply, NativePreview};
+pub use review::EcoReview;
 #[cfg(test)]
 mod tests;
 
@@ -332,6 +336,9 @@ impl Observation {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Captured {
+    // Earlier read-only snapshots do not establish a tab for a native import.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tab_id: Option<String>,
     project: String,
     project_id: String,
     window_id: String,
@@ -352,6 +359,7 @@ impl Captured {
         ]
         .iter()
         .all(|s| exact(s))
+            && self.tab_id.as_deref().is_none_or(exact)
             && digest(&self.window_id)
             && digest(&self.revision)
             && self.observation.valid(false)
@@ -442,6 +450,7 @@ impl Action for Capture {
             .ok_or(INVALID_REPLY)?;
         let counts = observation.counts();
         let (id, issued, expires) = cache::store(Captured {
+            tab_id: Some(tab_id.to_owned()),
             project: self.board.project,
             project_id: self.board.project_id,
             window_id: info.window_id(),

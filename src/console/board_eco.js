@@ -130,7 +130,7 @@
       });
       group.append(button);
     };
-    if(typeof window==='undefined'||window.boardEcoReview)add(ctx=>reviewTarget(v,a,ctx),'建立整板复核基线','另读当前 PCB 的完整变更清单，清除筛选和页码。需手动读取。');
+    add(ctx=>reviewTarget(v,a,ctx),'建立整板复核基线','另读当前 PCB 的完整变更清单，清除筛选和页码。需手动读取。');
     v.items.forEach((row,i)=>{
       const c=row?.evidence?.eco?.change;
       if(c)add(ctx=>target(v,a,ctx,i),'预检位号 '+c.from+' → '+c.to,
@@ -139,7 +139,7 @@
     if(!group.children.length)return false;
     const note=document.createElement('p');
     note.className='rs-note';
-    note.textContent=typeof window!=='undefined'&&!window.boardEcoReview?'仅带入预检，需手动读取并核对。':'仅带入只读表单，需手动读取。整板复核会重新读取此板，覆盖当前筛选以外的记录。';
+    note.textContent='仅带入只读表单，需手动读取。整板复核会重新读取此板，覆盖当前筛选以外的记录。';
     host.append(note,group);
     return true;
   }

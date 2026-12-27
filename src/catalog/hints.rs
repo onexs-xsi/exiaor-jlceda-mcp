@@ -529,7 +529,26 @@ impl Capability {
                 "board.compare_netlist",
                 "board.eco_preview",
                 "board.eco_apply",
+                "board.eco_review",
+                "board.import_preview",
+                "board.import_apply",
             ],
+            "整板复核"
+            | "整板变更复核"
+            | "eco复查"
+            | "eco复核"
+            | "整板基线"
+            | "建立整板复核基线"
+            | "eco_review"
+            | "baseline_id" => &["board.eco_review"],
+            "原生整板导入" | "导入变更" | "整板同步" | "整板导入" | "importchanges"
+            | "图板同步" | "原理图转pcb" => &["board.import_preview", "board.import_apply"],
+            "预检原生整板导入" | "import_preview" | "schematic_recheck_capture_id" => {
+                &["board.import_preview"]
+            }
+            "请求原生整板导入" | "import_apply" | "native_eco_import" => {
+                &["board.import_apply"]
+            }
             "pcb单件改号" | "单件改号" | "位号变更" | "同步位号" | "单件同步位号"
             | "eco_designator" | "修改pcb位号" | "rename_designator" => {
                 return Some(focused("rename_designator"));
@@ -841,7 +860,11 @@ impl Capability {
             ("capture_id" | "原理图采集标识", None) => {
                 matches!(
                     self.id,
-                    "board.capture_schematic" | "board.compare_netlist" | "board.eco_preview"
+                    "board.capture_schematic"
+                        | "board.compare_netlist"
+                        | "board.eco_preview"
+                        | "board.eco_review"
+                        | "board.import_preview"
                 )
             }
             ("scope_id" | "confirmed_scope" | "保存范围标识", None) => {

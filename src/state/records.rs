@@ -412,6 +412,8 @@ fn result_state(id: &str, intent: &Value, result: &Value) -> &'static str {
     }
     if result["plan_id"] != id
         || result["operation"] != intent["operation"]
+        || (intent["operation"] == crate::board_compare::native::OP
+            && !crate::board_compare::native::consistent(intent, result))
         || (intent["operation"] == "replace_parts" && !crate::edit::valid_batch(result))
         || result["before_revision"] != intent["revision"]
         || result["page_id"] != intent["page_id"]

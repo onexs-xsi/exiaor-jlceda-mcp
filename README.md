@@ -658,6 +658,8 @@ $target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
 
 符合条件的单件位号变更可从[单件 ECO](docs/board-eco.md)进入。先用 `board.eco_preview` 核对同一个 Unique ID 上的原位号和目标位号，再用 `board.eco_apply` 确认改号。写入只涉及当前 PCB 的一个位号，保留未保存状态。
 
+要复查多项变更，使用 [整板复核](docs/board-eco-review.md) 的 `board.eco_review` 先记录基线，再对照复查。全工程只有一份原理图且证据完整时，可在基线之后回到原标签重新采集，用 [原生整板导入](docs/board-eco-native.md) 的 `board.import_preview` 预检。只有 `board.import_apply` 会请求编辑器导入，原生界面由操作者处理。请求已发送不代表导入完成，请用原基线复查。
+
 `pcb.route` 核对给定折点、过孔、首尾焊盘及可选板边条件。`pcb.placement` 根据明确起点和目标位置检查移动清单。清单只生成一项可带入的预览参数。执行后需核对回执再继续。详见[手动布线、摆件、图形、原位修改和覆铜](docs/pcb-workflows.md)。
 
 ### 按几何核对走线和孔距

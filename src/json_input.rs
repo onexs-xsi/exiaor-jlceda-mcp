@@ -40,6 +40,7 @@ pub(crate) fn preview_target(preview: &str) -> Option<&'static str> {
         "pcb.preview" => "pcb.apply",
         "project.page_preview" => "project.page_apply",
         "parts.create_preview" => "parts.create_apply",
+        "board.import_preview" => "board.import_apply",
         "board.eco_preview" => "board.eco_apply",
         "parts.link_preview" => "parts.link_apply",
         "parts.place_preview" => "parts.place_apply",

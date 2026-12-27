@@ -18,6 +18,7 @@
   const operations = {
     ...structureNames,
     create_project_device:"新建工程库器件",
+    native_eco_import:"整板 ECO 导入请求",
     eco_designator:"PCB 单件改号",
     place_project_device:"放置工程库器件",
     link_project_device:"关联工程库器件",
