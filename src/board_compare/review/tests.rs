@@ -161,6 +161,7 @@ fn row_multiplicity_and_weakened_evidence_survive_page_boundaries() {
                 limit: 1,
                 offset: i,
             },
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -168,6 +169,14 @@ fn row_multiplicity_and_weakened_evidence_survive_page_boundaries() {
             (1, 1, 1)
         );
         assert_eq!(page["total"], 3);
+        assert!(page["target_observations"].is_null());
+        assert!(
+            page["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row.get("target_observation").is_none())
+        );
         assert_eq!(page["next_offset"], json!((i < 2).then_some(i + 1)));
         if i < 3 {
             out.push(page["items"][0].clone());
@@ -251,14 +260,195 @@ fn identical_uid_rename_closes_only_the_observed_row_and_keeps_unknown_footprint
             offset: 0,
             limit: 100,
         },
+        Some(targets::Index::new(&saved.observation, &b.projection)),
     )
     .unwrap();
     // The surviving evidence now carries a different PCB reference as well.
     assert_eq!(t.remaining, 0);
     assert_eq!(t.added, 1);
+    assert_eq!(rows["target_observations"]["matches"], 1);
+    assert_eq!(rows["target_observations"]["total"], 1);
     assert!(
         rows["items"].as_array().unwrap().iter().any(
             |i| i["transition"] == "disappeared" && i["status"] == "reference_change_candidate"
         )
+    );
+}
+
+fn inventory(board: bool, nets: &[(&str, &str)]) -> Observation {
+    let mut o = pcb();
+    let p = &mut o.parts[0];
+    if !board {
+        o.scope = Scope::ProjectOrParentNetlist;
+        o.pads_part_table = None;
+        p.source_reference_agrees = None;
+        p.uid_in_netlist = Some(true);
+    }
+    p.footprint = Some(
+        serde_json::from_value(json!({"library_id":"project","id":"fp",
+        "project_reference_verified":true}))
+        .unwrap(),
+    );
+    for (number, net) in nets {
+        if board {
+            if !net.is_empty() {
+                p.pins.push(
+                    serde_json::from_value(
+                        json!({"kind":"pads_terminal","number":number,"net":net}),
+                    )
+                    .unwrap(),
+                );
+            }
+            p.pins.push(
+                serde_json::from_value(json!({"kind":"physical_pad","number":number,"net":net,
+                "source_assignment":{"status":"agrees","number":number,"net":net}}))
+                .unwrap(),
+            );
+        } else {
+            p.pins.push(
+                serde_json::from_value(json!({"kind":"schematic_pin","number":number,"net":net}))
+                    .unwrap(),
+            );
+        }
+    }
+    assert!(o.valid(board));
+    o
+}
+
+fn compared(s: &Observation, old: &Observation, now: &Observation, offset: u32) -> Value {
+    let q = query();
+    assert!(now.valid(true));
+    let mut before = q.report(s, old).unwrap();
+    let mut current = q.report(s, now).unwrap();
+    difference(
+        &mut before,
+        &mut current,
+        &Paging { offset, limit: 1 },
+        Some(targets::Index::new(s, now)),
+    )
+    .unwrap()
+    .1
+}
+
+#[test]
+fn terminal_targets_use_original_candidates_and_complete_counts_even_on_the_last_page() {
+    let s = inventory(
+        false,
+        &[("01", "SIG"), ("1", "VCC"), ("2", "GND"), ("3", "A")],
+    );
+    let old = inventory(true, &[("01", "P"), ("1", "X"), ("2", "Q"), ("3", "B")]);
+    let mut now = inventory(
+        true,
+        &[("01", "SIG"), ("1", "X"), ("2", "OTHER"), ("3", "A")],
+    );
+    now.parts[0].pins.last_mut().unwrap().source_assignment = None;
+    let mut seen = BTreeMap::new();
+    let first = compared(&s, &old, &now, 0);
+    let totals = json!({"total":4,"matches":1,"unchanged":1,"differs":1,"unverified":1});
+    assert_eq!(first["target_observations"], totals);
+    for offset in 0..first["total"].as_u64().unwrap() as u32 {
+        let page = compared(&s, &old, &now, offset);
+        assert_eq!(page["target_observations"], totals);
+        let row = &page["items"][0];
+        if row["transition"] == "added" {
+            assert!(row.get("target_observation").is_none());
+            continue;
+        }
+        let key = row["number"].as_str().unwrap().to_owned();
+        assert!(
+            seen.insert(key, row["target_observation"].clone())
+                .is_none()
+        );
+    }
+    assert_eq!(seen["01"]["status"], "matches");
+    assert_eq!(seen["1"]["status"], "unchanged");
+    assert_eq!(seen["2"]["status"], "differs");
+    assert_eq!(seen["2"]["observed_value"], "OTHER");
+    assert_eq!(seen["3"]["status"], "unverified");
+    assert!(seen["3"]["observed_value"].is_null());
+}
+
+#[test]
+fn new_component_needs_a_unique_identity_footprint_and_independent_terminals() {
+    let s = inventory(false, &[("1", "VCC"), ("2", "")]);
+    let mut empty = pcb();
+    empty.parts.clear();
+    let observe = |now: &Observation| {
+        let request = query();
+        let report = request.report(&s, &empty).unwrap();
+        assert!(now.valid(true));
+        assert_eq!(report["items"][0]["status"], "component_add_candidate");
+        targets::Index::new(&s, now).observe(&report["items"][0])
+    };
+    assert_eq!(observe(&empty)["status"], "unchanged");
+    let mut b = inventory(true, &[("1", "VCC"), ("2", "")]);
+    assert_eq!(observe(&b)["status"], "matches");
+    assert_eq!(
+        observe(&b)["terminals"],
+        json!({"expected":2,"matches":2,"differs":0,"unverified":0,"extra":0})
+    );
+    b.parts[0].footprint.as_mut().unwrap().library_id = "elsewhere".to_string();
+    assert_eq!(observe(&b)["reason"], "footprint_unverified");
+    b.parts[0].footprint.as_mut().unwrap().library_id = "project".to_string();
+    // PAD_NET and the getter still agree, but PADS now declares a third net.
+    b.parts[0].pins[0].net = Some("GND".into());
+    assert_eq!(observe(&b)["terminals"]["unverified"], 1);
+    b.parts[0].pins.remove(0);
+    assert_eq!(observe(&b)["reason"], "terminals_unverified");
+    b.parts[0].pins.clear();
+    assert_eq!(observe(&b)["status"], "unverified");
+    let mut b = inventory(true, &[("1", "OTHER"), ("2", "")]);
+    assert_eq!(observe(&b)["reason"], "terminals_differ");
+    b.parts.extend(pcb().parts);
+    assert_eq!(observe(&b)["reason"], "identity_unverified");
+    let b = inventory(true, &[("1", "VCC"), ("1", "VCC"), ("2", ""), ("3", "A")]);
+    assert_eq!(observe(&b)["terminals"]["extra"], 1);
+    assert_eq!(observe(&b)["status"], "unverified");
+}
+
+#[test]
+fn footprint_target_keeps_namespace_and_current_identity_requirements() {
+    let s = inventory(false, &[]);
+    let mut old = inventory(true, &[]);
+    old.parts[0].footprint.as_mut().unwrap().id = "old".into();
+    let mut now = inventory(true, &[]);
+    let observations =
+        |now: &Observation| compared(&s, &old, now, 0)["target_observations"].clone();
+    assert_eq!(observations(&old)["unchanged"], 1);
+    assert_eq!(observations(&now)["matches"], 1);
+    now.parts[0].footprint.as_mut().unwrap().library_id = "external".into();
+    now.parts[0]
+        .footprint
+        .as_mut()
+        .unwrap()
+        .project_reference_verified = None;
+    assert_eq!(observations(&now)["unverified"], 1);
+    let mut now = inventory(true, &[]);
+    now.parts[0].source_reference_agrees = Some(false);
+    assert_eq!(observations(&now)["unverified"], 1);
+    let mut now = inventory(true, &[]);
+    let mut alias = pcb();
+    alias.parts[0].unique_id = Some("different".into());
+    alias.parts[0].designator = Some("c1".into());
+    now.parts.extend(alias.parts);
+    assert_eq!(observations(&now)["unverified"], 1);
+}
+
+#[test]
+fn disappearing_extra_part_does_not_certify_deletion() {
+    let mut s = inventory(false, &[]);
+    s.parts.clear();
+    let b = inventory(true, &[]);
+    let mut empty = pcb();
+    empty.parts.clear();
+    assert_eq!(
+        compared(&s, &b, &b, 0)["target_observations"]["unchanged"],
+        1
+    );
+    let v = compared(&s, &b, &empty, 0);
+    assert_eq!(v["target_observations"]["unverified"], 1);
+    assert_eq!(
+        v["items"][0]["target_observation"]["reason"],
+        "component_unobserved"
     );
 }

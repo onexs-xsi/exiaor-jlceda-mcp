@@ -212,6 +212,30 @@ test('消失项用原基线分类，当前证据不足不能带入整板预检�
   assert.equal(review.result('board.eco_review',v,{...next[1].args,expected_snapshot:sha}),null);
   assert.equal(review.choicesFor(v,next[1].args,ctx).length,1);
 });
+test('候选消失后按原始目标核对，一项基线候选在分页统计中只计一次',()=>{
+  const {v,a}=sample(),args={...a,baseline_id:v.baseline_id,limit:1};
+  const original={...v.items[0],transition:'disappeared',
+    target_observation:{status:'differs',reason:'other_value',observed_value:'C24'}};
+  const latest={...v.items[0],transition:'added',pcb_designator:'C24',pcb_value:'C24'};
+  const goals={total:1,matches:0,unchanged:0,differs:1,unverified:0};
+  Object.assign(v,{baseline_created:false,observation_changed:true,pcb_source_changed:true,
+    pcb_revision:hash,snapshot_id:hash,total:2,items:[original],next_offset:1,
+    transitions:{remaining:0,added:1,disappeared:1},target_observations:goals});
+  const result=x=>review.result('board.eco_review',{...v,...x},args);
+  const m=result({});
+  assert.match(m.rows[0][0].join(' '),/本次未见.*其他结果.*C24/);
+  assert.ok(m.facts.some(([key,n])=>key==='其他结果' && n===1));
+  assert.equal(result({target_observations:{...goals,matches:1}}),null);
+  assert.equal(result({target_observations:{...goals,matches:1,differs:0}}),null);
+  assert.equal(result({items:[{...original,target_observation:null}]}),null);
+  assert.equal(result({items:[{...original,target_observation:{...original.target_observation,terminals:{}}}]}),null);
+  const page={...v,items:[latest],offset:1,next_offset:null};
+  const tail={...args,offset:1,expected_snapshot:hash};
+  assert.deepEqual(review.result('board.eco_review',page,tail).rows[0][0],['新增观察']);
+  latest.target_observation=original.target_observation;
+  assert.equal(review.result('board.eco_review',page,tail),null);
+});
+
 test('新的采集、清单修改和活动板切换都会使旧按钮失效，从不自动导入',async()=>{
   for(const what of ['open','capture','change','switch','expired','busy']){
     const {ctx,v,a}=sample();

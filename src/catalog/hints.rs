@@ -538,6 +538,10 @@ impl Capability {
                 "board.import_apply",
             ],
             "整板复核"
+            | "导入后复查"
+            | "目标值核对"
+            | "候选复核"
+            | "target_observations"
             | "整板变更复核"
             | "eco复查"
             | "eco复核"

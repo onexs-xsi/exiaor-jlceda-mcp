@@ -7,6 +7,7 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
+mod targets;
 #[cfg(test)]
 mod tests;
 
@@ -329,8 +330,9 @@ fn difference(
     old: &mut Value,
     current: &mut Value,
     paging: &Paging,
+    mut targets: Option<targets::Index<'_>>,
 ) -> Result<(Totals, Value), Problem> {
-    let mut counts = BTreeMap::<String, [usize; 2]>::new();
+    let mut counts = BTreeMap::<String, ([usize; 2], Option<Value>)>::new();
     let mut used = 0usize;
     for (index, report) in [old, current].into_iter().enumerate() {
         let Value::Array(items) = report["items"].take() else {
@@ -342,14 +344,23 @@ fn difference(
             if used > 24 * 1024 * 1024 {
                 return Err(LARGE);
             }
-            counts.entry(key).or_default()[index] += 1;
+            let (multiplicity, target) = counts.entry(key).or_default();
+            multiplicity[index] += 1;
+            // Count once per original candidate before paging. The observed
+            // target is not part of the serialized row used for transitions.
+            if index == 0
+                && row["category"] == "candidate"
+                && let Some(index) = targets.as_mut()
+            {
+                *target = Some(index.observe(&row));
+            }
         }
     }
     let mut totals = Totals::default();
     let mut items = Vec::new();
     let mut total = 0usize;
     let mut page_bytes = 0usize;
-    for (row, [start, now]) in counts {
+    for (row, ([start, now], target)) in counts {
         let stable = start.min(now);
         totals.remaining += stable;
         totals.added += now - stable;
@@ -362,6 +373,10 @@ fn difference(
             for _ in 0..n {
                 if total >= paging.offset as usize && items.len() < paging.limit as usize {
                     page_bytes += row.len() + 48;
+                    let observation = target.as_ref().filter(|_| transition != "added");
+                    if let Some(value) = observation {
+                        page_bytes += value.to_string().len() + 24;
+                    }
                     if page_bytes > 1024 * 1024 {
                         return Err(invalid(
                             "Review evidence on this page is too large. Lower limit and keep the same offset and snapshot.",
@@ -369,6 +384,9 @@ fn difference(
                     }
                     let mut item: Value = serde_json::from_str(&row).map_err(|_| INVALID_REPLY)?;
                     item["transition"] = json!(transition);
+                    if let Some(value) = observation {
+                        item["target_observation"] = value.clone();
+                    }
                     items.push(item);
                 }
                 total += 1;
@@ -378,7 +396,8 @@ fn difference(
     let end = paging.offset as usize + items.len();
     Ok((
         totals,
-        json!({"total":total,"offset":paging.offset,"next_offset":(end<total).then_some(end),"items":items}),
+        json!({"total":total,"offset":paging.offset,"next_offset":(end<total).then_some(end),"items":items,
+            "target_observations":targets.map(|t| t.totals)}),
     ))
 }
 
@@ -553,7 +572,12 @@ impl Action for EcoReview {
             self.report(&s.observation, &old.projection)?
         };
         let previous = overview(&before);
-        let (transitions, mut page) = difference(&mut before, &mut report, &self.paging)?;
+        // Establishing a baseline is a single observation, not a recheck.
+        let targets = current
+            .baseline
+            .as_ref()
+            .map(|_| targets::Index::new(&s.observation, &live.projection));
+        let (transitions, mut page) = difference(&mut before, &mut report, &self.paging, targets)?;
         page["transitions"] = json!(transitions);
         report = page;
         let id = match &current.baseline_id {

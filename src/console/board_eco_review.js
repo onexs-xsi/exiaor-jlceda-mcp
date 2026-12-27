@@ -7,6 +7,41 @@
   const equal=(a,b)=>a===b || object(a) && object(b) && Object.keys(a).length===Object.keys(b).length &&
     Object.keys(a).every(k=>Object.hasOwn(b,k) && equal(a[k],b[k]));
   const title={remaining:'仍见',added:'新增观察',disappeared:'本次未见'};
+  const targetLabels={matches:'与目标一致',unchanged:'仍为原值',differs:'其他结果',unverified:'原目标待核'};
+  const reasons={
+    target_value:'目标值',baseline_value:'原值',other_value:'当前值',
+    component_still_absent:'仍未观察到新增器件',component_still_present:'额外器件仍在',
+    component_unobserved:'未定位到器件，不能推断已删除',identity_unverified:'身份或位号证据不足',
+    footprint_unverified:'封装引用或归属未核实',footprint_differs:'同库封装编号不同',
+    terminals_unverified:'端子或网名证据不完整',terminals_differ:'端子与目标不符',
+    component_matches:'新增器件的身份、封装和端子相符'
+  };
+  function targetLines(row,counts,seen){
+    const x=row.target_observation;
+    if(!counts||row.transition==='added'||row.category!=='candidate')return x===undefined?[]:null;
+    if(!object(x)||!Object.hasOwn(targetLabels,x.status)||++seen[x.status]>counts[x.status]||
+       !Object.hasOwn(reasons,x.reason))return null;
+    const allowed={matches:['target_value','component_matches'],
+      unchanged:['baseline_value','component_still_absent','component_still_present'],
+      differs:['other_value','footprint_differs','terminals_differ'],
+      unverified:['component_unobserved','identity_unverified','footprint_unverified','terminals_unverified']};
+    if(!allowed[x.status].includes(x.reason))return null;
+    const value=x.observed_value;
+    const current=value===null?'':typeof value==='string'?(value||'明确空网'):
+      object(value)&&typeof value.library_id==='string'&&typeof value.id==='string'?
+        value.library_id+' / '+value.id:null;
+    if(current===null)return null;
+    const lines=[targetLabels[x.status]+' · '+reasons[x.reason]+(current?' '+current:'')];
+    if(x.terminals!=null){
+      const t=x.terminals;
+      if(row.status!=='component_add_candidate'||!object(t)||
+          ![t.expected,t.matches,t.differs,t.unverified,t.extra].every(count)||
+          t.expected!==t.matches+t.differs+t.unverified||
+          x.status==='matches'&&(!t.expected||t.differs||t.unverified||t.extra))return null;
+      lines.push('端子相符 '+t.matches+'/'+t.expected+'，不同 '+t.differs+'，待核 '+t.unverified+'，额外 '+t.extra);
+    } else if(row.status==='component_add_candidate' && x.status==='matches')return null;
+    return lines;
+  }
   const gaps={
     multiple_parent_schematics:'此板有多份原理图',schematic_subset:'原理图仅采集父图子集',
     schematic_inventory_only:'单页器件清单已核对，跨原理图电气范围仍待核实',
@@ -120,6 +155,16 @@
     if(canPreview(v))
       m.notes.push('整板预检前请回到原理图同页独立采集，再切回原 PCB。预检需单独填写新的采集编号。');
     if(Date.now()/1000>=v.expires_at)m.warnings.push('这份基线已过期，需重新采集并建立基线。');
+    const goals=v.target_observations,seen={matches:0,unchanged:0,differs:0,unverified:0};
+    if(goals!=null){
+      if(setup||!object(goals)||!count(goals.total)||goals.total!==(b.categories.candidate??0)||
+        !Object.keys(seen).every(key=>count(goals[key]))||
+        Object.keys(seen).reduce((n,key)=>n+goals[key],0)!==goals.total)return null;
+      if(goals.total){
+        m.facts.push(['基线候选',goals.total],...Object.keys(seen).map(key=>[targetLabels[key],goals[key]]));
+        m.notes.unshift('按基线候选逐项核对当前 PCB，统计包含全部分页。相符只表示对应字段有据可查，不能判断由谁修改或是否保存。');
+      }
+    }
     const used={remaining:0,added:0,disappeared:0};
     let currentIndex=0,priorIndex=0;
     for(const row of v.items){
@@ -128,7 +173,9 @@
           step==='remaining'&&(!b.statuses[row.status]||!b.categories[row.category]))return null;
       const detail=step==='disappeared'?old.rows[priorIndex]:now.rows[currentIndex++];
       if(step!=='added')priorIndex++;
-      m.rows.push([[setup?'基线':title[step]],...detail]);
+      const lines=targetLines(row,goals,seen);
+      if(!lines)return null;
+      m.rows.push([[setup?'基线':title[step],...lines],...detail]);
     }
     return m;
   }

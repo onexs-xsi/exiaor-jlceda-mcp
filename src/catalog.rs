@@ -1841,8 +1841,8 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::board_compare::EcoReview>(
             "board.eco_review",
             Channel::Cli,
-            "Record or compare a local ECO baseline on the active PCB from the earlier schematic capture_id in this window and logical board. Omit baseline_id once to create it, then supply the same ID to inspect retained, new and missing evidence. Reports terminal inventory, duplicate numbers and missing net evidence for prospective additions. Inherits optional project-only footprint checks from the capture. Use expected_snapshot for continuation. Expires with capture. No native import, edit or save. Missing evidence does not prove resolution.",
-            "ECO review baseline change evidence 整板复核 整板变更复核 ECO复查 整板基线 工程变更",
+            "Record or compare a local ECO baseline on the active PCB from the earlier schematic capture_id in this window and logical board. Omit baseline_id once to create it, then supply the same ID to inspect retained, new and missing evidence. Rechecks report baseline targets as matches, unchanged, differs or unverified, with terminal counts for new components. Read target_observations across all pages and target_observation on each baseline candidate. Inherits optional project-only footprint checks from the capture. Use expected_snapshot for continuation. Expires with capture. No native import, edit or save. Missing evidence does not prove resolution.",
+            "ECO review baseline change evidence 整板复核 整板变更复核 ECO复查 整板基线 工程变更 候选复核 逐项核对 导入后复查 目标值核对 target_observations",
             &[
                 "editor",
                 "board_id",
@@ -1865,6 +1865,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "pcb_source_changed",
                 "observation_changed",
                 "baseline_summary",
+                "target_observations",
                 "summary",
                 "applied",
                 "saved",
