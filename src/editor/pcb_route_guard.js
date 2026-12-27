@@ -123,6 +123,48 @@ const pcbRoutePathEnvelope=(raw,width)=>{
     }
     return pcbRouteUnion(boxes);
 };
+// Multi-island evidence is local to the routing inventory. A match establishes
+// the layer of every island, even if this reader cannot bound its arc extents.
+const pcbRouteMultiFill=(row,region,owner,layer,budget)=>{
+    const source=row.d.pourFill;
+    if(!Array.isArray(source) || source.length<2 || source.length>512 || source.length>budget.children ||
+        !pcbFillId(owner) || !pcbFillId(row.id) || row.id!==pcbGroupKey(owner) ||
+        row.groupHeader.type!=="POURED" || Object.keys(row.groupHeader).some(k=>!["type","ticket","id"].includes(k)) ||
+        Object.keys(row.d).length!==1 || region.getState_PrimitiveType()!=="Poured" ||
+        region.getState_PrimitiveId()!==owner || region.getState_PourPrimitiveId()!==owner ||
+        region.getState_Layer()!==layer)return null;
+    budget.children-=source.length;
+    const native=region.getState_PourFills();
+    if(!Array.isArray(native) || native.length!==source.length)return null;
+    const byId=new Map();
+    for(const child of native){
+        if(!pcbFillId(child?.id) || child.id===owner || child.id===row.id || byId.has(child.id))return null;
+        byId.set(child.id,child);
+    }
+    const boxes=[];
+    for(const child of source){
+        const match=byId.get(child?.id);
+        if(!match || Object.keys(child).length!==4 || !Object.hasOwn(child,"path") ||
+            typeof child.fill!=="boolean" || child.fill!==match.fill ||
+            !Number.isFinite(child.strokeWidth) || child.strokeWidth<0 || child.strokeWidth!==match.lineWidth)return null;
+        byId.delete(child.id);
+        const raw=child.path, other=match.path?.getSource?.();
+        if(!Array.isArray(raw)||!Array.isArray(other)||!raw.length||!other.length)return null;
+        const a=pcbFillContours(raw),b=pcbFillContours(other);
+        if(a.length!==b.length || a.length>budget.tokens/4)return null;
+        for(let i=0;i<a.length;i++){
+            const u=a[i],v=b[i];
+            if(!Array.isArray(u)||!Array.isArray(v)||u.length<4||u.length!==v.length||u.length>budget.tokens)return null;
+            budget.tokens-=u.length;
+            for(let j=0;j<u.length;j++)if(u[j]!==v[j])return null;
+        }
+        // The complete native token sequence matched. Validate its grammar as
+        // serialized and keep a conservative envelope only if all islands fit.
+        if(!pcbFillPath(raw))return null;
+        boxes.push(pcbRoutePathEnvelope(raw,child.strokeWidth));
+    }
+    return {bbox:pcbRouteUnion(boxes)};
+};
 const pcbRouteOverlap=(a,b,tolerance)=>!a || !b ||
     !(a.r+tolerance<b.l || a.l-tolerance>b.r || a.t+tolerance<b.b || a.b-tolerance>b.t);
 const pcbRouteStroke=(kind,id,layer,net,a,b,width,hole=0)=>a && b && Number.isFinite(width) && width>0 &&
@@ -465,6 +507,7 @@ const pcbReadRouteInventory=async(source,acceptNames,diagnostics,strictForeign)=
         if(!await sameTab())return null;
         if(Array.isArray(listed) && listed.length<=30000){
             const regions=new Map();
+            const multiBudget={children:4096,tokens:500000};
             let complete=true;
             for(const p of listed){
                 try{
@@ -483,12 +526,23 @@ const pcbReadRouteInventory=async(source,acceptNames,diagnostics,strictForeign)=
                     const d=defs[0].d,layer=d.layerId,net=d.netName??null;
                     if(!copperLayer(layer)||d.parentId||d.parentComponentId ||
                         sums.some(s=>s.layer!==layer || s.owner || s.net!=null && s.net!==net))continue;
-                    const change={id:owner,layer},fill=pcbGroupedFill({header:r.groupHeader},change,r.d);
-                    const checked=pcbFillState(native[0],change);
-                    if(!checked?.grouped || !fill || !pcbDerivedAgrees(checked,fill))continue;
-                    if(checked.fill_count){
-                        const geometry=checked.geometry;
-                        const bounded=pcbRoutePathEnvelope(geometry.path,geometry.width);
+                    let occupied=true,bounded=null;
+                    if(Array.isArray(r.d.pourFill) && r.d.pourFill.length>1){
+                        const parents=summaryFor(owner,"Pour");
+                        if(!pcbIsCopper(layer) || !["SIGNAL","PLANE"].includes(byLayer.get(layer)?.type) ||
+                            [d.parentId,d.parentComponentId].some(v=>v!=null && v!=="") ||
+                            parents.length>1 || parents.some(s=>s.layer!==layer || s.owner || s.net!=null && s.net!==net))continue;
+                        const multi=pcbRouteMultiFill(r,native[0],owner,layer,multiBudget);
+                        if(!multi)continue;
+                        bounded=multi.bbox;
+                    }else{
+                        const change={id:owner,layer},fill=pcbGroupedFill({header:r.groupHeader},change,r.d);
+                        const checked=pcbFillState(native[0],change);
+                        if(!checked?.grouped || !fill || !pcbDerivedAgrees(checked,fill))continue;
+                        occupied=checked.fill_count>0;
+                        if(occupied)bounded=pcbRoutePathEnvelope(checked.geometry.path,checked.geometry.width);
+                    }
+                    if(occupied){
                         const boxes=sums.map(s=>s.bbox).filter(Boolean);
                         obs.push({kind:"unknown",id:owner,type:"Poured",layer,net,
                             bbox:bounded?pcbRouteUnion([bounded,...boxes]):null});
@@ -503,6 +557,12 @@ const pcbReadRouteInventory=async(source,acceptNames,diagnostics,strictForeign)=
         obs.push({...s,kind:"unknown",layer:s.type==="Via"?12:s.layer});
     for(const group of srcByKey.values()) for(const r of group) {
         if (usedSource.has(r)||r.type==="Pour") continue; // A pour definition itself is not poured copper.
+        if(r.groupHeader){
+            // A mismatched group cannot borrow layer or bounds from fields
+            // belonging to the separate, ungrouped record representation.
+            obs.push({kind:"unknown",id:r.id,type:r.type,layer:null,net:null,bbox:null});
+            continue;
+        }
         let layer=r.d.layerId??(r.type==="Via"?12:null);
         if (r.type==="Poured") layer=sourceFor(r.d.targetId,"Pour")[0]?.d.layerId??null;
         if (Number.isInteger(layer) && !copperLayer(layer)) continue;

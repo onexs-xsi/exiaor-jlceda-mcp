@@ -726,3 +726,75 @@ test("grouped poured copper blocks nearby routes on its own layer; only confirme
     empty.native.getState_PourFills=()=>[fill];
     assert.equal((await route(empty.f,0,1)).state,"blocked");
 });
+
+function multiIslandBoard({layers=[15,16],count=21,arc=true,alter=()=>{}}={}){
+    const f=board(),regions=[];
+    f.eda.pcb_Layer.getAllLayers=async()=>[1,2,12,15,16].map(id=>({
+        id,type:id===12?"OTHER":"SIGNAL",locked:false,layerStatus:1}));
+    for(const layer of layers){
+        const owner="boundary-"+layer,key=JSON.stringify(["POURED",owner]);
+        const children=Array.from({length:count},(_,i)=>{
+            const x=20+i*10;
+            const path=arc && i===count-1?[x,0,"ARC",90,x+2,2,"L",x,0]:[x,0,"L",x+2,0,x+2,2,x,0];
+            return {id:"isle-"+layer+"-"+i,fill:true,strokeWidth:0,path:[path]};
+        });
+        const fills=children.map(c=>({id:c.id,fill:c.fill,lineWidth:c.strokeWidth,
+            path:{getSource:()=>c.path[0].slice()}})).reverse();
+        const data={key,body:{pourFill:children},sourceOwner:owner,nativeOwner:owner,nativeLayer:layer,fills};
+        alter(data);
+        f.row("POUR",data.sourceOwner,{layerId:layer,netName:"X",path:[0,-4,"L",240,-4,240,4,0,4,0,-4]});
+        f.row("POURED",data.key,data.body);
+        regions.push(getters({PrimitiveId:owner,PrimitiveType:"Poured",PourPrimitiveId:data.nativeOwner,
+            Layer:data.nativeLayer,PourFills:data.fills}));
+        // A native search box never suffices to bound an unsupported arc.
+        f.summaries.push({type:"Poured",primitiveId:owner,layerId:layer,net:"X",
+            bbox:{left:20,right:22,bottom:0,top:2}});
+    }
+    f.eda.pcb_PrimitivePoured=gettersFor(regions);
+    return f;
+}
+const withForeignGap=c=>({...c,route_constraints:{min_foreign_copper_gap_mil:2}});
+test("all raw and native islands match by ID even in reverse order; arc groups are layer-local and still obstruct through drills",async()=>{
+    const f=multiIslandBoard();
+    const line=l=>withForeignGap(track(point(-50,30),point(-10,30),l));
+    for(const l of [1,2])assert.equal((await f.route([line(l)])).state,"ready");
+    for(const l of [15,16]){
+        const result=await f.route([line(l)]);
+        assert.equal(result.state,"blocked");
+        assert.deepEqual(result.steps[0].relations.map(r=>[r.type,r.id,r.layer]),[["Poured","boundary-"+l,l]]);
+        assert.equal(result.steps[0].route_constraints.foreign_copper.state,"unverified");
+    }
+    const drill=await f.route([withForeignGap(via(point(-40,30)))]);
+    assert.equal(drill.state,"blocked");
+    assert.deepEqual(drill.steps[0].relations.map(r=>r.layer).sort(),[15,16]);
+});
+
+test("only fully bounded multi-island paths can exclude distant copper on the same layer",async()=>{
+    const f=multiIslandBoard({layers:[15],count:3,arc:false});
+    assert.equal((await f.route([withForeignGap(track(point(80,20),point(95,20),15))])).state,"ready");
+    assert.equal((await f.route([withForeignGap(track(point(39,1),point(45,1),15))])).state,"blocked");
+});
+
+test("a mismatched island, key, duplicate, owner or layer cannot release an unrelated signal layer",async()=>{
+    for(const alter of [
+        d=>{d.fills[0].id="unknown";},
+        d=>{d.fills[0].id=d.fills[1].id;},
+        d=>{d.body.pourFill[0].id=d.body.pourFill[1].id;},
+        d=>{d.fills[0].path={getSource:()=>[20,0,"L",21,0,20,0]};},
+        d=>{d.fills[0].fill=false;},
+        d=>{d.fills[0].lineWidth=0.01;},
+        d=>{d.body.pourFill[0].extra=true;},
+        d=>{d.body.targetId=d.sourceOwner;},
+        d=>{d.key=d.key.replace(",",", ");},
+        d=>{d.nativeOwner="other";},
+        d=>{d.nativeLayer=16;},
+        d=>{d.sourceOwner="other";},
+    ]){
+        const f=multiIslandBoard({layers:[15],count:3,alter});
+        const result=await f.route([withForeignGap(track(point(-50,30),point(-10,30),1))]);
+        assert.equal(result.state,"blocked",String(alter));
+        assert.ok(result.steps[0].relations.some(r=>r.type==="Poured" && r.layer===null));
+    }
+    const large=multiIslandBoard({layers:[15],count:513,arc:false});
+    assert.equal((await large.route([track(point(-50,30),point(-10,30),1)])).state,"blocked");
+});
