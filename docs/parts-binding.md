@@ -29,6 +29,21 @@ $binding.items | Format-Table number,status,pin_count,pad_count
 
 ## 核对结果
 
+### 工程几何与元数据归属
+
+默认 `scope=project_assets` 要求符号与封装的元数据都报告指定工程库。某些工程中，桌面将当前工程库标记为 `project`，而按精确 ID 获取的元数据报告另一个库 UUID。若只想了解当前工程数据中的端子编号，可显式选用 `scope=project_geometry`。先从 `parts.libraries` 确认工程库当前确实返回 `library_id=project`，并准备精确的符号、封装 ID 和多分部名称清单。
+
+```powershell
+if ($library.library_id -ne 'project') { throw '当前工程未提供 project 标记' }
+$geometry = Read-EdaResult parts.binding ($request + @{scope='project_geometry'})
+$geometry | Select-Object scope,status,observation_count,association_verified
+$geometry.metadata | Format-List symbol_library_match,footprint_library_match
+```
+
+此模式只向当前工程查询这两个 ID，两次读取已声明的全部分部和封装端子。元数据类型或 UUID 不符、几何明确报告别的库，以及两次编号证据不一致，都会停止查询。几何接口可以省略库 ID。`metadata.symbol_library_match` 和 `metadata.footprint_library_match` 分别表示该对象的元数据库 ID 与工程库标记是否相同。即使两者都是 `false`，也可能在工程数据里读到完整的编号对应。`association_verified=false` 表示本查询未核实器件实际使用这对库对象，也未确立跨库来源关系。
+
+### 阅读编号差异
+
 先看 `status`。只有非空、全部分部都有引脚、所有编号各对应一脚一焊盘且原生标识可用、没有需单列条目时才是 `matched`。`conflict` 表示至少一个编号缺失或多重对应。`unknown` 表示尚无确定冲突且缺少证明，例如几何为空、编号缺失或需人工判断机械孔用途。再看 `summary.states` 和 `items`。
 
 | 行状态 | 核对方法 |
@@ -54,4 +69,4 @@ if ($null -ne $binding.next_offset) {
 }
 ```
 
-遇到 `binding_changed` 请从第一页重新核对。摘要覆盖工程标识、库和对象身份、分部声明，以及本次读取的端子序号、标识、编号与分类。它不覆盖全部文档、引脚功能、焊盘落点或尺寸。每次请求会重读，摘要相同也不能证明宿主有锁或资料从未变过。最后仍须核对引脚定义、机械适配和实际电气要求。
+遇到 `binding_changed` 请从第一页重新核对。续页时保留原请求的 `scope`。摘要覆盖实际窗口与工程、读取范围、对象与元数据归属、几何是否明确报告工程库、分部声明，以及端子序号、标识、编号与分类。它不覆盖全部文档、引脚功能、焊盘落点或尺寸。每次请求会重读，摘要相同也不能证明宿主有锁或资料从未变过。最后仍须核对引脚定义、机械适配和实际电气要求。

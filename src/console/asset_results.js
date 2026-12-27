@@ -331,8 +331,11 @@
       multiple_pins:'引脚重号',multiple_pads:'焊盘重号',multiple_both:'两侧均重号',mechanical_candidate:'疑似机械孔',
       test_pad:'测试焊盘',marker:'标记',unknown_pad:'焊盘类型不明',compound_pin:'复合引脚号',compound_pad:'复合焊盘号',
       unnumbered_pin:'引脚无编号',unnumbered_pad:'焊盘无编号',invalid_pin:'引脚编号无效',invalid_pad:'焊盘编号无效'};
-    const s=v.summary,u=v.sub_parts;
-    if (v.source!=='project' || !['library_id','symbol_id','footprint_id'].every(k=>key(a[k]) && a[k]===v[k]) ||
+    const s=v.summary,u=v.sub_parts,geometry=v.scope==='project_geometry',metadata=v.metadata;
+    if (v.scope!==(a.scope??'project_assets') || !geometry && v.scope!=='project_assets' ||
+        v.association_verified!==false || v.observation_count!==(geometry?2:1) || geometry && v.library_id!=='project' ||
+        !['symbol_library_match','footprint_library_match'].every(k=>typeof metadata?.[k]==='boolean'&&(geometry||metadata[k])) ||
+        v.source!=='project' || !['library_id','symbol_id','footprint_id'].every(k=>key(a[k]) && a[k]===v[k]) ||
         !Array.isArray(u) || u.length>32 || !u.every(text) || new Set(u).size!==u.length ||
         (a.sub_parts!=null?(!Array.isArray(a.sub_parts) || a.sub_parts.length!==u.length || !u.every(n=>a.sub_parts.includes(n))):u.length>1) ||
         !/^[a-f0-9]{64}$/.test(v.mapping_sha256) || a.expected_mapping_sha256!=null && a.expected_mapping_sha256!==v.mapping_sha256 ||
@@ -354,6 +357,11 @@
     m.facts=[['引脚',show(s.pins)],['焊盘',show(s.pads)],['对应',show(s.matched)],['冲突',show(s.conflicts)],['待核对',show(s.unknown)]];
     if (s.empty_units) m.warnings.push('有 '+s.empty_units+' 个单元没有引脚记录。');
     if (s.missing_or_repeated_ids) m.warnings.push('有 '+s.missing_or_repeated_ids+' 项标识缺失或重复。');
+    if(geometry){
+      m.facts.push(['工程几何','两次读取一致']);
+      const unmatched=[metadata.symbol_library_match?'':'符号',metadata.footprint_library_match?'':'封装'].filter(Boolean);
+      if(unmatched.length)m.warnings.push(unmatched.join('、')+'的元数据报告其它库。编号对应不能证明跨库来源或实际绑定。');
+    }
     m.notes.push('只核对工程库内的声明编号。未建立绑定，也未验证封装尺寸或电气兼容性。');
     return table(m,'工程库引脚与焊盘',['编号','符号引脚','封装焊盘','核对结果'],rows);
   }

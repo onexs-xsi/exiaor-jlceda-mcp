@@ -30,12 +30,12 @@
 
   // 桌面目标、查询和导出。
   add([pageTools, boardTools, 'editor.info editor.map editor.viewport editor.tabs editor.selection editor.navigate editor.view editor.save_scope editor.review_pages operation.recheck project.documents project.page_preview project.structure_preview parts.search parts.inspect',
-    'schematic.module schematic.connections schematic.preview schematic.export schematic.report pcb.preview pcb.export pcb.route pcb.route_pads pcb.route_group pcb.placement pcb.arrange board.capture_schematic board.compare_netlist review.drc_capture parts.compare parts.select parts.binding parts.libraries parts.assets parts.asset'].join(' '), {
+    'schematic.module schematic.connections schematic.substitution_batch schematic.preview schematic.export schematic.report pcb.preview pcb.export pcb.route pcb.route_pads pcb.route_group pcb.placement pcb.arrange board.capture_schematic board.compare_netlist review.drc_capture parts.compare parts.select parts.binding parts.libraries parts.assets parts.asset'].join(' '), {
     project: ['桌面工程名称', '填写用户已打开的可见窗口中的完整工程名。重名时带上窗口标识。'],
     window_id: ['窗口标识', '从 editor.windows 或上次核验结果复制完整标识。切换窗口或模式后请重新查询。'],
     project_id: ['桌面工程标识', '使用工程文档目录中的工程 UUID，名称与标识须指向同一工程。']
   });
-  add(pageTools + ' schematic.module schematic.connections schematic.preview schematic.export schematic.report project.page_preview', {
+  add(pageTools + ' schematic.module schematic.connections schematic.substitution_batch schematic.preview schematic.export schematic.report project.page_preview', {
     page_id: ['当前图页标识', '填写桌面当前活动原理图页的 UUID，用于核对操作前的目标。']
   });
   add(boardTools + ' pcb.preview pcb.export pcb.route pcb.route_pads pcb.route_group pcb.placement pcb.arrange', {
@@ -151,6 +151,11 @@
     net: ['标记网名', '用于 net_names 和 markers 视图。精确匹配端口、网络标识或跨页连接符报告的名称。'],
     repeated_only: ['只显示重复组', '仅用于 net_names、designators 或 aliases，保留出现多次的分组。']
   });
+  add('schematic.substitution_batch', {
+    targets:['待替换器件','按检查顺序列出 2 至 24 个普通器件的原语 id 和确切位号 designator，不重复。所有目标必须在同一活动图页。'],
+    expected_part:['目标料号','一个系统库候选的完整大写商城料号。所有器件均与这一个候选对照。'],
+    expected_revision:['指定图页修订','可选，填上一次读取的图页摘要。修订已变化时停止。']
+  });
   add('schematic.substitution', {
     id: ['待核对的组件标识', '填写当前图页中已放置普通组件的原语 id。候选器件另填系统库标识。'],
     expected_part: ['候选料号', '填写与候选系统器件匹配的完整立创商城料号。'],
@@ -199,7 +204,7 @@
     page: ['搜索页码', '关键词搜索从第 1 页开始。'],
     page_size: ['每页数量', '仅用于关键词搜索。']
   });
-  add('parts.inspect schematic.substitution', {
+  add('parts.inspect schematic.substitution schematic.substitution_batch', {
     device_id: ['系统库器件标识', '使用系统器件搜索返回的 device_id，料号另填。'],
     sub_part: ['符号单元名称', '使用器件详情列出的精确单元名。多单元器件需指定单元才能核对引脚。']
   });
@@ -261,6 +266,7 @@
     preferences:['偏好条件','与必选条件合计最多 12 项。仅在同一组内按偏好符合数排序，缺少证据不加分。']
   });
   add('parts.binding',{
+    scope:['核对范围','默认 project_assets 严格核对库归属。若工程库为 project，可选 project_geometry 两次读取当前工程几何，另列元数据差异，不证明实际绑定。'],
     library_id:['当前工程库标识','取自 parts.libraries 的 project 条目。符号和封装都必须属于这个库。'],
     symbol_id:['元件符号标识','工程库的符号 UUID。仅支持普通元件符号。'],
     footprint_id:['封装标识','同一工程库的封装 UUID。'],

@@ -67,6 +67,18 @@
         if(symbol && fp && symbol.library_id===fp.library_id && v.references?.footprint?.project_item?.id===fp.id &&
             v.references.footprint.project_item.library_id===fp.library_id)
           link('核对工程库编号','parts.binding',{library_id:symbol.library_id,symbol_id:symbol.id,footprint_id:fp.id});
+        else if(v.view==='summary' && v.project_library_id==='project'){
+          const refs=v.references;
+          const ids=['symbol','footprint'].map(k=>{
+            const r=refs?.[k],value=r?.lookup_id,x=r?.page_attribute;
+            if(typeof value!=='string'||!value.trim()||value!==value.trim()||r.id_agreement===false||
+                r.reported?.id!=null&&r.reported.id!==value||r.association_basis==='conflicting')return null;
+            if(x?.status==='present'&&x.id===value)return value;
+            return ['empty','absent'].includes(x?.status)&&r.reported?.id===value?value:null;
+          });
+          if(ids.every(Boolean))link('仅核对工程几何编号','parts.binding',{library_id:'project',
+            scope:'project_geometry',symbol_id:ids[0],footprint_id:ids[1]});
+        }
         const options=[
           ['summary','实例摘要',true],['numbers','核对编号',s.pins || s.symbol_pins || s.pads],
           ['pins','图页引脚',s.pins],['symbol_pins','符号引脚',s.symbol_pins],

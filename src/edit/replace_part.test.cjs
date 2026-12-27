@@ -412,7 +412,7 @@ function grouped(){
         change:plan,page_id:"A",save:true,tab:"one",version:"V",expires:Date.now()/1000+600,
         replacement:preview?.before,guard:preview?.guard,save_binding:preview?.binding
     }},"project","Top","V",fn=>fn(),async()=>config.authorized!==false,async()=>({summary:{},binding:{}}));
-    return {...ctx,plan,inspect,run,doc,sequence,tail};
+    return {...ctx,all,plan,inspect,run,doc,sequence,tail};
 }
 const rowStates=result=>result.replacement_steps.map(s=>s.state);
 test("batch replacement binds both sides of a common wire, replaces in order and saves exactly once",async()=>{
@@ -502,4 +502,145 @@ test("verified per-item observations never imply a verified page save",async()=>
         assert.equal(result.saved,!saveErr);
         assert.deepEqual(ctx.counters,{save:1,replace:3});
     }
+});
+
+// The new query shares the exact read helpers with preview. Trap every fake
+// native mutation and count the actual catalog and page inventory reads.
+const screenBatch=new AsyncFunction("eda","req","uuid","friendlyName","version","saveScene",
+    groupedCode+"\n"+fs.readFileSync(join(__dirname,"../editor/substitution_batch.js"),"utf8"));
+function precheck(){
+    const x=grouped(),{eda,plan}=x;
+    const input={page_id:"A",device_id:plan.device_id,expected_part:plan.expected_part,
+        targets:plan.targets.map(({id,designator})=>({id,designator}))};
+    const calls={device:0,symbol:0,inventory:0,search:0};
+    const wrap=(api,key,label)=>{
+        const original=api[key];
+        api[key]=async(...args)=>{calls[label]++;return original(...args);};
+    };
+    wrap(eda.lib_Device,"get","device");
+    wrap(eda.lib_Device,"search","search");
+    wrap(eda.lib_Symbol,"getGeometry","symbol");
+    wrap(eda.sch_PrimitiveWire,"getAll","inventory");
+    function read(approve=async()=>({binding:{tag:"same"},summary:{isolated:true}})){
+        return screenBatch(eda,{input},"project","Top","V",approve);
+    }
+    return {...x,input,calls,read};
+}
+
+test("one catalog lookup and one connection inventory are shared by all listed targets without dispatch",async()=>{
+    const x=precheck();
+    const out=await x.read();
+    assert.deepEqual(out.items.map(i=>i.reason),Array(3).fill("preconditions_observed"),JSON.stringify(out.items));
+    assert.equal(out.candidate.issue,null);
+    assert.equal(out.candidate.pin_count,2);
+    assert.equal(out.isolated,true);
+    assert.deepEqual(x.calls,{device:1,symbol:1,inventory:1,search:1});
+    assert.deepEqual(out.items.map(i=>i.current_part),x.plan.targets.map(t=>t.current_part));
+    assert.ok(out.items[0].contact_count>0);
+    assert.equal(out.items[0].route_count,1);
+    assert.deepEqual(x.counters,{save:0,replace:0});
+    assert.deepEqual(x.sequence,[]);
+    assert.equal(out.plan_id,undefined);
+});
+
+test("preflight and an actual read-only replace_parts preview agree on numbered endpoints and locked evidence",async()=>{
+    for(const spoil of [
+        x=>{x.tail.footprint.name="0402";},
+        x=>{x.remote[1].x++;},
+        x=>{x.input.targets[2].designator="R7";x.plan.targets[2].designator="R7";},
+        x=>{x.pins[0].noConnected=true;},
+        x=>{x.config.adjust=rows=>{rows.find(r=>r.id==="r.uid").data.locked=true;};},
+        x=>{x.config.geometry=g=>{g.pins[0].x=null;};}
+    ]){
+        const x=precheck();
+        spoil(x);
+        const report=await x.read();
+        assert.ok(report.items.some(row=>row.reason!=="preconditions_observed"));
+        assert.ok((await x.inspect()).issue);
+        assert.deepEqual(x.counters,{save:0,replace:0});
+    }
+});
+
+test("supplier mismatch, multi-unit selection and ambiguous native names cannot qualify for a batch",async()=>{
+    for(const [issue,change] of [
+        ["device_changed",x=>{x.input.expected_part="C901";}],
+        ["candidate_multiple_units",x=>{x.device.subPartNames=["U","V"];x.input.sub_part="U";}],
+        ["candidate_multiple_units",x=>{x.symbol.subPartNames=["U","V"];}],
+        ["candidate_name_unverified",x=>{x.config.search=()=>[x.device,{...x.device,uuid:"other"}];}],
+        ["unknown_sub_part",x=>{x.input.sub_part="absent";}]
+    ]){
+        const x=precheck();
+        change(x);
+        const out=await x.read();
+        assert.equal(out.candidate.issue,issue);
+        assert.ok(out.items.every(i=>i.reason===issue));
+        assert.equal(x.calls.device,1);
+        assert.deepEqual(x.counters,{save:0,replace:0});
+    }
+});
+
+test("one conflicting row never stops later observations or substitutes the designator for a stale ID",async()=>{
+    const x=precheck();
+    x.input.targets[0].id="not_on_page";
+    x.input.targets[1].designator="R9";
+    assert.deepEqual((await x.read()).items.map(i=>i.reason),
+        ["target_missing_or_ambiguous","designator_changed","preconditions_observed"]);
+    const y=precheck();
+    y.tail.supplierId=y.input.expected_part;
+    assert.equal((await y.read()).items[2].reason,"same_supplier_code");
+    y.eda.sch_SourcePrimitiveComponent.get=async()=>{throw Error("sensitive");};
+    const result=await y.read();
+    assert.ok(result.items.every(r=>r.reason==="observation_failed"));
+    assert.doesNotMatch(JSON.stringify(result.items),/sensitive/);
+});
+
+test("scope drift prevents handoffs; active page or source drift invalidates the whole set",async()=>{
+    const x=precheck();
+    let scope=0;
+    assert.equal((await x.read(async()=>({summary:{isolated:true},binding:{id:++scope}}))).isolated,false);
+    const y=precheck(),device=y.eda.lib_Device.get;
+    y.eda.lib_Device.get=async(...args)=>{y.doc.tabId="elsewhere";return device(...args);};
+    assert.equal((await y.read()).issue,"page_changed");
+    const z=precheck();
+    const inspect=z.eda.lib_Device.get;
+    z.eda.lib_Device.get=async(...args)=>{z.config.other=true;return inspect(...args);};
+    const after=await z.read();
+    assert.equal(after.issue,"page_changed");
+    assert.equal(after.items,undefined);
+    assert.deepEqual(z.counters,{save:0,replace:0});
+});
+
+test("ambiguous original-unit or sibling scope is unknown without navigating to a different page",async()=>{
+    const x=precheck();
+    x.config.extraPages=[{uuid:"B",name:"Two",parentSchematicUuid:"sch"}];
+    const out=await x.read();
+    assert.ok(out.items.every(r=>r.reason==="replacement_original_units" || r.reason==="replacement_sibling_scope"));
+    assert.equal(x.doc.tabId,"one");
+    assert.deepEqual(x.sequence,[]);
+});
+
+test("24 rows use the real tab and save-scope checks, including a duplicate active document",async()=>{
+    const host=["desktop","tab_inventory","save_scope","page","source_guard","drawing","connected","components","replace_part","substitution_batch"]
+        .map(name=>fs.readFileSync(join(__dirname,"../editor",name+".js"),"utf8")).join("\n");
+    const invoke=new AsyncFunction("eda","req","uuid","friendlyName","version",host);
+    const x=precheck(),{eda}=x;
+    const tabs=[{tabId:x.doc.tabId,documentUuid:x.doc.uuid,documentType:1}];
+    eda.dmt_Pcb={getAllPcbsInfo:async()=>[]};
+    eda.dmt_EditorControl={getSplitScreenTree:async()=>({tabs})};
+    for(let i=4;i<=24;i++){
+        const p={...x.tail,primitiveId:"r"+i,designator:"R"+i,uniqueId:"uid"+i,x:i*40,
+            component:{uuid:"original"+i}};
+        x.devices.push(p);
+        x.all.set(p,x.remote.map(pin=>({...pin,x:p.x,primitiveId:p.primitiveId+"p"+pin.pinNumber})));
+        x.input.targets.push({id:p.primitiveId,designator:p.designator});
+    }
+    const read=()=>invoke(eda,{input:x.input},"project","Top","V");
+    const report=await read();
+    assert.equal(report.isolated,true);
+    assert.equal(report.items.length,24);
+    assert.ok(report.items.every(i=>i.reason==="preconditions_observed"),JSON.stringify(report.items));
+    assert.deepEqual(x.calls,{device:1,symbol:1,inventory:1,search:1});
+    tabs.push({...tabs[0],tabId:"second"});
+    assert.equal((await read()).isolated,false);
+    assert.deepEqual(x.counters,{save:0,replace:0});
 });

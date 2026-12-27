@@ -5,7 +5,7 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 
 use rmcp::schemars;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
@@ -19,6 +19,17 @@ const SCRIPT: &str = concat!(
     include_str!("../editor/parts_binding.js")
 );
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Scope {
+    /// Require both metadata owners to equal the selected project library.
+    #[default]
+    ProjectAssets,
+    /// Compare two observations of terminal numbers using only the official "project" worker.
+    /// Metadata may report other owners. This does not verify an asset binding.
+    ProjectGeometry,
+}
+
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
@@ -27,6 +38,8 @@ pub struct Binding {
     /// Exact project library_id from parts.libraries. System and other libraries are excluded.
     #[schemars(regex(pattern = "^[a-zA-Z0-9_-]{1,128}$"))]
     library_id: String,
+    #[serde(default)]
+    scope: Scope,
     /// Existing component symbol UUID in this project library, from parts.assets.
     #[schemars(regex(pattern = "^[a-zA-Z0-9_-]{1,128}$"))]
     symbol_id: String,
@@ -47,6 +60,11 @@ pub struct Binding {
 impl Binding {
     fn validate(&self) -> Result<(), Problem> {
         self.paging.check()?;
+        if self.scope == Scope::ProjectGeometry && self.library_id != "project" {
+            return Err(invalid(
+                "project_geometry requires the official project library marker 'project'.",
+            ));
+        }
         if ![&self.library_id, &self.symbol_id, &self.footprint_id]
             .iter()
             .all(|s| identifier(s))
@@ -73,11 +91,17 @@ impl Binding {
 
     fn input(&self) -> Value {
         json!({"op":"binding","library_id":self.library_id,"asset_type":"binding",
-            "symbol_id":self.symbol_id,"footprint_id":self.footprint_id,"sub_parts":self.sub_parts})
+            "symbol_id":self.symbol_id,"footprint_id":self.footprint_id,"sub_parts":self.sub_parts,"scope":self.scope})
     }
 
-    fn report(&self, mut data: Value) -> Outcome {
+    fn report(&self, mut data: Value, window_id: &str) -> Outcome {
         match data["issue"].as_str() {
+            Some("binding_changed") => {
+                return Err(Problem {
+                    code: "binding_changed",
+                    message: "Two project-worker observations differed. Start again at offset zero and recheck the asset IDs and units.",
+                });
+            }
             Some("library_unavailable") => {
                 return Err(Problem {
                     code: "library_unavailable",
@@ -102,8 +126,24 @@ impl Binding {
             _ => check(&data, &self.input())?,
         }
         if data["role"] != "project"
+            || data["scope"] != json!(self.scope)
             || data["symbol_id"] != self.symbol_id
             || data["footprint_id"] != self.footprint_id
+        {
+            return Err(INVALID_REPLY);
+        }
+        let observations = if self.scope == Scope::ProjectGeometry {
+            2
+        } else {
+            1
+        };
+        let owners: [String; 2] =
+            serde_json::from_value(data["metadata_owners"].take()).map_err(|_| INVALID_REPLY)?;
+        if data["observation_count"] != observations
+            || owners.iter().any(|owner| !identifier(owner))
+            || (self.scope == Scope::ProjectAssets
+                && owners.iter().any(|owner| owner != &self.library_id))
+            || (self.scope == Scope::ProjectGeometry && self.library_id != "project")
         {
             return Err(INVALID_REPLY);
         }
@@ -117,13 +157,23 @@ impl Binding {
         {
             return Err(INVALID_REPLY);
         }
+        let geometry_owners: Vec<bool> =
+            serde_json::from_value(data["geometry_owner_reported"].take())
+                .map_err(|_| INVALID_REPLY)?;
+        if geometry_owners.len() != units.len().max(1) + 1 {
+            return Err(INVALID_REPLY);
+        }
         // Exclude the capture time and paging options. This is a digest of the
         // observation, not a project revision or a token authorizing an edit.
         let rows = data["items"].take();
         let digest = crate::outputs::sha256(
             &serde_json::to_vec(&json!([
                 self.target.target()?.project_id,
+                window_id,
                 self.library_id,
+                self.scope,
+                owners,
+                geometry_owners,
                 self.symbol_id,
                 self.footprint_id,
                 units,
@@ -149,7 +199,12 @@ impl Binding {
         result["sub_parts"] = json!(units);
         result["mapping_sha256"] = json!(digest);
         result["observed_at"] = data["observed_at"].take();
-        result["scope"] = json!(
+        result["scope"] = json!(self.scope);
+        result["observation_count"] = json!(observations);
+        result["metadata"] = json!({"symbol_library_match":owners[0]==self.library_id,
+            "footprint_library_match":owners[1]==self.library_id});
+        result["association_verified"] = json!(false);
+        result["scope_note"] = json!(
             "Exact pin/pad labels across all declared symbol units and one footprint. No device created. No check of electrical meaning, geometry, fit, or host support for writing a binding."
         );
         Ok(result)
@@ -175,7 +230,7 @@ impl Action for Binding {
         self.validate()?;
         let target = self.target.target()?;
         let (info, data) = editor::query(&target, SCRIPT, self.input()).await?;
-        let mut result = self.report(data)?;
+        let mut result = self.report(data, &info.window_id())?;
         result["editor"] = json!(info);
         Ok(result)
     }

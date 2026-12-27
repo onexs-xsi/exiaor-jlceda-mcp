@@ -13,6 +13,7 @@ function fixture(){
     const footprint={uuid:"f",libraryUuid:"project",libraryType:4};
     let project="project",system="system";
     const eda={
+        dmt_Project:{getCurrentProjectInfo:async()=>({itemType:"Project",uuid:"p",friendlyName:"Board"})},
         lib_LibrariesList:{getProjectLibraryUuid:async()=>project,getSystemLibraryUuid:async()=>system},
         lib_Symbol:{
             get:async(...args)=>{reads.push(["symbol",...args]);return symbol;},
@@ -29,8 +30,76 @@ function fixture(){
             }
         }
     };
-    return {input,symbol,footprint,eda,reads,run:()=>read(eda,{input}),change:id=>{project=id;},alias:()=>{system=project;}};
+    return {input,symbol,footprint,eda,reads,run:()=>read(eda,{input,project:"Board",project_id:"p"}),change:id=>{project=id;},alias:()=>{system=project;}};
 }
+
+test("project worker reads exact IDs twice, accepting foreign metadata only in the requested geometry scope",async()=>{
+    const f=fixture();
+    f.symbol.libraryUuid=f.footprint.libraryUuid="owner_a";
+    assert.equal((await f.run()).issue,"asset_identity_mismatch");
+    f.input.scope="project_geometry";
+    f.reads.length=0;
+    const result=await f.run();
+    assert.deepEqual(result.metadata_owners,["owner_a","owner_a"]);
+    assert.equal(result.scope,"project_geometry");
+    assert.equal(result.observation_count,2);
+    assert.deepEqual(result.geometry_owner_reported,[false,false,false]);
+    assert.deepEqual(result.items.map(x=>x.number),["1","02","1","02"]);
+    const round=[["symbol","s","project"],["footprint","f","project"],
+        ["pins","s","project","A"],["pins","s","project","B"],["pads","f","project"]];
+    assert.deepEqual(f.reads,[...round,...round]);
+});
+
+test("project worker refuses missing or conflicting ID/type/owner and an unrelated current project",async()=>{
+    for(const [key,field,value] of [["symbol","libraryType",undefined],["symbol","type",undefined],["symbol","uuid",undefined],
+        ["footprint","libraryType",2],["footprint","uuid","other"],["footprint","libraryUuid",undefined]]){
+        const f=fixture();
+        f.input.scope="project_geometry";
+        f[key][field]=value;
+        assert.ok((await f.run()).issue);
+        assert.ok(!f.reads.some(x=>x[0]==="pins"));
+    }
+    const f=fixture();
+    f.input.scope="project_geometry";
+    f.change("different");
+    f.input.library_id="different";
+    assert.equal((await f.run()).issue,"library_unavailable");
+    assert.equal(f.reads.length,0);
+    f.change("project");
+    f.input.library_id="project";
+    f.eda.dmt_Project.getCurrentProjectInfo=async()=>({itemType:"Project",uuid:"other",friendlyName:"Board"});
+    assert.equal((await f.run()).issue,"library_unavailable");
+    assert.equal(f.reads.length,0);
+    for(const field of [{uuid:"other"},{libraryUuid:"owner_a"},{libraryType:2}]){
+        const g=fixture();
+        g.input.scope="project_geometry";
+        g.footprint.libraryUuid="owner_a";
+        g.eda.lib_Footprint.getGeometry=async()=>({uuid:"f",pads:[],...field});
+        assert.equal((await g.run()).issue,"asset_identity_mismatch");
+    }
+});
+
+test("unequal terminal observations, metadata owners, unit declarations or reported geometry owner do not return a page",async()=>{
+    for(const field of ["number","owner","geometry_owner","unit_order"]){
+        const f=fixture();
+        f.input.scope="project_geometry";
+        f.symbol.libraryUuid="owner_a";
+        const original=f.eda.lib_Footprint.getGeometry;
+        let pass=0;
+        f.eda.lib_Footprint.getGeometry=async(...args)=>{
+            const g=await original(...args);
+            if(++pass===1){
+                if(field==="owner") f.symbol.libraryUuid="owner_b";
+                if(field==="unit_order") f.symbol.subPartNames.reverse();
+            }else{
+                if(field==="geometry_owner") g.libraryUuid="project";
+                if(field==="number") g.pads[0].padNumber="changed";
+            }
+            return g;
+        };
+        assert.deepEqual(await f.run(),{issue:"binding_changed"},field);
+    }
+});
 
 test("all exact units, explicit project ID on every access, no parent metadata or caller order leak",async()=>{
     const f=fixture();

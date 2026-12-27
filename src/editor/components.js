@@ -1,6 +1,6 @@
 const parts = eda.sch_PrimitiveComponent;
 const isPartChange = c => ["add_part","update_part","remove_part"].includes(c.kind);
-const inspectPart = async c => {
+const inspectPart = async (c,observe) => {
     if (c.kind==="add_part") {
         const library=await eda.lib_LibrariesList.getSystemLibraryUuid();
         if (!library) return {issue:"system_library_unavailable"};
@@ -8,6 +8,7 @@ const inspectPart = async c => {
         if(item?.uuid!==c.device_id || item.libraryUuid!==library) return {issue:"device_missing"};
         if(item.property?.supplierId!==c.expected_part) return {issue:"device_changed"};
         const choices=item.subPartNames??[];
+        if(Array.isArray(choices) && choices.length>1) observe?.({multiple:true});
         if(!Array.isArray(choices) || choices.some(s=>typeof s!=="string") ||
             choices.length>1 && !c.sub_part ||
             c.sub_part!=null && choices.filter(s=>s===c.sub_part).length!==1)
@@ -34,6 +35,7 @@ const inspectPart = async c => {
             !matches(sym,symbol) || !sym.name || fp?.uuid && (!matches(footprint,fp) || !footprint.name))
             return {issue:"missing_symbol"};
         const units=sym.subPartNames??[];
+        if(Array.isArray(units) && units.length>1) observe?.({multiple:true});
         if(!Array.isArray(units) || units.some(s=>typeof s!=="string") ||
             units.length>1 && !c.sub_part ||
             unit && units.some(Boolean) && units.filter(s=>s===unit).length!==1)
@@ -43,6 +45,7 @@ const inspectPart = async c => {
             return {issue:"unknown_sub_part"};
         if((choices.length>1 || units.length>1 || unit && geometry.subPartName!=null && geometry.subPartName!=="") &&
             geometry.subPartName!==unit) return {issue:"unknown_sub_part"};
+        observe?.({geometry});
         return {before:{device_id:item.uuid,library_id:library,name:item.name,
             part:item.property.supplierId,unit,symbol_id:symbol.uuid,
             symbol:sym.name,footprint:footprint?.name??null,manufacturer:item.property.manufacturer,

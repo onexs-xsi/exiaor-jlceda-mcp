@@ -34,7 +34,7 @@
     'schematic.netlist': '原理图网表与物料', 'schematic.drc': '原理图规则检查',
     'schematic.export': '导出原理图资料', 'schematic.preview': '预览原理图编辑',
     'schematic.apply': '应用原理图编辑', 'schematic.audit': '审查导线与引脚',
-    'schematic.substitution': '核对器件替换', 'schematic.interfaces': '查看跨页接口',
+    'schematic.substitution_batch':'批量换件预检', 'schematic.substitution': '核对器件替换', 'schematic.interfaces': '查看跨页接口',
     'schematic.connections':'预检原理图接线清单',
     'schematic.index':'跨页查找器件、引脚和网络',
     'schematic.module': '逐步预览原理图模块',
@@ -1208,6 +1208,7 @@
             return;
           }
           const payload = { id, args: step?.args ?? data };
+          const substitutionContext=id==='schematic.substitution_batch'?moduleContext():null;
           const treeContext=id==='project.structure_preview'?moduleContext():null;
           const context = id === 'schematic.module' ? moduleContext() : null;
           const wiringContext = id==='schematic.connections'?moduleContext():null;
@@ -1395,6 +1396,23 @@
                 actions.append(open);
               }else if(response?.state==='ready'){
                 output.prepend(el('p','muted','参数、目标、读取修订或本步证据无法与清单一致核对，请重读并预检。'));
+              }
+              return;
+            }
+            if (substitutionContext) {
+              const groups=window.batchSubstitution?.choices;
+              for(const {start,end,preview} of groups?.(response,data,data,substitutionContext)??[]){
+                const take=button('带入第 '+(start+1)+' 至 '+(end+1)+' 项预览',()=>{
+                  if(!valid()||busy||take.parentNode!==actions)return;
+                  try {
+                    const scope=moduleContext();
+                    const choice=groups(response,data,readArgs(),scope).find(g=>g.start===start);
+                    if(!choice||!sameValues(scope,substitutionContext)||!sameValues(choice.preview,preview))
+                      throw new Error('预检目标或图页已变化，请重新核对。');
+                    detail('schematic.preview','replace_parts',choice.preview.args);
+                  } catch(e){message.textContent=errorText(e);}
+                });
+                actions.append(take);
               }
               return;
             }

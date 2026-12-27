@@ -1,5 +1,21 @@
 # 同页批量换件
 
+## 先对照同一候选
+
+用 `eda_read` 调用 `schematic.substitution_batch`。从当前图页取得精确的器件 ID 和位号，从 `parts.search` 的同一条结果取得器件 ID 和料号。系统库查询可能联网。可选的 `expected_revision` 用于固定图页修订。
+
+```json
+{"id":"schematic.substitution_batch","args":{"project":"示例电源板","project_id":"<工程 ID>","page_id":"<活动页 ID>","device_id":"<候选 ID>","expected_part":"C12345","targets":[{"id":"<第一项 ID>","designator":"R1"},{"id":"<第二项 ID>","designator":"R2"}]}}
+```
+
+每次按顺序检查 2 至 24 个目标。`items` 中的 `for_preview` 表示已观察到换件前提，`incompatible` 标出明确冲突，`unknown` 标出缺失证据。请查看 `reason`。多单元候选即便指定 `sub_part` 也不能交给原生换件。此步不生成写入计划。
+
+只有全部目标符合且已核实页面保存范围，才会给出 `groups`。`indices` 按输入清单从 0 起计。每组含 2 至 6 个目标，保留原顺序。比如 7 项会分成 5 项和 2 项。各组的 `preview` 都以同一份原始修订为依据。选择其中一组带入下方预览，明确确认后再执行。改动图页后，重新取得剩余目标的预检结果，不能依次重播旧分组。编号、接点和封装证据不能替代手册与电气检查。
+
+预检共用一次候选读取和一份活动页连接清单。若同一原理图的其他图页超过 24 张，或其数量乘以目标数超过 48，可能出现 `sibling_check_limit`。遇到 `inspection_budget`，请减少目标数并重新读取。`save_scope_unverified` 表示未核实保存范围，可用 `editor.save_scope` 查看关联标签后重新预检。
+
+## 逐组预览和执行
+
 要把活动原理图页上 2 到 6 个已放置的单元件换成同一款系统库器件，可用 `schematic.preview` 的 `replace_parts`。每项都要列出图元 ID、位号和当前供应商编号。程序按输入顺序逐件替换，全部读回后才请求一次页面保存。若只换一件，仍使用 `replace_part`。
 
 **先处理同页其他待保存的编辑。** 原生替换要求显式 `save:true`，保存范围包括该页的全部待保存内容。宿主可能重置实例属性。批量操作没有事务回滚，任何一步中断都可能留下已改变但尚未保存的器件。请暂停人工编辑，核对位号、属性、网络、PCB 关联及 BOM 后再继续。
@@ -8,7 +24,7 @@
 
 1. 用 `editor.windows`、`editor.info`、`project.documents` 核对窗口、工程及活动原理图页。同名工程请明确传入 `window_id`。
 2. 用 `schematic.page` 查看器件和引脚，记录每个目标的原始 ID、准确位号与当前供应商编号。取得页面 `revision` 后可将它作为 `expected_revision` 传入。库搜索返回的器件 ID 不能替代已放置的图元 ID。
-3. 用 `parts.search`、`parts.inspect` 确认目标器件的 `device_id`、供应商编号、符号及封装。按每个目标使用 `schematic.substitution` 核对原件和候选件，先判断电气特性是否适用。
+3. 用 `parts.search`、`parts.inspect` 确认目标器件的 `device_id`、供应商编号、符号及封装。用 `schematic.substitution` 查看单件详情，或用 `schematic.substitution_batch` 按清单核对。结合资料表判断电气特性。
 4. 在一次预览中列出完整范围。下面是 `schematic.preview` 使用的参数结构，示例身份、编号和位号均要换成此次读取的真实值。
 
 ```json

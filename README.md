@@ -570,6 +570,8 @@ $target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
 
 ## 系统库选型与引脚核对
 
+遇到工程库标记为 `project`、元数据却报告其它库的实例时，可为 `parts.binding` 显式指定 `scope="project_geometry"`，两次核对当前工程几何中的引脚和焊盘编号。回执会单独说明元数据差异。编号对应不能证明跨库来源或器件绑定。
+
 用 [候选选型](docs/parts-selection.md) 的 `parts.select` 比较系统库中 1～8 件指定器件。将硬性条件和偏好分开列出，规格支持单位、区间和公差。用 [工程库编号核对](docs/parts-binding.md) 的 `parts.binding` 检查已有符号各单元与同库封装的编号关系。两项均为只读查询。
 
 通过已打开工程的桌面 CLI 访问系统器件库，在线查询可能联系器件库服务。以下两个入口使用 `eda_read`，不会写入个人库或放置元件。另可通过 [库和实例查询](docs/parts-and-report.md) 核实工程器件、符号、封装，或用 `parts.compare` 比较两件候选。
@@ -781,6 +783,8 @@ CSV 按原字节保存，可能采用 UTF‑16LE 和制表符。导入表格软�
 只摆件时可用 `repeat` 指定重复组数和间距，总数最多 64 个实例。核对 `expanded_parts` 后按顺序逐个执行。详见[重复组与批量编辑](docs/schematic-workflows.md)。
 
 ### 放置和修改器件
+
+同页有 2 至 24 个器件要与同一个系统库候选对照时，用 `schematic.substitution_batch` 按位号检查。只有全部通过才提供分组预览参数。一次只选择一组，修改图页后重新读取其余目标。
 
 同一页有多个同类器件要换成同一个候选时，用 [批量换料](docs/batch-replace.md) 检查 2～6 个目标。确认前核对整组，执行后逐件查看 `replacement_steps`。中途停止时请先核对当前图页和操作记录，已有步骤可能生效。
 

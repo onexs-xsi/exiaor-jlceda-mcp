@@ -87,6 +87,15 @@ test('instance drill-down uses confirmed project lookups, never a library paired
     {...target,library_id,symbol_id:'s',footprint_id:'fp'});
   references.footprint.project_item={id:'fp',library_id:'foreign'};
   assert.deepEqual(select(2),[]);
+  const original=v.project_library_id;
+  v.project_library_id='project';
+  references.footprint.project_item=null;
+  references.footprint.status='identity_mismatch';
+  assert.deepEqual(select(null).find(link=>link.id==='parts.binding')?.args,
+    {...target,library_id:'project',scope:'project_geometry',symbol_id:'s',footprint_id:'fp'});
+  references.footprint.reported.id='different';
+  assert.equal(select(null).find(link=>link.id==='parts.binding'),undefined);
+  v.project_library_id=original;
   references.footprint=refs('fp');
   for(const drift of [{page_id:'other'},{pcb_id:'board'}]) assert.deepEqual(select(2,{...req,...drift}),[]);
   v.project_device.id='other';

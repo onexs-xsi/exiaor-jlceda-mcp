@@ -28,9 +28,16 @@ test('选型对照提交条件，缺失身份或规格时不得展示为符合',
 test('工程库核对按整个单元集合匹配，独立指出疑似机械孔',()=>{
   const a={...target,library_id:'lib',symbol_id:'s',footprint_id:'f',sub_parts:['B','A']};
   const r={number:null,status:'mechanical_candidate',pins:[],pads:[{unit:null,id:'hole'}],pin_count:0,pad_count:1,omitted_pads:0,omitted_pins:0};
-  const v={...base,...page,...a,source:'project',sub_parts:['A','B'],status:'unknown',mapping_sha256:'f'.repeat(64),items:[r],
+  const v={...base,...page,...a,source:'project',scope:'project_assets',association_verified:false,observation_count:1,
+    metadata:{symbol_library_match:true,footprint_library_match:true},sub_parts:['A','B'],status:'unknown',mapping_sha256:'f'.repeat(64),items:[r],
     summary:{pins:0,pads:1,matched:0,unknown:1,conflicts:0,empty_units:2,missing_or_repeated_ids:0}};
   assert.equal(assetResult('parts.binding',v,a).rows[0][3][0],'疑似机械孔');
+  const req={...a,library_id:'project',scope:'project_geometry'};
+  const alt={...v,library_id:'project',scope:req.scope,observation_count:2,metadata:{symbol_library_match:true,footprint_library_match:false}};
+  assert.match(assetResult('parts.binding',alt,req).warnings.join(' '),/封装的元数据报告其它库/);
+  assert.equal(assetResult('parts.binding',{...alt,observation_count:1},req),null);
+  assert.equal(assetResult('parts.binding',{...alt,association_verified:true},req),null);
+  assert.equal(assetResult('parts.binding',alt,a),null);
   assert.equal(assetResult('parts.binding',v,{...a,sub_parts:['B']}),null);
   assert.equal(assetResult('parts.binding',v,{...a,expected_mapping_sha256:'1'.repeat(64)}),null);
 });

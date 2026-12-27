@@ -532,6 +532,12 @@ impl Capability {
             | "核对符号与封装编号"
             | "工程库符号封装核对"
             | "工程库引脚焊盘核对" => &["parts.binding"],
+            "schematic_substitution_batch"
+            | "batch_substitution"
+            | "批量换件预检"
+            | "原理图批量换件预检"
+            | "批量换料预检"
+            | "批量替换检查" => &["schematic.substitution_batch"],
             "schematic_index"
             | "index_schematic"
             | "原理图索引"
@@ -916,6 +922,7 @@ mod tests {
             ("对齐、等距或矩阵摆件", "pcb.arrange"),
             ("焊盘间避障布线", "pcb.route_pads"),
             ("多网络布线", "pcb.route_group"),
+            ("批量换料预检", "schematic.substitution_batch"),
         ] {
             assert_eq!(hits(q), [id], "{q}");
             assert!(focused(q).is_empty(), "{q}");

@@ -1,7 +1,7 @@
 //! Bind preview and execution to a single live schematic tab and revision.
 mod batch_replace;
 pub(crate) mod connections;
-pub(crate) use batch_replace::valid_batch;
+pub(crate) use batch_replace::{InspectBatch, valid_batch};
 mod drawing;
 pub(crate) mod module;
 

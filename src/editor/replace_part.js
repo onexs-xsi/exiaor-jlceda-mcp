@@ -48,10 +48,10 @@ const replacementSingleOriginal=async old=>{
     const named=lists.flat().filter(Boolean);
     return named.length?named.every(n=>n===old.unit):old.unit==null || old.unit==="";
 };
-const replacementSiblings=async(address,directory,old)=>{
+const replacementSiblings=async(address,directory,old,observed)=>{
     if(!directory.length) return true;
     if(directory.length>24) return false;
-    const loaded=await parts.getAll("part",true);
+    const loaded=observed??await parts.getAll("part",true);
     if(!Array.isArray(loaded) || loaded.length>50000 || loaded.some(p=>p?.componentType!=="part"))return false;
     const peers=loaded.filter(p=>p.uniqueId===old.unique_id || p.designator===old.designator);
     if(peers.length!==1 || peers[0].primitiveId!==old.id || peers[0].uniqueId!==old.unique_id ||
@@ -116,6 +116,11 @@ const replacementEvidence = async instance => {
     const source=await eda.sys_FileManager.getDocumentSource();
     if(!source) return null;
     const scene=await connectionScene(source,{kind:"replace_part",id:instance.id});
+    const evidence=replacementSceneEvidence(instance,scene);
+    if(!evidence || !samePageSource(source,await eda.sys_FileManager.getDocumentSource())) return null;
+    return evidence;
+};
+const replacementSceneEvidence = (instance,scene) => {
     if(!scene) return null;
     const owner=scene.devices.find(p=>p.id===instance.id);
     const own=scene.pins.filter(p=>p.component_id===instance.id);
@@ -162,7 +167,6 @@ const replacementEvidence = async instance => {
         if(!bindings) return null;
         routes.push({wire_id:wire.id,net:wire.net,label:wire.label,segments:wire.segments,...bindings});
     }
-    if(!samePageSource(source,await eda.sys_FileManager.getDocumentSource())) return null;
     contacts.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
     const proof={rows,wires:scene.wires,markers:scene.markers,
         devices:scene.devices.filter(p=>p!==owner),
@@ -195,6 +199,16 @@ const uniqueReplacement=async t=>{
     }
     return false;
 };
+const replacementSymbolVerified=(t,geometry)=>!!geometry &&
+    (geometry.uuid==null || geometry.uuid===t.symbol_id) &&
+    (geometry.libraryUuid==null || geometry.libraryUuid===t.library_id) &&
+    (!t.unit || geometry.subPartName==null || geometry.subPartName==="" || geometry.subPartName===t.unit);
+const projectReplacement=(instance,local)=>{
+    const rot=[[1,0],[0,1],[-1,0],[0,-1]][instance.rotation/90];
+    if(!rot) return null;
+    const [a,b]=rot;
+    return local.map(([n,x,y])=>[n,instance.x+(instance.mirror?-1:1)*(a*x-b*y),instance.y+b*x+a*y]);
+};
 const inspectReplacement = async c => {
     const directory=[],address=await replacementAddress(directory);
     const conflict={issue:"replacement_conflict"};
@@ -212,16 +226,11 @@ const inspectReplacement = async c => {
     if(!connectionText(t.name) || t.footprint!==instance.footprint) return {issue:"replacement_geometry"};
     if(!await uniqueReplacement(t)) return conflict;
     const geometry=await eda.lib_Symbol.getGeometry(t.symbol_id,t.library_id,t.unit??undefined);
-    const rot=[[1,0],[0,1],[-1,0],[0,-1]][instance.rotation/90];
-    if(!rot || !geometry ||
-        geometry.uuid!=null && geometry.uuid!==t.symbol_id ||
-        geometry.libraryUuid!=null && geometry.libraryUuid!==t.library_id ||
-        t.unit && geometry.subPartName!=null && geometry.subPartName!=="" && geometry.subPartName!==t.unit)
-        return conflict;
+    if(!replacementSymbolVerified(t,geometry)) return conflict;
     const local=replacementPins(geometry.pins);
     if(!local || !drawingEqual(local.map(([n])=>n),t.pin_numbers)) return {issue:"replacement_geometry"};
-    const [a,b]=rot;
-    const projected=local.map(([n,x,y])=>[n,instance.x+(instance.mirror?-1:1)*(a*x-b*y),instance.y+b*x+a*y]);
+    const projected=projectReplacement(instance,local);
+    if(!projected) return conflict;
     if(!drawingEqual(instance.pins,projected)) return {issue:"replacement_geometry"};
     const evidence=await replacementEvidence(instance);
     if(!evidence) return conflict;
