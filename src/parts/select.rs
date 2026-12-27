@@ -304,9 +304,14 @@ impl<'a> Observation<'a> {
             return unknown(evidence, reason.unwrap_or("missing_or_omitted"));
         }
         let matched = if rule.op == Op::Eq {
-            actual
-                .as_str()
-                .map_or_else(|| actual.to_string() == rule.value, |s| s == rule.value)
+            // Match the canonical scalar spelling. JSON numbers and booleans
+            // never compare equal to a JSON string through Value::eq.
+            match actual {
+                Value::String(text) => text == &rule.value,
+                Value::Bool(flag) => rule.value == if *flag { "true" } else { "false" },
+                Value::Number(number) => number.to_string() == rule.value,
+                _ => false,
+            }
         } else {
             let want = quantity::parse(&rule.value).expect("validated quantity");
             let Some(mut got) = actual.as_str().and_then(quantity::parse) else {

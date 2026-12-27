@@ -192,17 +192,29 @@ impl<'a> Subject<'a> {
         }
     }
 }
+// Only terminal-level rows can carry a pin number or match a net filter.
+enum RowKind<'a> {
+    Coverage,
+    Component,
+    Terminal(Option<&'a str>, bool),
+    PcbObservation(Option<&'a str>, bool),
+}
+
 impl Report<'_> {
     fn row(
         &mut self,
         id: &Subject,
-        kind: &str,
+        kind: RowKind<'_>,
         category: &'static str,
         status: &'static str,
-        num: Option<&str>,
-        net_match: bool,
         fields: impl FnOnce() -> (Value, Value, Value),
     ) {
+        let (kind, num, net_match) = match kind {
+            RowKind::Coverage => ("coverage", None, false),
+            RowKind::Component => ("component", None, false),
+            RowKind::Terminal(number, hit) => ("terminal", number, hit),
+            RowKind::PcbObservation(number, hit) => ("pcb_observation", number, hit),
+        };
         *self.counts.entry(status).or_default() += 1;
         *self.categories.entry(category).or_default() += 1;
         let category_match = match self.q.change_category {
@@ -297,7 +309,7 @@ fn terminals(
         ..TerminalEvidence::default()
     };
     if incomplete {
-        out.row(id,"terminal","unknown","pin_inventory_incomplete",None,unknown_filter,||
+        out.row(id,RowKind::Terminal(None,unknown_filter),"unknown","pin_inventory_incomplete",||
             (Value::Null,Value::Null,json!({"schematic_inventory":s.pins_known,"pcb_inventory":b.pins_known,
                 "unnumbered_or_unknown":{"schematic":unknown[0],"physical":unknown[1],"pads":unknown[2]},"unassigned_declaration_evidence":opaque_pads})));
     }
@@ -357,7 +369,7 @@ fn terminals(
         if cat != "candidate" {
             summary.unverified += 1;
         }
-        out.row(id,"terminal",cat,status,Some(n),hits,||(json!(expected),json!(physical),json!({
+        out.row(id,RowKind::Terminal(Some(n),hits),cat,status,||(json!(expected),json!(physical),json!({
             "schematic_pins":sampled(&sch),"placed_pads":sampled(&pads),"pcb_declarations":sampled(&decl),
             "pad_assignment":assignment,"matched_by":"unique_id_and_exact_pin_number"})));
     }
@@ -405,7 +417,7 @@ pub(super) fn render(s: &Observation, b: &Observation, q: &Compare) -> Value {
     let subset_only =
         subset && s.omitted == 0 && b.opaque_part_entries == 0 && b.pads_part_table == Some(true);
     if subset || b.opaque_part_entries > 0 || b.pads_part_table != Some(true) {
-        out.row(&scope,"coverage","unknown","part_scope_incomplete",None,false,||(Value::Null,Value::Null,json!({
+        out.row(&scope,RowKind::Coverage,"unknown","part_scope_incomplete",||(Value::Null,Value::Null,json!({
             "schematic_subset":subset,"schematic_omitted":s.omitted,"opaque_pads_part_entries":b.opaque_part_entries,
             "pads_part_table_present":b.pads_part_table,"subset_only":subset_only})));
     }
@@ -444,7 +456,7 @@ pub(super) fn render(s: &Observation, b: &Observation, q: &Compare) -> Value {
             } else {
                 ("unknown", "component_absence_unverified")
             };
-            out.row(&id,"component",category,status,None,false,||(references(&g.sch),references(&g.pcb),json!({
+            out.row(&id,RowKind::Component,category,status,||(references(&g.sch),references(&g.pcb),json!({
                 "opposite_uid_coverage_complete":if a.is_some()&&g.pcb.is_empty(){Some(pcb_complete)}
                     else if z.is_some()&&g.sch.is_empty(){Some(sch_complete)}else{None},
                 "schematic_uid_in_netlist":a.and_then(|p|p.uid_in_netlist),
@@ -462,7 +474,7 @@ pub(super) fn render(s: &Observation, b: &Observation, q: &Compare) -> Value {
             } else {
                 ("unknown", "reference_unverified")
             };
-            out.row(&id,"component",cat,status,None,false,||(json!(id.sch_ref),json!(id.pcb_ref),
+            out.row(&id,RowKind::Component,cat,status,||(json!(id.sch_ref),json!(id.pcb_ref),
                 json!({"matched_by":"unique_id","pcb_source_reference_agrees":z.source_reference_agrees})));
         }
         let owners_proven = a
@@ -495,7 +507,7 @@ pub(super) fn render(s: &Observation, b: &Observation, q: &Compare) -> Value {
                 .filter(|(sch, pcb)| sch.library_id != pcb.library_id)
                 .map(|(sch, pcb)| footprint_alias.observe(sch, pcb));
             let slot = out.items.len();
-            out.row(&id, "component", cat, status, None, false, || {
+            out.row(&id, RowKind::Component, cat, status, || {
                 let mut evidence = json!({"matched_by":"unique_id","geometry_compared":false});
                 if let Some(alias) = alias {
                     evidence["footprint_alias"] = json!(alias);
@@ -545,13 +557,14 @@ pub(super) fn render(s: &Observation, b: &Observation, q: &Compare) -> Value {
         );
         out.row(
             &id,
-            "pcb_observation",
+            RowKind::PcbObservation(
+                named(&d.number),
+                q.net
+                    .as_deref()
+                    .is_some_and(|v| d.net.as_deref() == Some(v)),
+            ),
             if ambiguous { "ambiguous" } else { "unknown" },
             "unassociated_pcb_evidence",
-            named(&d.number),
-            q.net
-                .as_deref()
-                .is_some_and(|v| d.net.as_deref() == Some(v)),
             || (Value::Null, json!(d.net), json!({"native_reason":d.reason})),
         );
     }

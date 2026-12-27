@@ -27,6 +27,27 @@ fn library(items: Value) -> Value {
 }
 
 #[test]
+fn exact_specs_distinguish_numbers_booleans_and_zero_padded_text() {
+    for (actual, value, status) in [
+        (json!(2), "2", "matched"),
+        (json!(2), "02", "conflict"),
+        (json!("02"), "02", "matched"),
+        (json!(false), "false", "matched"),
+        (json!(true), "TRUE", "conflict"),
+    ] {
+        let mut args = request(1);
+        args["requirements"] = json!([{"field":"spec","key":"R","op":"eq","value":value}]);
+        let mut select: Select = serde_json::from_value(args).unwrap();
+        let keys = select.validate().unwrap();
+        let mut part = row(0, "1%", "A");
+        part["specs"] = json!([{"key":"R","value":actual,"status":"present"}]);
+        let data = library(json!([part]));
+        let result = select.report(&data, &keys).unwrap();
+        assert_eq!(result["items"][0]["requirements"][0]["status"], status);
+    }
+}
+
+#[test]
 fn explicit_tolerance_inclusive_boundaries_and_ordering_by_evidence() {
     let mut select: Select = serde_json::from_value(request(5)).unwrap();
     let keys = select.validate().unwrap();
