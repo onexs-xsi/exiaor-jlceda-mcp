@@ -31,6 +31,7 @@ const SCHEMATIC: &str = concat!(
     "\n",
     include_str!("board_compare/footprints.js"),
     "\n",
+    include_str!("editor/board_parent_inventory.js"),
     "\nconst readBoardCapture=async()=>{\n",
     include_str!("editor/board_capture_schematic.js"),
     "\n};\nreturn {...await readBoardCapture(),tab_id:current.tabId};"
@@ -154,6 +155,7 @@ impl Board {
 #[serde(rename_all = "snake_case")]
 enum Scope {
     ProjectOrParentNetlist,
+    SinglePageParentInventoryVerified,
     LoadedParentUidSubset,
     ActivePcbPadsAndPlacements,
 }
@@ -270,6 +272,34 @@ struct Observation {
     opaque_part_entries: usize,
 }
 impl Observation {
+    // Only the active parent's component census is corroborated. The
+    // netlist API does not certify electrical isolation from other parents.
+    fn complete_parent_inventory(&self) -> bool {
+        use std::collections::HashSet;
+        let mut refs = HashSet::new();
+        let mut ids = HashSet::new();
+        self.omitted == 0
+            && !self.parts.is_empty()
+            && self.parts.iter().all(|p| {
+                let mut numbers = HashSet::new();
+                p.uid_in_netlist == Some(true)
+                    && !p.identity_conflict
+                    && p.unique_id
+                        .as_deref()
+                        .is_some_and(|u| exact(u) && u.trim() == u && ids.insert(u))
+                    && p.designator
+                        .as_deref()
+                        .is_some_and(|r| exact(r) && r.trim() == r && refs.insert(r.to_uppercase()))
+                    && p.footprint.is_some()
+                    && p.pins_known
+                    && !p.pins.is_empty()
+                    && p.pins.iter().all(|pin| {
+                        pin.number
+                            .as_deref()
+                            .is_some_and(|n| exact(n) && n.trim() == n && numbers.insert(n))
+                    })
+            })
+    }
     fn valid(&self, pcb: bool) -> bool {
         digest(&self.native_digest)
             && (self.scope == Scope::ActivePcbPadsAndPlacements) == pcb
@@ -281,6 +311,8 @@ impl Observation {
             && (self.pads_part_table == Some(true) || self.opaque_part_entries == 0)
             && (pcb || self.detached.is_empty())
             && self.parts.iter().map(|p| p.pins.len()).sum::<usize>() <= 90000
+            && (self.scope != Scope::SinglePageParentInventoryVerified
+                || self.complete_parent_inventory())
             && self.parts.iter().all(|p| {
                 maybe(&p.designator)
                     && maybe(&p.unique_id)
@@ -435,7 +467,7 @@ impl Action for Capture {
         let (info, mut row) = editor::query(
             &target,
             SCHEMATIC,
-            json!({"board_id":self.board.board_id,
+            json!({"board_id":self.board.board_id,"project_id":self.board.project_id,
             "schematic_id":self.schematic_id,"page_id":self.page_id}),
         )
         .await?;

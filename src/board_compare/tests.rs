@@ -28,6 +28,24 @@ fn results(s: &Observation, b: &Observation) -> Value {
     )
 }
 #[test]
+fn parent_inventory_requires_a_complete_unique_component_and_pin_census() {
+    let mut p = part("R3", Some("u1"), json!([pin("01", "NET", "schematic_pin")]));
+    p["uid_in_netlist"] = json!(true);
+    p["footprint"] = json!({"library_id":"local","id":"pkg"});
+    let mut s = obs(false, json!([p]));
+    s.scope = Scope::SinglePageParentInventoryVerified;
+    assert!(s.valid(false));
+    assert!(!s.valid(true));
+    s.omitted = 1;
+    assert!(!s.valid(false));
+    s.omitted = 0;
+    s.parts[0].pins[0].number = None;
+    assert!(!s.valid(false));
+    let mut duplicate = obs(false, json!([p, p]));
+    duplicate.scope = Scope::SinglePageParentInventoryVerified;
+    assert!(!duplicate.valid(false));
+}
+#[test]
 fn exact_number_and_three_explicit_nets_are_independent() {
     let s = obs(
         false,

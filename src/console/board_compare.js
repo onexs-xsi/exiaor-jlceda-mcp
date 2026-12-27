@@ -179,6 +179,10 @@
     const sc=capture?v.coverage:v.schematic_coverage;
     if(![sc?.parts,sc?.terminal_observations,sc?.omitted_unscoped_parts].every(count))return null;
     m.facts.push(['原理图器件',sc.parts],['原理图端子',sc.terminal_observations]);
+    if(sc.scope==='single_page_parent_inventory_verified'){
+      m.facts.push(['当前父图','单页器件已逐件核对']);
+      m.notes.push('当前父图只有一页，原文、原生实例和网表的器件与脚号一致。网表未独立证明跨原理图的电气范围，不能据此请求整板导入。');
+    }
     if(sc.omitted_unscoped_parts)m.warnings.push('未纳入 '+sc.omitted_unscoped_parts+' 个父级范围无法核实的原理图器件。');
     if(capture) {
       if(a.page_id!==v.page_id || a.schematic_id!==v.schematic_id || !hash(v.revision))return null;

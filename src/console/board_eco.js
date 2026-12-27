@@ -27,7 +27,7 @@
         v.error || v.code || v.issue || v.applied!==false || v.saved!==false || v.save_scope!=='none' ||
         !plan(v.plan_id,v.expires_unix) || !capture(r.capture_id,v.captured_at) ||
         v.capture_expires_at!==v.captured_at+900 || v.expires_unix>v.capture_expires_at ||
-        !['project_or_parent_netlist','loaded_parent_uid_subset'].includes(v.schematic_scope) ||
+        !['project_or_parent_netlist','loaded_parent_uid_subset','single_page_parent_inventory_verified'].includes(v.schematic_scope) ||
         v.schematic_live_verified!==false || v.simultaneous!==false || v.pcb?.id!==r.pcb_id ||
         ![v.schematic_id,v.page_id,b.component_id,b.attribute_id].every(text) || b.component_id===b.attribute_id ||
         ![v.revision,v.pcb_revision,v.schematic_revision,b.other_evidence,e?.window_id].every(digest) ||

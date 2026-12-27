@@ -1751,7 +1751,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::board_compare::Capture>(
             "board.capture_schematic",
             Channel::Cli,
-            "Observe the active schematic netlist under one exact logical board. Cache projected component, pin and net evidence in this program's local state for board.compare_netlist. Reads expire in 15 minutes. Later access removes expired records. Does not change tabs, edit or save the design.",
+            "Observe the active schematic netlist under one exact logical board. Cache projected component, pin and net evidence in this program's local state for board.compare_netlist. In a multi-schematic project with one page in the selected schematic, cross-check the page source, component identities and pin numbers. The single_page_parent_inventory_verified scope does not establish electrical isolation or permit native import. Reads expire in 15 minutes. Later access removes expired records. Does not change tabs, edit or save the design.",
             "board capture netlist schematic project parent 搭配网表 原理图网表采集 采集原理图 暂存原理图网表 网表对照 逻辑板 设计一致性 图板一致性",
             &[
                 "editor",

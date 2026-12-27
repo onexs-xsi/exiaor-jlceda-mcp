@@ -16,7 +16,7 @@
   const uncertain='提交结果未核实。请先检查原窗口、原生对话框和操作回执，勿重新提交。';
   const tool=(id,args)=>({id,args});
   const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-  const inventory=v=>[v?.parts,v?.terminal_observations,v?.omitted_unscoped_parts].join(':');
+  const inventory=v=>[v?.scope,v?.parts,v?.terminal_observations,v?.omitted_unscoped_parts].join(':');
   const now=()=>Math.floor(Date.now()/1000);
   const target=c=>c && text(c.project) && text(c.project_id) && hash(c.window_id) && text(c.board_id);
   const page=c=>text(c.page_id) && !c.pcb_id && text(c.schematic_id) &&
@@ -112,6 +112,7 @@
       step.total=s.total;
       step.gapCount=s.gaps.length;
       step.subset=s.change_scope.schematic_subset===true;
+      step.inventoryOnly=s.gaps.includes('schematic_inventory_only');
       const evidence=s.change_scope.terminal_evidence;
       step.ready=!step.dispatched && !v.observation_changed && s.parent_count===1 && !s.gaps.length &&
         s.categories.candidate>0 && !s.categories.ambiguous && !s.categories.unknown &&
@@ -254,6 +255,7 @@
         repeat();
         if(!step.changed)references();
         const detail=step.changed?'当前板或清单与基线有变化。请重新采集并另建基线。':
+          step.inventoryOnly?'单页器件清单已核对。工程内还有其他原理图，当前网表不能独立证明电气范围。可继续核对具体条目。':
           step.subset?'工程含多份原理图，采集仅覆盖可核实的子集。原生整板导入要求全工程仅一份原理图，可含多页。':
           step.gapCount?'存在 '+step.gapCount+' 类证据缺口，整板导入的前提未齐。请查阅复核明细。':
           '本次未取得可继续的整板候选。请核对观察范围、端子和封装。';

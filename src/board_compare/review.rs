@@ -387,8 +387,10 @@ fn evidence_summary(saved: &Captured, live: &Baseline, parents: u64, report: &Va
     if parents != 1 {
         gaps.push("multiple_parent_schematics");
     }
-    if s.scope != Scope::ProjectOrParentNetlist {
-        gaps.push("schematic_subset");
+    match s.scope {
+        Scope::ProjectOrParentNetlist => {}
+        Scope::SinglePageParentInventoryVerified => gaps.push("schematic_inventory_only"),
+        _ => gaps.push("schematic_subset"),
     }
     if s.omitted != 0 {
         gaps.push("schematic_omitted");

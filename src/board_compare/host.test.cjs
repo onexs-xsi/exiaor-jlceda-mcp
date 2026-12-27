@@ -6,7 +6,7 @@ const {webcrypto}=require("node:crypto");
 const AsyncFunction=Object.getPrototypeOf(async()=>{}).constructor;
 const build=(...files)=>new AsyncFunction("req","uuid","eda","globalThis",
     files.map(f=>readFileSync(join(__dirname,"../editor",f+".js"),"utf8")).join("\n"));
-const capture=build("page","source_guard","board_compare_common","../board_compare/footprints","board_capture_schematic");
+const capture=build("page","source_guard","board_compare_common","../board_compare/footprints","board_parent_inventory","board_capture_schematic");
 const compare=build("pcb_guard","source_guard","pcb_source","pcb_netlist","board_compare_common","../board_compare/footprints","board_compare_pcb");
 const input={board_id:"b",schematic_id:"s",page_id:"pg"};
 const scope={crypto:webcrypto,TextEncoder};

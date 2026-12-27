@@ -3,7 +3,7 @@ const boardCapturePage=async()=>{
     return page.parentSchematicUuid===query.schematic_id && now?.documentType===1 &&
         now.uuid===page.uuid && now.tabId===current.tabId && now.parentProjectUuid===uuid;
 };
-return readPage(()=>boardRead(query,"schematic",boardCapturePage,async tree=>{
+return readPage(()=>boardRead(query,"schematic",boardCapturePage,async (tree,body)=>{
     const raw=await eda.sch_Netlist.getNetlist();
     if(typeof raw!=="string") boardBad();
     boardLimit(raw.length,8*1024*1024);
@@ -56,7 +56,10 @@ return readPage(()=>boardRead(query,"schematic",boardCapturePage,async tree=>{
         parts.push(part);
     }
     await boardVerifyFootprints(parts,boardCapturePage);
-    return {scope:isolated?"project_or_parent_netlist":"loaded_parent_uid_subset",omitted,pads_part_table:null,opaque_part_entries:0,
+    const inventory=!isolated && omitted===0 &&
+        await boardParentInventory(query,tree,body,doc,parts,boardCapturePage);
+    return {scope:isolated?"project_or_parent_netlist":inventory?"single_page_parent_inventory_verified":"loaded_parent_uid_subset",
+        omitted,pads_part_table:null,opaque_part_entries:0,
         parts:boardSort(parts),detached,
         // Hash only the selected projection for a subset; unrelated board data is not retained.
         native_digest:await boardDigest(isolated?raw:JSON.stringify([parts,omitted]))};

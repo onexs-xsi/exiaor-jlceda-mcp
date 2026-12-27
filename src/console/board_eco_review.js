@@ -9,6 +9,7 @@
   const title={remaining:'仍见',added:'新增观察',disappeared:'本次未见'};
   const gaps={
     multiple_parent_schematics:'此板有多份原理图',schematic_subset:'原理图仅采集父图子集',
+    schematic_inventory_only:'单页器件清单已核对，跨原理图电气范围仍待核实',
     schematic_omitted:'原理图有未纳入项',pads_part_table_unavailable:'板上器件表未确认',
     opaque_pads_entries:'器件表有不明记录',ambiguous_rows:'存在歧义',unknown_rows:'存在未核实项',
     terminal_inventory_missing:'端子清单不完整',footprint_reference_missing:'缺少封装引用',
@@ -72,6 +73,7 @@
         '基线编号 '+v.baseline_id,'原理图采集与基线有效至 '+new Date(v.expires_at*1000).toLocaleTimeString('zh-CN',{hour12:false})+'。'
       ],warnings:[]};
     if(!list().appendCoverage(m,s.change_scope,s.statuses))return null;
+    if(s.gaps.includes('schematic_inventory_only'))m.facts.push(['原图核对','单页器件与脚号已核对']);
     if(s.change_scope.schematic_subset)
       m.notes.push('同板父图只统计本逻辑板下的原理图。工程内还有其他原理图时，即使同板父图只有一份，也不能凭此子集导入整板。');
     if(setup)m.notes.unshift('首次读取以当前板为基线。处理后用同一基线复核，请保持原窗口和 PCB 标签。');
