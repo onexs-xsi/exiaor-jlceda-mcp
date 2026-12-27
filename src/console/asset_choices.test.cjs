@@ -117,6 +117,7 @@ test('only a known system code can prepare the first side of a comparison',()=>{
   const detail=summary('device','d1',{symbol:declared('s'),footprint:declared('fp'),part:'C1'});
   const args={...target,asset_type:'device',library_id,id:'d1'};
   assert.deepEqual(next('parts.asset',args,detail,null),[
+    {id:'parts.binding',args:{...target,library_id,symbol_id:'s',footprint_id:'fp',scope:'project_geometry'}},
     {id:'parts.binding',args:{...target,library_id,symbol_id:'s',footprint_id:'fp'}}
   ]);
   const system={...detail,role:'system',library_id:'system'};
@@ -126,6 +127,27 @@ test('only a known system code can prepare the first side of a comparison',()=>{
   ]);
   system.items[0].part=null;
   assert.deepEqual(next('parts.asset',a,system,null),[]);
+});
+
+test('only a project inventory and detail match can seed one existing definition on an active page',()=>{
+  const page={...target,page_id:'sheet',document_id:'sheet',pcb_id:''};
+  for(const asset_type of ['symbol','footprint']){
+    const fields=asset_type==='symbol'?{symbol_type:2,sub_part_count:1,sub_parts:['A'],sub_parts_truncated:false}:
+      {model_3d:{status:'not_reported'}};
+    const v={...summary(asset_type,'obj',fields),identity_evidence:'project_search_and_get'};
+    if(asset_type==='symbol')v.asset.symbol_type=2;
+    const a={...target,asset_type,id:'obj',library_id,plan_id:'stale',symbol_id:'old',footprint_id:'old',save:true};
+    const choices=(ctx=page,extra={})=>next('parts.asset',a,{...v,...extra},null,ctx);
+    assert.deepEqual(choices(),[{id:'parts.link_preview',args:{...target,library_id,page_id:'sheet',
+      [asset_type+'_id']:'obj',[asset_type+'_name']:'示例'}}]);
+    for(const drift of [{window_id:''},{project_id:'another'},{page_id:''},{document_id:'other'},{pcb_id:'board'}])
+      assert.deepEqual(choices({...page,...drift}),[]);
+    for(const drift of [{role:'system'},{identity_evidence:'get'},{items:[{...v.items[0],name:'改名'}]}])
+      assert.deepEqual(choices(page,drift),[]);
+    const outOfScope=asset_type==='symbol'?{sub_part_count:2,sub_parts:['A','B']}:
+      {model_3d:declared('model')};
+    assert.deepEqual(choices(page,{items:[{...v.items[0],...outOfScope}]}),[]);
+  }
 });
 
 test('only a bound active page can receive a project placement, without a location or save permission',()=>{

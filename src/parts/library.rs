@@ -96,7 +96,7 @@ fn search_modes(schema: &mut schemars::Schema) {
 #[derive(Default, Deserialize, Serialize, schemars::JsonSchema, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum Detail {
-    /// Selected metadata and same-library references when declared. No related objects are fetched.
+    /// Selected metadata and declared references. Project devices may be identified only by a unique project inventory hit when get returns no item. See identity_evidence.
     #[default]
     Summary,
     /// Symbol only. Local pin coordinates and lengths in 10 mil, rotation in degrees.
@@ -182,6 +182,24 @@ pub(super) fn check(data: &Value, input: &Value) -> Result<(), Problem> {
             || data["asset_type"] != input["asset_type"])
     {
         return Err(INVALID_REPLY);
+    }
+    if input["op"] == "get" {
+        let worker = data["role"] == "project" && data["library_id"] == "project";
+        let supported = match data["identity_evidence"].as_str() {
+            Some("get") => true,
+            Some("project_search") => {
+                worker && input["asset_type"] == "device" && input["view"] == "summary"
+            }
+            Some("project_search_and_get") => {
+                worker
+                    && input["asset_type"] != "model"
+                    && data["asset"]["name"].as_str().is_some_and(|s| text(s, 160))
+            }
+            _ => false,
+        };
+        if !supported {
+            return Err(INVALID_REPLY);
+        }
     }
     Ok(())
 }
@@ -330,7 +348,11 @@ impl Asset {
                 != total
                     .saturating_sub(offset)
                     .min(u64::from(self.paging.limit))
-            || (self.view == Detail::Summary && total != 1)
+            || (self.view == Detail::Summary
+                && (total != 1
+                    || count == 1
+                        && (data["items"][0]["id"] != self.id
+                            || data["items"][0]["name"] != data["asset"]["name"])))
             || self
                 .sub_part
                 .as_ref()
@@ -347,7 +369,7 @@ impl Asset {
             Detail::Pads => json!({"footprint":"mil","rotation":"deg"}),
         };
         data["scope"] = json!(
-            "Selected library object only. Links are declarations, not verified targets. Geometry uses local anchors. No board placement, model data or assembly verification. The host may use the network."
+            "Selected library object only. identity_evidence: get = direct detail, project_search = unique device inventory row only, project_search_and_get = project inventory and detail agree on ID, name and owner. Links remain declarations. Geometry uses local anchors. No board placement, model data or assembly verification. The host may use the network."
         );
         Ok(data)
     }

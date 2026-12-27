@@ -583,6 +583,8 @@ $target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
 
 要[自建工程库器件](docs/project-library.md)，从活动图页读取 `parts.libraries`，选择当前工程库。用 `parts.create_preview` 编辑引脚与矩形贴片焊盘，确认后再用 `parts.create_apply` 按编号新建并关联符号、封装和器件。每一步都可能立即保存到工程库。只备份活动页，部分完成时须先按回执核查已有对象。
 
+已有符号和封装时，用 [工程库关联](docs/project-library-link.md) 核对两份原文、几何和端子编号。通过 `parts.link_preview` 和 `parts.link_apply` 只创建新器件，保留原有定义。
+
 通过已打开工程的桌面 CLI 访问系统器件库，在线查询可能联系器件库服务。以下两个入口使用 `eda_read`，不会写入个人库或放置元件。另可通过 [库和实例查询](docs/parts-and-report.md) 核实工程器件、符号、封装，或用 `parts.compare` 比较两件候选。
 
 ```json

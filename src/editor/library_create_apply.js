@@ -36,7 +36,20 @@ const createAsset=async(kind,list,previous)=>{
     ensure(await sameAnchor(q.tab) && Date.now()<q.expires*1000);
     const expected=await drawDefinition(kind,token,latest.raw);
     phase="verify_"+kind;
-    await verifyAsset(kind,expected);
+    // A successful canvas save can be visible before the worker returns its
+    // geometry. Poll only the same new definition, never repeat save or draw.
+    // A successful read still has to match every reviewed source and pin.
+    let synchronized=false;
+    for(const delay of [0,150,350,700]){
+        if(delay)await new Promise(done=>setTimeout(done,delay));
+        await ready();
+        try{await verifyAsset(kind,expected);}
+        catch{continue;}
+        synchronized=true;
+        break;
+    }
+    ensure(synchronized);
+    await ready();
     return expected;
 };
 
@@ -56,8 +69,7 @@ try{
     await verifyAsset("symbol",symbol);
     phase="verify_footprint";
     await verifyAsset("footprint",footprint);
-    const links={symbol:{uuid:created.symbol_id,libraryUuid:library},
-        footprint:{uuid:created.footprint_id,libraryUuid:library}};
+    const links={symbolUuid:created.symbol_id,footprintUuid:created.footprint_id};
     const props={designator:q.designator,addIntoBom:true,addIntoPcb:true};
     if(q.supplier_part)props.supplierId=q.supplier_part;
     await ready();

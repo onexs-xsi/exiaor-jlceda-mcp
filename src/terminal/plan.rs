@@ -34,6 +34,7 @@ fn accepts(write: &str, args: &Value) -> bool {
         "pcb.apply" => pcb::write::Apply::deserialize(args).is_ok(),
         "project.page_apply" => sheets::Apply::deserialize(args).is_ok(),
         "parts.create_apply" => crate::parts::library_create::Apply::deserialize(args).is_ok(),
+        "parts.link_apply" => crate::parts::library_link::Apply::deserialize(args).is_ok(),
         "project.structure_apply" => structure::Apply::deserialize(args).is_ok(),
         "editor.save" => editor::Save::deserialize(args).is_ok(),
         _ => false,

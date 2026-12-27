@@ -573,6 +573,13 @@ impl Capability {
             | "create_project_device"
             | "create_project_library_device"
             | "custom_project_device" => &["parts.create_preview", "parts.create_apply"],
+            "关联现有符号和封装" => &["parts.link_preview"],
+            "关联工程库器件"
+            | "关联器件"
+            | "关联已有符号和封装"
+            | "复用符号和封装"
+            | "工程库配对"
+            | "link_project_device" => &["parts.link_preview", "parts.link_apply"],
             "parts_binding"
             | "check_symbol_footprint"
             | "project_library_binding"
@@ -989,6 +996,8 @@ mod tests {
             ("按条件筛选候选器件", "parts.select"),
             ("核对符号与封装编号", "parts.binding"),
             ("预览自建器件", "parts.create_preview"),
+            ("关联现有符号和封装", "parts.link_preview"),
+            ("写入关联器件", "parts.link_apply"),
             ("写入工程库自建器件", "parts.create_apply"),
             ("跨页查找器件、引脚和网络", "schematic.index"),
             ("核对 PCB、BOM 和贴片表", "pcb.assembly_compare"),

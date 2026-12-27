@@ -30,7 +30,18 @@ const checkDevice=async (row,designator,supplier)=>{
     const key=created.device_id;
     metadata(row,"device",key);
     ensure(await sameAnchor(q.tab));
-    const device=await api.device.get(key,library);
+    let device;
+    try{device=await api.device.get(key,library);}
+    catch{
+        // Some project devices have a complete native inventory row but
+        // reject detail lookup. Never derive a link from a name alone.
+        ensure(await sameAnchor(q.tab) && row.libraryUuid===uuid);
+        for(const kind of ["symbol","footprint"]){
+            const item=row[kind],id=created[kind+"_id"];
+            ensure(item?.libraryUuid===uuid && item.uuid===id && item.name===expectedAssetName(kind) &&
+                row[kind+"Uuid"]===id && row.otherProperty?.[kind==="symbol"?"Symbol":"Footprint"]===id);
+        }
+    }
     if(device!=null){
         metadata(device,"device",key);
         const a=device.association,p=device.property;
@@ -72,7 +83,22 @@ const snapshotAsset=async kind=>{
     ensure(Array.isArray(rows) && rows.length && rows.length<=128);
     const {meta,head,body}=sourceDocument(raw,key,kind.toUpperCase());
     for(const k of ["client","updateTime","version"])delete head[k];
-    return {raw,rows,unit,asset,geometry:g,proof:[meta,head,body,asset.libraryUuid,asset.name,asset.type,
+    // A second document header can immediately follow META in a native
+    // project definition. Normalize the same three stamp fields on both
+    // headers, without discarding the source, user or edit version.
+    let stable=body;
+    const lines=body.split("\n");
+    if(lines[1]?.includes("DOCHEAD")){
+        const [h,b]=sourceFields(lines[1].trimEnd().replace(/\|$/,""));
+        const outer=sourceHeaderObject(h);
+        if(outer.type==="DOCHEAD"){
+            const first=sourceHeaderObject(sourceFields(lines[0])[0]),value=sourceHeaderObject(b);
+            ensure(first.type==="META" && value.docType===head.docType && value.uuid===key);
+            for(const k of ["client","updateTime","version"])delete value[k];
+            stable=[lines[0],[outer,value],...lines.slice(2)];
+        }
+    }
+    return {raw,rows,unit,asset,geometry:g,proof:[meta,head,stable,asset.libraryUuid,asset.name,asset.type,
         asset.subPartNames,rows]};
 };
 // Only a digest leaves the editor. Object property ordering is not evidence.

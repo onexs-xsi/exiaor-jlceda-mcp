@@ -5,6 +5,7 @@ mod filters;
 mod instance;
 mod library;
 pub(crate) mod library_create;
+pub(crate) mod library_link;
 mod quantity;
 mod select;
 pub use binding::Binding;

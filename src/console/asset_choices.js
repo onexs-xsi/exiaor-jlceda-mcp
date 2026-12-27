@@ -4,8 +4,9 @@
     (...args)=>globalThis.assetResult?.(...args);
   const types={device:'器件',symbol:'符号',footprint:'封装',model:'模型'};
 
-  // Prepare a new read form only. Never forward previous inputs, library
-  // guesses, placement details or permission to save.
+  const key=s=>typeof s==='string' && /^[a-zA-Z0-9_-]{1,128}$/.test(s);
+  // Prepare a new read or preview form only. Never forward previous inputs,
+  // guessed library identities, placement details or permission to save.
   function assetChoices(id,args,v,index,context) {
     if(!context || typeof context!=='object' || Array.isArray(context) ||
        (index!==null && (!Number.isSafeInteger(index) || index<0))) return [];
@@ -18,11 +19,12 @@
         context.page_id && context.pcb_id) return [];
     const out=[];
     const link=(title,id,fields)=>out.push({title,next:{id,args:{...target,...fields}}});
+    const activePage=key(context.page_id) && !context.pcb_id &&
+      (context.document_id==null || context.document_id===context.page_id) &&
+      Object.keys(target).every(k=>!!target[k] && context[k]===target[k]);
     if(id==='parts.libraries'){
       const row=index===null?null:v.items[index];
-      if(row?.status==='available' && row.role==='project' && row.library_id==='project' &&
-          typeof context.page_id==='string' && context.page_id.trim() && !context.pcb_id &&
-          Object.keys(target).every(k=>!!target[k] && context[k]===target[k]))
+      if(row?.status==='available' && row.role==='project' && row.library_id==='project' && activePage)
         link('预览自建器件','parts.create_preview',{library_id:row.library_id,page_id:context.page_id});
       if(row?.status==='available') for(const [asset_type,label] of Object.entries(types))
         link('查'+label,'parts.assets',{library_id:row.library_id,asset_type});
@@ -60,15 +62,27 @@
         link('返回对象摘要','parts.asset',{library_id:v.library_id,asset_type:v.asset_type,id:v.asset.id,view:'summary'});
       } else if(id==='parts.asset' && v.role==='project' && v.asset_type==='device' &&
           v.items[0]?.symbol?.status==='declared' && v.items[0]?.footprint?.status==='declared') {
-        link('核对引脚与焊盘编号','parts.binding',{library_id:v.library_id,symbol_id:v.items[0].symbol.id,
-          footprint_id:v.items[0].footprint.id});
-        const row=v.items[0], key=s=>typeof s==='string' && /^[a-zA-Z0-9_-]{1,128}$/.test(s);
-        if(context.project===project && context.project_id===project_id && context.window_id===window_id &&
-            key(context.page_id) && !context.pcb_id && key(v.library_id) && key(row.id) && row.id===v.asset.id &&
+        const row=v.items[0],pair={library_id:v.library_id,symbol_id:row.symbol.id,footprint_id:row.footprint.id};
+        if(v.library_id==='project')
+          link('推荐 · 两次读取工程几何核对编号','parts.binding',{...pair,scope:'project_geometry'});
+        link('严格核对库归属与端子编号','parts.binding',pair);
+        if(activePage && key(v.library_id) && key(row.id) && row.id===v.asset.id &&
             typeof row.part==='string' && /^C[0-9]+$/.test(row.part)){
           out.push({title:'预览工程库放置',next:{id:'schematic.preview',kind:'add_part',
             args:{...target,page_id:context.page_id,save:false,change:{kind:'add_part',library_id:v.library_id,
               device_id:row.id,expected_part:row.part}}}});
+        }
+      } else if(id==='parts.asset' && activePage && v.role==='project' && v.library_id==='project' &&
+          v.identity_evidence==='project_search_and_get' && v.items.length===1){
+        const type=v.asset_type,row=v.items[0],name=row.name;
+        const symbol=type==='symbol' && row.symbol_type===2 && v.asset.symbol_type===2 &&
+          (row.sub_part_count===0 || row.sub_part_count===1 && m.targets[0]?.view==='pins');
+        const footprint=type==='footprint' && row.model_3d?.status==='not_reported';
+        if((symbol||footprint) && typeof name==='string' && name.trim()===name && name &&
+            [...name].length<=128 && !/[\x00-\x1f\x7f-\x9f]/.test(name)){
+          link('复用此'+types[type]+' · 填写关联器件','parts.link_preview',{
+            library_id:'project',page_id:context.page_id,[type+'_id']:row.id,[type+'_name']:name
+          });
         }
       } else if(id==='parts.asset' && v.role==='system' && v.asset_type==='device' &&
           typeof v.items[0]?.part==='string' && /^C\d+$/.test(v.items[0].part)){

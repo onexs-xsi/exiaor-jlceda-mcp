@@ -23,11 +23,12 @@ function fixture(type="device",library="project"){
         async getGeometry(...args){calls.push(["getGeometry",...args]);return geometry;}
     };
     const key={device:"lib_Device",symbol:"lib_Symbol",footprint:"lib_Footprint",model:"lib_3DModel"}[type];
-    const eda={lib_LibrariesList:list,[key]:api};
-    const run=(overrides={})=>read(eda,{input:{
+    const project={itemType:"Project",uuid:"proj",friendlyName:"演示",teamUuid:"team"};
+    const eda={lib_LibrariesList:list,[key]:api,dmt_Project:{getCurrentProjectInfo:async()=>project}};
+    const run=(overrides={},binding={})=>read(eda,{project:"演示",project_id:"proj",...binding,input:{
         op:"get",asset_type:type,library_id:library,id:"obj",view:"summary",offset:0,limit:20,...overrides
     }});
-    return {list,item,geometry,api,calls,run};
+    return {list,item,geometry,api,calls,run,project};
 }
 
 test("only the two scoped library roles can be listed or queried",async()=>{
@@ -152,7 +153,79 @@ test("exact reads are bound to the selected object, library, type and stable rol
     assert.deepEqual(await f.run(),{issue:"library_changed"});
     const g=fixture();
     g.api.get=async()=>undefined;
+    g.api.search=async()=>[];
     assert.deepEqual(await g.run(),{issue:"asset_unavailable"});
+});
+
+test("project worker is bound to outer project name and UUID, never an input alias",async()=>{
+    const f=fixture("symbol");
+    const forged={project:"演示",project_id:"proj"};
+    for(const binding of [{project_id:undefined},{project_id:"elsewhere"},{project:"同名副本"},{project:null}]){
+        assert.deepEqual(await f.run(forged,binding),{issue:"library_changed"});
+    }
+    assert.deepEqual(f.calls,[]);
+    f.item.libraryUuid="team";
+    f.api.search=async()=>{f.project.uuid="other";return [f.item];};
+    assert.deepEqual(await f.run(),{issue:"library_changed"});
+});
+
+test("indirect project owners require the same name, ID and owner in the project inventory",async()=>{
+    for(const type of ["symbol","footprint"]){
+        const f=fixture(type);
+        f.item.libraryUuid="team";
+        f.item.libraryType=type==="symbol"?"2":"4";
+        f.item.type="2";
+        const view=type==="symbol"?"pins":"pads";
+        const v=await f.run({view});
+        assert.equal(v.identity_evidence,"project_search_and_get");
+        assert.deepEqual(f.calls.map(c=>c[0]),["get","search","getGeometry"]);
+        assert.ok(f.calls.every(c=>c[2]==="project"));
+        assert.doesNotMatch(JSON.stringify(v),/team|hidden/);
+        f.geometry.libraryUuid="another";
+        assert.equal((await f.run({view})).issue,"asset_identity_mismatch");
+        delete f.geometry.libraryUuid;
+        for(const rows of [[],[f.item,f.item],[{...f.item,name:"同名副本"}],[{...f.item,libraryUuid:"other"}]]){
+            f.api.search=async()=>rows;
+            assert.deepEqual(await f.run(),{issue:"asset_identity_mismatch"});
+        }
+    }
+    for(const [type,owner] of [["symbol","system"],["footprint","unknown"],["device","team"]]){
+        const f=fixture(type);
+        f.item.libraryUuid=owner;
+        assert.deepEqual(await f.run(),{issue:"asset_identity_mismatch"});
+        assert.deepEqual(await f.run({op:"search",query:"x",page_size:3,page:1}),{issue:"asset_identity_mismatch"});
+    }
+});
+
+test("a project device can have only one inventory row and no get result",async()=>{
+    const f=fixture();
+    Object.assign(f.item,{libraryUuid:"proj",symbolUuid:"s",symbol:{uuid:"s",libraryUuid:"proj"},
+        footprintUuid:"fp",footprint:{uuid:"fp",libraryUuid:"proj"}});
+    const rows=Array.from({length:100},(_,i)=>({...f.item,uuid:"d"+i}));
+    f.api.get=async()=>undefined;
+    f.api.search=async(...args)=>{
+        f.calls.push(args);
+        return args.at(-1)===1?rows:[f.item];
+    };
+    const v=await f.run();
+    assert.deepEqual(f.calls,[["","project",undefined,undefined,100,1],["","project",undefined,undefined,100,2]]);
+    assert.equal(v.identity_evidence,"project_search");
+    f.api.get=async()=>{throw Error("detail unavailable");};
+    const unavailable=await f.run();
+    assert.equal(unavailable.identity_evidence,"project_search");
+    assert.deepEqual(unavailable.items,v.items);
+    assert.deepEqual(unavailable.asset,v.asset);
+    assert.deepEqual(v.items[0].symbol,{status:"declared",id:"s"});
+    assert.deepEqual(v.items[0].footprint,{status:"declared",id:"fp"});
+    assert.equal(v.items[0].part,"C12");
+    assert.doesNotMatch(JSON.stringify(v),/hidden/);
+    f.item.footprint.libraryUuid="team";
+    f.item.otherProperty.Symbol="conflict";
+    const [mismatch]=(await f.run()).items;
+    assert.deepEqual(mismatch.footprint,{status:"outside_scope"});
+    assert.deepEqual(mismatch.symbol,{status:"inconsistent"});
+    rows[0]=f.item;
+    assert.deepEqual(await f.run(),{issue:"asset_identity_mismatch"});
 });
 
 test("a multi-unit symbol never silently falls back to the first unit",async()=>{

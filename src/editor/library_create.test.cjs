@@ -34,11 +34,10 @@ function fixture(){
             const key=kind+"_new";
             const row={uuid:key,name,libraryUuid:"p",libraryType:String(type)};
             if(kind==="device"){
-                assert.deepEqual(links,{symbol:{uuid:"symbol_new",libraryUuid:"project"},
-                    footprint:{uuid:"footprint_new",libraryUuid:"project"}});
+                assert.deepEqual(links,{symbolUuid:"symbol_new",footprintUuid:"footprint_new"});
                 assert.deepEqual(props,{designator:"U?",addIntoBom:true,addIntoPcb:true});
-                row.symbol={...links.symbol,libraryUuid:"p"};
-                row.footprint={...links.footprint,libraryUuid:"p"};
+                row.symbol={uuid:links.symbolUuid,libraryUuid:"p"};
+                row.footprint={uuid:links.footprintUuid,libraryUuid:"p"};
                 row.otherProperty={"Designator":props.designator,"Add into BOM":"yes","Convert to PCB":"yes"};
             }else{
                 if(type===2){
@@ -67,6 +66,7 @@ function fixture(){
             if(type===2)return {uuid:key,pins:layout.map((t,i)=>({pinId:"a"+i,pinNumber:t.number,pinName:t.name,
                 x:t.pin_x,y:s.changedPin?0:t.pin_y,rotation:t.pin_rotation,
                 side:i?"right":"left",length:t.length,direction:t.direction}))};
+            if(s.delayedPads){s.delayedPads--;return {uuid:key,pads:[]};}
             return {uuid:key,pads:layout.map((t,i)=>({padId:"p"+i,padNumber:t.number,layerIds:[1],
                 x:t.pad_x,y:t.pad_y,rotation:0,width:t.pad_width,height:t.pad_height,type:"NORMAL",shape:"RECT"}))};
         }
@@ -196,6 +196,15 @@ function continuation(prior,phase,footprint=false){
     return {layout,inventory_sha256:prior.inventory_sha256,continue_plan_id:"1-"+"a".repeat(64),
         continuation:{phase,created,pending_source:phase.startsWith("inspect_")?phase.slice(8):null}};
 }
+
+test("delayed project pad geometry refreshes only the read side",async()=>{
+    const s=fixture();
+    s.delayedPads=1;
+    assert.equal((await s.apply()).state,"verified");
+    assert.equal(s.delayedPads,0);
+    assert.deepEqual(s.saved,["symbol","footprint"]);
+    assert.deepEqual(s.writes,["create_symbol","write_symbol","create_footprint","write_footprint","create_device"]);
+});
 
 test("a project worker's team metadata cannot redirect reads or grant device ownership",async()=>{
     for(const bad of [false,true]){

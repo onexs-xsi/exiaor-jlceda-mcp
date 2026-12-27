@@ -98,6 +98,17 @@ test('same-library declarations are separated from other libraries and model fil
   assert.doesNotMatch(JSON.stringify(model),/hidden/);
 });
 
+test('工程库清单与独立详情区分显示，编号核对不验证实际绑定',()=>{
+  const row={...asset,symbol:{status:'declared',id:'s'},footprint:{status:'declared',id:'f'}};
+  const v={...detail,items:[row],identity_evidence:'project_search'};
+  const m=assetResult('parts.asset',v,args);
+  assert.match(m.warnings.join(''),/未取得独立器件详情/);
+  assert.match(m.notes.join(''),/两次工程几何读取/);
+  assert.match(assetResult('parts.asset',{...v,identity_evidence:'project_search_and_get'},args).notes.join(''),/名称、标识和归属/);
+  for(const change of [{role:'system'},{identity_evidence:'unknown'}])
+    assert.equal(assetResult('parts.asset',{...v,...change},args),null);
+});
+
 test('symbol geometry must match the selected unit, native coordinates and exact pagination',()=>{
   const v={...detail,asset_type:'symbol',view:'pins',units:{symbol:'10 mil',rotation:'deg'},
     asset:{...asset,selected_sub_part:'B'},total:3,offset:1,next_offset:2,

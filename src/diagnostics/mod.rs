@@ -202,6 +202,8 @@ fn classify(file: &str, line: u32) -> (Module, u16) {
         | "parts/library_create/continuation.rs"
         | "parts/library_create/design.rs"
         | "parts/library_create/evidence.rs"
+        | "parts/library_link.rs"
+        | "parts/library_link/receipt.rs"
         | "parts/instance.rs"
         | "parts/library.rs"
         | "parts/quantity.rs"

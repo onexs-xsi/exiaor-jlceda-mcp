@@ -503,6 +503,7 @@
     const id = typeof action === 'string' ? action : action?.id;
     if (id==='schematic.substitution_batch') return globalThis.batchSubstitution?.model(v,submitted)??null;
     if (id==='parts.create_preview') return globalThis.libraryCreate?.preview(v,submitted)??null;
+    if (id==='parts.link_preview') return globalThis.libraryLink?.preview(v,submitted)??null;
     if (id==='board.capture_schematic' || id==='board.compare_netlist') return globalThis.boardCompare?.result(id,v,submitted)??null;
     if (['parts.libraries','parts.assets','parts.asset','parts.instance','parts.compare','parts.select','parts.binding'].includes(id))
       return globalThis.assetResult?.(id,v,submitted) ?? null;

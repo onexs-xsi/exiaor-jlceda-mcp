@@ -90,6 +90,13 @@
     const t=v.asset_type,asset=v.asset;
     if(!key(a.id) || asset?.id!==a.id || v.view!==(a.view??'summary') || !paged(m,v,a)) return null;
     m.subject+=' · '+show(asset.name)+' · '+asset.id;
+    if(v.identity_evidence==='project_search'){
+      if(v.role!=='project'||v.library_id!=='project'||t!=='device'||v.view!=='summary')return null;
+      m.warnings.push('未取得独立器件详情。下方信息来自当前工程库中唯一匹配该器件标识的清单项。');
+    }else if(v.identity_evidence==='project_search_and_get'){
+      if(v.role!=='project'||v.library_id!=='project'||t==='model'||!text(asset.name))return null;
+      m.notes.push('已对照当前工程库清单与详情中的名称、标识和归属信息。');
+    }else if(v.identity_evidence!=null&&v.identity_evidence!=='get')return null;
     if(v.view!=='summary') {
       if(v.units?.rotation!=='deg' || (v.view==='pins'?
         t!=='symbol' || v.units.symbol!=='10 mil' || a.sub_part!=null && a.sub_part!==asset.selected_sub_part:
@@ -127,7 +134,12 @@
       return table(m,'符号单元',['单元','引脚查询'],rows);
     }
     const rows=[];
-    if(t==='device') m.notes.push('料号 '+show(row.part)+' · 型号 '+show(row.model)+' · 厂商 '+show(row.manufacturer));
+    if(t==='device'){
+      m.notes.push('料号 '+show(row.part)+' · 型号 '+show(row.model)+' · 厂商 '+show(row.manufacturer));
+      if(v.role==='project' && v.library_id==='project' &&
+          row.symbol?.status==='declared' && row.footprint?.status==='declared')
+        m.notes.push('工程库标识与对象归属可能不同。可先用两次工程几何读取核对端子编号，不能据此确认库归属或实际绑定。');
+    }
     else {
       m.targets[0]={...target,view:'pads'};
       rows.push([cell('封装焊盘'),cell('需单独读取几何'),cell(a.id)]);

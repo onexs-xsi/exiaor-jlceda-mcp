@@ -94,6 +94,39 @@ if ($ref.status -eq 'present' -and $ref.id_agreement -ne $false -and
 
 器件摘要的 `symbol`、`footprint` 和封装摘要的 `model_3d` 只有在 `status=declared` 时提供同库目标 ID。声明还需另读目标核实。查符号时先看摘要里的 `sub_parts`，多单元必须用精确的 `sub_part` 读取 `view=pins`。三维模型只提供元数据，不加载文件。
 
+### 核对工程库器件的符号与封装
+
+工程库选择器 `project` 与对象元数据里的归属标识可能不同。始终使用本工程 `parts.libraries` 返回的库标识。不要把工程 UUID 或团队 UUID 填作库选择器。`parts.asset` 的 `identity_evidence` 说明了资料来自哪里。
+
+| 值 | 可以确认的范围 |
+| --- | --- |
+| `get` | 直接取得指定对象的详情。 |
+| `project_search_and_get` | 同时核对了工程清单和详情中的标识、名称及归属。 |
+| `project_search` | 只适用于工程器件摘要。直接查询没有返回对象，工程清单中该 ID 唯一。未取得独立详情。 |
+
+后两种情况会按对象类别逐页查当前工程清单，最多 10000 项。超过上限、标识重复、工程或归属不符时停止。只看端子编号时，可在同一窗口明确请求 `parts.binding` 的 `project_geometry`，对照两次读取的引脚、焊盘编号和归属记录。前面的 `$target` 和 `$libraries` 仍须对应当前工程。
+
+```powershell
+$local = $libraries.items | Where-Object { $_.role -eq 'project' -and $_.status -eq 'available' }
+if ($local.library_id -cne 'project') { throw '当前工程不能使用此几何核对方式' }
+$lookup = $target + @{ library_id=$local.library_id; asset_type='device' }
+$found = Read-EdaResult parts.assets ($lookup + @{ query=(Read-Host '工程库器件关键词') })
+$found.items | Format-Table id,name,part
+$device = Read-EdaResult parts.asset ($lookup + @{ id=(Read-Host '要核对的器件 ID') })
+$device.identity_evidence
+$row = $device.items[0]
+if ($row.symbol.status -cne 'declared' -or $row.footprint.status -cne 'declared') {
+    throw '未取得两项有效的关联声明'
+}
+$pair = $target + @{ library_id=$local.library_id; scope='project_geometry'
+    symbol_id=$row.symbol.id; footprint_id=$row.footprint.id }
+(Read-EdaResult parts.binding $pair).summary
+```
+
+多单元符号需要先读符号摘要，再将全部明确的单元名填入 `sub_parts`。几何一致只说明两次观察相符，不证明实际绑定、原始库归属或封装可装配。省略 `scope` 时使用 `project_assets`，要求元数据中的库标识直接匹配选择器。
+
+在中控台的工程库器件摘要中，可选择上述两种只读核对方式。若同一工程窗口有活动原理图页，可以从已核对清单和详情的符号或封装摘要打开[关联器件预览表单](project-library-link.md)。此入口面向只有一个单元的普通符号和未报告模型关联的封装。表单只带入选中对象的标识与名称、工程库及窗口图页信息。另一项资产、器件名称和位号模板由你填写。打开表单不会执行预览或创建器件。
+
 ## 3. 筛选系统器件并比较两个候选
 
 `parts.search` 接受一页关键词结果，或用 `codes` 精确列出至多 20 个不同的 C 料号。系统器件的键名依库内容而定。以下假设要筛选的电容量字段名为 `Value`，可通过 `parts.inspect` 的 `view=attributes` 核对实际键名。
