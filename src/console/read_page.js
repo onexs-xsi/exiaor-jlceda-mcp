@@ -12,7 +12,7 @@
     'parts.compare':['summary specs terminals','left right attributes'],
     'parts.asset':['summary pins pads','library_id asset_type id sub_part'],
     'parts.assets':[null,'library_id asset_type query properties page page_size'],
-    'project.documents': [null, 'kind name id parent_id'],
+    'project.documents': [null, 'kind name id parent_id expected_snapshot'],
     'parts.inspect': ['summary pins pads attributes', 'device_id expected_part sub_part'],
     'schematic.page': ['summary components wires texts pins nets graphics selection no_connect annotations bbox placement net_markers', 'component_id id designator net properties parent_id key marked bounds margin include_revision'],
     'schematic.netlist': ['summary components pins nets bom findings', 'designator net'],
@@ -183,7 +183,8 @@
     if (id==='parts.instance' && !same(args.id,result.instance?.id)) return null;
     if (id==='parts.asset' && (!same(args.project_id,editor.project_id) || !assetMatches(args,result) ||
         !same(args.id,result.asset?.id) || !optional(args.sub_part,result.asset?.selected_sub_part))) return null;
-    if (id==='pcb.inspect' && ['pad_links','netlist','net_objects','rules','component_bounds'].includes(result.view)) {
+    if (id==='project.documents' ||
+        id==='pcb.inspect' && ['pad_links','netlist','net_objects','rules','component_bounds'].includes(result.view)) {
       if (!hash(result.snapshot_id) || !optional(args.expected_snapshot,result.snapshot_id)) return null;
       following.expected_snapshot=result.snapshot_id;
     }

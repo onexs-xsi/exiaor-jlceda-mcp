@@ -89,6 +89,7 @@
     save_schematic_id:['关联保存的原理图标识','仅供 save_pages 逐页对照。填父原理图 UUID 和当前已核实的窗口标识，可在重连后核查当前活动的备份页。']});
   add('schematic.export schematic.report',{confirmed_scope:['确认的保存范围','可能触发宿主保存的格式需先查看 editor.save_scope，再填写该次 scope_id。']});
   add('project.documents', {
+    expected_snapshot: ['目录快照', '续页时填上一次的 snapshot_id，保持工程窗口、活动图纸、完整目录和筛选条件一致。重新查询时留空。'],
     id: ['文档或逻辑板标识', '按文档目录中的完整 id 精确筛选，与显示名称区分。'],
     parent_id: ['上级标识', '查图页时填原理图标识，查原理图或 PCB 时填逻辑板标识。'],
     kind: ['文档类别', '仅筛选返回的文档行，工程统计和当前活动文档保持原范围。'],

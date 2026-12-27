@@ -430,7 +430,7 @@ $target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
 ```
 
 - `kind` 可选 `board`、`schematic`、`page`、`pcb`，省略时查询全部类型。名称 `name` 按不区分大小写的子串匹配，`id` 和 `parent_id` 精确匹配。图页名可重复，应使用 ID 定位。
-- `items` 包含类型、ID、名称和父级 ID。图页的父级是原理图，原理图和 PCB 的父级是板。没有唯一对应的板时父级为空。每次默认返回 20 行，`limit` 为 1 到 100。保持过滤条件不变，将 `next_offset` 传给下一次的 `offset`，为空即读完。每次都从当前工程重新获取，工程变化后请从头查询。
+- `items` 包含类型、ID、名称和父级 ID。图页的父级是原理图，原理图和 PCB 的父级是板。没有唯一对应的板时父级为空。每次默认返回 20 行，`limit` 为 1 到 100。保持过滤条件不变，将 `next_offset` 传给下一次的 `offset`，为空即读完。续查时建议把首批的 `snapshot_id` 原样带入 `expected_snapshot`。窗口、活动文档、目录顺序或筛选条件变化时将返回 `directory_changed`，此时从头查询。目录快照不证明图纸内容没有变化。
 - `total` 为匹配数。`editor`、整个工程的 `counts` 及当前图页或 PCB 的 `active` 不受筛选影响。没有匹配的活动文档时 `active` 为空。该操作不打开或切换标签，不读取图纸内容。
 
 ### 在当前原理图中新增、重命名或排序图页

@@ -28,7 +28,12 @@ test('keep the explicit revision request across ordinary desktop pages without t
 
 test('ordinary desktop continuation binds the observed project and document, including an initially unbound read', () => {
   const base = { project:'Demo', limit:1 };
-  check('project.documents', {...base,kind:'page',name:'AMP'}, rows({kind:'page',name:'Amp 1',id:'a'}, {editor}), {project_id:'pr'});
+  const directory = rows({kind:'page',name:'Amp 1',id:'a'}, {editor,snapshot_id:'a'.repeat(64)});
+  const request = {...base,kind:'page',name:'AMP'};
+  check('project.documents', request, directory, {project_id:'pr',expected_snapshot:directory.snapshot_id});
+  check('project.documents', {...request,expected_snapshot:directory.snapshot_id}, directory, {project_id:'pr'});
+  assert.equal(boundReadPage('project.documents',request,{...directory,snapshot_id:null}),null);
+  assert.equal(boundReadPage('project.documents',{...request,expected_snapshot:'b'.repeat(64)},directory),null);
   check('schematic.page', {...base,view:'wires',net:'N'}, rows({id:'w',net:'N'}, {editor,page,view:'wires'}), {project_id:'pr',page_id:'a'});
   check('schematic.netlist', {...base,view:'pins',net:''}, rows({pin:{net:''}}, {editor,page,view:'pins'}), {project_id:'pr',page_id:'a'});
   check('schematic.audit', {...base,issue:'pin_contact',id:'u',grid:2}, rows({issue:'pin_contact',first:{kind:'pin',id:'p',component_id:'u'}},

@@ -10,6 +10,7 @@
     no_matching_window:"未找到名称完全匹配的可见工程窗口。请核对名称及桌面窗口。",
     ambiguous_window:"发现多个同名可见窗口，请查找并选择一个窗口。",
     target_mismatch:"窗口、工程身份或工作模式发生变化。请重新核对工程。",
+    directory_changed:"工程目录、活动文档或筛选条件已变化。请刷新目录，从第一页重新查看。",
     cli_unavailable:"无法启动桌面客户端的命令行入口。",
     cli_failed:"桌面客户端未完成本次查询。请检查工程窗口。",
     invalid_reply:"桌面客户端未返回完整的工程目录。",
@@ -46,9 +47,11 @@
     return row && Object.hasOwn(kinds,row.kind) && typeof row.id === "string" && row.id.length > 0 &&
       typeof row.name === "string" && (row.parent_id == null || typeof row.parent_id === "string");
   }
-  function validate(result,name,id,windowId) {
+  function validate(result,name,id,windowId,expected) {
     if (!result || result.editor?.project !== name || !result.editor.project_id ||
         (windowId && result.editor.window_id !== windowId) || (id && result.editor.project_id !== id) || !Array.isArray(result.items) || !result.items.every(validRow) ||
+        typeof result.snapshot_id !== "string" || !/^[a-f0-9]{64}$/.test(result.snapshot_id) ||
+        (expected && result.snapshot_id !== expected) ||
         (result.active !== null && (!validRow(result.active) || !["page","pcb"].includes(result.active.kind))) ||
         !Number.isSafeInteger(result.total) || result.total < 0 || !Number.isSafeInteger(result.offset) ||
         result.offset < 0 || !Object.values(kinds).every(k => Number.isSafeInteger(result.counts?.[k.count]) && result.counts[k.count] >= 0) ||
@@ -221,7 +224,7 @@
       const directory = el("section","panel pr-directory");
       const directoryHead = el("div","pr-directory-head");
       const structure = el("section","pr-structure");
-      const refresh = button("刷新目录","",() => lastQuery ? readDirectory(lastQuery) : query(offset),"refresh");
+      const refresh = button("刷新目录","",() => query(0),"refresh");
       directoryHead.append(el("h2","","文档目录"),refresh);
       const breadcrumbs = el("nav","pr-crumbs");breadcrumbs.setAttribute("aria-label","目录范围");
       const form = el("form","pr-filters");
@@ -239,12 +242,12 @@
       const footer = el("div","pr-pager");
       const size = select("每页",[["10","10 条"],["20","20 条"],["50","50 条"],["100","100 条"]]);size.control.value = "20";
       const range = el("span","pr-range");
-      const prev = iconButton("上一页",() => query(Math.max(0,offset-Number(size.control.value))),"back");
-      const next = iconButton("下一页",() => {if (nextOffset !== null) query(nextOffset);},"arrow");
+      const prev = iconButton("上一页",() => query(Math.max(0,offset-Number(size.control.value)),true),"back");
+      const next = iconButton("下一页",() => {if (nextOffset !== null) query(nextOffset,true);},"arrow");
       footer.append(size.wrap,range,prev,next);
       directory.append(directoryHead,structure,breadcrumbs,form,feedback,listing,footer);
       frame.append(summary,activeBox,directory);
-      let filters = {}, trail = [], offset = 0, nextOffset = null, lastQuery = null;
+      let filters = {}, trail = [], offset = 0, nextOffset = null, snapshot = null;
       form.addEventListener("submit",e => {
         e.preventDefault();filters = {};
         if (type.control.value) filters.kind = type.control.value;
@@ -383,7 +386,7 @@
         roots.forEach(row=>add(row,0));
       }
       function render(data) {
-        offset = data.offset;nextOffset = data.next_offset;
+        offset = data.offset;nextOffset = data.next_offset;snapshot = data.snapshot_id;
         meta.textContent = [data.editor.mode === "ONLINE" ? "在线工程" : data.editor.mode === "OFFLINE" ? "离线工程" : data.editor.mode,
           data.editor.editor_version && "EDA "+data.editor.editor_version,selectedWindow && "窗口 "+selectedWindow.slice(0,12)].filter(Boolean).join(" · ");
         countStrip.replaceChildren();
@@ -396,15 +399,19 @@
         prev.disabled = offset === 0;next.disabled = nextOffset === null;footer.hidden = false;
         feedback.textContent = "";
       }
-      function query(start) {
+      function query(start,continuation = false) {
         const args = {...projectArgs,...filters,offset:start,limit:Number(size.control.value)};
+        if (continuation) {
+          if (!snapshot) return;
+          args.expected_snapshot = snapshot;
+        }
         if (trail.length) args.parent_id = trail[trail.length-1].id;
         return readDirectory(args);
       }
       async function readDirectory(args) {
         if (!bound()) {feedback.replaceChildren(errorBox(new Error("工程选择已变化，请重新核对工程。")));return;}
         const ticket = ++requestVersion;
-        lastQuery = args;
+        snapshot = null;
         crumbs();listing.replaceChildren();structure.replaceChildren();activeBox.replaceChildren();countStrip.replaceChildren();meta.textContent = "";
         feedback.textContent = "正在读取指定工程的文档目录…";listing.setAttribute("aria-busy","true");
         prev.disabled = next.disabled = true;refresh.disabled = true;footer.hidden = true;
@@ -412,7 +419,7 @@
           const data = await ui.call("read",{id:"project.documents",args});
           if (!alive() || ticket !== requestVersion) return;
           if (!bound() || data?.offset !== args.offset) throw new Error("工程选择或目录分页已变化，请重新查询。");
-          validate(data,name,id,selectedWindow);
+          validate(data,name,id,selectedWindow,args.expected_snapshot);
           const fullFirstPage = args.offset === 0 && !args.kind && !args.name && !args.id && !args.parent_id;
           ui.syncDirectory(data,fullFirstPage);
           render(data);

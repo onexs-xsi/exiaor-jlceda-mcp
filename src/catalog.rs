@@ -209,7 +209,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<editor::Viewport>(
             "editor.viewport",
             Channel::Cli,
-            "Get one PNG of the active page or PCB. Native mode captures the current zoom and can lag. Geometry mode draws observed centers and paths with optional bounds, PCB layer and net highlight. MCP returns an image and metadata, terminal JSON includes png_base64 (8 MiB decoded max). No tab change, zoom, save or file creation.",
+            "Get one PNG of the active page or PCB. Native mode captures the current zoom and can lag. Geometry mode accepts bounds, PCB layer and net highlight. Counts use projected shapes (arc endpoints only), excluding labels and stroke widths. MCP returns an image and metadata, terminal JSON includes png_base64 (8 MiB decoded max). No tab change, zoom, save or file creation.",
             "viewport image capture png screenshot visible rendered canvas native picture geometry render highlight net 区域预览 几何预览 高亮网络 全图预览 当前视口 截图 看图 画布截图 图面截图 原生画面 当前画面 PCB截图 原理图截图 可见区域",
             &[
                 "editor",
@@ -400,12 +400,13 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<project::Documents>(
             "project.documents",
             Channel::Cli,
-            "List boards, schematics, pages and PCBs in one open JLCEDA Pro project via CLI. Requires its exact name. Counts and the active page or PCB (null if neither) ignore row filters. No tab changes.",
+            "List boards, schematics, pages and PCBs of one open project by exact name. Counts and the active page or PCB ignore filters. An unconfirmed board parent is null. Pass snapshot_id as expected_snapshot to bind the window, project, active document, full directory order and filters across pages. No drawing content check or tab change.",
             "documents tree list hierarchy board schematic pages pageid pageuuid page_id documentid documentuuid pcb pcbid pcbuuid pcb_id schematicid schematicuuid schematic_id boardid boarduuid active tab cli current 工程目录 工程文档目录 工程结构 工程文档 图页ID 页面ID 原理图页ID 文档ID 图页UUID 文档UUID 原理图ID 原理图UUID PCBID PCBUUID 逻辑板ID 逻辑板UUID 图页列表 原理图列表 电路板 当前图页 活动文档",
             &[
                 "editor",
                 "active",
                 "counts",
+                "snapshot_id",
                 "total",
                 "offset",
                 "next_offset",

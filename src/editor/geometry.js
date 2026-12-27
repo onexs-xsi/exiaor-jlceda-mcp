@@ -1,5 +1,45 @@
 // Render only data captured from this document. All drawing is local to an
 // offscreen canvas: it cannot scroll or resize the user's editor.
+// Count projected geometry, excluding labels, marker sizes and line widths.
+// Bounding boxes alone can match the empty interior of a bend or a ring.
+const intersectsCrop=(r,area)=>{
+    const [left,bottom,right,top]=area,[x,y,u,v]=r.bounds,d=r.data;
+    if(x>right || u<left || y>top || v<bottom)return false;
+    switch(r.shape){
+        case "point":return true;
+        case "box":
+            // Only component boxes have a filled interior.
+            return r.kind==="component" || x>=left || u<=right || y>=bottom || v<=top;
+        case "endpoints":
+            // No chord or curve is drawn for a native arc.
+            return [0,2].some(i=>d[i]>=left && d[i]<=right && d[i+1]>=bottom && d[i+1]<=top);
+        case "circle":{
+            const near=Math.hypot(Math.max(left-d[0],0,d[0]-right),Math.max(bottom-d[1],0,d[1]-top));
+            const far=Math.hypot(Math.max(d[0]-left,right-d[0]),Math.max(d[1]-bottom,top-d[1]));
+            return near<=r.radius && r.radius<=far;
+        }
+        case "segments":
+        case "path":
+            // Clip each segment's parameter interval to both axes. Separate
+            // segments are not implicitly joined, even on a single wire.
+            for(let i=0;i+3<d.length;i+=r.shape==="segments"?4:2){
+                let start=0,end=1;
+                for(let axis=0;axis<2;axis++){
+                    const a=d[i+axis],delta=d[i+axis+2]-a;
+                    if(delta===0){
+                        if(a<area[axis]||a>area[axis+2])end=-1;
+                    }else{
+                        const t=(area[axis]-a)/delta,s=(area[axis+2]-a)/delta;
+                        start=Math.max(start,Math.min(t,s));
+                        end=Math.min(end,Math.max(t,s));
+                    }
+                }
+                if(start<=end)return true;
+            }
+            return false;
+        default:return false;
+    }
+};
 const renderGeometry=async()=>{
     if(schematic && q.layer!=null)return {issue:"geometry_filter"};
     const observation=await captureMap();
@@ -7,12 +47,11 @@ const renderGeometry=async()=>{
     const {items,coverage,units}=observation;
     const includes=r=>q.layer==null||r.layer===q.layer;
     const selected=items.filter(includes);
-    const overlaps=(b,v)=>b[0]<=v[2] && b[2]>=v[0] && b[1]<=v[3] && b[3]>=v[1];
     const area=q.bounds??selected.reduce((e,r)=>[
         Math.min(e[0],r.bounds[0]),Math.min(e[1],r.bounds[1]),
         Math.max(e[2],r.bounds[2]),Math.max(e[3],r.bounds[3])
     ],[Infinity,Infinity,-Infinity,-Infinity]);
-    const rows=selected.filter(r=>overlaps(r.bounds,area));
+    const rows=q.bounds?selected.filter(r=>intersectsCrop(r,area)):selected;
     if(!rows.length)return {issue:"geometry_empty"};
     const highlight=q.highlight_net!=null;
     const focused=r=>highlight && r.net===q.highlight_net;

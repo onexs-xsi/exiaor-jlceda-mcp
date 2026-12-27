@@ -14,6 +14,7 @@ const pcb = {kind:"pcb", id:"pcb-1", name:"同名", parent_id:board.id};
 function docs(overrides = {}) {
   return {
     editor:{project:"目录样板", project_id:"project-1", mode:"ONLINE", editor_version:"1.0"},
+    snapshot_id:"a".repeat(64),
     active:page, counts:{boards:1, schematics:1, pages:1, pcbs:1},
     offset:0, next_offset:null, total:4, items:[pcb, page, board, diagram], ...overrides,
   };
@@ -180,10 +181,13 @@ test("a selected parent uses the real parent_id and pagination retains the query
   await named(app.root,"下一页").fire();
   assert.equal(app.calls[1][1].args.offset, 1);
   assert.equal(app.calls[1][1].args.parent_id, board.id);
+  assert.equal(app.calls[1][1].args.expected_snapshot,docs().snapshot_id);
   assert.deepEqual(app.synced.map(r => r.fullFirstPage), [false,false]);
   await named(app.root,"审查 PCB 几何").fire();
   assert.equal(app.navigation[0][1].id, "pcb.audit");
   assert.equal(app.navigation[0][1].args.pcb_id, pcb.id);
+  await named(app.root,"上一页").fire();
+  assert.deepEqual(app.calls[2][1].args,{...app.calls[0][1].args,expected_snapshot:docs().snapshot_id});
 });
 
 test("targeted filters send exact IDs and stale results cannot replace the newest matching response", async () => {
@@ -224,13 +228,27 @@ test("a failed query or mismatched identity removes old document action buttons;
   assert.deepEqual(app.synced,[]);
 });
 
-test("only the first unfiltered page replaces the shared directory; later pages still update active context", async () => {
+test("only the first unfiltered page replaces the shared directory; later pages bind the same active context", async () => {
   const app = mount({onCall:args => args.offset === 0
     ? docs({active:pcb,items:Array.from({length:20},(_,i)=>({...page,id:"p"+i})),total:21,next_offset:20})
-    : docs({active:page,items:[pcb],total:21,offset:20})});
+    : docs({active:pcb,items:[pcb],total:21,offset:20})});
   await named(app.root,"刷新目录").fire();
   await named(app.root,"下一页").fire();
-  assert.deepEqual(app.synced.map(r => [r.fullFirstPage,r.data.active.id]),[[true,pcb.id],[false,page.id]]);
+  assert.deepEqual(app.synced.map(r => [r.fullFirstPage,r.data.active.id]),[[true,pcb.id],[false,pcb.id]]);
+});
+
+test("a stale directory continuation cannot be displayed; manual refresh starts a fresh first page",async()=>{
+  const cached=docs({items:[page],total:2,next_offset:1});
+  const app=mount({cached,onCall:async args=>docs({items:[pcb],active:pcb,total:2,
+    offset:args.offset,snapshot_id:"b".repeat(64)})});
+  await named(app.root,"下一页").fire();
+  assert.equal(app.calls[0][1].args.expected_snapshot,cached.snapshot_id);
+  assert.equal(app.synced.length,0);
+  assert.match(cls(app.root,"pr-error").textContent,/不一致/);
+  await named(app.root,"刷新目录").fire();
+  assert.equal(app.calls[1][1].args.offset,0);
+  assert.equal(Object.hasOwn(app.calls[1][1].args,"expected_snapshot"),false);
+  assert.equal(app.synced[0].data.active.id,pcb.id);
 });
 
 test("after a failed first-page filter request refresh retries its entire submitted query", async () => {

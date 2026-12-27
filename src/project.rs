@@ -1,5 +1,5 @@
 //! List only documents belonging to the selected project. No navigation.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
@@ -7,34 +7,9 @@ use serde_json::{Value, json};
 
 use crate::catalog::Problem;
 use crate::editor::{self, CHANGED, INVALID_REPLY, Info, Target};
+use crate::outputs::sha256;
 
-const TREE: &str = r#"
-const active = () => eda.dmt_SelectControl.getCurrentDocumentInfo();
-const current = await active();
-const [boards, schematics, pages, pcbs] = await Promise.all([
-    eda.dmt_Board.getAllBoardsInfo(), eda.dmt_Schematic.getAllSchematicsInfo(),
-    eda.dmt_Schematic.getAllSchematicPagesInfo(), eda.dmt_Pcb.getAllPcbsInfo()
-]);
-const now = await active();
-if (current?.uuid !== now?.uuid || current?.tabId !== now?.tabId ||
-    current?.parentProjectUuid !== now?.parentProjectUuid ||
-    [boards,schematics,pcbs].some(rows => rows.some(x => x.parentProjectUuid !== uuid)))
-    return null;
-const row = (kind,x,parent_id) => ({kind,id:x.uuid,name:x.name,parent_id});
-const boardId = x => {
-    const matches = boards.filter(b => b.name === x.parentBoardName);
-    return matches.length === 1 ? matches[0].uuid : null;
-};
-return {
-    active_id: now?.parentProjectUuid === uuid ? (now.uuid ?? null) : null,
-    items: [
-        ...boards.map(x=>row("board",x,null)),
-        ...schematics.map(x=>row("schematic",x,boardId(x))),
-        ...pages.map(x=>row("page",x,x.parentSchematicUuid)),
-        ...pcbs.map(x=>row("pcb",x,boardId(x)))
-    ]
-};
-"#;
+const TREE: &str = include_str!("editor/project.js");
 
 #[derive(Clone, Copy, Deserialize, Serialize, schemars::JsonSchema, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
@@ -56,8 +31,11 @@ pub struct Documents {
     name: Option<String>,
     /// Exact document or board ID.
     id: Option<String>,
-    /// Exact parent ID. A page belongs to a schematic, a schematic or PCB to a board.
+    /// Exact parent ID. Pages belong to schematics. A schematic or PCB without a confirmed board has null parent_id.
     parent_id: Option<String>,
+    /// On continuation pass snapshot_id from the previous result. Binds the window, project, active document, full ordered directory and exact filters. Offset and limit may change. This does not check drawing content.
+    #[schemars(length(min = 64, max = 64), regex(pattern = "^[0-9a-f]{64}$"))]
+    expected_snapshot: Option<String>,
     /// Number of matching rows to skip.
     #[serde(default)]
     offset: u32,
@@ -82,6 +60,7 @@ struct Item {
 #[derive(Deserialize)]
 struct Tree {
     active_id: Option<String>,
+    active_kind: Option<Kind>,
     items: Vec<Item>,
 }
 
@@ -96,6 +75,17 @@ impl Documents {
             return Err(Problem {
                 code: "invalid_args",
                 message: "Use nonblank filters and a limit from 1 to 100.",
+            });
+        }
+        if self.expected_snapshot.as_deref().is_some_and(|id| {
+            id.len() != 64
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        }) {
+            return Err(Problem {
+                code: "invalid_args",
+                message: "Use the complete lowercase snapshot_id returned by project.documents.",
             });
         }
         Ok(())
@@ -114,28 +104,56 @@ impl Documents {
     }
 
     fn render(&self, info: Info, tree: Tree) -> Result<Value, Problem> {
-        let mut seen = HashSet::new();
+        let mut seen = HashMap::new();
         for row in &tree.items {
             if row.id.trim().is_empty()
                 || row.name.trim().is_empty()
-                || !seen.insert((row.kind, row.id.as_str()))
+                || seen.insert(row.id.as_str(), row.kind).is_some()
             {
                 return Err(INVALID_REPLY);
             }
         }
-        if tree.items.iter().any(|row| {
-            row.kind == Kind::Page
-                && !row
-                    .parent_id
-                    .as_deref()
-                    .is_some_and(|id| seen.contains(&(Kind::Schematic, id)))
-        }) {
-            return Err(INVALID_REPLY);
+        let mut children = HashSet::new();
+        for row in &tree.items {
+            match (row.kind, row.parent_id.as_deref()) {
+                (Kind::Page, Some(id)) if seen.get(id) == Some(&Kind::Schematic) => {}
+                (Kind::Schematic | Kind::Pcb, Some(id))
+                    if seen.get(id) == Some(&Kind::Board) && children.insert((id, row.kind)) => {}
+                (Kind::Board | Kind::Schematic | Kind::Pcb, None) => {}
+                _ => return Err(INVALID_REPLY),
+            }
         }
         let count = |kind| tree.items.iter().filter(|i| i.kind == kind).count();
         let active = tree.items.iter().find(|i| {
-            matches!(i.kind, Kind::Page | Kind::Pcb) && tree.active_id.as_ref() == Some(&i.id)
+            matches!(i.kind, Kind::Page | Kind::Pcb)
+                && tree.active_kind == Some(i.kind)
+                && tree.active_id.as_ref() == Some(&i.id)
         });
+        // Bind the returned directory, including off-page rows. This is not
+        // a document revision, a claim about drawings or a write token.
+        let snapshot = sha256(
+            &serde_json::to_vec(&(
+                "project-directory-v1",
+                &info,
+                active,
+                &tree.items,
+                self.kind,
+                &self.name,
+                &self.id,
+                &self.parent_id,
+            ))
+            .map_err(|_| INVALID_REPLY)?,
+        );
+        if self
+            .expected_snapshot
+            .as_deref()
+            .is_some_and(|s| s != snapshot)
+        {
+            return Err(Problem {
+                code: "directory_changed",
+                message: "The window, active document, project directory or filters changed. Start project.documents again at offset 0 without expected_snapshot.",
+            });
+        }
         let name = self.name.as_deref().map(str::to_lowercase);
         let matches = tree.items.iter().filter(|i| {
             self.kind.is_none_or(|k| k == i.kind)
@@ -155,7 +173,7 @@ impl Documents {
             .collect();
         let end = self.offset as usize + rows.len();
         Ok(json!({
-            "editor":info,"active":active,
+            "editor":info,"active":active,"snapshot_id":snapshot,
             "counts":{"boards":count(Kind::Board),"schematics":count(Kind::Schematic),
                 "pages":count(Kind::Page),"pcbs":count(Kind::Pcb)},
             "total":total,"offset":self.offset,"next_offset":(end<total).then_some(end),"items":rows
@@ -176,7 +194,7 @@ mod tests {
         }
     }
     fn tree() -> Tree {
-        serde_json::from_value(json!({"active_id":"a","items":[
+        serde_json::from_value(json!({"active_id":"a","active_kind":"page","items":[
            {"kind":"schematic","id":"s","name":"Demo"},
            {"kind":"page","id":"a","name":"P1","parent_id":"s"},
            {"kind":"page","id":"b","name":"P1","parent_id":"s"}
@@ -200,6 +218,60 @@ mod tests {
         assert_eq!(q.render(info(), tree()).unwrap()["total"], 0);
     }
     #[test]
+    fn directory_snapshot_binds_context_order_and_filters_but_not_paging() {
+        let mut q: Documents =
+            serde_json::from_value(json!({"project":"Demo","kind":"page","limit":1})).unwrap();
+        let first = q.render(info(), tree()).unwrap();
+        q.expected_snapshot = first["snapshot_id"].as_str().map(String::from);
+        q.offset = 1;
+        q.limit = 10;
+        q.validate().unwrap();
+        let next = q.render(info(), tree()).unwrap();
+        assert_eq!(next["items"][0]["id"], "b");
+        assert_eq!(next["snapshot_id"], first["snapshot_id"]);
+
+        let changed = |info, tree| {
+            assert_eq!(q.render(info, tree).unwrap_err().code, "directory_changed");
+        };
+        let mut window = info();
+        window.session = "another".into();
+        changed(window, tree());
+        let mut active = tree();
+        active.active_id = Some("b".into());
+        changed(info(), active);
+        let mut ordered = tree();
+        ordered.items.swap(1, 2);
+        changed(info(), ordered);
+        let mut hidden = tree();
+        hidden.items[0].name = "Renamed".into();
+        changed(info(), hidden);
+        q.name = Some("p1".into());
+        assert_eq!(
+            q.render(info(), tree()).unwrap_err().code,
+            "directory_changed"
+        );
+        q.expected_snapshot = Some("A".repeat(64));
+        assert_eq!(q.validate().unwrap_err().code, "invalid_args");
+    }
+    #[test]
+    fn active_requires_exact_kind_and_ids_are_unique_across_kinds() {
+        let q: Documents = serde_json::from_value(json!({"project":"Demo"})).unwrap();
+        let mut wrong = tree();
+        wrong.active_kind = Some(Kind::Pcb);
+        assert!(q.render(info(), wrong).unwrap()["active"].is_null());
+        let mut conflicting = tree();
+        conflicting.items.push(
+            serde_json::from_value(json!({
+                "kind":"pcb","id":"a","name":"PCB"
+            }))
+            .unwrap(),
+        );
+        assert_eq!(q.render(info(), conflicting), Err(INVALID_REPLY));
+        let mut bad = tree();
+        bad.items[0].parent_id = Some("a".into());
+        assert_eq!(q.render(info(), bad), Err(INVALID_REPLY));
+    }
+    #[test]
     fn missing_active_and_empty_projects_are_not_failures() {
         let q: Documents = serde_json::from_value(json!({"project":"Demo"})).unwrap();
         let page = q
@@ -207,6 +279,7 @@ mod tests {
                 info(),
                 Tree {
                     active_id: None,
+                    active_kind: None,
                     items: Vec::new(),
                 },
             )
