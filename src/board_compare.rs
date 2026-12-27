@@ -232,6 +232,13 @@ struct Footprint {
     id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     project_reference_verified: Option<bool>,
+    #[serde(
+        default,
+        rename = "project_metadata_owner",
+        deserialize_with = "changes::owner_digest",
+        skip_serializing_if = "Option::is_none"
+    )]
+    project_metadata_owner_sha256: Option<String>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -267,9 +274,18 @@ impl Observation {
             && self.parts.iter().all(|p| {
                 maybe(&p.designator)
                     && maybe(&p.unique_id)
-                    && p.footprint
-                        .as_ref()
-                        .is_none_or(|f| exact(&f.library_id) && exact(&f.id))
+                    && p.footprint.as_ref().is_none_or(|f| {
+                        exact(&f.library_id)
+                            && exact(&f.id)
+                            && f.project_metadata_owner_sha256
+                                .as_deref()
+                                .is_none_or(|owner| {
+                                    f.library_id == "project"
+                                        && digest(owner)
+                                        && (f.project_reference_verified == Some(true))
+                                            == (owner == sha256(b"project"))
+                                })
+                    })
                     && (!pcb || p.uid_in_netlist.is_none())
                     && (pcb || p.source_reference_agrees.is_none())
                     && (p.uid_in_netlist != Some(true) || p.unique_id.as_deref().is_some_and(exact))

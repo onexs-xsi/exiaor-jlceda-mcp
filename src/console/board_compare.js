@@ -52,6 +52,41 @@
       t.net_agree+t.net_differ+t.unverified===t.number_groups && t.both_empty<=t.net_agree &&
       t.net_agree+t.net_differ<=t.paired_terminals && t.paired_terminals<=t.number_groups;
   }
+  const marker={schematic:'原理图标记 project',pcb:'PCB 标记 project',neither:'两侧均未标记 project'};
+  const states={matches_other_reference:'工程库元数据两次匹配另一侧引用',
+    owner_differs:'工程库元数据两次报告不同的所属库',
+    unverified:'缺少两次一致的工程库元数据',not_applicable:'不满足工程别名核对条件'};
+  const groupCount=(b,names,n)=>Object.keys(names).every(k=>count(b?.[k])) &&
+    Object.keys(names).reduce((sum,k)=>sum+b[k],0)===n;
+  function aliasScope(m,scope,cross) {
+    const a=scope.footprint_alias;
+    if(a===undefined)return true;
+    if(!count(a?.pairs)||a.pairs!==(cross??0)||!count(scope.paired_components)||a.pairs>scope.paired_components||
+        !count(a.same_asset_id)||a.same_asset_id>a.pairs||
+        !groupCount(a.project_marker_side,marker,a.pairs)||!groupCount(a.metadata_state,states,a.pairs))return false;
+    const s=a.metadata_state, checked=a.pairs-s.not_applicable;
+    if(checked>a.same_asset_id||checked>a.pairs-a.project_marker_side.neither||
+        a.same_asset_id-checked>a.project_marker_side.neither)return false;
+    if(a.pairs){
+      m.facts.push(['跨库 · 同封装编号',a.same_asset_id],['元数据吻合',s.matches_other_reference]);
+      m.notes.push('跨库核对按器件对计数。工程库元数据与另一侧引用吻合 '+s.matches_other_reference+
+        ' 对，所属库不同 '+s.owner_differs+' 对，缺少证据 '+s.unverified+' 对，不满足条件 '+s.not_applicable+
+        ' 对。元数据吻合不能证明封装的几何或版本相同。');
+    }
+    return true;
+  }
+  function aliasLine(row,scope) {
+    const e=row.evidence, a=e?.footprint_alias, sch=row.schematic_value, pcb=row.pcb_value;
+    if(![sch?.library_id,sch?.id,pcb?.library_id,pcb?.id].every(text)||sch.library_id===pcb.library_id||
+        e?.matched_by!=='unique_id'||e.geometry_compared!==false||row.category!=='unknown'||a?.association_verified!==false||
+        a.same_asset_id!==(sch.id===pcb.id)||!Object.hasOwn(states,a.metadata_state))return null;
+    const side=sch.library_id==='project'?'schematic':pcb.library_id==='project'?'pcb':'neither';
+    const state=a.metadata_state, applicable=side!=='neither'&&a.same_asset_id;
+    if(a.project_marker_side!==side||!scope.project_marker_side[side]||!scope.metadata_state[state]||
+        (state==='not_applicable')===applicable||
+        a.metadata_observations!==(applicable&&state!=='unverified'?2:null))return null;
+    return [a.same_asset_id?'封装编号相同':'封装编号不同',marker[side],states[state]];
+  }
   function changeList(m,v,a) {
     const c=v.unfiltered_category_counts, scope=v.change_scope;
     if (!c || typeof c!=='object' || Array.isArray(c) || !Object.entries(c).every(([k,n])=>Object.hasOwn(categories,k) && count(n)) ||
@@ -77,8 +112,9 @@
         ' 项编号未知，'+t.incomplete_inventories+' 份端子清单不完整。');
     }
     const cross=v.unfiltered_status_counts?.footprint_namespace_differs;
+    if(!aliasScope(m,scope,cross))return null;
     if(count(cross) && cross)m.notes.push('全部记录中有 '+cross+' 项封装报告的库标识不同。尚不能据此判断需要换封装。');
-    m.headers=['位号 / 端子','分类与依据','原理图','PCB','网络声明 / 板源'];
+    m.headers=['位号 / 端子','分类与依据','原理图','PCB','网络与封装依据'];
     for (const r of v.items) {
       if (!text(r?.status) || !Object.hasOwn(changes,r.status) || !Object.hasOwn(categories,r.category) ||
           !c[r.category] || a.change_category!=null && a.change_category!==r.category ||
@@ -89,6 +125,11 @@
         const t=r.evidence?.terminal_evidence;
         if(!validTerminals(t)||t.number_groups>scope.terminal_evidence.number_groups)return null;
         nets.push('网名一致 '+t.net_agree+' · 不同 '+t.net_differ,'待核实 '+t.unverified+' · 含双空网 '+t.both_empty);
+      }
+      if(r.status==='footprint_namespace_differs' && scope.footprint_alias){
+        const detail=aliasLine(r,scope.footprint_alias);
+        if(!detail)return null;
+        nets.push(...detail);
       }
       const assignment=r.evidence?.pad_assignment;
       if(assignment)nets.push('板源 · '+(assignment.net==null?'未取得':assignment.net||'明确无网名'));

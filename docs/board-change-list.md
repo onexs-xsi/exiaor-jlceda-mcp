@@ -35,6 +35,21 @@
 
 ## 逐项核对
 
+### 跨库封装的两份引用
+
+在 `footprint_namespace_differs` 行，`evidence.footprint_alias` 单独列出封装编号与库元数据的证据。先看 `same_asset_id`（封装 ID 是否完全同值，区分大小写）和 `project_marker_side`（`schematic`、`pcb` 或 `neither`，指哪一侧声明了字面值 `project`）。两侧编号相同且一侧明确指向 `project` 时，只在该侧既有的当前工程封装查询中核对编号、类型与返回的库标识。
+
+| `metadata_state` | 可核对的内容 |
+|---|---|
+| `matches_other_reference` | 工程别名查询两次返回同一封装 ID、封装类型以及与另一侧声明完全相同的库标识。 |
+| `owner_differs` | 两次读取均满足相同的编号、类型与稳定性检查，但返回的库标识与另一侧声明不同。 |
+| `unverified` | 比较条件满足，但缺少两次可核对的元数据。例如捕获中没有此字段、读取未返回该类型，或该编号超出本次读取范围。 |
+| `not_applicable` | 两侧封装编号不同，或没有一侧使用 `project` 标记。 |
+
+前两种结果的 `metadata_observations` 为 2，其余为 `null`。全部这些行仍属 `unknown`，且 `association_verified` 为 `false`。原理图侧的数据来自捕获时刻，PCB 侧的数据来自对照时刻。此项没有比较封装几何或核实来源关系。筛选或翻页时可看 `change_scope.footprint_alias`：`pairs` 是按器件 UID 唯一配对且封装库声明不同的总对数，`same_asset_id` 统计其中封装 ID 相同的对数，另按 `project_marker_side` 和 `metadata_state` 分别计数。多个器件使用同一封装时各计一对。
+
+### 器件和端子候选
+
 | 候选 | 证据与解读 |
 |---|---|
 | `component_add_candidate` | 原理图网表有明确 UID 和位号，当前板的完整器件 UID 观察未见它。仍需人工核对该器件是否应转 PCB。 |

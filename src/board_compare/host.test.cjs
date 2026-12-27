@@ -54,6 +54,30 @@ test("a project clone can be corroborated only by exact local asset and library 
     assert.equal(r.observation.parts[0].footprint.project_reference_verified,undefined);
 });
 const header=(type,id,data)=>JSON.stringify({type,id})+"||"+JSON.stringify(data)+"|";
+test("the project marker captures only typed exact metadata twice, without reading another library or geometry",async()=>{
+    const {e}=scene(true),q={input:{...input,pcb_id:"pcb",include_footprints:true}};
+    const p=e.pcb_PrimitiveComponent.getAll()[0],calls=[];
+    e.pcb_PrimitiveComponent.getAll=()=>[p];
+    p.getState_Footprint=()=>({libraryUuid:"project",uuid:"fp"});
+    e.lib_LibrariesList={getProjectLibraryUuid:()=>"project"};
+    let next=()=>({uuid:"fp",libraryType:"4",libraryUuid:"owner-a",name:"unneeded"});
+    let geometryReads=0;
+    e.lib_Footprint={get:(id,lib)=>{calls.push([id,lib]);return next();},
+        getGeometry:()=>{geometryReads++;}};
+    let result=await compare(q,"project",e,scope);
+    assert.deepEqual(result.observation.parts[0].footprint,{library_id:"project",id:"fp",project_metadata_owner:{reported_id:"owner-a"}});
+    assert.deepEqual(calls,[["fp","project"],["fp","project"]]);
+    assert.doesNotMatch(JSON.stringify(result),/unneeded/);
+    for(const delta of [{uuid:"other"},{libraryType:2},{libraryType:undefined},{libraryUuid:" bad "}]) {
+        next=()=>({uuid:"fp",libraryType:4,libraryUuid:"owner-a",...delta});
+        result=await compare(q,"project",e,scope);
+        assert.ok(!Object.hasOwn(result.observation.parts[0].footprint,"project_metadata_owner"));
+    }
+    let round=0;
+    next=()=>({uuid:"fp",libraryType:4,libraryUuid:++round===1?"owner-a":"owner-b"});
+    assert.equal((await compare(q,"project",e,scope)).issue,"board_changed");
+    assert.equal(geometryReads,0);
+});
 const schPart=(designator,uid)=>({props:{Designator:designator,"Unique ID":uid},pinInfoMap:{p:{number:"01",net:"电源"}}});
 function scene(pcb=false){
     const doc={uuid:pcb?"pcb":"pg",tabId:"tab",documentType:pcb?3:1,parentProjectUuid:"project"};

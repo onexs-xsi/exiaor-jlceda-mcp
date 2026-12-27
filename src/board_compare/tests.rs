@@ -539,6 +539,121 @@ fn subset_scope_and_foreign_footprints_preserve_observed_terminal_evidence() {
 }
 
 #[test]
+fn project_alias_reports_only_typed_metadata_for_unique_cross_namespace_pairs() {
+    fn fp(library: &str, id: &str, owner: Option<&str>) -> Value {
+        let mut result = json!({"library_id":library,"id":id});
+        if let Some(owner) = owner {
+            result["project_metadata_owner"] = json!({"reported_id":owner});
+        }
+        result
+    }
+    let private_owner = "unlisted-owner";
+    let pairs = [
+        (
+            fp("project", "a", Some("declared")),
+            fp("declared", "a", None),
+            "matches_other_reference",
+            "schematic",
+        ),
+        (
+            fp("declared", "b", None),
+            fp("project", "b", Some(private_owner)),
+            "owner_differs",
+            "pcb",
+        ),
+        (
+            fp("declared", "c", None),
+            fp("project", "c", None),
+            "unverified",
+            "pcb",
+        ),
+        (
+            fp("one", "d", None),
+            fp("two", "d", None),
+            "not_applicable",
+            "neither",
+        ),
+        (
+            fp("project", "e", Some("declared")),
+            fp("declared", "E", None),
+            "not_applicable",
+            "schematic",
+        ),
+    ];
+    let mut schematic = Vec::new();
+    let mut pcb = Vec::new();
+    for (i, (a, b, _, _)) in pairs.iter().enumerate() {
+        let reference = format!("U{i}");
+        let uid = format!("uid-{i}");
+        let mut s = eco_part(true, &reference, &uid, json!([]));
+        let mut p = eco_part(false, &reference, &uid, json!([]));
+        s["footprint"] = a.clone();
+        p["footprint"] = b.clone();
+        schematic.push(s);
+        pcb.push(p);
+    }
+    let s = obs(false, json!(schematic));
+    let b = obs(true, json!(pcb));
+    assert!(s.valid(false) && b.valid(true));
+    let saved = serde_json::to_string(&b).unwrap();
+    assert!(!saved.contains(private_owner));
+    assert!(saved.contains(&sha256(private_owner.as_bytes())));
+    let restored: Observation = serde_json::from_str(&saved).unwrap();
+    assert!(restored.valid(true));
+    let mut q = change_query();
+    let report = changes::render(&s, &restored, &q);
+    assert!(!report.to_string().contains("project_metadata_owner"));
+    assert!(!report.to_string().contains(private_owner));
+    let summary = &report["change_scope"]["footprint_alias"];
+    assert_eq!(
+        summary,
+        &json!({"pairs":5,"same_asset_id":4,"project_marker_side":{"schematic":2,"pcb":2,"neither":1},
+        "metadata_state":{"matches_other_reference":1,"owner_differs":1,"unverified":1,"not_applicable":2}})
+    );
+    assert_eq!(
+        report["unfiltered_status_counts"]["footprint_namespace_differs"],
+        5
+    );
+    for (i, (_, _, state, side)) in pairs.iter().enumerate() {
+        q.designator = Some(format!("U{i}"));
+        q.paging.limit = 1;
+        let shown = changes::render(&s, &restored, &q);
+        let row = &shown["items"][0];
+        assert_eq!(&shown["change_scope"]["footprint_alias"], summary);
+        assert_eq!(row["category"], "unknown");
+        assert_eq!(row["evidence"]["geometry_compared"], false);
+        assert_eq!(
+            row["evidence"]["footprint_alias"],
+            json!({"same_asset_id":i!=4,"project_marker_side":side,
+            "metadata_state":state,"metadata_observations":(i<2).then_some(2),"association_verified":false})
+        );
+    }
+    let mut invalid = serde_json::to_value(&restored).unwrap();
+    invalid["parts"][1]["footprint"]["library_id"] = json!("another");
+    assert!(
+        !serde_json::from_value::<Observation>(invalid)
+            .unwrap()
+            .valid(true)
+    );
+}
+
+#[test]
+fn verified_same_project_reference_survives_legacy_capture_without_metadata() {
+    let mut a = eco_part(true, "U1", "uid", json!([]));
+    let mut b = eco_part(false, "U1", "uid", json!([]));
+    a["footprint"] = json!({"library_id":"project","id":"fp","project_reference_verified":true});
+    b["footprint"] = a["footprint"].clone();
+    b["footprint"]["project_metadata_owner"] = json!({"reported_id":"project"});
+    let s = obs(false, json!([a]));
+    let p = obs(true, json!([b]));
+    assert!(s.valid(false) && p.valid(true));
+    let report = changes::render(&s, &p, &change_query());
+    assert_eq!(report["change_scope"]["paired_components"], 1);
+    assert_eq!(report["change_scope"]["footprint_alias"]["pairs"], 0);
+    assert!(report["unfiltered_status_counts"]["footprint_reference_change_candidate"].is_null());
+}
+
+#[test]
 fn repeated_and_unknown_numbers_do_not_inflate_verified_pairs() {
     let mut blank = pin("", "", "physical_pad");
     blank["source_assignment"] = json!({"status":"unverified","number":null,"net":null});

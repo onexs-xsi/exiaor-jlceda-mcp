@@ -1,9 +1,114 @@
 //! Read-only interpretation of two bounded observations. Identity collisions stay grouped.
 use super::{
-    AssignmentStatus, ChangeCategory, Compare, Kind, Observation, Part, Pin, Scope, exact,
+    AssignmentStatus, ChangeCategory, Compare, Footprint, Kind, Observation, Part, Pin, Scope,
+    exact,
 };
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+
+// The editor projects the typed item's owner as a bounded ID. Only its digest
+// is kept in the capture; a restored capture already contains that digest.
+pub(super) fn owner_digest<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let value = Option::<Value>::deserialize(d)?;
+    match value {
+        None => Ok(None),
+        Some(Value::String(hash)) if super::digest(&hash) => Ok(Some(hash)),
+        Some(Value::Object(fields)) if fields.len() == 1 => {
+            let id = fields
+                .get("reported_id")
+                .and_then(Value::as_str)
+                .filter(|s| {
+                    (1..=128).contains(&s.len())
+                        && s.bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+                });
+            id.map(|s| Some(super::sha256(s.as_bytes())))
+                .ok_or_else(|| serde::de::Error::custom("invalid footprint metadata owner"))
+        }
+        _ => Err(serde::de::Error::custom(
+            "invalid footprint metadata evidence",
+        )),
+    }
+}
+
+fn public_footprint(fp: Option<&Footprint>) -> Value {
+    let Some(fp) = fp else {
+        return Value::Null;
+    };
+    let mut value = json!({"id":fp.id,"library_id":fp.library_id});
+    if let Some(verified) = fp.project_reference_verified {
+        value["project_reference_verified"] = json!(verified);
+    }
+    value
+}
+
+#[derive(Serialize)]
+struct AliasEvidence {
+    same_asset_id: bool,
+    project_marker_side: &'static str,
+    metadata_state: &'static str,
+    metadata_observations: Option<u8>,
+    association_verified: bool,
+}
+
+#[derive(Serialize)]
+struct AliasSummary {
+    pairs: usize,
+    same_asset_id: usize,
+    project_marker_side: BTreeMap<&'static str, usize>,
+    metadata_state: BTreeMap<&'static str, usize>,
+}
+
+impl Default for AliasSummary {
+    fn default() -> Self {
+        Self {
+            pairs: 0,
+            same_asset_id: 0,
+            project_marker_side: BTreeMap::from([("schematic", 0), ("pcb", 0), ("neither", 0)]),
+            metadata_state: BTreeMap::from([
+                ("matches_other_reference", 0),
+                ("owner_differs", 0),
+                ("unverified", 0),
+                ("not_applicable", 0),
+            ]),
+        }
+    }
+}
+
+impl AliasSummary {
+    fn observe(&mut self, sch: &Footprint, pcb: &Footprint) -> AliasEvidence {
+        let same_asset_id = sch.id == pcb.id;
+        let (side, pair) = if sch.library_id == "project" {
+            ("schematic", Some((sch, pcb)))
+        } else if pcb.library_id == "project" {
+            ("pcb", Some((pcb, sch)))
+        } else {
+            ("neither", None)
+        };
+        let (state, observations) = match pair.filter(|_| same_asset_id) {
+            None => ("not_applicable", None),
+            Some((alias, other)) => match &alias.project_metadata_owner_sha256 {
+                None => ("unverified", None),
+                Some(owner) if *owner == super::sha256(other.library_id.as_bytes()) => {
+                    ("matches_other_reference", Some(2))
+                }
+                Some(_) => ("owner_differs", Some(2)),
+            },
+        };
+        self.pairs += 1;
+        self.same_asset_id += usize::from(same_asset_id);
+        *self.project_marker_side.entry(side).or_default() += 1;
+        *self.metadata_state.entry(state).or_default() += 1;
+        AliasEvidence {
+            same_asset_id,
+            project_marker_side: side,
+            metadata_state: state,
+            metadata_observations: observations,
+            association_verified: false,
+        }
+    }
+}
 
 #[derive(Default)]
 struct Owners<'a> {
@@ -306,6 +411,7 @@ pub(super) fn render(s: &Observation, b: &Observation, q: &Compare) -> Value {
     }
     let mut paired_components = 0usize;
     let mut terminal_evidence = TerminalEvidence::default();
+    let mut footprint_alias = AliasSummary::default();
     for g in groups(s, b) {
         let id = Subject::from(&g, q.designator.as_deref());
         let collision = g.sch.len() > 1
@@ -369,7 +475,9 @@ pub(super) fn render(s: &Observation, b: &Observation, q: &Compare) -> Value {
                     && a.library_id == b.library_id
             });
         let mut namespace_slot = None;
-        if !owners_proven || a.footprint != z.footprint {
+        if !owners_proven
+            || a.footprint.as_ref().map(|f| &f.id) != z.footprint.as_ref().map(|f| &f.id)
+        {
             let (cat, status) = match (&a.footprint, &z.footprint) {
                 (Some(_), Some(_)) if owners_proven => {
                     ("candidate", "footprint_reference_change_candidate")
@@ -380,13 +488,22 @@ pub(super) fn render(s: &Observation, b: &Observation, q: &Compare) -> Value {
                 (Some(_), Some(_)) => ("unknown", "footprint_owner_unverified"),
                 _ => ("unknown", "footprint_unobserved"),
             };
+            let alias = a
+                .footprint
+                .as_ref()
+                .zip(z.footprint.as_ref())
+                .filter(|(sch, pcb)| sch.library_id != pcb.library_id)
+                .map(|(sch, pcb)| footprint_alias.observe(sch, pcb));
             let slot = out.items.len();
             out.row(&id, "component", cat, status, None, false, || {
+                let mut evidence = json!({"matched_by":"unique_id","geometry_compared":false});
+                if let Some(alias) = alias {
+                    evidence["footprint_alias"] = json!(alias);
+                }
                 (
-                    json!(a.footprint),
-                    json!(z.footprint),
-                    json!({
-                "matched_by":"unique_id","geometry_compared":false}),
+                    public_footprint(a.footprint.as_ref()),
+                    public_footprint(z.footprint.as_ref()),
+                    evidence,
                 )
             });
             if status == "footprint_namespace_differs" && out.items.len() > slot {
@@ -455,6 +572,6 @@ pub(super) fn render(s: &Observation, b: &Observation, q: &Compare) -> Value {
             "schematic_subset":subset,"schematic_omitted":s.omitted,"pads_part_table_present":b.pads_part_table,
             "opaque_pads_part_entries":b.opaque_part_entries,"subset_only":subset_only,
             "paired_components":paired_components,"unpaired_schematic_components":s.parts.len()-paired_components,
-            "unpaired_pcb_components":b.parts.len()-paired_components,"terminal_evidence":terminal_evidence,
+            "unpaired_pcb_components":b.parts.len()-paired_components,"terminal_evidence":terminal_evidence,"footprint_alias":footprint_alias,
             "footprint_geometry_compared":false,"unnumbered_mounting_holes_excluded":holes,"routed_copper_compared":false}})
 }

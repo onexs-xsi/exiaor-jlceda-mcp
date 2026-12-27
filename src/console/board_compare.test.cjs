@@ -37,6 +37,27 @@ test('跨库引用保留完整端子统计，不把范围声明说成漏件',()=
   assert.equal(result(id,{...reply,change_scope:{...change_scope,terminal_evidence:{...t,net_agree:3}}},request),null);
 });
 
+test('项目别名两次返回同一来源只供核对，不能升级为封装关联',()=>{
+  const footprint_alias={pairs:1,same_asset_id:1,project_marker_side:{schematic:1,pcb:0,neither:0},
+    metadata_state:{matches_other_reference:1,owner_differs:0,unverified:0,not_applicable:0}};
+  const change_scope={...scope,paired_components:1,footprint_alias};
+  const alias={same_asset_id:true,project_marker_side:'schematic',metadata_state:'matches_other_reference',
+    metadata_observations:2,association_verified:false};
+  const show=(patch={},counts=change_scope)=>{
+    const r={category:'unknown',kind:'component',status:'footprint_namespace_differs',schematic_designator:'U1',
+      schematic_value:{library_id:'project',id:'abc'},pcb_value:{library_id:'source',id:'abc'},
+      evidence:{matched_by:'unique_id',geometry_compared:false,footprint_alias:{...alias,...patch}}};
+    return result(id,{...v,items:[r],change_scope:counts,unfiltered_status_counts:{footprint_namespace_differs:1},
+      unfiltered_category_counts:{unknown:2}},{...a,change_category:'unknown'});
+  };
+  const m=show();
+  assert.match(m.rows[0][4].join(' '),/封装编号相同.*两次匹配/);
+  assert.match(m.notes.join(' '),/不能证明封装的几何/);
+  for(const patch of [{same_asset_id:false},{project_marker_side:'pcb'},{metadata_observations:1},
+      {association_verified:true},{metadata_state:'owner_differs'}])assert.equal(show(patch),null);
+  assert.equal(show({},{...change_scope,footprint_alias:{...footprint_alias,pairs:2}}),null);
+});
+
 test('变更清单不接纳可执行标记或跨类别行',()=>{
   assert.equal(result(id,{...v,change_scope:{...scope,executable:true}},a),null);
   assert.equal(result(id,v,{...a,change_category:'unknown'}),null);
