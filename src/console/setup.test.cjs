@@ -8,11 +8,18 @@ const name='exiaor-jlceda-mcp', executable="D:"+ "\\示例 目录\\Lab's (1)\\MC
 const info={name,executable,cli_path:'private-cli',version:'private-version'};
 
 function page(initial=info) {
-  const {window,root}=createDom(script,'setup.js');
+  const {window,root}=createDom(script+'\nwindow.testDocument=document;','setup.js');
+  const doc=window.testDocument;
   const element=(tag,css,text)=>{
     const node=new root.constructor(tag);
     if (css) node.className=css;
     if (text!==undefined) node.textContent=text;
+    if (tag==='input') {
+      node.focus=()=>{doc.activeElement=node;};
+      node.setSelectionRange=(start,end,direction)=>{
+        node.selectionStart=start;node.selectionEnd=end;node.selectionDirection=direction;
+      };
+    }
     return node;
   };
   const button=(caption,action,symbol,css)=>{
@@ -31,7 +38,9 @@ function page(initial=info) {
     window.renderSetupClient(root,data,{element,button,copyText});
   }
   render(initial);
-  return {root,copies,render,click:label=>named(root,label).fire()};
+  const key=()=>cls(root,'setup-key-input');
+  const edit=async value=>{key().value=value;await key().fire('input');};
+  return {root,copies,render,key,edit,doc,click:label=>named(root,label).fire()};
 }
 
 test('copy only the selected service configuration, with a literal command and one argument',async()=>{
@@ -79,4 +88,118 @@ test('missing or ambiguous executable paths never produce a copyable command',as
     await click('复制给 AI 的部署说明');
     assert.ok(copies.pop().includes('server.info'));
   }
+});
+
+test('one case-sensitive client key edits all three snippets and never changes the public prompt',async()=>{
+  const {root,copies,click,edit,render}=page();
+  const entry={command:executable,args:['serve']}, key='4-Private_Draft_7';
+  const instructions=new Map();
+  for(const label of ['通用 JSON','VS Code','Codex']) {
+    await click(label);
+    await click('复制给 AI 的部署说明');
+    instructions.set(label,copies.pop());
+  }
+  await edit(key);
+  for(const label of ['通用 JSON','VS Code','Codex']) {
+    await click(label);
+    assert.equal(cls(root,'setup-key-input').value,key);
+    assert.equal(copies.length,0);
+    await click('复制配置片段');
+    const text=copies.pop();
+    if (label==='Codex') {
+      assert.equal(text,'[mcp_servers.'+key+']\ncommand = '+JSON.stringify(executable)+'\nargs = ["serve"]');
+    } else {
+      assert.deepEqual(JSON.parse(text),label==='VS Code'
+        ? {servers:{[key]:{type:'stdio',...entry}}}
+        : {mcpServers:{[key]:entry}});
+    }
+    await click('复制给 AI 的部署说明');
+    const prompt=copies.pop();
+    assert.equal(prompt,instructions.get(label));
+    assert.match(prompt,/-ServiceName/);
+    assert.doesNotMatch(prompt,/4-Private|PRIVATE|示例|D:|private-|Lab's/);
+    assert.ok(!prompt.includes('-ServiceName '+key));
+    if (label==='Codex') {
+      assert.match(prompt,/原文.*unchanged/);
+      assert.match(prompt,/仅有整行注释|只有整行注释/);
+      assert.match(prompt,/无需 Python/);
+      assert.match(prompt,/改动.*-Python.*3\.11/);
+    } else {
+      assert.ok(!prompt.includes('-Python'));
+    }
+  }
+  render({...info,name:key}); // A client alias can never authenticate the executable.
+  assert.equal(findAll(root,n=>n.textContent==='复制配置片段').length,0);
+  await click('复制给 AI 的部署说明');
+  assert.equal(copies.pop(),instructions.get('Codex'));
+  const moved='E:'+'\\New\\MCP.exe';
+  render({...info,executable:moved});
+  assert.equal(cls(root,'setup-key-input').value,key);
+  await click('复制配置片段');
+  assert.equal(copies.pop(),'[mcp_servers.'+key+']\ncommand = '+JSON.stringify(moved)+'\nargs = ["serve"]');
+  await click('恢复默认');
+  assert.equal(cls(root,'setup-key-input').value,name);
+  await click('复制配置片段');
+  assert.ok(copies.pop().startsWith('[mcp_servers.'+name+']\n'));
+  assert.equal(page().key().value,name);
+});
+
+test('invalid client keys clear the live command and block stale or injected copies',async()=>{
+  const {root,copies,click,edit,render,key}=page();
+  for(const value of ['', ' ', ' leading','trailing ', '-a','_a','a b','a.b','a/b','a\\b',
+    'a'.repeat(33),'_','中文','９abc','a\n','a\t','a]#','a"+x','%USER%','__proto__',
+    'constructor','PROTOTYPE','tOsTrInG','toLocaleString','valueOf','HasOwnProperty',
+    'isPrototypeOf','PROPERTYISENUMERABLE']) {
+    await edit(value);
+    assert.equal(key().value,value);
+    assert.equal(key().attributes.get('aria-invalid'),'true');
+    assert.ok(cls(root,'setup-key-help').textContent);
+    assert.equal(cls(root,'setup-snippet').textContent,'');
+    assert.equal(named(root,'复制配置片段').disabled,true);
+    assert.equal(copies.length,0);
+  }
+  await click('Codex');
+  render(info);
+  assert.equal(named(root,'复制配置片段').disabled,true);
+  assert.equal(key().value,'PROPERTYISENUMERABLE');
+  await click('复制给 AI 的部署说明');
+  const publicText=copies.pop();
+  assert.doesNotMatch(publicText,/PROPERTYISENUMERABLE|private-|示例/);
+  for(const value of ['9','Z','a'.repeat(32),'Keep-This_1','prototype-extra']) {
+    await edit(value);
+    assert.equal(named(root,'复制配置片段').disabled,false);
+    assert.equal(key().attributes.get('aria-invalid'),'false');
+    await click('复制配置片段');
+    assert.ok(copies.pop().startsWith('[mcp_servers.'+value+']\n'));
+  }
+  key().value='unannounced invalid';
+  await click('复制配置片段');
+  assert.equal(copies.length,0);
+  assert.equal(named(root,'复制配置片段').disabled,true);
+  await click('恢复默认');
+  assert.equal(key().value,name);
+  assert.equal(named(root,'复制配置片段').disabled,false);
+});
+
+test('a self-check preserves draft and selection without taking focus back from another control',async()=>{
+  const {root,copies,render,edit,key,doc}=page(null);
+  await edit('Review_03');
+  const old=key();
+  old.focus();
+  old.setSelectionRange(1,6,'backward');
+  render(info);
+  await Promise.resolve();
+  assert.notEqual(key(),old);
+  assert.equal(doc.activeElement,key());
+  assert.equal(key().value,'Review_03');
+  assert.deepEqual([key().selectionStart,key().selectionEnd,key().selectionDirection],[1,6,'backward']);
+  await edit('Review_04');
+  assert.equal(doc.activeElement,key());
+  render(info);
+  const other=named(root,'Codex');
+  doc.activeElement=other;
+  await Promise.resolve();
+  assert.equal(doc.activeElement,other);
+  assert.equal(key().value,'Review_04');
+  assert.equal(copies.length,0);
 });

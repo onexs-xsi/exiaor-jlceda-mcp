@@ -157,6 +157,11 @@ nav .glyph { width:19px; height:19px; }
 .setup .setup-clients { display:flex; flex-wrap:wrap; gap:4px; padding:4px; margin:14px 0; background:var(--canvas); border-radius:11px; }
 .setup .setup-clients button { flex:1 1 95px; padding:6px 8px; color:var(--muted); background:transparent; border-color:transparent; }
 .setup .setup-clients [aria-pressed=true] { color:var(--accent-dark); border-color:var(--line); background:var(--paper); box-shadow:0 1px 3px #143e3612; }
+.setup .setup-key { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:10px; }
+.setup .setup-key-input { width:100%; padding:7px 10px; }
+.setup .setup-key-input[aria-invalid=true] { border-color:var(--danger); }
+.setup .setup-key-help { color:var(--muted); margin:5px 0 14px; font-size:.83rem; }
+.setup .setup-key-help.bad { color:var(--danger); }
 .setup .setup-target { font-size:.92rem; overflow-wrap:anywhere; }
 .setup .setup-actions { display:flex; flex-wrap:wrap; gap:10px; }
 .setup .setup-instructions { margin:16px 0; padding-top:14px; border-top:1px solid var(--line); }
