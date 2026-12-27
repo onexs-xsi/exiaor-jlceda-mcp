@@ -18,6 +18,7 @@
   const operations = {
     ...structureNames,
     create_project_device:"新建工程库器件",
+    place_project_device:"放置工程库器件",
     link_project_device:"关联工程库器件",
     connect_pins:"按脚号接线",add_graphics:"批量添加图形",save_pages:"核对并保存多个图页",
     save_active:"保存当前文档",save_reopen:"保存并重开核对",save_close:"保存并关闭",
@@ -412,6 +413,15 @@
         ui.go('tools',{id:'operation.recheck',args:{project,project_id,window_id,document_id,plan_id:reply.plan_id}});
       });
       details.append(check);
+      if(['create_project_device','link_project_device'].includes(intent.operation)){
+        const inspect=button('复查自建器件','rec-text-btn','search',()=>{
+          const now=currentChoice(inspect,reply,snapshot);
+          if(!now||now.page_id!==intent.page_id||now.window_id!==intent.window_id)return;
+          const {project,project_id,window_id,page_id}=now;
+          ui.go('tools',{id:'parts.creation_status',args:{project,project_id,window_id,page_id,plan_id:reply.plan_id}});
+        });
+        details.append(inspect,note('文档对照只能检查活动图页。单独复查工程库可核对当前定义和器件关联，不改变原回执。'));
+      }
     }
 
     function receipt(reply,snapshot) {

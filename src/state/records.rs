@@ -331,6 +331,9 @@ fn confirmed(intent: &Value, result: &Value) -> bool {
     if intent["operation"] == "link_project_device" {
         return crate::parts::library_link::consistent(intent, result);
     }
+    if intent["operation"] == "place_project_device" {
+        return crate::parts::library_place::consistent(intent, result);
+    }
     if crate::structure::is_operation(intent) {
         return crate::structure::consistent(intent, result);
     }

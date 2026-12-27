@@ -2,6 +2,7 @@
   'use strict';
   const structure = typeof window==='undefined' ? require('./outcomes.js').structureEvidence : window.structureEvidence;
   const libraryCreate=typeof window==='undefined'?require('./library_create.js'):window.libraryCreate;
+  const libraryPlace=typeof window==='undefined'?require('./library_place.js'):window.libraryPlace;
   const libraryLink=typeof window==='undefined'?require('./library_link.js'):window.libraryLink;
   const pageSave = typeof window==='undefined' ? require('./save_pages.js') : window.savePages;
   const interrupted = typeof window==='undefined' ? require('./outcomes.js').interruptedReplacements : window.interruptedReplacements;
@@ -15,6 +16,8 @@
     'parts.select':'按条件筛选候选器件','parts.binding':'核对符号与封装编号',
     'parts.compare':'比较系统库候选器件',
     'parts.create_preview':'预览自建器件','parts.create_apply':'写入工程库自建器件',
+    'parts.creation_status':'复查自建器件',
+    'parts.place_preview':'预览放置自建器件','parts.place_apply':'写入自建器件放置',
     'parts.link_preview':'关联现有符号和封装','parts.link_apply':'写入关联器件',
     'editor.save_scope': '检查保存范围',
     'editor.save': '保存并核对文档',
@@ -66,6 +69,7 @@
   const channels = { cli: '桌面 EDA', file: '文件工程', local: '本机服务' };
   const destinations = {
     'parts.create_preview':'parts.create_apply',
+    'parts.place_preview':'parts.place_apply',
     'parts.link_preview':'parts.link_apply',
     'editor.save_scope':'editor.save', 'editor.review_pages':'editor.save_pages',
     'schematic.preview': 'schematic.apply', 'pcb.preview': 'pcb.apply',
@@ -251,6 +255,7 @@
     if (id === 'editor.view' && args?.change?.kind==='set_selection') return '将替换当前选中集合，现有选择可能先被清空。';
     if (id === 'editor.navigate') return '更改桌面 EDA 的活动标签，打开文档时可能增加标签。';
     if (id==='parts.create_apply') return '将在当前工程库创建或续建符号、顶层贴片封装与器件，打开并请求保存待写入的库标签。每一步都可能立即生效。活动页备份无法撤销工程库修改。不会放置或保存图页，部分完成后请先查看回执。';
+    if (id==='parts.place_apply') return '将在当前图页放置一个已核实的自建器件，核对全部引脚和库关联。写前备份该图页，不自动接线或显式保存。';
     if (id==='parts.link_apply') return '将复用两个已核实的库图形，仅在当前工程库新建器件。操作可能立即生效，图页备份不能撤销器件创建。不会修改原有图形、放置实例或保存图页。';
     if (id === 'project.page_apply' && args?.request?.kind==='reorder_pages') return '将按所列的完整顺序调整图页。';
     if (id==='project.structure_apply') {
@@ -629,11 +634,12 @@
     // 预览可补入服务默认值，或省略空的可选项，但不能改动已指定的目标或操作。
     if (id==='project.structure_preview' && !structure?.preview(result,submitted)) return null;
     if (id==='parts.create_preview' && !libraryCreate?.preview(result,submitted)) return null;
+    if (id==='parts.place_preview' && !libraryPlace?.preview(result,submitted)) return null;
     if (id==='parts.link_preview' && !libraryLink?.preview(result,submitted)) return null;
     if (id==='schematic.preview' && submitted?.expected_revision!=null &&
         (typeof submitted.expected_revision!=='string' || !/^[a-f0-9]{64}$/.test(submitted.expected_revision) ||
           result.revision!==submitted.expected_revision))return null;
-    if (id!=='parts.create_preview' && id!=='parts.link_preview' && (id === 'pcb.preview' ? !matchesPcbPreview(result, submitted) : !sameValues(submitted, result.request, true))) return null;
+    if (id!=='parts.create_preview' && id!=='parts.place_preview' && id!=='parts.link_preview' && (id === 'pcb.preview' ? !matchesPcbPreview(result, submitted) : !sameValues(submitted, result.request, true))) return null;
     return { id: destinations[id], args: { request: result.request, plan_id: result.plan_id } };
   }
 
@@ -676,7 +682,7 @@
     const request = submitted.request;
     const initial = { plan_id: plan };
     // A stale plan may fail before registration or after a recorded host rejection.
-    const desktop = ['editor.save','editor.save_pages','project.page_apply','project.structure_apply','schematic.apply','pcb.apply','parts.create_apply','parts.link_apply'].includes(id);
+    const desktop = ['editor.save','editor.save_pages','project.page_apply','project.structure_apply','schematic.apply','pcb.apply','parts.create_apply','parts.place_apply','parts.link_apply'].includes(id);
     if (desktop && failed && !result.notSent && result.code==='stale_plan') return {view:'records',initial};
     if (id==='editor.save_pages') {
       const ok=failed ? !result.notSent && (!result.code || ['outcome_unknown','save_failed','plan_consumed','cli_timeout'].includes(result.code))
@@ -696,6 +702,8 @@
     }
     if (result.plan_id !== plan || result.code) return null;
     if (id==='parts.link_apply')return libraryLink?.receipt(result,submitted)?
+      {view:'records',initial:{...initial,project_id:request.project_id}}:null;
+    if (id==='parts.place_apply')return libraryPlace?.receipt(result,submitted)?
       {view:'records',initial:{...initial,project_id:request.project_id}}:null;
     if (id==='parts.create_apply')return libraryCreate?.receipt(result,submitted)?
       {view:'records',initial:{...initial,project_id:request.project_id}}:null;
@@ -1511,6 +1519,21 @@
               return;
             }
             if(id==='board.capture_schematic') window.boardCompare?.remember(response,data);
+            if(id==='parts.create_apply'||id==='parts.link_apply'){
+              const next=libraryPlace?.target(response,data,ui.context());
+              if(next){
+                const place=button('预览放置自建器件',()=>{
+                  if(!valid()||busy||place.parentNode!==actions)return;
+                  try{
+                    if(!sameValues(readArgs(false),data) ||
+                        !sameValues(libraryPlace.target(response,data,ui.context()),next))
+                      throw new Error('创建回执、工程窗口或图页已变化，请重新核对。');
+                    detail(next.id,'',next.args);
+                  }catch(e){place.disabled=true;message.textContent=errorText(e);}
+                },'tool-link');
+                actions.append(place);
+              }
+            }
             if (wiringContext) {
               const request=()=>{
                 if(!sameValues(wiringContext,moduleContext()) || !sameValues(readArgs(false),data) ||

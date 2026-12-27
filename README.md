@@ -585,6 +585,10 @@ $target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
 
 已有符号和封装时，用 [工程库关联](docs/project-library-link.md) 核对两份原文、几何和端子编号。通过 `parts.link_preview` 和 `parts.link_apply` 只创建新器件，保留原有定义。
 
+已在同一窗口核实的创建或关联回执可用于[放置自建器件](docs/project-library-placement.md)。用 `parts.place_preview` 查看引脚位置，确认后再用 `parts.place_apply` 放置一个实例，不要求供应商料号。
+
+用 `parts.creation_status` [复查自建器件](docs/project-library-recheck.md)，可在原工程窗口和活动页按原计划号核对三类对象、两项关联和端子对应。当前观察会单独显示，不改写原回执。
+
 通过已打开工程的桌面 CLI 访问系统器件库，在线查询可能联系器件库服务。以下两个入口使用 `eda_read`，不会写入个人库或放置元件。另可通过 [库和实例查询](docs/parts-and-report.md) 核实工程器件、符号、封装，或用 `parts.compare` 比较两件候选。
 
 ```json

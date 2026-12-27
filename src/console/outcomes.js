@@ -1,6 +1,6 @@
 (() => {
   'use strict';
-  const editors = ['editor.save','editor.save_pages','project.page_apply','project.structure_apply', 'schematic.apply', 'pcb.apply','parts.create_apply','parts.link_apply'];
+  const editors = ['editor.save','editor.save_pages','project.page_apply','project.structure_apply', 'schematic.apply', 'pcb.apply','parts.create_apply','parts.place_apply','parts.link_apply'];
   const projects = ['file.create', 'file.design', 'file.apply', 'file.wiring', 'file.board_apply','file.batch_apply','file.board_batch_apply'];
   const exports = ['schematic.report','file.export', 'schematic.export', 'pcb.export'];
   const supported = ['review.drc_capture','file.manifest','editor.review_pages','editor.navigate','editor.view',...editors, ...projects, ...exports];
@@ -962,6 +962,7 @@
     const card=id==='project.structure_preview'?structurePreview(value,submitted):
       text(value.code) ? failure(id,value,submitted) : id==='project.structure_apply'?structureReceipt(value,submitted,preview):
       id==='parts.create_apply'? window.libraryCreate?.receipt(value,submitted):
+      id==='parts.place_apply'? window.libraryPlace?.receipt(value,submitted):
       id==='parts.link_apply'? window.libraryLink?.receipt(value,submitted):
       id==='editor.review_pages' ? groupReview(value,submitted) : ['editor.navigate','editor.view'].includes(id) ?
       workspace(id,value,submitted) : editors.includes(id) ? desktop(id,value,submitted) :

@@ -89,6 +89,8 @@ fn markup() -> String {
         include_str!("console/library_results.js"),
         include_str!("console/library_create.js"),
         include_str!("console/library_link.js"),
+        include_str!("console/library_place.js"),
+        include_str!("console/library_recheck.js"),
         include_str!("console/design_evidence.js"),
         include_str!("console/substitution_batch.js"),
         include_str!("console/asset_results.js"),

@@ -573,6 +573,15 @@ impl Capability {
             | "create_project_device"
             | "create_project_library_device"
             | "custom_project_device" => &["parts.create_preview", "parts.create_apply"],
+            "工程库复查"
+            | "只读核查工程库器件"
+            | "自建器件复核"
+            | "复查自建器件"
+            | "器件关联复查"
+            | "project_device_status" => &["parts.creation_status"],
+            "放置自建器件" | "自建器件放置" | "自建器件上图" | "place_custom_device" => {
+                &["parts.place_preview", "parts.place_apply"]
+            }
             "关联现有符号和封装" => &["parts.link_preview"],
             "关联工程库器件"
             | "关联器件"
@@ -996,6 +1005,9 @@ mod tests {
             ("按条件筛选候选器件", "parts.select"),
             ("核对符号与封装编号", "parts.binding"),
             ("预览自建器件", "parts.create_preview"),
+            ("复查自建器件", "parts.creation_status"),
+            ("预览放置自建器件", "parts.place_preview"),
+            ("写入自建器件放置", "parts.place_apply"),
             ("关联现有符号和封装", "parts.link_preview"),
             ("写入关联器件", "parts.link_apply"),
             ("写入工程库自建器件", "parts.create_apply"),

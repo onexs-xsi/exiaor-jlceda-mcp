@@ -13,6 +13,7 @@
   const applies = {
     'parts.create_apply':'parts.create_preview',
     'parts.link_apply':'parts.link_preview',
+    'parts.place_apply':'parts.place_preview',
     'editor.save':'editor.save_scope','editor.save_pages':'editor.review_pages',
     'schematic.apply': 'schematic.preview', 'project.page_apply': 'project.page_preview',
     'project.structure_apply': 'project.structure_preview',
@@ -31,13 +32,13 @@
   });
 
   // 桌面目标、查询和导出。
-  add([pageTools, boardTools, 'editor.info editor.map editor.viewport editor.tabs editor.selection editor.navigate editor.view editor.save_scope editor.review_pages operation.recheck project.documents project.page_preview project.structure_preview parts.search parts.inspect parts.create_preview parts.link_preview',
+  add([pageTools, boardTools, 'editor.info editor.map editor.viewport editor.tabs editor.selection editor.navigate editor.view editor.save_scope editor.review_pages operation.recheck project.documents project.page_preview project.structure_preview parts.search parts.inspect parts.create_preview parts.creation_status parts.place_preview parts.link_preview',
     'schematic.module schematic.connections schematic.substitution_batch schematic.preview schematic.export schematic.report pcb.preview pcb.export pcb.route pcb.route_pads pcb.route_group pcb.route_pair pcb.placement pcb.arrange board.capture_schematic board.compare_netlist review.drc_capture parts.compare parts.select parts.binding parts.libraries parts.assets parts.asset'].join(' '), {
     project: ['桌面工程名称', '填写用户已打开的可见窗口中的完整工程名。重名时带上窗口标识。'],
     window_id: ['窗口标识', '从 editor.windows 或上次核验结果复制完整标识。切换窗口或模式后请重新查询。'],
     project_id: ['桌面工程标识', '使用工程文档目录中的工程 UUID，名称与标识须指向同一工程。']
   });
-  add(pageTools + ' schematic.module schematic.connections schematic.substitution_batch schematic.preview schematic.export schematic.report project.page_preview parts.create_preview parts.link_preview', {
+  add(pageTools + ' schematic.module schematic.connections schematic.substitution_batch schematic.preview schematic.export schematic.report project.page_preview parts.create_preview parts.creation_status parts.place_preview parts.link_preview', {
     page_id: ['当前图页标识', '填写桌面当前活动原理图页的 UUID，用于核对操作前的目标。']
   });
   add(boardTools + ' pcb.preview pcb.export pcb.route pcb.route_pads pcb.route_group pcb.route_pair pcb.placement pcb.arrange', {
@@ -288,6 +289,15 @@
     designator:['位号模板','1 至 8 个大写字母加问号，例如 U?。'],
     supplier_part:['供应商料号','选填已确认的 C 编号，不核实供应商目录。']
   });
+  add('parts.place_preview',{
+    creation_plan_id:['创建或关联计划号','使用本机已核实的 parts.create_apply 或 parts.link_apply 回执，须在原工程窗口内。'],
+    x:['原点 X（10 mil）','在活动原理图页上定位，支持半格。'],
+    y:['原点 Y（10 mil）','在活动原理图页上定位，支持半格。'],
+    rotation:['旋转角度（°）','按 90 度的倍数旋转，默认 0。'],
+    mirror:['镜像','默认不镜像，请对照引脚坐标。'],
+    expected_revision:['预期图页修订','选填，若与当前目标页不同则停止。']
+  });
+  add('parts.creation_status',{plan_id:['创建或关联计划号','填入本机原创建或关联回执的完整计划号。仅查询，不改变原操作状态。']});
   add('parts.create_preview',{
     continue_plan_id:['续建所依据的计划号','首次创建请留空。中断后先核对操作记录与原工程库。保留原始参数，填入最近一次可核对的中断计划号。'],
     library_id:['工程库标识','从当前工程的库列表取得 project，仅接受这一工程库。'],
