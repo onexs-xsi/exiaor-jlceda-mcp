@@ -99,7 +99,7 @@ impl Class {
                 // Previews can bind plans and destinations. A future read
                 // capability never becomes concurrent by namespace alone.
                 let expected = match id {
-                    "server.info" => Channel::Local,
+                    "server.info" | "parts.layout" => Channel::Local,
                     "file.inspect"
                     | "file.records"
                     | "file.verify"
@@ -392,6 +392,7 @@ mod tests {
             let independent = matches!(
                 cap.id,
                 "server.info"
+                    | "parts.layout"
                     | "file.inspect"
                     | "file.records"
                     | "file.verify"

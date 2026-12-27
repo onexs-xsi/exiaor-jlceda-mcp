@@ -21,6 +21,7 @@
     'board.eco_preview':'预览 PCB 单项变更','board.eco_apply':'写入 PCB 单项变更',
     'parts.select':'按条件筛选候选器件','parts.binding':'核对符号与封装编号',
     'parts.compare':'比较系统库候选器件',
+    'parts.layout':'生成贴片器件端子表',
     'parts.create_preview':'预览自建器件','parts.create_apply':'写入工程库自建器件',
     'parts.creation_status':'复查自建器件',
     'parts.placement_status':'复查放置实例',
@@ -1389,7 +1390,7 @@
             id==='editor.save_scope'?pageContext:id.startsWith('board.')?boardContext:moduleContext;
           const selected=(reviewing || savingPages)?pageContext():null;
           let offered=null, reviewedPlan=null;
-          const choices = ['board.compare_netlist','board.eco_review','parts.search','parts.inspect','parts.libraries','parts.assets','parts.asset','parts.instance','parts.compare','parts.select','parts.binding','file.connections','schematic.page','pcb.inspect','editor.tabs','editor.windows','editor.selection','editor.save_scope'].includes(id) ? {
+          const choices = ['parts.layout','board.compare_netlist','board.eco_review','parts.search','parts.inspect','parts.libraries','parts.assets','parts.asset','parts.instance','parts.compare','parts.select','parts.binding','file.connections','schematic.page','pcb.inspect','editor.tabs','editor.windows','editor.selection','editor.save_scope'].includes(id) ? {
             args:data, context:choiceContext(),endpoints,
             current:() => valid() && !busy && sameValues(readArgs(false),data) ? choiceContext() : null,
             open:next => {

@@ -502,6 +502,7 @@
   function model(action, v, submitted) {
     const id = typeof action === 'string' ? action : action?.id;
     if (id==='schematic.substitution_batch') return globalThis.batchSubstitution?.model(v,submitted)??null;
+    if (id==='parts.layout') return globalThis.libraryPattern?.model(v,submitted)??null;
     if (id==='parts.create_preview') return globalThis.libraryCreate?.preview(v,submitted)??null;
     if (id==='board.import_preview') return globalThis.nativeEco?.preview(v,submitted)??null;
     if (id==='board.eco_preview') return globalThis.boardEco?.preview(v,submitted)??null;
@@ -651,6 +652,7 @@
       }
       for (const n of m.warnings) block.append(element('div', 'rs-warning', n));
       for (const n of m.notes) block.append(element('div', 'rs-note', n));
+      if(action==='parts.layout')window.libraryPattern?.attach(block,value,submitted,choices);
       if(action==='pcb.route_pair')window.routePair?.attach(block,value,submitted);
       if(action==='board.compare_netlist')window.boardEco?.attach(block,value,submitted,choices);
       if(action==='board.eco_review')window.boardEcoReview?.attach(block,value,submitted,choices);

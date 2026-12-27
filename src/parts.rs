@@ -15,6 +15,7 @@ pub use binding::Binding;
 pub use compare::Compare;
 pub use instance::Instance;
 pub use library::{Asset, Assets, Libraries};
+pub use library_create::LibraryPattern;
 pub use select::Select;
 
 use std::collections::BTreeSet;

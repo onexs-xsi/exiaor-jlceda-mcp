@@ -1001,6 +1001,21 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "advice",
             ],
         ),
+        entry::<crate::parts::LibraryPattern>(
+            "parts.layout",
+            Channel::Local,
+            "Generate one local symbol and rectangular top SMD pad layout. Choose dual_wrap, dual_pairs or quad, supply integer pins_per_side and decimal strings in mm for pitch, opposite row gaps and pad sizes. Only quad takes gap_y_mm. The optional center EP needs both dimensions. Return design with symbol geometry in 10 mil and pads in mil on a 0.001 mil grid. Review names, electrical types and dimensions before using this design with parts.create_preview. No editor, library access, files or write plan.",
+            "local package layout terminal array top SMD mm EP quad QFN QFP dual wrap pairs IC 生成端子表 封装参数 双排贴片 双排连接器 四边贴片 四边封装 焊盘阵列 间距换算 毫米焊盘 中心焊盘",
+            &[
+                "pattern",
+                "terminal_count",
+                "units",
+                "design",
+                "applied",
+                "saved",
+                "scope",
+            ],
+        ),
         entry::<crate::parts::library_create::Preview>(
             "parts.create_preview",
             Channel::Cli,

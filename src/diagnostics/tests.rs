@@ -86,6 +86,27 @@ fn feature_entry_modules_have_reviewed_diagnostic_groups() {
         ("src", include_str!("../main.rs")),
         ("src/edit", include_str!("../edit.rs")),
         ("src/parts", include_str!("../parts.rs")),
+        (
+            "src/parts/library_create",
+            include_str!("../parts/library_create.rs"),
+        ),
+        (
+            "src/parts/library_place",
+            include_str!("../parts/library_place.rs"),
+        ),
+        ("src/board_compare", include_str!("../board_compare.rs")),
+        (
+            "src/board_compare/eco",
+            include_str!("../board_compare/eco.rs"),
+        ),
+        (
+            "src/board_compare/eco/evidence",
+            include_str!("../board_compare/eco/evidence.rs"),
+        ),
+        (
+            "src/board_compare/review",
+            include_str!("../board_compare/review.rs"),
+        ),
         ("src/export", include_str!("../export.rs")),
         ("src/pcb", include_str!("../pcb.rs")),
         ("src/pcb/pad_route", include_str!("../pcb/pad_route.rs")),

@@ -581,7 +581,7 @@ $target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
 
 用 [候选选型](docs/parts-selection.md) 的 `parts.select` 比较系统库中 1～8 件指定器件。将硬性条件和偏好分开列出，规格支持单位、区间和公差。用 [工程库编号核对](docs/parts-binding.md) 的 `parts.binding` 检查已有符号各单元与同库封装的编号关系。两项均为只读查询。
 
-要[自建工程库器件](docs/project-library.md)，从活动图页读取 `parts.libraries`，选择当前工程库。用 `parts.create_preview` 编辑引脚与矩形贴片焊盘。焊盘可用 0.001 mil 网格，中控台可按常用双列脚距带入中心坐标。确认后再用 `parts.create_apply` 按编号新建并关联符号、封装和器件。每一步都可能立即保存到工程库。只备份活动页，部分完成时须先按回执核查已有对象。
+要[自建工程库器件](docs/project-library.md)，可以先用 `parts.layout` 在本机按毫米生成双排或四边贴片器件的端子表，支持独立 EP。用 `parts.libraries` 核对活动图页的工程库，填写名称，核实引脚用途，再将 `design` 中的参数交给 `parts.create_preview`。中控台可联动查看符号与 0.001 mil 网格的焊盘。确认后再用 `parts.create_apply` 按编号新建并关联符号、封装和器件。每一步都可能立即保存到工程库。只备份活动页，部分完成时须先按回执核查已有对象。
 
 已有符号和封装时，用 [工程库关联](docs/project-library-link.md) 核对两份原文、几何和端子编号。通过 `parts.link_preview` 和 `parts.link_apply` 只创建新器件，保留原有定义。
 
@@ -650,7 +650,7 @@ $target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
 
 ### 从焊盘查到路径
 
-两颗同网焊盘之间存在障碍时，用 [焊盘间路径避障](docs/pcb-routing.md) 的 `pcb.route_pads`。同层用 `path="avoid"`。允许信号层之间换层时用 `path="avoid_layers"`，在 `multilayer` 指定可用层、终点层、过孔尺寸和数量上限。两种搜索都要给出 `min_foreign_copper_gap_mil`。多网用 `pcb.route_group`，同组前序走线占用本层，贯穿孔占用所有层。每次改板后重新核对后续路径。规划不写入 PCB。
+两颗同网焊盘之间存在障碍时，用 [焊盘间路径避障](docs/pcb-routing.md) 的 `pcb.route_pads`。同层直角路径用 `path="avoid"`，需要 45° 削角时用 `path="avoid_45"`，以整路复检结果为准。允许信号层之间换层时用 `path="avoid_layers"`，在 `multilayer` 指定可用层、终点层、过孔尺寸和数量上限。三种搜索都要给出 `min_foreign_copper_gap_mil`。多网用 `pcb.route_group`，同组前序走线占用本层，贯穿孔占用所有层。每次改板后重新核对后续路径。规划不写入 PCB。
 
 同板有多对焊盘需要同时考虑时，使用 `pcb.route_group` 按顺序试排 2 至 8 个不同网络，填写异网铜和板边最小净距。先生成的同层候选会占用空间。遇到某一对无解时仍可查看其余结果。每条候选都需单独带入 `pcb.route` 复核，改板后请重新试排。
 

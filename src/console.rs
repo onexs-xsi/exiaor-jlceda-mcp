@@ -93,6 +93,7 @@ fn markup() -> String {
         include_str!("console/wiring_choices.js"),
         include_str!("console/library_results.js"),
         include_str!("console/library_create.js"),
+        include_str!("console/library_pattern.js"),
         include_str!("console/library_link.js"),
         include_str!("console/library_place.js"),
         include_str!("console/library_recheck.js"),

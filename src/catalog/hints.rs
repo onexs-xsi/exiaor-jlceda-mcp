@@ -612,6 +612,18 @@ impl Capability {
             | "筛选候选器件"
             | "按条件筛选候选器件"
             | "系统库选型" => &["parts.select"],
+            "生成端子表"
+            | "毫米焊盘"
+            | "焊盘阵列"
+            | "四边贴片"
+            | "四边封装"
+            | "双排贴片"
+            | "双排封装"
+            | "qfn"
+            | "qfp"
+            | "器件布局参数"
+            | "生成贴片封装参数"
+            | "generate_pad_layout" => &["parts.layout"],
             "自建器件"
             | "自建工程库器件"
             | "新建工程库器件"
@@ -1102,6 +1114,8 @@ mod tests {
             ("check file requirements", "file.requirements"),
             ("按条件筛选候选器件", "parts.select"),
             ("核对符号与封装编号", "parts.binding"),
+            ("生成端子表", "parts.layout"),
+            ("四边封装", "parts.layout"),
             ("预览自建器件", "parts.create_preview"),
             ("复查自建器件", "parts.creation_status"),
             ("复查放置实例", "parts.placement_status"),

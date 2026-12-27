@@ -4,6 +4,8 @@ mod design;
 mod evidence;
 pub(crate) use evidence::consistent;
 pub(super) use evidence::failure_step;
+mod pattern;
+pub use pattern::LibraryPattern;
 #[cfg(test)]
 mod tests;
 

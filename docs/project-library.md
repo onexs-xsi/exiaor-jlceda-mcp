@@ -2,6 +2,29 @@
 
 `parts.create_preview` 和 `parts.create_apply` 用于设计一套**新**的单分部元件符号、矩形顶层贴片封装和器件定义。符号与封装共用端子编号，器件明确关联这两个新对象。不替换已有定义，不放置实例，不调用图页保存，也不向个人库或系统库发布。桌面库接口处于预览阶段，创建和源更新能力取决于当前工程与宿主。
 
+## 在本机生成端子参数
+
+已知焊盘尺寸时，先用 `parts.layout` 生成符号和顶层矩形贴片焊盘的端子表。它只计算几何，不连接 EDA、查询库、读写工程或创建执行计划。可直接用 `eda_read` 调用，`id` 设为 `parts.layout`，`args` 填下面的尺寸对象。PowerShell 示例假定当前目录有可执行文件。
+
+```powershell
+$exe = '.\exiaor-jlceda-mcp.exe'
+$dims = @'
+{
+  "pattern": "quad", "pins_per_side": 4, "pitch_mm": "0.5",
+  "gap_x_mm": "4", "gap_y_mm": "4.5",
+  "pad_length_mm": "0.8", "pad_width_mm": "0.25",
+  "ep_width_mm": "2.4", "ep_height_mm": "2.4"
+}
+'@
+$layout = $dims | & $exe read parts.layout --stdin | ConvertFrom-Json
+$layout.design.terminals | Format-Table number, name, side, pin_y, pad_x, pad_y, pad_width, pad_height
+```
+
+- `pattern` 选 `quad`（四边逆时针）、`dual_wrap`（双排环绕）或 `dual_pairs`（左奇右偶）。`pins_per_side` 是每边脚数，填整数。总数含可选的独立 EP，最多 128。
+- 尺寸全部用正十进制字符串，单位 mm，整数部分最多四位，小数最多六位。`pitch_mm` 为同边脚距，`gap_x_mm` 为左右两列中心距。仅四边布局需要 `gap_y_mm` 表示上下两排中心距。`pad_length_mm` 为焊盘径向长度，`pad_width_mm` 为沿同一边的宽度。不带 EP 时一并省略 `ep_width_mm` 和 `ep_height_mm`。可选字段留空时省略整个键。
+- 示例会返回 17 对端子。符号尺寸与位置单位为 10 mil，焊盘中心和宽高为 mil。核对 `design` 中的位号模板、编号、尺寸与顺序，把默认引脚名和未定义电气类型改为器件资料中的实际值。EP 不自动连接到地。
+- 预览时，把 `design` 内各字段填入 `parts.create_preview` 的 `args`，在同级补全下述工程、窗口、图页信息与新器件名称。中控台在已选定原理图页时可带入表单，仍需手动运行预览。封装是否适用、引脚方向和工程库名称占用均需另行核对。
+
 ## 先预览
 
 用 `editor.windows`、`project.documents` 确认当前窗口、工程和活动原理图页。用 `parts.libraries` 核对 `role=project` 且 `status=available` 的选择器。当前支持的 `library_id` 为 `project`，不能填工程 UUID、元数据里的来源库或其他库。保持这个图页活动，关闭会影响库清单的其他编辑操作。
