@@ -399,7 +399,7 @@
     min_outline_gap_mil:['板边最小净距（mil）','必填非负数。按单一闭合直边板框中心线检查。']
   });
   add('pcb.route_pads',{
-    path:['路径方式','direct 为直线，x 先横后竖，y 先竖后横。avoid 在同层避障，avoid_layers 允许按 multilayer 指定的信号层与贯穿孔搜索。两种避障均须填写异网铜净距。'],
+    path:['路径方式','direct 为直线，x 先横后竖，y 先竖后横。diagonal_first 先斜，diagonal_last 后斜，按 0.001 mil 网格生成 45° 拐点。avoid 在同层避障，avoid_layers 允许按 multilayer 指定的信号层与贯穿孔搜索。两种避障均须填写异网铜净距。'],
     multilayer:['换层与贯穿孔','仅 avoid_layers 必填。指定 signal_layers、end_layer、via_diameter_mil、via_hole_diameter_mil、max_vias。请按实际板层和工艺填写。'],
     'multilayer.signal_layers':['允许走线的信号层','填 2 至 4 个不重复、已启用且未锁定的信号层编号，含两个焊盘所在层。例如双面板可选 [1,2]。'],
     'multilayer.end_layer':['终点焊盘所在层','填写该器件实例焊盘实际所在的信号层。允许与起始层相同。'],

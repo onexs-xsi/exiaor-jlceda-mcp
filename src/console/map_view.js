@@ -112,7 +112,8 @@
     const bar=node('div','map-connect');
     bar.hidden=true;
     const line=node('div','map-connect-line'),summary=node('strong','map-terminals');
-    const axis=selector('选择走向',[['x','先横后竖'],['y','先竖后横'],...(page?[]:[['direct','两点直连'],['avoid_layers','多层避障草稿']])]);
+    const axis=selector('选择走向',[['x','先横后竖'],['y','先竖后横'],...(page?[]:[
+      ['direct','两点直连'],['diagonal_first','先走 45° 再沿长轴'],['diagonal_last','先沿长轴再走 45°'],['avoid_layers','多层避障草稿']])]);
     const input=node('input','input');
     input.placeholder=page?'网络名':'线宽 (mil)';
     input.setAttribute('aria-label',input.placeholder);

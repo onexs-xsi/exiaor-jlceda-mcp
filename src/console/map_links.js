@@ -32,15 +32,20 @@
     const diagonal=x!==u&&y!==z;
     const axis=options.axis;
     const layered=!page&&axis==='avoid_layers';
+    const beveled=!page&&['diagonal_first','diagonal_last'].includes(axis);
     if(!page && from.net!==to.net)return reject('请选择同一具名网络的两个焊盘。');
     if(!page && from.layer!==to.layer&&!layered)return reject('两端在不同铜层，请选择多层避障草稿。');
     if(layered && (!a.component_id||!b.component_id||a.pad_id===b.pad_id))
       return reject('多层草稿需要两个具有明确器件归属和不同完整标识的实例焊盘。');
-    if(diagonal&&!layered&&!['x','y',...(page?[]:['direct'])].includes(axis))
+    if(diagonal&&!layered&&!beveled&&!['x','y',...(page?[]:['direct'])].includes(axis))
       return reject('请选择两点之间的走线方向。');
-    const points=[from.data];
-    if(diagonal && !layered && axis!=='direct')points.push(axis==='x'?[u,y]:[x,z]);
-    points.push(to.data);
+    let points=[from.data,to.data];
+    if(beveled){
+      const controls=typeof window==='undefined'?require('./pcb_steps.js'):window.pcbSteps;
+      const route=controls?.templatePoints({x,y},{x:u,y:z},axis);
+      if(!route)return reject('生成 45° 拐点需要两个焊盘中心位于 0.001 mil 网格。可改用直连或正交路径，原坐标保持不动。');
+      points=route.map(p=>[p.x,p.y]);
+    }else if(diagonal&&!layered&&axis!=='direct')points.splice(1,0,axis==='x'?[u,y]:[x,z]);
     const {project,project_id,window_id}=v.editor;
     const target={project,project_id,window_id};
     if(page) {

@@ -538,7 +538,7 @@
     return deepFreeze(structuredClone(candidates));
   }
   function padDraft(v,a) {
-    const directions={direct:'直线',x:'先横后竖',y:'先竖后横',avoid:'同层正交避障',avoid_layers:'多层正交避障'};
+    const directions={direct:'直线',x:'先横后竖',y:'先竖后横',diagonal_first:'先走 45° 再沿长轴',diagonal_last:'先沿长轴再走 45°',avoid:'同层正交避障',avoid_layers:'多层正交避障'};
     if(!obj(a)||!obj(v)||v.issue||v.error||v.code||v.workflow!=='route_pads'||v.position_unit!=='mil'||
       v.applied!==false||v.saved!==false||v.electrical_verified!==false||!hash(v.revision)||!precise(v.tab)||
       ![a.project,a.project_id,a.pcb_id,a.net].every(precise)||v.editor?.project!==a.project||
@@ -590,6 +590,7 @@
         rows:details,notes:['本次只读。端点证据不足，无法带入路径表单。'],warnings:[]},handoff:null};
     }
     const points=search?v.draft?.points:templatePoints(start,end,a.path);
+    if(!Array.isArray(points))return null;
     const steps=search?candidateSteps(v.draft,a.layer,c,plan):points.slice(1).map(to=>({kind:'track',to}));
     if(!steps||!same(points[0],start)||!same(points.at(-1),end))return null;
     const args={project:a.project,project_id:a.project_id,pcb_id:a.pcb_id,window_id:v.editor.window_id,
@@ -625,11 +626,25 @@
     return deepFreeze(structuredClone(target));
   }
   function templatePoints(start,end,direction){
-    const points=[start];
-    if(start.x!==end.x&&start.y!==end.y&&direction!=='direct')
-      points.push(direction==='x'?{x:end.x,y:start.y}:{x:start.x,y:end.y});
-    points.push(end);
-    return points;
+    if(!xy(start)||!xy(end)||same(start,end))return null;
+    if(!['x','y','direct','diagonal_first','diagonal_last'].includes(direction))return null;
+    if(start.x===end.x||start.y===end.y||direction==='direct')return [start,end];
+    if(direction==='x')return [start,{x:end.x,y:start.y},end];
+    if(direction==='y')return [start,{x:start.x,y:end.y},end];
+    const grid=v=>Math.abs(v)<=1e9&&Math.round(v*1000)/1000===v;
+    if(![start.x,start.y,end.x,end.y].every(grid)){
+      // Mirror the Rust TwoDiff check for an already straight off-grid diagonal.
+      const span=(a,b)=>{
+        const hi=Math.max(a,b),lo=Math.min(a,b),d=hi-lo,t=hi-d;
+        return [d,(hi-(d+t))+(t-lo)];
+      };
+      return same(span(start.x,end.x),span(start.y,end.y))?[start,end]:null;
+    }
+    const [x,y,u,v]=[start.x,start.y,end.x,end.y].map(n=>Math.round(n*1000));
+    const dx=u-x,dy=v-y,n=Math.min(Math.abs(dx),Math.abs(dy));
+    if(Math.abs(dx)===Math.abs(dy))return [start,end];
+    const sx=Math.sign(dx)*n,sy=Math.sign(dy)*n,first=direction==='diagonal_first';
+    return [start,{x:(first?x+sx:u-sx)/1000,y:(first?y+sy:v-sy)/1000},end];
   }
   // Use only a route already constructed by mapLinks.prepare from its selected
   // canvas rows. Standalone pads remain supported by the ordinary route form.
@@ -645,7 +660,8 @@
     const end=a.steps.at(-1).to;
     if(same(a.start,end))return null;
     if(!direction&&(a.start.x===end.x||a.start.y===end.y))direction='direct';
-    if(!['direct','x','y'].includes(direction)||!same(templatePoints(a.start,end,direction).slice(1),a.steps.map(s=>s.to)))return null;
+    const points=templatePoints(a.start,end,direction);
+    if(!points||!same(points.slice(1),a.steps.map(s=>s.to)))return null;
     const {project,project_id,pcb_id,window_id,net,layer,start_pad,end_pad}=a;
     return {id:'pcb.route_pads',args:{project,project_id,pcb_id,window_id,net,layer,start_pad:{...start_pad},
       end_pad:{...end_pad},width_mil:a.line_width,path:direction,
@@ -725,7 +741,7 @@
     return deepFreeze(structuredClone(result));
   }
   const workflowResult=(id,v,args)=>(id==='pcb.route_group'?groupDraft(v,args):id==='pcb.arrange'?arrangement(v,args):id==='pcb.route_pads'?padDraft(v,args):read(id,v,args))?.m??null;
-  const api={workflowResult,groupRoutes,padRouteTarget,arrangementTarget,padRouteFromMap,target,check,apply,valid,resume,verifiedRouteResume,copperReadback,outlineIssueMessages};
+  const api={workflowResult,groupRoutes,padRouteTarget,arrangementTarget,padRouteFromMap,templatePoints,target,check,apply,valid,resume,verifiedRouteResume,copperReadback,outlineIssueMessages};
   if(typeof window==='undefined')module.exports=api;
   else window.pcbSteps=Object.freeze(api);
 })();

@@ -42,6 +42,10 @@ enum Path {
     X,
     /// Vertical first, then horizontal. An aligned pair needs one segment.
     Y,
+    /// A 45-degree track first, then a track along the longer axis. No detour search.
+    DiagonalFirst,
+    /// A track along the longer axis first, then a 45-degree track into the end pad.
+    DiagonalLast,
     /// Bounded orthogonal detour search on one observed signal layer. Requires an explicit foreign-copper gap and a verified single outline.
     Avoid,
     /// Bounded orthogonal search over explicitly allowed signal layers and through-via dimensions.
@@ -120,6 +124,44 @@ fn read_error(issue: &str) -> Problem {
     }
 }
 
+fn diagonal_corner(path: Path, a: Point, b: Point) -> Result<Option<Point>, Problem> {
+    let grid = |v: f64| {
+        let n = (1000. * v).round();
+        (v.abs() <= 1e9 && n / 1000. == v).then_some(n as i64)
+    };
+    let [Some(x), Some(y), Some(u), Some(v)] = [a.x, a.y, b.x, b.y].map(grid) else {
+        // TwoDiff gives the rounded span and its residual. A rounded subtraction
+        // alone can hide a small offset and misclassify a line as 45 degrees.
+        let span = |p: f64, q: f64| {
+            let (high, low) = (p.max(q), p.min(q));
+            let d = high - low;
+            let t = high - d;
+            (d, (high - (d + t)) + (t - low))
+        };
+        if span(a.x, b.x) == span(a.y, b.y) {
+            return Ok(None);
+        }
+        return Err(invalid(
+            "A new 45-degree corner requires pad centers on the 0.001 mil grid within ±1,000,000,000 mil. Use direct, x, y or an explicit pcb.route for these centers; no endpoint was rounded.",
+        ));
+    };
+    let (dx, dy) = (u - x, v - y);
+    let n = dx.abs().min(dy.abs());
+    if dx.abs() == dy.abs() {
+        return Ok(None);
+    }
+    let (sx, sy) = (n * dx.signum(), n * dy.signum());
+    let (cx, cy) = if matches!(path, Path::DiagonalFirst) {
+        (x + sx, y + sy)
+    } else {
+        (u - sx, v - sy)
+    };
+    Ok(Some(Point {
+        x: cx as f64 / 1000.,
+        y: cy as f64 / 1000.,
+    }))
+}
+
 fn points(path: Path, start: Point, end: Point) -> Result<Vec<Point>, Problem> {
     if matches!(path, Path::Avoid | Path::AvoidLayers) {
         return Err(INVALID_REPLY);
@@ -141,6 +183,9 @@ fn points(path: Path, start: Point, end: Point) -> Result<Vec<Point>, Problem> {
                 x: start.x,
                 y: end.y,
             }),
+            Path::DiagonalFirst | Path::DiagonalLast => {
+                path_points.extend(diagonal_corner(path, start, end)?)
+            }
             Path::Direct | Path::Avoid | Path::AvoidLayers => {}
         }
     }
@@ -426,6 +471,43 @@ mod tests {
                 assert_eq!(points(path, a, z).unwrap(), vec![a, z]);
             }
             assert!(points(path, a, a).is_err());
+        }
+    }
+
+    #[test]
+    fn diagonal_templates_preserve_exact_pad_centers_and_skip_empty_legs() {
+        let a = point(-4.001, 5.002);
+        for (b, first, last) in [
+            (
+                point(30.002, -16.001),
+                point(17.002, -16.001),
+                point(8.999, 5.002),
+            ),
+            (
+                point(-7.002, 15.003),
+                point(-7.002, 8.003),
+                point(-4.001, 12.002),
+            ),
+        ] {
+            assert_eq!(
+                points(Path::DiagonalFirst, a, b).unwrap(),
+                vec![a, first, b]
+            );
+            assert_eq!(points(Path::DiagonalLast, a, b).unwrap(), vec![a, last, b]);
+            assert_eq!(points(Path::DiagonalFirst, b, a).unwrap(), vec![b, last, a]);
+            assert_eq!(points(Path::DiagonalLast, b, a).unwrap(), vec![b, first, a]);
+        }
+        for template in [Path::DiagonalFirst, Path::DiagonalLast] {
+            for b in [point(a.x, 8.001), point(11.45, a.y), point(0.002, 9.005)] {
+                assert_eq!(points(template, a, b).unwrap(), vec![a, b]);
+            }
+            let off = point(-0.00012, -0.00012);
+            for b in [point(0.00027, 0.00027), point(off.x, 3.)] {
+                assert_eq!(points(template, off, b).unwrap(), vec![off, b]);
+            }
+            assert!(points(template, off, point(3., 2.)).is_err());
+            assert!(points(template, point(1e-16, 0.), point(10., 10.)).is_err());
+            assert!(points(template, a, a).is_err());
         }
     }
 

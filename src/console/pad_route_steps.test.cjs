@@ -39,6 +39,49 @@ test('template output reconstructs a read-only form and opens no write action',(
   for(const changed of [{pcb_id:'else'},{page_id:'sch'},{project_id:'other'},{window_id:'c'.repeat(64)}])
     assert.equal(padRouteTarget(id,v,a,a,{...context,...changed}),null);
 });
+test('45° 路线按原焊盘中心及请求顺序重建，每一段都须吻合',()=>{
+  const {templatePoints}=require('./pcb_steps.js'),p=(x,y)=>({x,y});
+  const a=p(-4.001,5.002);
+  for(const [b,first,last] of [[p(30.002,-16.001),p(17.002,-16.001),p(8.999,5.002)],
+    [p(-7.002,15.003),p(-7.002,8.003),p(-4.001,12.002)]]){
+    assert.deepEqual(templatePoints(a,b,'diagonal_first'),[a,first,b]);
+    assert.deepEqual(templatePoints(b,a,'diagonal_first'),[b,last,a]);
+    assert.deepEqual(templatePoints(a,b,'diagonal_last'),[a,last,b]);
+    assert.deepEqual(templatePoints(b,a,'diagonal_last'),[b,first,a]);
+  }
+  for(const direction of ['diagonal_first','diagonal_last']){
+    for(const b of [p(a.x,8.001),p(11.45,a.y),p(.002,9.005)])assert.deepEqual(templatePoints(a,b,direction),[a,b]);
+    const off=p(-.00012,-.00012),b=p(.00027,.00027);
+    assert.deepEqual(templatePoints(off,b,direction),[off,b]);
+    assert.equal(templatePoints(off,p(3,2),direction),null);
+    assert.equal(templatePoints(p(1e-16,0),p(10,10),direction),null);
+    assert.equal(templatePoints(a,a,direction),null);
+    const s=sample(),v=s.v,corner=direction==='diagonal_first'?p(16,-5):p(4,8);
+    v.path=s.a.path=direction;v.draft.points[1]=corner;
+    v.draft.steps[0].geometry.end=corner;v.draft.steps[1].geometry.start=corner;
+    v.route.args.steps[0].to=corner;v.next.args.change.end=corner;
+    assert.deepEqual(padRouteTarget(id,v,s.a,s.a,context),v.route);
+    v.draft.points[1]=p(9,3);
+    assert.equal(padRouteTarget(id,v,s.a,s.a,context),null);
+  }
+});
+test('图面选取 45° 模板保留铜距和原坐标；无法精确生成拐点则不交接',()=>{
+  const map=require('./map_links.js'),owner={kind:'component',id:'U'};
+  const a={kind:'pad',shape:'point',id:'Ua',basis:'native_component_pad_center',owner_id:'U',number:'01',net:'N',layer:1,data:[3,8]};
+  const b={...a,id:'Ub',number:'02',data:[17,-5]};
+  const board={view:'canvas',editor,document:{kind:'pcb',id:'B'},items:[owner,a,b]};
+  for(const [axis,corner] of [['diagonal_first',[16,-5]],['diagonal_last',[4,8]]]){
+    const draft=map.prepare(board,a,b,{axis,width:'6',copper:'3.5'});
+    assert.deepEqual(draft.points,[a.data,corner,b.data]);
+    const next=padRouteFromMap(draft.next,axis);
+    assert.equal(next.id,'pcb.route_pads');assert.equal(next.args.path,axis);
+    assert.equal(next.args.min_foreign_copper_gap_mil,3.5);
+  }
+  b.data=[17.1234,-5];
+  const denied=map.prepare(board,a,b,{axis:'diagonal_first',width:'6'});
+  assert.equal(denied.next,undefined);assert.deepEqual(denied.points,[a.data,b.data]);
+  assert.match(denied.message,/0\.001 mil/);
+});
 test('blocked and coincident paths offer only the route form and preserve the reason',()=>{
   for(const state of ['blocked','needs_binding']){
     const {a,v}=sample();v.state=state;v.next=null;v.draft.steps[0].status=state;
