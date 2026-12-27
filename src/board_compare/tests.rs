@@ -689,6 +689,7 @@ fn project_alias_reports_only_typed_metadata_for_unique_cross_namespace_pairs() 
     assert_eq!(
         summary,
         &json!({"pairs":5,"same_asset_id":4,"project_marker_side":{"schematic":2,"pcb":2,"neither":1},
+        "project_definition_state":{"matches":0,"differs":0,"not_compared":5},
         "metadata_state":{"matches_other_reference":1,"owner_differs":1,"unverified":1,"not_applicable":2}})
     );
     assert_eq!(
@@ -706,6 +707,7 @@ fn project_alias_reports_only_typed_metadata_for_unique_cross_namespace_pairs() 
         assert_eq!(
             row["evidence"]["footprint_alias"],
             json!({"same_asset_id":i!=4,"project_marker_side":side,
+            "project_definition_state":"not_compared",
             "metadata_state":state,"metadata_observations":(i<2).then_some(2),"association_verified":false})
         );
     }
@@ -716,6 +718,55 @@ fn project_alias_reports_only_typed_metadata_for_unique_cross_namespace_pairs() 
             .unwrap()
             .valid(true)
     );
+}
+
+#[test]
+fn project_definition_evidence_is_optional_private_and_independent_of_namespace() {
+    let mut a = eco_part(true, "U1", "uid", json!([]));
+    let mut b = eco_part(false, "U1", "uid", json!([]));
+    let value = sha256(b"observed definition");
+    a["footprint"] = json!({"library_id":"source","id":"fp","project_definition_sha256":value});
+    b["footprint"] = json!({"library_id":"board","id":"fp","project_definition_sha256":value});
+    let mut s = obs(false, json!([a]));
+    assert!(!s.valid(false));
+    s.project_definitions_requested = true;
+    assert!(s.valid(false));
+    assert_eq!(s.counts()["project_definitions"], 1);
+    for (id, hash, state) in [
+        ("fp", Some(value.clone()), "matches"),
+        ("fp", Some(sha256(b"other definition")), "differs"),
+        ("another", Some(value.clone()), "not_compared"),
+        ("fp", None, "not_compared"),
+    ] {
+        b["footprint"]["id"] = json!(id);
+        b["footprint"]["project_definition_sha256"] = json!(hash);
+        let mut p = obs(true, json!([b]));
+        p.project_definitions_requested = true;
+        assert!(p.valid(true));
+        let report = changes::render(&s, &p, &change_query());
+        let row = &report["items"][0];
+        assert_eq!(row["status"], "footprint_namespace_differs");
+        assert_eq!(row["category"], "unknown");
+        assert_eq!(
+            row["evidence"]["footprint_alias"]["project_definition_state"],
+            state
+        );
+        assert_eq!(
+            row["evidence"]["footprint_alias"]["association_verified"],
+            false
+        );
+        assert_eq!(
+            report["change_scope"]["footprint_alias"]["project_definition_state"][state],
+            1
+        );
+        assert!(!report.to_string().contains(&value));
+    }
+    s.parts[0]
+        .footprint
+        .as_mut()
+        .unwrap()
+        .project_definition_sha256 = Some("invalid".into());
+    assert!(!s.valid(false));
 }
 
 #[test]

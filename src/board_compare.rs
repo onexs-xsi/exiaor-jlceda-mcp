@@ -31,6 +31,8 @@ const SCHEMATIC: &str = concat!(
     "\n",
     include_str!("board_compare/footprints.js"),
     "\n",
+    include_str!("editor/board_footprint_definition.js"),
+    "\n",
     include_str!("editor/board_parent_inventory.js"),
     "\nconst readBoardCapture=async()=>{\n",
     include_str!("editor/board_capture_schematic.js"),
@@ -48,6 +50,8 @@ const PCB: &str = concat!(
     include_str!("editor/board_compare_common.js"),
     "\n",
     include_str!("board_compare/footprints.js"),
+    "\n",
+    include_str!("editor/board_footprint_definition.js"),
     "\n",
     include_str!("editor/board_compare_pcb.js")
 );
@@ -72,6 +76,9 @@ pub struct Capture {
     /// Exact parent schematic and active page under the chosen board.
     schematic_id: String,
     page_id: String,
+    /// Optionally compare current project library definitions by footprint UUID on a verified single-page schematic and in the linked PCB changes or ECO review. No external library reads or instance geometry comparison.
+    #[serde(default)]
+    check_project_footprints: bool,
 }
 #[derive(Default, Debug, Clone, Copy, PartialEq, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -251,6 +258,8 @@ struct Footprint {
         skip_serializing_if = "Option::is_none"
     )]
     project_metadata_owner_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project_definition_sha256: Option<String>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -270,6 +279,8 @@ struct Observation {
     native_digest: String,
     pads_part_table: Option<bool>,
     opaque_part_entries: usize,
+    #[serde(default)]
+    project_definitions_requested: bool,
 }
 impl Observation {
     // Only the active parent's component census is corroborated. The
@@ -319,6 +330,14 @@ impl Observation {
                     && p.footprint.as_ref().is_none_or(|f| {
                         exact(&f.library_id)
                             && exact(&f.id)
+                            && f.project_definition_sha256.as_deref().is_none_or(|v| {
+                                self.project_definitions_requested
+                                    && digest(v)
+                                    && p.uid_in_netlist.or(p.source_reference_agrees) == Some(true)
+                                    && p.unique_id.as_deref().is_some_and(exact)
+                                    && p.designator.as_deref().is_some_and(exact)
+                                    && !p.identity_conflict
+                            })
                             && f.project_metadata_owner_sha256
                                 .as_deref()
                                 .is_none_or(|owner| {
@@ -364,6 +383,8 @@ impl Observation {
             "parts_without_pin_inventory":self.parts.iter().filter(|p|!p.pins_known).count(),
             "detached":self.detached.len(),"omitted_unscoped_parts":self.omitted,"scope":self.scope,
             "pads_part_table_present":self.pads_part_table,"opaque_part_table_entries":self.opaque_part_entries,
+            "project_definitions_requested":self.project_definitions_requested,
+            "project_definitions":self.parts.iter().filter(|p|p.footprint.as_ref().is_some_and(|f|f.project_definition_sha256.is_some())).count(),
             "parts_with_footprint_reference":self.parts.iter().filter(|p|p.footprint.is_some()).count()})
     }
 }
@@ -468,6 +489,7 @@ impl Action for Capture {
             &target,
             SCHEMATIC,
             json!({"board_id":self.board.board_id,"project_id":self.board.project_id,
+            "check_project_footprints":self.check_project_footprints,
             "schematic_id":self.schematic_id,"page_id":self.page_id}),
         )
         .await?;
@@ -478,6 +500,9 @@ impl Action for Capture {
             &self.page_id,
             None,
         )?;
+        if observation.project_definitions_requested != self.check_project_footprints {
+            return Err(INVALID_REPLY);
+        }
         let tab_id = row["tab_id"]
             .as_str()
             .filter(|id| exact(id))
@@ -574,11 +599,14 @@ impl Action for Compare {
             ));
         }
         target.window_id = Some(saved.window_id.clone());
+        let definitions =
+            self.view == View::Changes && saved.observation.project_definitions_requested;
         let (info, mut row) = editor::query(
             &target,
             PCB,
             json!({"board_id":saved.board_id,"page_id":saved.page_id,
             "schematic_id":saved.schematic_id,"pcb_id":self.pcb_id,"include_footprints":self.view==View::Changes,
+            "check_project_footprints":definitions,
             "include_pad_assignments":self.view==View::Changes}),
         )
         .await?;
@@ -592,6 +620,9 @@ impl Action for Compare {
             &saved.page_id,
             Some(&self.pcb_id),
         )?;
+        if pcb.project_definitions_requested != definitions {
+            return Err(INVALID_REPLY);
+        }
         let signature = self.snapshot(&revision, &pcb)?;
         if self
             .expected_snapshot

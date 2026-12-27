@@ -50,6 +50,7 @@ struct AliasEvidence {
     project_marker_side: &'static str,
     metadata_state: &'static str,
     metadata_observations: Option<u8>,
+    project_definition_state: &'static str,
     association_verified: bool,
 }
 
@@ -59,6 +60,7 @@ struct AliasSummary {
     same_asset_id: usize,
     project_marker_side: BTreeMap<&'static str, usize>,
     metadata_state: BTreeMap<&'static str, usize>,
+    project_definition_state: BTreeMap<&'static str, usize>,
 }
 
 impl Default for AliasSummary {
@@ -66,6 +68,11 @@ impl Default for AliasSummary {
         Self {
             pairs: 0,
             same_asset_id: 0,
+            project_definition_state: BTreeMap::from([
+                ("matches", 0),
+                ("differs", 0),
+                ("not_compared", 0),
+            ]),
             project_marker_side: BTreeMap::from([("schematic", 0), ("pcb", 0), ("neither", 0)]),
             metadata_state: BTreeMap::from([
                 ("matches_other_reference", 0),
@@ -97,15 +104,30 @@ impl AliasSummary {
                 Some(_) => ("owner_differs", Some(2)),
             },
         };
+        let project_definition_state = match sch
+            .project_definition_sha256
+            .as_ref()
+            .zip(pcb.project_definition_sha256.as_ref())
+            .filter(|_| same_asset_id)
+        {
+            Some((a, b)) if a == b => "matches",
+            Some(_) => "differs",
+            None => "not_compared",
+        };
         self.pairs += 1;
         self.same_asset_id += usize::from(same_asset_id);
         *self.project_marker_side.entry(side).or_default() += 1;
         *self.metadata_state.entry(state).or_default() += 1;
+        *self
+            .project_definition_state
+            .entry(project_definition_state)
+            .or_default() += 1;
         AliasEvidence {
             same_asset_id,
             project_marker_side: side,
             metadata_state: state,
             metadata_observations: observations,
+            project_definition_state,
             association_verified: false,
         }
     }

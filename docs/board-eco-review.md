@@ -6,7 +6,7 @@
 
 ## 先建立基线
 
-1. 在桌面工程目录核对窗口、工程 UUID、逻辑板 UUID、父原理图、图页和 PCB。手动激活该原理图页，运行 `board.capture_schematic`。保留返回的 `capture_id`、`captured_at` 和 `expires_at`。
+1. 在桌面工程目录核对窗口、工程 UUID、逻辑板 UUID、父原理图、图页和 PCB。手动激活该原理图页，运行 `board.capture_schematic`。保留返回的 `capture_id`、`captured_at` 和 `expires_at`。 需要[复查工程库封装定义](board-change-list.md#复查当前工程库中的封装)时在首次和再次采集都传 `check_project_footprints: true`。两次采集的选项和证据必须一致。
 2. 在同一窗口手动切到该逻辑板的 PCB。已有 `board.compare_netlist` 结果时，可点“建立整板复核基线”。这个入口仅预填只读请求，清除器件、网络、类别、状态筛选和旧页码。首次提交会重新读 PCB。
 3. 用 `eda_read` 调用以下请求。请将示例名称、编号和标记替换为实际精确值。用于 `board.eco_review` 的直接参数是 `args` 内的对象。
 

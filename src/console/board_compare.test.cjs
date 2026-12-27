@@ -57,11 +57,11 @@ test('项目别名两次返回同一来源只供核对，不能升级为封装�
   const change_scope={...scope,paired_components:1,footprint_alias};
   const alias={same_asset_id:true,project_marker_side:'schematic',metadata_state:'matches_other_reference',
     metadata_observations:2,association_verified:false};
-  const show=(patch={},counts=change_scope)=>{
+  const show=(patch={},counts=change_scope,data={})=>{
     const r={category:'unknown',kind:'component',status:'footprint_namespace_differs',schematic_designator:'U1',
       schematic_value:{library_id:'project',id:'abc'},pcb_value:{library_id:'source',id:'abc'},
       evidence:{matched_by:'unique_id',geometry_compared:false,footprint_alias:{...alias,...patch}}};
-    return result(id,{...v,items:[r],change_scope:counts,unfiltered_status_counts:{footprint_namespace_differs:1},
+    return result(id,{...v,...data,items:[r],change_scope:counts,unfiltered_status_counts:{footprint_namespace_differs:1},
       unfiltered_category_counts:{unknown:2}},{...a,change_category:'unknown'});
   };
   const m=show();
@@ -70,6 +70,52 @@ test('项目别名两次返回同一来源只供核对，不能升级为封装�
   for(const patch of [{same_asset_id:false},{project_marker_side:'pcb'},{metadata_observations:1},
       {association_verified:true},{metadata_state:'owner_differs'}])assert.equal(show(patch),null);
   assert.equal(show({},{...change_scope,footprint_alias:{...footprint_alias,pairs:2}}),null);
+
+  const yes={...coverage,project_definitions_requested:true,project_definitions:1};
+  const data={schematic_coverage:yes,pcb_coverage:yes};
+  const withCounts=d=>({...change_scope,footprint_alias:{...footprint_alias,project_definition_state:d}});
+  const ok={matches:1,differs:0,not_compared:0};
+  const matches={project_definition_state:'matches'};
+  const same=show(matches,withCounts(ok),data);
+  assert.match(same.rows[0][4].join(' '),/引用同一份工程库定义/);
+  assert.match(same.rows[0][1].join(' '),/证据不足/);
+  assert.match(same.notes.join(' '),/库标识仍不同/);
+  const differs=show({project_definition_state:'differs'},withCounts({...ok,matches:0,differs:1}),data);
+  assert.match(differs.rows[0][4].join(' '),/工程库定义不同/);
+  assert.match(differs.warnings.join(' '),/工程库定义不同/);
+  assert.ok(show({project_definition_state:'not_compared'},withCounts({...ok,matches:0,not_compared:1}),data));
+  for(const broken of [{...ok,differs:1},{...ok,matches:'1'},{...ok,matches:-1,not_compared:2},
+      {...ok,matches:0.5,not_compared:0.5},{...ok,other:0},{matches:1,differs:0}])
+    assert.equal(show(matches,withCounts(broken),data),null);
+  for(const patch of [{},{project_definition_state:'unknown'},{project_definition_state:'differs'},
+      {...matches,association_verified:true}])assert.equal(show(patch,withCounts(ok),data),null);
+  assert.equal(show(matches,change_scope,data),null);
+  assert.equal(show(matches,withCounts(ok),{...data,pcb_coverage:{...yes,project_definitions:0}}),null);
+  assert.equal(show(matches,withCounts(ok),{...data,schematic_coverage:coverage}),null);
+});
+
+test('定义核对须符合采集参数、器件总数和视图，旧响应只按原有证据展示',()=>{
+  const capture='board.capture_schematic';
+  const args={...editor,board_id:'b',page_id:v.page_id,schematic_id:v.schematic_id};
+  const yes={...coverage,project_definitions_requested:true,project_definitions:1};
+  const off={...coverage,project_definitions_requested:false,project_definitions:0};
+  const read=(params,coverage)=>result(capture,{...v,revision:digest,coverage},{...args,...params});
+  assert.ok(read({},coverage));
+  assert.ok(read({check_project_footprints:false},off));
+  assert.ok(read({check_project_footprints:true},yes));
+  for(const params of [{},{check_project_footprints:false},{check_project_footprints:1}])assert.equal(read(params,yes),null);
+  for(const bad of [coverage,off,{...yes,project_definitions_requested:1},{...yes,project_definitions:3},
+      {...yes,project_definitions:0.5},{...yes,project_definitions_requested:false}])
+    assert.equal(read({check_project_footprints:true},bad),null);
+  for(const bad of [{...off,project_definitions:1},{...yes,project_definitions:3},{...coverage,project_definitions:0}])
+    assert.equal(read({},bad),null);
+  const both={...v,schematic_coverage:yes,pcb_coverage:yes};
+  assert.ok(result(id,both,a));
+  assert.equal(result(id,{...both,pcb_coverage:off},a),null);
+  const report={...both,view:'components',total:0,next_offset:null,items:[]};
+  const ordinary={...a,view:'components',change_category:null};
+  assert.ok(result(id,{...report,pcb_coverage:off},ordinary));
+  assert.equal(result(id,report,ordinary),null);
 });
 
 test('变更清单不接纳可执行标记或跨类别行',()=>{

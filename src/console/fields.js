@@ -262,6 +262,9 @@
     net:['网络名称','精确匹配留档记录里的网络。'],status:['状态','observed 单次观察，appeared 新出现，persisted 仍有，disappeared 本次未见，unknown 证据不足。'],
     expected_snapshot:['对照摘要','续页使用上次结果中的 snapshot_id，保持文件与条件不变。']
   });
+  add('board.capture_schematic',{
+    check_project_footprints:['复查工程库封装定义','可选。单页器件清单核实后按封装 UUID 读取当前工程库。变更清单及整板复查沿用此选项，不读外库，不比较已放实例的几何。']
+  });
   add('board.eco_review',{
     baseline_id:['整板基线','首次留空以记录整板证据。之后使用同一基线编号重新读取。'],
     expected_snapshot:['复核快照','翻页时填入本次复核的 snapshot_id。开始新一轮复查时留空。']

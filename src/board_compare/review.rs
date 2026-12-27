@@ -22,6 +22,8 @@ const SCRIPT: &str = concat!(
     include_str!("../editor/board_compare_common.js"),
     "\n",
     include_str!("../board_compare/footprints.js"),
+    "\n",
+    include_str!("../editor/board_footprint_definition.js"),
     "\nconst readReviewObservation=async()=>{\n",
     include_str!("../editor/board_compare_pcb.js"),
     "\n};\n",
@@ -172,6 +174,7 @@ impl EcoReview {
             return Err(MISMATCH);
         }
         let input = json!({"board_id":saved.board_id,"schematic_id":saved.schematic_id,"page_id":saved.page_id,
+            "check_project_footprints":saved.observation.project_definitions_requested,
             "pcb_id":self.pcb_id,"include_footprints":true,"include_pad_assignments":true,"need_source":need_source});
         let (info, mut row) = editor::query(&target, SCRIPT, input).await?;
         if info.window_id() != saved.window_id {
@@ -184,6 +187,11 @@ impl EcoReview {
             &saved.page_id,
             Some(&self.pcb_id),
         )?;
+        if projection.project_definitions_requested
+            != saved.observation.project_definitions_requested
+        {
+            return Err(INVALID_REPLY);
+        }
         let tab_id = row["tab_id"]
             .as_str()
             .filter(|x| exact(x))

@@ -6,7 +6,7 @@ const {webcrypto}=require("node:crypto");
 const AsyncFunction=Object.getPrototypeOf(async()=>{}).constructor;
 
 const body=name=>readFileSync(join(__dirname,"../../editor",name+".js"),"utf8");
-const head=["pcb_guard","source_guard","pcb_source","pcb_netlist","board_compare_common","../board_compare/footprints"].map(body);
+const head=["pcb_guard","source_guard","pcb_source","pcb_netlist","board_compare_common","../board_compare/footprints","board_footprint_definition"].map(body);
 const review=new AsyncFunction("req","uuid","eda","globalThis","friendlyName","version",
     [...head,"const readReviewObservation=async()=>{",body("board_compare_pcb"),"};",body("board_eco_review")].join("\n"));
 const row=(type,id,b)=>JSON.stringify({type,id})+"||"+JSON.stringify(b)+"|";

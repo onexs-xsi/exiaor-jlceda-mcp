@@ -1751,7 +1751,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::board_compare::Capture>(
             "board.capture_schematic",
             Channel::Cli,
-            "Observe the active schematic netlist under one exact logical board. Cache projected component, pin and net evidence in this program's local state for board.compare_netlist. In a multi-schematic project with one page in the selected schematic, cross-check the page source, component identities and pin numbers. The single_page_parent_inventory_verified scope does not establish electrical isolation or permit native import. Reads expire in 15 minutes. Later access removes expired records. Does not change tabs, edit or save the design.",
+            "Observe the active schematic netlist under one exact logical board. Cache projected component, pin and net evidence in this program's local state for board.compare_netlist. In a multi-schematic project with one page in the selected schematic, cross-check the page source, component identities and pin numbers. The single_page_parent_inventory_verified scope does not establish electrical isolation or permit native import. Set check_project_footprints to also read project-only footprint definitions after a single-page inventory check. Reads expire in 15 minutes. Later access removes expired records. Does not change tabs, edit or save the design.",
             "board capture netlist schematic project parent 搭配网表 原理图网表采集 采集原理图 暂存原理图网表 网表对照 逻辑板 设计一致性 图板一致性",
             &[
                 "editor",
@@ -1829,7 +1829,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::board_compare::EcoReview>(
             "board.eco_review",
             Channel::Cli,
-            "Record or compare a local ECO baseline on the active PCB from the earlier schematic capture_id in this window and logical board. Omit baseline_id once to create it, then supply the same ID to inspect retained, new and missing evidence. Use expected_snapshot for continuation. Expires with capture. No native import, edit or save. Missing evidence does not prove resolution.",
+            "Record or compare a local ECO baseline on the active PCB from the earlier schematic capture_id in this window and logical board. Omit baseline_id once to create it, then supply the same ID to inspect retained, new and missing evidence. Inherits the capture’s optional project-only footprint definition checks. Use expected_snapshot for continuation. Expires with capture. No native import, edit or save. Missing evidence does not prove resolution.",
             "ECO review baseline change evidence 整板复核 整板变更复核 ECO复查 整板基线 工程变更",
             &[
                 "editor",
@@ -1946,7 +1946,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::board_compare::Compare>(
             "board.compare_netlist",
             Channel::Cli,
-            "Compare a previous board.capture_schematic observation against the current PCB of the same window, project and board. Check identifiers, references, terminal numbers, native net declarations and placed pads. Use changes for a read-only change list with project footprint references, alias metadata, ambiguous matches and missing evidence. Use change_category and exact change_status from unfiltered_status_counts only in changes. Status, category, net and designator filters intersect. Matching metadata does not prove identical geometry. Use expected_snapshot for continuation. Observations are asynchronous and do not verify routed copper. No tab change, edit or save.",
+            "Compare a previous board.capture_schematic observation against the current PCB of the same window, project and board. Check identifiers, references, terminal numbers, native net declarations and placed pads. Use changes for a read-only change list with project footprint references, alias metadata, optional project-only definition checks inherited from the capture, ambiguous matches and missing evidence. Use change_category and exact change_status from unfiltered_status_counts only in changes. Status, category, net and designator filters intersect. Matching metadata does not prove identical geometry. Use expected_snapshot for continuation. Observations are asynchronous and do not verify routed copper. No tab change, edit or save.",
             "compare nets schematic pcb board capture_id mismatch connectivity pad pin 对比网表 比较网表 图板一致性 设计一致性 引脚焊盘对照 核对网表 逻辑板 网络差异 原理图和PCB对比 原理图与PCB 一致性检查 网表对照 网表差异 changes engineering change order ECO 变更清单 图板变更 位号差异 封装差异 跨库封装 工程库标记 项目别名 改网候选",
             &[
                 "editor",

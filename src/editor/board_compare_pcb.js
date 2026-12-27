@@ -3,6 +3,8 @@ return readPcb(()=>boardRead(q,"pcb",sameTab,async (_tree,body)=>{
     if(!parsedSource) boardBad();
     boardLimit(parsedSource.length,120000);
     const ids=new Set(),labels=new Map(),detached=[],refs=new Map(),parts=[];
+    const definitions=q.include_footprints===true && q.check_project_footprints===true;
+    const attrs=new Map(),footprintRefs=new Map(),uidRefs=new Map(),anchored=[],uidCount=new Map(),refCount=new Map();
     const assignments=q.include_pad_assignments===true?pcbPadTerminalIndex():null;
     const directIds=new Set(),observedPads=[];
     const optionalText=v=>{try{return boardText(v);}catch{return null;}};
@@ -21,9 +23,15 @@ return readPcb(()=>boardRead(q,"pcb",sameTab,async (_tree,body)=>{
             const id=boardRef(head.id);
             if(!id||ids.has(id)) boardBad();
             ids.add(id);
+            if(definitions){
+                const properties=sourceHeaderObject(b).attrs;
+                if(boardObject(properties))attrs.set(id,properties);
+            }
         } else if(head.type==="ATTR"){
             const d=sourceHeaderObject(b);
             if(d.key==="Designator") boardGroup(labels,boardRef(d.parentId),boardRef(d.value));
+            if(definitions && d.key==="Footprint")boardGroup(footprintRefs,boardRef(d.parentId),d.value);
+            if(definitions && d.key==="Unique ID")boardGroup(uidRefs,boardRef(d.parentId),d.value);
         } else {
             const d=sourceHeaderObject(b),number=boardNumber(d.num);
             if(assignments)directIds.add(head.id);
@@ -57,6 +65,16 @@ return readPcb(()=>boardRead(q,"pcb",sameTab,async (_tree,body)=>{
                 source_reference_agrees:!!ref && sourceRefs.length===1 && sourceRefs[0]===ref};
             if(footprint)part.footprint=footprint;
             parts.push(part);boardGroup(refs,ref,part);
+            if(definitions){
+                if(uid)uidCount.set(uid,(uidCount.get(uid)??0)+1);
+                if(ref)refCount.set(ref.toUpperCase(),(refCount.get(ref.toUpperCase())??0)+1);
+                const a=attrs.get(id),fp=footprintRefs.get(id),u=uidRefs.get(id);
+                const agrees=(x,y)=>x==null || x==="" || x===y;
+                if(part.source_reference_agrees && ref.trim()===ref && uid && uid.trim()===uid &&
+                    a?.["Unique ID"]===uid && (!u || u.length===1 && u[0]===uid) && agrees(a.Designator,ref) &&
+                    footprint && (footprint.library_id===uuid || footprint.library_id==="project") &&
+                    fp?.length===1 && fp[0]===footprint.id && agrees(a.Footprint,footprint.id))anchored.push(part);
+            }
             for(const p of pads){
                 boardLimit(++total,30000);
                 const number=boardNumber(p.getState_PadNumber()),net=boardText(p.getState_Net());
@@ -125,6 +143,9 @@ return readPcb(()=>boardRead(q,"pcb",sameTab,async (_tree,body)=>{
     }
     for(const part of parts) boardSort(part.pins);
     if(q.include_footprints===true)await boardVerifyFootprints(parts,sameTab);
+    if(definitions)await boardFootprintDefinitions(anchored.filter(p=>
+        uidCount.get(p.unique_id)===1 && refCount.get(p.designator.toUpperCase())===1),sameTab);
     return {scope:"active_pcb_pads_and_placements",parts:boardSort(parts),detached:boardSort(detached),
+        project_definitions_requested:definitions,
         omitted:0,pads_part_table:partTable,opaque_part_entries:opaqueParts,native_digest:await boardDigest(revision_input)};
 }));

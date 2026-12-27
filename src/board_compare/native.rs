@@ -34,6 +34,8 @@ const SCRIPT: &str = concat!(
     include_str!("../editor/board_compare_common.js"),
     "\n",
     include_str!("footprints.js"),
+    "\n",
+    include_str!("../editor/board_footprint_definition.js"),
     "\nconst readReviewObservation=async()=>{\n",
     include_str!("../editor/board_compare_pcb.js"),
     "\n};\nconst readImportObservation=async()=>{\n",
@@ -206,6 +208,7 @@ impl Checked {
         json!({"mode":mode,"version":v.info.editor_version,"board_id":v.board_id,"pcb_id":v.pcb_id,
             "schematic_id":v.schematic_id,"page_id":v.page_id,"tab_id":v.tab_id,"guard":v.guard,
             "include_footprints":true,"include_pad_assignments":true,"pcb_revision":v.pcb_revision,
+            "check_project_footprints":v.summary["schematic_coverage"]["project_definitions_requested"]==true,
             "not_before":self.rechecked,"expires":expires})
     }
     fn bound(&self, r: &Value) -> bool {

@@ -34,7 +34,8 @@
       schematic_coverage:v.summary.schematic_coverage,pcb_coverage:v.summary.pcb_coverage,
       unfiltered_status_counts:s.statuses,unfiltered_category_counts:s.categories,change_scope:s.change_scope,
       electrical_verified:false};
-    return list()?.result('board.compare_netlist',data,{...a,view:'changes',offset,limit});
+    return list()?.result('board.compare_netlist',data,{...a,view:'changes',offset,limit},
+      s===v.baseline_summary && v.observation_changed);
   }
   function result(id,v,a){
     if(id!=='board.eco_review'||!object(a)||a.change_status!=null||a.change_category!=null||
@@ -60,7 +61,10 @@
         v.pcb_source_changed!==(v.baseline_pcb_revision!==v.pcb_revision)||
         !v.observation_changed&&(t.added||t.disappeared||v.pcb_source_changed||!equal(b,brief(s)))||
         v.baseline_created&&v.observation_changed || v.offset>0 && !hash(a.expected_snapshot))return null;
-    const now=side(v,a,s,[]),old=side(v,a,b,[]);
+    // A remaining row belongs to both counts. Check page counts against
+    // each scope separately, including repeated aliases on the same page.
+    const now=side(v,a,s,v.items.filter(r=>r?.transition!=='disappeared'));
+    const old=side(v,a,b,v.items.filter(r=>r?.transition!=='added'));
     if(!now||!old)return null;
     const setup=v.baseline_created;
     const m={title:setup?'已建立 PCB 复核基线':'整板变更前后复核',subject:now.subject,range:v.total+' 项对照',
@@ -72,7 +76,11 @@
         '只读清单，未导入或保存。需另核实际布线、封装几何与电气正确性。',
         '基线编号 '+v.baseline_id,'原理图采集与基线有效至 '+new Date(v.expires_at*1000).toLocaleTimeString('zh-CN',{hour12:false})+'。'
       ],warnings:[]};
+    list().definitionCoverage(m,s.schematic_coverage,s.pcb_coverage);
     if(!list().appendCoverage(m,s.change_scope,s.statuses))return null;
+    const before=b.change_scope.footprint_alias?.project_definition_state;
+    if(v.observation_changed && before)
+      m.notes.push('基线跨库封装 · 同一工程库定义 '+before.matches+' 对，定义不同 '+before.differs+' 对，未对照 '+before.not_compared+' 对。本次未见的行沿用基线证据。');
     if(s.gaps.includes('schematic_inventory_only'))m.facts.push(['原图核对','单页器件与脚号已核对']);
     if(s.change_scope.schematic_subset)
       m.notes.push('同板父图只统计本逻辑板下的原理图。工程内还有其他原理图时，即使同板父图只有一份，也不能凭此子集导入整板。');
@@ -83,13 +91,14 @@
       m.notes.push('整板预检前请回到原理图同页独立采集，再切回原 PCB。预检需单独填写新的采集编号。');
     if(Date.now()/1000>=v.expires_at)m.warnings.push('这份基线已过期，需重新采集并建立基线。');
     const used={remaining:0,added:0,disappeared:0};
+    let currentIndex=0,priorIndex=0;
     for(const row of v.items){
       const step=row?.transition, report=step==='disappeared'?b:s;
       if(!Object.hasOwn(title,step)||++used[step]>t[step]||!report.statuses[row.status]||
           step==='remaining'&&(!b.statuses[row.status]||!b.categories[row.category]))return null;
-      const model=side(v,a,report,[row]);
-      if(!model || model.rows.length!==1)return null;
-      m.rows.push([[setup?'基线':title[step]],...model.rows[0]]);
+      const detail=step==='disappeared'?old.rows[priorIndex]:now.rows[currentIndex++];
+      if(step!=='added')priorIndex++;
+      m.rows.push([[setup?'基线':title[step]],...detail]);
     }
     return m;
   }

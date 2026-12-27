@@ -55,6 +55,36 @@ function started(){
   assert.equal(observe(s,review,x.v,x.a,x.pcb),true);
   return {...x,s};
 }
+test('第二次原页采集只沿用首次明确请求的工程库核对，选项或证据变化停止交接',()=>{
+  for(const enabled of [false,true]){
+    const {one,two,sc,page,pcb,v,a}=sample(),s=session();
+    const coverage={...one.coverage,project_definitions_requested:enabled,project_definitions:enabled?1:0};
+    const args={...sc,check_project_footprints:enabled};
+    assert.ok(observe(s,first,{...one,coverage},args,page));
+    v.summary.schematic_coverage=v.summary.pcb_coverage=coverage;
+    assert.ok(observe(s,review,v,a,pcb));
+    const again=next(s,page,first);
+    assert.deepEqual(again,enabled?args:sc);
+    assert.ok(observe(s,first,{...two,coverage},again,page));
+    assert.equal(next(s,pcb,preview).schematic_recheck_capture_id,two.capture_id);
+  }
+  for(const change of ['disabled','missing','changed','different_report']){
+    const {one,two,sc,page,pcb,v,a}=sample(),s=session();
+    const enabled={...one.coverage,project_definitions_requested:true,project_definitions:1};
+    const off={...one.coverage,project_definitions_requested:false,project_definitions:0};
+    const args={...sc,check_project_footprints:true};
+    assert.ok(observe(s,first,{...one,coverage:enabled},args,page));
+    if(change==='different_report'){
+      assert.equal(observe(s,review,v,a,pcb),false);
+    }else{
+      v.summary.schematic_coverage=v.summary.pcb_coverage=enabled;
+      assert.ok(observe(s,review,v,a,pcb));
+      const coverage=change==='disabled'?off:change==='missing'?one.coverage:{...enabled,project_definitions:0};
+      assert.equal(observe(s,first,{...two,coverage},change==='disabled'?sc:args,page),false);
+    }
+    assert.equal(next(s,pcb,preview),undefined);
+  }
+});
 test('单件入口只查位号清单。整板基线取自同一首份采集，重采集不冒充位号确认',()=>{
   const {s,pcb,a,v}=started();
   assert.deepEqual(next(s,pcb,'board.compare_netlist'),{...a,view:'changes',change_category:'candidate',

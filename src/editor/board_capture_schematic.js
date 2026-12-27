@@ -56,9 +56,12 @@ return readPage(()=>boardRead(query,"schematic",boardCapturePage,async (tree,bod
         parts.push(part);
     }
     await boardVerifyFootprints(parts,boardCapturePage);
-    const inventory=!isolated && omitted===0 &&
+    const definitions=query.check_project_footprints===true;
+    const inventory=(!isolated||definitions) && omitted===0 &&
         await boardParentInventory(query,tree,body,doc,parts,boardCapturePage);
+    if(definitions && inventory)await boardFootprintDefinitions(parts,boardCapturePage);
     return {scope:isolated?"project_or_parent_netlist":inventory?"single_page_parent_inventory_verified":"loaded_parent_uid_subset",
+        project_definitions_requested:definitions,
         omitted,pads_part_table:null,opaque_part_entries:0,
         parts:boardSort(parts),detached,
         // Hash only the selected projection for a subset; unrelated board data is not retained.

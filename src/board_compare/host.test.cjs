@@ -6,8 +6,8 @@ const {webcrypto}=require("node:crypto");
 const AsyncFunction=Object.getPrototypeOf(async()=>{}).constructor;
 const build=(...files)=>new AsyncFunction("req","uuid","eda","globalThis",
     files.map(f=>readFileSync(join(__dirname,"../editor",f+".js"),"utf8")).join("\n"));
-const capture=build("page","source_guard","board_compare_common","../board_compare/footprints","board_parent_inventory","board_capture_schematic");
-const compare=build("pcb_guard","source_guard","pcb_source","pcb_netlist","board_compare_common","../board_compare/footprints","board_compare_pcb");
+const capture=build("page","source_guard","board_compare_common","../board_compare/footprints","board_footprint_definition","board_parent_inventory","board_capture_schematic");
+const compare=build("pcb_guard","source_guard","pcb_source","pcb_netlist","board_compare_common","../board_compare/footprints","board_footprint_definition","board_compare_pcb");
 const input={board_id:"b",schematic_id:"s",page_id:"pg"};
 const scope={crypto:webcrypto,TextEncoder};
 test("only a uniquely identified loaded schematic instance supplies a scoped footprint reference",async()=>{
@@ -54,6 +54,33 @@ test("a project clone can be corroborated only by exact local asset and library 
     assert.equal(r.observation.parts[0].footprint.project_reference_verified,undefined);
 });
 const header=(type,id,data)=>JSON.stringify({type,id})+"||"+JSON.stringify(data)+"|";
+test("optional project definition reads require raw UID, unique placement/footprint and the current board library",async()=>{
+    const {e}=scene(true),part=e.pcb_PrimitiveComponent.getAll()[0],requested=[];
+    e.pcb_PrimitiveComponent.getAll=()=>[part];
+    part.getState_Footprint=()=>({uuid:"fp",libraryUuid:"project"});
+    e.dmt_Project={getCurrentProjectInfo:()=>({uuid:"project",teamUuid:"owner"})};
+    e.lib_LibrariesList={getProjectLibraryUuid:()=>"project"};
+    e.lib_Footprint={get:id=>({uuid:id,libraryUuid:"owner",libraryType:4}),
+        getDocumentSource:(id,lib)=>{
+            requested.push([id,lib]);
+            return header("DOCHEAD","h",{uuid:id,docType:"FOOTPRINT"})+"\n"+header("PAD","p",{num:"1"});
+        }};
+    const probe=async(enabled,uid="id",fp="fp",extra=[])=>{
+        e.sys_FileManager.getDocumentSource=()=>[header("DOCHEAD","h",{uuid:"pcb",docType:"PCB"}),
+            header("COMPONENT","c",{attrs:{"Unique ID":uid}}),header("ATTR","r",{parentId:"c",key:"Designator",value:"U1"}),
+            header("ATTR","f",{parentId:"c",key:"Footprint",value:fp}),...extra].join("\n");
+        const r=await compare({input:{...input,pcb_id:"pcb",include_footprints:true,check_project_footprints:enabled}},"project",e,scope);
+        assert.equal(r.observation?.project_definitions_requested,enabled);
+        return r.observation.parts[0].footprint.project_definition_sha256;
+    };
+    assert.equal(await probe(false),undefined);
+    assert.equal(await probe(true,"other"),undefined);
+    assert.equal(await probe(true,"id","other"),undefined);
+    assert.equal(await probe(true,"id","fp",[header("ATTR","g",{parentId:"c",key:"Footprint",value:"fp"})]),undefined);
+    assert.deepEqual(requested,[]);
+    assert.match(await probe(true),/^[0-9a-f]{64}$/);
+    assert.deepEqual(requested,[["fp","project"],["fp","project"]]);
+});
 test("the project marker captures only typed exact metadata twice, without reading another library or geometry",async()=>{
     const {e}=scene(true),q={input:{...input,pcb_id:"pcb",include_footprints:true}};
     const p=e.pcb_PrimitiveComponent.getAll()[0],calls=[];

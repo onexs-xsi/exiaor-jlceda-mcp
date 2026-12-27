@@ -64,6 +64,14 @@
 
 前两种结果的 `metadata_observations` 为 2，其余为 `null`。全部这些行仍属 `unknown`，且 `association_verified` 为 `false`。原理图侧的数据来自捕获时刻，PCB 侧的数据来自对照时刻。此项没有比较封装几何或核实来源关系。筛选或翻页时可看 `change_scope.footprint_alias`：`pairs` 是按器件 UID 唯一配对且封装库声明不同的总对数，`same_asset_id` 统计其中封装 ID 相同的对数，另按 `project_marker_side` 和 `metadata_state` 分别计数。多个器件使用同一封装时各计一对。
 
+### 复查当前工程库中的封装
+
+在首次 `board.capture_schematic` 传 `check_project_footprints: true`。工具在单页父图的器件清单、位号和脚号均核实后，按封装 UUID 查询当前工程库。切到同一逻辑板的 PCB，`view: "changes"` 和 `board.eco_review` 会沿用此选项，先核对板上实例的位号、唯一标识和源文封装引用。普通对照视图不在 PCB 侧追加查询。
+
+两侧的 `project_definitions_requested` 表示是否请求复查。`project_definitions` 统计拿到定义摘要的器件数，同一封装可对应多件器件。仅查询当前工程库，单次投影按编号排序取前 128 种封装，单份最多 2 MiB，合计 16 MiB。读取不到、超出范围或身份不明确的项不计入。封装源文只在编辑器中计算摘要，定义摘要只用于本机核对。
+
+跨库行的 `evidence.footprint_alias.project_definition_state` 与汇总的同名计数分开呈现。只有封装 UUID 相同且两次都有工程库定义时才比较。排除记录票号和文档头更新时间等字段后，摘要相同为 `matches`，不同为 `differs`，其余为 `not_compared`。定义不同请在原图和 PCB 重新检查工程库。定义相同仅说明两个观察时刻读到的工程库内容一致。外库版本、实例几何和跨库关联仍未核实，差异继续标作 `unknown`。
+
 ### 器件和端子候选
 
 | 候选 | 证据与解读 |

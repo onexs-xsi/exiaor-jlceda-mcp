@@ -16,7 +16,8 @@
   const uncertain='提交结果未核实。请先检查原窗口、原生对话框和操作回执，勿重新提交。';
   const tool=(id,args)=>({id,args});
   const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-  const inventory=v=>[v?.scope,v?.parts,v?.terminal_observations,v?.omitted_unscoped_parts].join(':');
+  const inventory=v=>[v?.scope,v?.parts,v?.terminal_observations,v?.omitted_unscoped_parts,
+    v?.project_definitions_requested===true,v?.project_definitions??0].join(':');
   const now=()=>Math.floor(Date.now()/1000);
   const target=c=>c && text(c.project) && text(c.project_id) && hash(c.window_id) && text(c.board_id);
   const page=c=>text(c.page_id) && !c.pcb_id && text(c.schematic_id) &&
@@ -73,11 +74,15 @@
           t<v.captured_at || t>=v.expires_at)return fail(capture,expired);
       if(!step){
         step={...pick(c,board),page_id:v.page_id,schematic_id:v.schematic_id,sourceTab:v.tab_id,
+          definitions:a.check_project_footprints===true,
           revision:v.revision,inventory:inventory(v.coverage),capture_id:v.capture_id,issued:v.captured_at,expires:v.expires_at,last:v.captured_at};
         return true;
       }
       if(v.tab_id!==step.sourceTab)return fail(capture,'原理图标签已更换。请从当前原页重新采集。');
-      if(v.revision!==step.revision || inventory(v.coverage)!==step.inventory)return fail(capture,'原理图页修订已有变化。请按新内容重新采集并建立基线。');
+      if((a.check_project_footprints===true)!==step.definitions)
+        return fail(capture,'工程库封装核对选项与首次采集不同，请重新采集并建立基线。');
+      if(v.revision!==step.revision || inventory(v.coverage)!==step.inventory)
+        return fail(capture,'原理图页修订、器件清单或封装证据已有变化。请按新内容重新采集并建立基线。');
       if(!step.baseline_id){
         step.capture_id=v.capture_id;step.issued=v.captured_at;step.expires=v.expires_at;step.last=v.captured_at;
         return true;
@@ -213,6 +218,7 @@
         return show('目标已变化',reason,0,true);
       }
       const base=pick(step,board),sourceArgs={...base,schematic_id:step.schematic_id,page_id:step.page_id};
+      if(step.definitions)sourceArgs.check_project_footprints=true;
       const requested={...base,pcb_id:ctx.pcb_id,capture_id:step.capture_id};
       const native={...requested,baseline_id:step.baseline_id,expected_snapshot:step.snapshot,
         schematic_recheck_capture_id:step.second};

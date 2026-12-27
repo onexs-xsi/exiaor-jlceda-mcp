@@ -70,6 +70,44 @@ test('原清单可带入无筛选基线，重查位号与原基线预检各自�
   assert.ok(review.result('board.eco_review',old.v,old.a));
   assert.deepEqual(review.choicesFor(old.v,old.a,old.ctx),[]);
 });
+test('工程库定义复核按当前与基线分别计数，跨库器件仍待核实',()=>{
+  const {v,a,ctx}=sample();
+  const coverage={...v.summary.schematic_coverage,project_definitions_requested:true,project_definitions:1};
+  const counts={total:1,categories:{unknown:1},statuses:{footprint_namespace_differs:1}};
+  const makeScope=state=>({...v.summary.change_scope,footprint_alias:{pairs:1,same_asset_id:1,
+    project_marker_side:{schematic:1,pcb:0,neither:0},
+    metadata_state:{matches_other_reference:1,owner_differs:0,unverified:0,not_applicable:0},
+    project_definition_state:{matches:0,differs:0,not_compared:0,[state]:1}}});
+  const before={transition:'disappeared',kind:'component',category:'unknown',status:'footprint_namespace_differs',
+    schematic_value:{library_id:'project',id:'asset'},pcb_value:{library_id:'source',id:'asset'},
+    evidence:{matched_by:'unique_id',geometry_compared:false,terminal_evidence:v.summary.change_scope.terminal_evidence,
+      footprint_alias:{same_asset_id:true,project_marker_side:'schematic',metadata_state:'matches_other_reference',
+        metadata_observations:2,association_verified:false,project_definition_state:'matches'}}};
+  const after={...before,transition:'added',evidence:{...before.evidence,
+    footprint_alias:{...before.evidence.footprint_alias,project_definition_state:'differs'}}};
+  Object.assign(v,{baseline_created:false,observation_changed:true,snapshot_id:hash,
+    total:2,items:[before,after],next_offset:null,transitions:{remaining:0,added:1,disappeared:1},
+    baseline_summary:{...counts,change_scope:makeScope('matches')},
+    summary:{...v.summary,...counts,change_scope:makeScope('differs'),schematic_coverage:coverage,
+      pcb_coverage:coverage,gaps:['unknown_rows']}});
+  const args={...a,baseline_id:v.baseline_id},show=()=>review.result('board.eco_review',v,args);
+  const model=show();
+  assert.match(model.rows[0][5].join(' '),/同一份工程库定义/);
+  assert.match(model.rows[1][5].join(' '),/工程库定义不同/);
+  assert.match(model.notes.join(' '),/基线跨库封装/);
+  assert.match(model.warnings.join(' '),/工程库定义不同/);
+  assert.ok(!review.choicesFor(v,args,ctx).some(([,r])=>r.id==='board.import_preview'));
+  v.summary.pcb_coverage={...coverage,project_definitions:0};
+  assert.equal(show(),null);
+  // The historical PCB count is absent. This observation no longer has
+  // the definition, but the earlier pair still carries its own proof.
+  after.evidence.footprint_alias.project_definition_state='not_compared';
+  v.summary.change_scope=makeScope('not_compared');
+  assert.ok(show());
+  v.baseline_summary.change_scope=makeScope('not_compared');
+  assert.equal(show(),null);
+});
+
 test('同板一份父图也可能只是工程子集，跨库证据与歧义跨页可查，不能放行整板',()=>{
   const {ctx,v,a}=sample();
   const scope=v.summary.change_scope;
