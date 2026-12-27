@@ -73,11 +73,13 @@ return readPcb(async () => {
         return result(selected(layers.filter(l => layer == null || l.id === layer), l => l.id,
             l => ({layer:l.id, name:l.name, type:l.type, locked:l.locked, status:l.layerStatus})));
     }
+    // V4.1.140 can pair a layer-filtered Polyline's ID with another
+    // layer's polygon. Keep native path lists intact and filter them here.
     case "outline": {
         const [lines, arcs, polylines] = await Promise.all([
             eda.pcb_PrimitiveLine.getAll(undefined, outlineLayer),
             eda.pcb_PrimitiveArc.getAll(undefined, outlineLayer),
-            eda.pcb_PrimitivePolyline.getAll(undefined, outlineLayer)
+            eda.pcb_PrimitivePolyline.getAll()
         ]);
         if(![lines,arcs,polylines].every(Array.isArray) || !idsValid([...lines,...arcs,...polylines]) ||
             [...lines,...arcs,...polylines].some(p=>!validLayer(p.getState_Layer?.()))) return invalid;
@@ -95,7 +97,7 @@ return readPcb(async () => {
     }
     case "drawing": {
         const [lines,arcs,polys]=await Promise.all([eda.pcb_PrimitiveLine.getAll(undefined,layer),
-            eda.pcb_PrimitiveArc.getAll(undefined,layer),eda.pcb_PrimitivePolyline.getAll(undefined,layer)]);
+            eda.pcb_PrimitiveArc.getAll(undefined,layer),eda.pcb_PrimitivePolyline.getAll()]);
         if(![lines,arcs,polys].every(Array.isArray)) return invalid;
         const all=[];
         for(const [values,kind] of [[lines,"Line"],[arcs,"Arc"],[polys,"Polyline"]]) for(const p of values){
@@ -208,7 +210,7 @@ return readPcb(async () => {
         }));
     }
     case "copper": {
-        const pours = await eda.pcb_PrimitivePour.getAll(net, layer);
+        const pours = await eda.pcb_PrimitivePour.getAll();
         return primitives(pours, p => ({
             ...basic(p), layer:p.getState_Layer(), net:p.getState_Net(), name:p.getState_PourName(),
             priority:p.getState_PourPriority(), native_line_width:p.getState_LineWidth(), fill:p.getState_PourFillMethod(),

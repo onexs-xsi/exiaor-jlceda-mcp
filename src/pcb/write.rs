@@ -132,6 +132,10 @@ fn host_issue(issue: &str) -> Problem {
             code: "pcb_npth_diameter",
             message: "Set a positive round NPTH diameter in mil, no larger than the unchanged round pad.",
         },
+        "pcb_graphic_path" => Problem {
+            code: "pcb_graphic_path",
+            message: "The editor cannot represent this open line or signed arc as one exact path. For closed board outlines use add_outline_rect or add_outline_polygon.",
+        },
         "pcb_graphic_exists" => Problem {
             code: "pcb_graphic_exists",
             message: "A matching arc or closed outline already appears on this layer. Review pcb.inspect drawing before adding another.",
@@ -400,6 +404,8 @@ pub(crate) fn checked_delta(delta: &Value) -> Option<&Value> {
             && (previous == &f["id"] || changed)
             && count <= 1
             && f["source_path_nonempty"].as_bool()? == (count != 0)
+    } else if let Some(primitive) = delta.get("graphic_primitive") {
+        keys == 4 && !initialized && !removed && primitive == "graphic_polyline"
     } else if let Some(n) = delta
         .get("created_named_net")
         .or_else(|| delta.get("removed_unused_named_net"))
@@ -428,6 +434,13 @@ fn bound_result_state(data: &Value, req: &Request, before: &Value) -> &'static s
         .target_id()
         .is_some_and(|id| data["id"].as_str() != Some(id))
     {
+        return "unknown";
+    }
+    let graphic = matches!(
+        req.change,
+        Change::AddGraphicLine { .. } | Change::AddGraphicArc { .. }
+    );
+    if data["delta"].get("graphic_primitive").is_some() != graphic {
         return "unknown";
     }
     let fill = data["delta"].get("rebuilt_fill");

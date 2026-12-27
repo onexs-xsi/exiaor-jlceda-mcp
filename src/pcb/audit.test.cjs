@@ -23,7 +23,7 @@ function host(){
         pcb_PrimitivePolyline:{getAll:async()=>[poly([0,0,"L",0,5,5,5]),poly([0,0,"ARC",90,5,5])]},
         pcb_PrimitiveArc:{getAllPrimitiveId:async()=>["arc"]},
         pcb_PrimitiveComponent:{getAllPrimitiveId:async()=>[]},
-        pcb_PrimitiveFill:{getAll:async layer=>{assert.equal(layer,12);return [];}},
+        pcb_PrimitiveFill:{getAll:async (...args)=>{assert.deepEqual(args,[]);return [object({Layer:3})];}},
         pcb_PrimitivePour:{getAllPrimitiveId:async()=>["pour"]}
     };
 }

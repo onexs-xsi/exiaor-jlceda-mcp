@@ -50,6 +50,16 @@ test("designator lookup retains hidden and unplaced labels and checks the return
     assert.deepEqual(response.items.map(r=>[r.id,r.component_id,r.x,r.value_visible]),[["x","owner",null,false]]);
 });
 
+test("drawing filters full paths locally so the host cannot attach a different layer's polygon",async()=>{
+    const a=[300,350,"L",480,370],b=[530,440,"ARC",90,620,440];
+    const poly=(id,layer,path)=>object({PrimitiveId:id,PrimitiveType:"Polyline",PrimitiveLock:false,Layer:layer,
+        Net:null,LineWidth:5,Polygon:{getSource:()=>path}});
+    const api=host({pcb_PrimitiveLine:{getAll:async()=>[]},pcb_PrimitiveArc:{getAll:async()=>[]},
+        pcb_PrimitivePolyline:{getAll:async (_,layer)=>layer===3?[poly("b",3,a)]:[poly("a",11,a),poly("b",3,b)]}});
+    const selected=await inspect(input({view:"drawing",layer:3,id:"b"}),"project",api);
+    assert.deepEqual(selected.items.map(x=>[x.id,x.layer,x.path]),[["b",3,b]]);
+});
+
 test("drawing selects silk and board-outline graphic primitives and preserves signed native arcs",async()=>{
     const raw={PrimitiveId:"l",PrimitiveType:"Line",PrimitiveLock:false,Layer:3,Net:"",StartX:1,StartY:2,EndX:3,EndY:4,LineWidth:2};
     const api=host({pcb_PrimitiveLine:{getAll:async()=>[object(raw),object({...raw,PrimitiveId:"copper",Layer:1})]},

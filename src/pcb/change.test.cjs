@@ -404,6 +404,14 @@ test("partial text editing preserves omitted style, exact layer and other source
     assert.deepEqual(f.writes,["create","string"]);
 });
 
+test("drawing preview and dispatch stop before mutation when a single open path is implicitly closed",async()=>{
+    const f=host(),c={kind:"add_graphic_line",layer:4,start:{x:5,y:10},end:{x:35,y:27},line_width:4};
+    f.eda.pcb_MathPolygon.createPolygon=path=>polygon([...path,"L",path[0],path[1]]);
+    assert.equal((await f.inspectChange(c)).issue,"pcb_graphic_path");
+    assert.deepEqual(await f.applyChange(c,null),{precondition_failed:true});
+    assert.deepEqual(f.writes,[]);
+});
+
 test("drawing additions and removals bind noncopper layer and distinguish a reversed arc from an opposite sweep",async()=>{
     for(const arc of [false,true]) {
         const f=host(),c={kind:arc?"add_graphic_arc":"add_graphic_line",layer:arc?11:3,
@@ -411,14 +419,24 @@ test("drawing additions and removals bind noncopper layer and distinguish a reve
         assert.deepEqual(await f.inspectChange(c),{before:null});
         const source=()=>f.eda.sys_FileManager.getDocumentSource(),old=await source();
         const {id}=await f.applyChange(c,null),item=f.records.get(id);
-        item.Source={locked:false,groupId:0,layerId:c.layer,netName:null,width:4,startX:35,startY:27,endX:5,endY:10,...(arc?{angle:90}:{})};
-        assert.equal(await f.verifyChange(c,id,null),true);assert.equal(f.pcbDelta(c,id,old,await source()),true);
-        assert.equal((await f.inspectChange(c)).issue,arc?"pcb_graphic_exists":"pcb_track_split_risk");
-        const remove={kind:"remove",id,primitive:arc?"graphic_arc":"graphic_line"};
+        assert.equal(item.PrimitiveType,"Polyline");
+        const reverse=arc?[35,27,"ARC",90,5,10]:[35,27,"L",5,10];
+        const actual=item.Polygon.getSource();
+        assert.deepEqual(actual,arc?[5,10,"ARC",-90,35,27]:[5,10,"L",35,27]);
+        item.Source={locked:false,groupId:0,layerId:c.layer,netName:null,width:4,polyType:"NORMAL",path:reverse};
+        const evidence={};
+        assert.equal(await f.verifyChange(c,id,null),true);assert.equal(f.pcbDelta(c,id,old,await source(),evidence),true);
+        assert.equal(evidence.graphic_primitive,"graphic_polyline");
+        assert.equal((await f.inspectChange(c)).issue,"pcb_graphic_exists");
+        const remove={kind:"remove",id,primitive:"graphic_polyline"};
         if(arc) {
-            item.Source.angle=-90;assert.equal(f.pcbDelta(c,id,old,await source()),false);
-            assert.equal((await f.inspectChange(remove)).issue,"pcb_ownership_unverified");item.Source.angle=90;
+            item.Source.path=[35,27,"ARC",-90,5,10];assert.equal(f.pcbDelta(c,id,old,await source()),false);
+            assert.equal((await f.inspectChange(remove)).issue,"pcb_ownership_unverified");
         }
+        item.Source.path=[...actual,"L",5,10];
+        assert.equal(f.pcbDelta(c,id,old,await source()),false);
+        assert.equal((await f.inspectChange(remove)).issue,"pcb_ownership_unverified");
+        item.Source.path=actual;
         item.Source.layerId=1;assert.equal((await f.inspectChange(remove)).issue,"pcb_ownership_unverified");item.Source.layerId=c.layer;
         const beforeRemove=await source(),{before}=await f.inspectChange(remove);
         assert.equal(before.scope,"direct_pcb");assert.deepEqual(await f.applyChange(remove,before),{id});

@@ -153,7 +153,7 @@
   function pcbNotice(c, before) {
     const note = [];
     if (c.kind === 'add_npth_pad') note.push('新增带编号的无网络多层焊盘，含居中的非金属化圆孔。孔径和焊盘直径均以 mil 填写。');
-    if (['add_graphic_line','add_graphic_arc'].includes(c.kind)) note.push('只新增一条无网络图形。板框层图形不代表封闭板框。');
+    if (['add_graphic_line','add_graphic_arc'].includes(c.kind)) note.push('以原生 Polyline 新增一段无网络图形，删除用 graphic_polyline。单段不代表封闭板框。');
     if (c.kind==='add_pour_polygon') note.push('创建一个多边形覆铜定义。点序隐式闭合，不会自动重新铺铜。');
     if (c.kind==='rebuild_pour') note.push('仅请求重铺此区域。重铺可能改动派生图元，核对回执后再判断结果。');
     if (c.kind==='modify_track'||c.kind==='modify_via') note.push('保留原网络归属。不会自动避障或修复连通性，变更后请运行 DRC。');
@@ -510,13 +510,19 @@
     }
     if (!text(c.id) || b?.id !== c.id || b.locked !== false) return false;
     if (c.kind === 'move_component') return b.type === 'Component' && [1, 2].includes(b.layer);
-    const types = {graphic_line:'Line',graphic_arc:'Arc',outline_polyline:'Polyline', silkscreen_text:'String', npth_pad:'Pad',
+    const types = {graphic_line:'Line',graphic_arc:'Arc',graphic_polyline:'Polyline',outline_polyline:'Polyline', silkscreen_text:'String', npth_pad:'Pad',
       copper_line:'Line', through_via:'Via', copper_pour:'Pour'};
     if (b.scope !== 'direct_pcb' || !text(c.primitive) || !Object.hasOwn(types, c.primitive) || b.type !== types[c.primitive]
         || (mayClearEmptyNet(c) && typeof b.net !== 'string')
         || b.may_remove_unused_unassigned_net !== (mayClearEmptyNet(c) && b.net === '')) return false;
     if (c.primitive === 'npth_pad') return b.layer === 12 && b.net === '' && b.plated === false &&
       b.hole?.[0] === 'ROUND' && b.shape_units === 'raw_native_unverified';
+    if (c.primitive==='graphic_polyline'){
+      const p=b.path;
+      return [3,4,11].includes(b.layer) && b.net==='' && Array.isArray(p) &&
+          (p.length===5 && p[2]==='L' || p.length===6 && p[2]==='ARC' && Math.abs(p[3])>0 && Math.abs(p[3])<360) &&
+          p.every((v,i)=>i===2 || Number.isFinite(v)) && (p[0]!==p.at(-2)||p[1]!==p.at(-1));
+    }
     if (['graphic_line','graphic_arc'].includes(c.primitive))return [3,4,11].includes(b.layer)&&b.net==='';
     if (c.primitive === 'through_via') return b.via_type === 0;
     if (c.primitive === 'outline_polyline') return b.layer === 11;

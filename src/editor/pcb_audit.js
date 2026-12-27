@@ -6,14 +6,19 @@ return readPcb(async () => {
     const before=await stamp();
     if (!before) return {issue:"no_source"};
     if (!(await sameTab())) return {issue:"pcb_changed"};
-    const [layers,lines,vias,pads,polylines,arcs,pours,outlineArcs,slots,components] = await Promise.all([
+    const [layers,lines,vias,pads,paths,arcs,pours,outlineArcs,fills,components] = await Promise.all([
         eda.pcb_Layer.getAllLayers(), eda.pcb_PrimitiveLine.getAll(), eda.pcb_PrimitiveVia.getAll(),
-        eda.pcb_PrimitivePad.getAll(), eda.pcb_PrimitivePolyline.getAll(undefined,11),
+        eda.pcb_PrimitivePad.getAll(), eda.pcb_PrimitivePolyline.getAll(),
         eda.pcb_PrimitiveArc.getAllPrimitiveId(), eda.pcb_PrimitivePour.getAllPrimitiveId(),
         eda.pcb_PrimitiveArc.getAllPrimitiveId(undefined,11),
-        eda.pcb_PrimitiveFill.getAll(12),eda.pcb_PrimitiveComponent.getAllPrimitiveId()
+        eda.pcb_PrimitiveFill.getAll(),eda.pcb_PrimitiveComponent.getAllPrimitiveId()
     ]);
-    if (![layers,lines,vias,pads,polylines,arcs,pours,outlineArcs,slots,components].every(Array.isArray)) return {issue:"invalid_data"};
+    if (![layers,lines,vias,pads,paths,arcs,pours,outlineArcs,fills,components].every(Array.isArray)) return {issue:"invalid_data"};
+    // Filter after retrieving complete instances. The editor can misalign
+    // a filtered polygon getter and the primitive ID when layers are mixed.
+    const layered=p=>Number.isInteger(p?.getState_Layer?.());
+    if (!paths.every(layered) || !fills.every(layered)) return {issue:"invalid_data"};
+    const polylines=paths.filter(p=>p.getState_Layer()===11),slots=fills.filter(p=>p.getState_Layer()===12);
     if (lines.length+vias.length+pads.length+polylines.length+slots.length > q.max_inputs) return {issue:"audit_size"};
     const copper = n => n === 1 || n === 2 || (n >= 15 && n <= 44);
     // A declared signal/plane outside the known layer IDs is useful coverage

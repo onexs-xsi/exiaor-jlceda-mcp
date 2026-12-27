@@ -123,7 +123,7 @@ $path = Read-Capability 'pcb.route' $route
 
 ## 图形与单项修改
 
-用 `pcb.inspect` 的 `drawing` 视图查看顶/底丝印层 3、4 或板框层 11 上的线、弧和多段线。下例预览一段顶层丝印弧。
+用 `pcb.inspect` 的 `drawing` 视图查看顶/底丝印层 3、4 或板框层 11 上的线、弧和多段线。V4.1.140 按层获取多段线时可能把其他层的路径配给当前图元。工具先读取原生清单，再按层和 ID 筛选。下例预览一段顶层丝印弧。
 
 ```powershell
 $graphic = Read-Capability 'pcb.preview' ($pcb + @{
@@ -135,7 +135,8 @@ $graphic = Read-Capability 'pcb.preview' ($pcb + @{
 
 | 任务 | `pcb.preview` 的 `change.kind` 与核对要点 |
 | --- | --- |
-| 绘制或删除独立线、弧 | `add_graphic_line`、`add_graphic_arc`；弧用起终点和有符号扫角，正值逆时针，绝对值小于 360 度。删除用 `remove`、准确 ID 与 `primitive:graphic_line` 或 `graphic_arc`。 |
+| 绘制独立线、弧 | `add_graphic_line`、`add_graphic_arc` 用原生单段 `Polyline` 记录。弧用起终点和有符号扫角，正值逆时针，非零且绝对值小于 360 度。若编辑器转换时自动闭合或改变路径，预览会停止。单段不能证明板框闭合。 |
+| 移除独立线、弧 | 使用 `remove` 与精确 ID。上述新增图元的 `source_delta.graphic_primitive` 为 `graphic_polyline`，删除时用该值作为 `primitive`。它只接受一段无网络的直线或圆弧。原生 `Line`、`Arc` 分别取 `graphic_line`、`graphic_arc`。 |
 | 调矩形板框 | `resize_outline_rect` 需要已有四条轴对齐直边组成的单个板框多段线 ID 和 `rect.min/max`。整张板的外框、开槽与闭合关系另行核对。 |
 | 新增给定轮廓 | `add_outline_polygon` 在板框层 11 创建一条闭合直边多段线，接受凸形或凹形。`points` 按周边顺序给出 3 至 128 个顶点，坐标用 0.001 mil 网格，绝对值不超过 1,000,000,000 mil；`line_width` 为正数。不要重复首点或顶点、插入共线中间点、自交或折返。读回核对整个周边。其他轮廓与本轮廓的交互、外框或切口用途需另行复核。移除时用 `remove`、回执中的原语 ID 和 `primitive: outline_polyline`。 |
 | 移动或调整独立非金属化孔 | `modify_npth_pad` 指定现有原语 `id`，可传新中心 `at`、新圆孔直径 `hole_diameter` 或两者，单位为 mil。限已解锁、无网、位于多层 12、圆盘及圆孔同心的独立焊盘。新孔径不能超过预览 `before.default_pad_mil.width`。保留原编号、默认盘径和其余属性；器件焊盘、椭圆槽孔与偏心孔不适用。此操作不核对新位置与其他钻孔或铜的加工间距。 |

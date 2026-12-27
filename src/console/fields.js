@@ -321,7 +321,7 @@
   add('schematic.preview',{'change.edit.items':['图形清单','每项带 shape、id 与完整几何。text 可另填 font_size（1～1024）、bold、italic、underline。arc 用 start、reference、end 三个绝对坐标对 [x,y]，不传角度。坐标单位为 10 mil。']},'update_graphics');
   add('schematic.preview',{'change.edit.items':['位号清单','每项提供器件 id、当前位号 from 和同前缀目标位号 to。不能交换或占用已有位号。']},'renumber_parts');
   add('pcb.preview',{
-    'change.layer':['目标层','3 为顶层丝印，4 为底层丝印，11 为板框层。单段不代表闭合板框。'],
+    'change.layer':['目标层','3 为顶层丝印，4 为底层丝印，11 为板框层。只添加单段 Polyline，删除用 graphic_polyline。'],
     'change.sweep_degrees':['有向扫角','单位为度，非零且绝对值小于 360。'],
     'change.line_width':['线宽','单位为 mil。']
   },'add_graphic_line add_graphic_arc');

@@ -139,6 +139,8 @@ pub enum Removable {
     GraphicLine,
     /// Standalone two-point graphic arc on top/bottom silkscreen or board outline.
     GraphicArc,
+    /// One standalone netless two-point Polyline on layer 3, 4 or 11, including output from add_graphic_line and add_graphic_arc.
+    GraphicPolyline,
     /// Any board-level polyline on the board outline layer (11).
     OutlinePolyline,
     /// A board text primitive on top or bottom silkscreen.
@@ -157,14 +159,14 @@ pub enum Removable {
 #[derive(Clone, Debug, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Change {
-    /// Add an unassigned straight graphic on silk (3/4) or board outline (11). Does not verify closure.
+    /// Add one netless straight Polyline on silk (3/4) or board outline (11). Remove with graphic_polyline. Does not verify closure.
     AddGraphicLine {
         layer: u32,
         start: Point,
         end: Point,
         line_width: f64,
     },
-    /// Add an unassigned two-point arc on silk (3/4) or board outline (11). Signed sweep in degrees, positive counter-clockwise, strictly between -360 and 360 and nonzero.
+    /// Add one netless two-point arc Polyline on silk (3/4) or board outline (11). Remove with graphic_polyline. Signed sweep in degrees, positive counter-clockwise, strictly between -360 and 360 and nonzero.
     AddGraphicArc {
         layer: u32,
         start: Point,

@@ -225,11 +225,16 @@
       const init = op === 'add_npth_pad' || (['add_track','add_via'].includes(op) && r.change.net === '');
       const clear = op === 'remove' && ['npth_pad','copper_line','through_via'].includes(r.change.primitive);
       const named = op==='add_via' && r.change.create_named_net===true;
+      const graphic = op==='add_graphic_line' || op==='add_graphic_arc';
       const dropNamed = obj(d) && Object.hasOwn(d,'removed_unused_named_net');
       if (v.accepted !== true || v.applied !== true || v.phase !== 'complete' || !obj(d) ||
-          Object.keys(d).length !== (op==='rebuild_pour'||named||dropNamed?4:3) || [d.initialized_unassigned_net,d.removed_unused_unassigned_net,d.sequential_tickets].some(x=>typeof x !== 'boolean') ||
+          Object.keys(d).length !== (op==='rebuild_pour'||named||dropNamed||graphic?4:3) || [d.initialized_unassigned_net,d.removed_unused_unassigned_net,d.sequential_tickets].some(x=>typeof x !== 'boolean') ||
           (d.initialized_unassigned_net && !init) || (d.removed_unused_unassigned_net && !clear) ||
           ((d.initialized_unassigned_net || d.removed_unused_unassigned_net) && !d.sequential_tickets)) return null;
+      if (graphic) {
+        if(d.graphic_primitive!=='graphic_polyline')return null;
+        rows.push(['原生图形','单段 Polyline，删除类型为 graphic_polyline']);
+      } else if(Object.hasOwn(d,'graphic_primitive'))return null;
       if (named) {
         if (!text(r.change.net) || d.created_named_net!==r.change.net || !d.sequential_tickets ||
             d.initialized_unassigned_net || d.removed_unused_unassigned_net || r.change.route_guard ||

@@ -37,7 +37,7 @@ const pcbSingleOutline = async (source,decode,matches)=>{
             row={id:r.header.id,...shape,width:d.width};return true;
         },true) || !row || !await sameTab()) return null;
         const [lines,arcs,polys]=await Promise.all([eda.pcb_PrimitiveLine.getAll(undefined,11),
-            eda.pcb_PrimitiveArc.getAll(undefined,11),eda.pcb_PrimitivePolyline.getAll(undefined,11)]);
+            eda.pcb_PrimitiveArc.getAll(undefined,11),eda.pcb_PrimitivePolyline.getAll()]);
         if (![lines,arcs,polys].every(Array.isArray)) return null;
         if ([...lines,...arcs].some(p=>p.getState_Layer()===11)) return null;
         const target=polys.filter(p=>p.getState_Layer()===11);

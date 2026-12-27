@@ -1,6 +1,6 @@
 // These definitions are inert until the caller has bound its lease and active tab.
 const pcbCategory = c => c.kind === "remove" ? c.primitive : ({
-    add_graphic_line:"graphic_line", add_graphic_arc:"graphic_arc",
+    add_graphic_line:"graphic_polyline", add_graphic_arc:"graphic_polyline",
     add_outline_rect:"outline_polyline", add_outline_polygon:"outline_polyline", resize_outline_rect:"outline_polyline", add_text:"silkscreen_text",
     modify_text:"silkscreen_text", add_npth_pad:"npth_pad", modify_npth_pad:"npth_pad",
     move_component:"component", move_designator:"designator", add_track:"copper_line", modify_track:"copper_line",
@@ -12,6 +12,7 @@ const pcbApi = category => {
     switch (category) {
     case "graphic_line": return eda.pcb_PrimitiveLine;
     case "graphic_arc": return eda.pcb_PrimitiveArc;
+    case "graphic_polyline":
     case "outline_polyline": return eda.pcb_PrimitivePolyline;
     case "silkscreen_text": return eda.pcb_PrimitiveString;
     case "npth_pad": return eda.pcb_PrimitivePad;
@@ -90,7 +91,7 @@ const pcbReadPolygon = async (item,category,path,points) => {
     return pcbPolygonMatches(pcbCorners(rect),points) && await pcbReadRect(item,category,path,rect);
 };
 const pcbIsCopper = n => n === 1 || n === 2 || (n >= 15 && n <= 44);
-const pcbSourceType = category => ({graphic_line:"LINE",graphic_arc:"ARC",outline_polyline:"POLY", silkscreen_text:"STRING", npth_pad:"PAD",
+const pcbSourceType = category => ({graphic_line:"LINE",graphic_arc:"ARC",graphic_polyline:"POLY",outline_polyline:"POLY", silkscreen_text:"STRING", npth_pad:"PAD",
     component:"COMPONENT", designator:"ATTR", copper_line:"LINE", through_via:"VIA", copper_pour:"POUR"})[category];
 const pcbModifyCopper = c => c.kind==="modify_track" || c.kind==="modify_via";
 const pcbTextProperties = c => {
@@ -113,6 +114,48 @@ const pcbGraphicGeometry=(c,s)=>{
     const arc=c.kind==="add_graphic_arc";
     return (pcbEqual(c.start,s.start) && pcbEqual(c.end,s.end) && (!arc || c.sweep_degrees===s.sweep_degrees)) ||
         (pcbEqual(c.start,s.end) && pcbEqual(c.end,s.start) && (!arc || c.sweep_degrees===-s.sweep_degrees));
+};
+// Non-copper segments use the editor's path primitive. A polygon conversion
+// that closes, changes or expands the segment cannot prove this request.
+const pcbGraphicSegment = path => {
+    if (!Array.isArray(path)) return null;
+    const arc=path[2]==="ARC", i=arc?4:3;
+    if (path.length!==i+2 || (!arc && path[2]!=="L") ||
+        ![path[0],path[1],path[i],path[i+1]].every(Number.isFinite) ||
+        path[0]===path[i] && path[1]===path[i+1] ||
+        arc && (!Number.isFinite(path[3]) || !path[3] || Math.abs(path[3])>=360)) return null;
+    return {start:{x:path[0],y:path[1]},end:{x:path[i],y:path[i+1]},...(arc?{sweep_degrees:path[3]}:{})};
+};
+const pcbGraphicMatchesPath = (c,path) => {
+    const segment=pcbGraphicSegment(path);
+    return segment!==null && (c.kind==="add_graphic_arc")===Object.hasOwn(segment,"sweep_degrees") &&
+        pcbGraphicGeometry(c,segment);
+};
+const pcbGraphicPolygon = c => {
+    if (![3,4,11].includes(c.layer)) return null;
+    try {
+        const p=eda.pcb_MathPolygon.createPolygon([c.start.x,c.start.y,
+            ...(c.kind==="add_graphic_arc"?["ARC",c.sweep_degrees]:["L"]),c.end.x,c.end.y]);
+        return pcbGraphicMatchesPath(c,p?.getSource()) ? p : null;
+    } catch {return null;}
+};
+const pcbGraphicPathIssue = async (c,source) => {
+    if (!pcbGraphicPolygon(c)) return "pcb_graphic_path";
+    try {
+        const src=source??await eda.sys_FileManager.getDocumentSource();
+        let duplicate=false;
+        if (!pcbVisitRecords(src,r=>{
+            if (r.header.type!=="POLY") return true;
+            const d=r.body();
+            if (d.layerId===c.layer && pcbGraphicMatchesPath(c,d.path)) duplicate=true;
+            return true;
+        },true) || !await sameTab()) return "pcb_ownership_unverified";
+        const polys=await eda.pcb_PrimitivePolyline.getAll();
+        if (!Array.isArray(polys) || polys.length>20000 || !await sameTab()) return "pcb_ownership_unverified";
+        if (duplicate || polys.some(p=>p.getState_Layer()===c.layer && pcbGraphicMatchesPath(c,p.getState_Polygon().getSource())))
+            return "pcb_graphic_exists";
+    }catch{return "pcb_ownership_unverified";}
+    return null;
 };
 // In a live snapshot the editor can insert a new primitive in the middle
 // and renumber every later ticket. Ignore only tickets proved to equal their
@@ -256,10 +299,7 @@ const pcbCreatedMatches = (c,d) => {
     case "add_graphic_line":
     case "add_graphic_arc":
         return d.layerId===c.layer && [3,4,11].includes(d.layerId) && net("") && d.width===c.line_width &&
-            ((d.startX===c.start.x && d.startY===c.start.y && d.endX===c.end.x && d.endY===c.end.y &&
-                (c.kind==="add_graphic_line" || d.angle===c.sweep_degrees)) ||
-             (d.startX===c.end.x && d.startY===c.end.y && d.endX===c.start.x && d.endY===c.start.y &&
-                (c.kind==="add_graphic_line" || d.angle===-c.sweep_degrees)));
+            d.polyType==="NORMAL" && pcbGraphicMatchesPath(c,d.path);
     case "add_outline_rect":
     case "add_outline_polygon":
         return d.layerId===11 && d.polyType==="NORMAL" && net("") &&
@@ -494,6 +534,7 @@ const pcbDelta = (c,id,before,after,evidence={},rebuild) => {
         if (c.kind!=="move_component") {
             if (a.target!==null || !pcbCreatedMatches(c,b.target)) return false;
             if (createsNamed) evidence.created_named_net=c.net;
+            if (pcbCategory(c)==="graphic_polyline") evidence.graphic_primitive="graphic_polyline";
             return true;
         }
         if (!pcbStandaloneUnlocked(a.target) || !pcbStandaloneUnlocked(b.target) ||
@@ -575,6 +616,12 @@ const pcbSnapshot = (category, p) => {
             end:{x:p.getState_EndX(),y:p.getState_EndY()},line_width:p.getState_LineWidth(),
             ...(isArc?{sweep_degrees:p.getState_ArcAngle(),interactive_mode:1}:{})};
     }
+    case "graphic_polyline":
+        if(type==="Polyline" && [3,4,11].includes(layer()) && netName()===""){
+            const path=p.getState_Polygon().getSource();
+            if(pcbGraphicSegment(path))return {...base,layer:layer(),net:"",path,line_width:p.getState_LineWidth()};
+        }
+        break;
     case "outline_polyline":
         if (type === "Polyline" && layer() === 11)
             return {...base, layer:11, net:netName(), path:p.getState_Polygon().getSource(), line_width:p.getState_LineWidth()};
@@ -797,6 +844,9 @@ const pcbRemovalAgrees = async (category,s,d,item) => {
             Number.isFinite(d.expansion) && d.expansion===s.expansion &&
             Number.isInteger(s.align) && s.align>=1 && s.align<=9 && d.origin===origins[s.align-1];
     }
+    case "graphic_polyline":
+        return sameNet && s.net==="" && d.layerId===s.layer && d.polyType==="NORMAL" && positive(d.width) &&
+            d.width===s.line_width && pcbGraphicSegment(s.path)!==null && pcbEqual(s.path,d.path);
     case "outline_polyline":
         return sameNet && d.layerId===11 && Number.isFinite(d.width) && d.width===s.line_width &&
             await pcbPathAgrees(item,category,s.path,d.path);
@@ -1057,6 +1107,10 @@ const inspectChange = async (c, source) => {
         const issue=await pcbViaCenterIssue(c,source,before);
         if(issue)return {issue};
     }
+    if (c.kind==="add_graphic_line" || c.kind==="add_graphic_arc") {
+        const issue=await pcbGraphicPathIssue(c,source);
+        if(issue)return {issue};
+    }
     if (c.kind==="add_graphic_arc") {
         const src=source??await eda.sys_FileManager.getDocumentSource();
         let duplicate=false;
@@ -1066,7 +1120,7 @@ const inspectChange = async (c, source) => {
             if (d.layerId===c.layer && pcbGraphicGeometry(c,{start:{x:d.startX,y:d.startY},end:{x:d.endX,y:d.endY},sweep_degrees:d.angle})) duplicate=true;
             return true;
         },true) || !await sameTab()) return {issue:"pcb_ownership_unverified"};
-        const arcs=await api.getAll(undefined,c.layer);
+        const arcs=await eda.pcb_PrimitiveArc.getAll(undefined,c.layer);
         if (!Array.isArray(arcs)||arcs.length>20000) return {issue:"pcb_ownership_unverified"};
         if (duplicate || arcs.some(p=>p.getState_Layer()===c.layer && pcbGraphicGeometry(c,{
             start:{x:p.getState_StartX(),y:p.getState_StartY()},end:{x:p.getState_EndX(),y:p.getState_EndY()},sweep_degrees:p.getState_ArcAngle()})))
@@ -1083,7 +1137,7 @@ const inspectChange = async (c, source) => {
             return true;
         },true)||!await sameTab())return {issue:"pcb_ownership_unverified"};
         if(duplicate)return {issue:"pcb_graphic_exists"};
-        const existing=await api.getAll(undefined,11);
+        const existing=await api.getAll();
         if(!Array.isArray(existing)||existing.length>20000||!await sameTab())return {issue:"pcb_ownership_unverified"};
         for(const p of existing){
             if(before && p.getState_PrimitiveId()===c.id)continue;
@@ -1117,11 +1171,12 @@ const applyChange = async (c, before, expires, initial) => {
     let changed;
     switch (c.kind) {
     case "add_graphic_line":
-        changed=await api.create("",c.layer,c.start.x,c.start.y,c.end.x,c.end.y,c.line_width,false);
+    case "add_graphic_arc": {
+        const polygon=pcbGraphicPolygon(c);
+        if (!polygon) return {precondition_failed:true};
+        changed=await api.create("",c.layer,polygon,c.line_width,false);
         break;
-    case "add_graphic_arc":
-        changed=await api.create("",c.layer,c.start.x,c.start.y,c.end.x,c.end.y,c.sweep_degrees,c.line_width,1,false);
-        break;
+    }
     case "modify_npth_pad": {
         if(before?.scope!=="direct_pcb"||before.id!==c.id||before.locked!==false||before.plated!==false||
             before.default_pad_mil?.type!=="ELLIPSE"||before.default_pad_mil.width!==before.default_pad_mil.height||
@@ -1252,7 +1307,7 @@ const verifyChange = async (c, id, before, receipt) => {
     switch (c.kind) {
     case "add_graphic_line":
     case "add_graphic_arc":
-        return state.net==="" && state.layer===c.layer && state.line_width===c.line_width && pcbGraphicGeometry(c,state);
+        return state.net==="" && state.layer===c.layer && state.line_width===c.line_width && pcbGraphicMatchesPath(c,state.path);
     case "resize_outline_rect":
         return before?.id===id && before.scope==="direct_pcb" && state.layer===11 && state.net===before.net &&
             state.line_width===before.line_width && await pcbReadRect(item,category,state.path,c.rect);

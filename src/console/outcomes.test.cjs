@@ -85,6 +85,12 @@ test("PCB change needs delta evidence; page tree success needs the returned page
   show("pcb.apply",{...created,source_delta:{...created.source_delta,initialized_unassigned_net:false,sequential_tickets:false}},
     planned({...line,net:"GND"}),["已核实并保存"]);
   show("pcb.apply",{...created,source_delta:receipt.source_delta},planned(line),null);
+  const drawing={...created,operation:"add_graphic_line",source_delta:{...created.source_delta,
+    initialized_unassigned_net:false,graphic_primitive:"graphic_polyline"}};
+  const graphic=planned({kind:"add_graphic_line",layer:11,start:line.start,end:line.end,line_width:2});
+  show("pcb.apply",drawing,graphic,["graphic_polyline","已核实并保存"]);
+  show("pcb.apply",{...drawing,source_delta:{...drawing.source_delta,graphic_primitive:"copper_line"}},graphic,null);
+  show("pcb.apply",{...drawing,operation:"add_track"},planned(line),null);
   const via={kind:"add_via",net:"VREF",create_named_net:true,at:{x:12,y:20},diameter:20,hole_diameter:8};
   const newly={...created,operation:"add_via",source_delta:{...created.source_delta,initialized_unassigned_net:false,created_named_net:"VREF"}};
   show("pcb.apply",newly,planned(via),["已新增网络","VREF"]);
