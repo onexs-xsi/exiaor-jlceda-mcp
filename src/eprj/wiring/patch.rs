@@ -5,7 +5,7 @@ use super::{
 use crate::{eprj::log::Record, json_input::Unique};
 
 #[derive(Serialize)]
-pub(super) struct Patch {
+pub(in crate::eprj) struct Patch {
     pub file: String,
     pub wire_id: String,
     line_id: String,
@@ -15,7 +15,7 @@ pub(super) struct Patch {
     old_net: Option<String>,
     new_net: Option<String>,
     first_ticket: u64,
-    appended_records: usize,
+    pub appended_records: usize,
     #[serde(skip)]
     rows: Vec<String>,
 }
@@ -112,6 +112,22 @@ fn revise(raw: &str, row: &Record, ticket: u64, value: Option<&str>) -> Result<S
 
 impl Patch {
     pub fn build(req: &Request, p: &Project) -> Result<Self, Problem> {
+        let clock = p
+            .log
+            .records
+            .iter()
+            .filter_map(|r| r.header["ticket"].as_u64())
+            .max()
+            .unwrap_or(0);
+        Self::at(req, p, clock, 0)
+    }
+
+    pub fn at(
+        req: &Request,
+        p: &Project,
+        clock: u64,
+        previous_additions: u32,
+    ) -> Result<Self, Problem> {
         let doc = p
             .log
             .docs
@@ -135,13 +151,6 @@ impl Patch {
         {
             return Err(UNSUPPORTED);
         }
-        let clock = p
-            .log
-            .records
-            .iter()
-            .filter_map(|r| r.header["ticket"].as_u64())
-            .max()
-            .unwrap_or(0);
         if clock > 9_007_199_254_740_988 {
             return Err(UNSUPPORTED);
         }
@@ -172,10 +181,10 @@ impl Patch {
                     .iter()
                     .filter_map(|r| r.data["zIndex"].as_f64())
                     .fold(0.0, f64::max);
-                if max >= i32::MAX as f64 {
+                if max + f64::from(previous_additions) >= i32::MAX as f64 {
                     return Err(UNSUPPORTED);
                 }
-                let z = max.floor() as i64 + 1;
+                let z = max.floor() as i64 + i64::from(previous_additions) + 1;
                 let appended = vec![
                     record("WIRE", &wire_id, clock + 1, json!({"zIndex":z})),
                     record(
@@ -307,6 +316,10 @@ impl Patch {
             raw.push_str(row);
             raw.push_str(newline);
         }
+    }
+
+    pub fn ids(&self) -> [&str; 3] {
+        [&self.wire_id, &self.line_id, &self.attribute_id]
     }
 
     pub fn check(

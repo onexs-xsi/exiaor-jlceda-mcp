@@ -10,6 +10,11 @@ const SAMPLE_LIMIT: usize = 20;
 
 pub fn analyze(project: &Project, doc: &str, wire: &str) -> Result<Report, Problem> {
     let report = Report::analyze(&Index::build(project), &Some(doc.to_owned()))?;
+    check_wire(&report, wire)?;
+    Ok(report)
+}
+
+pub fn check_wire(report: &Report, wire: &str) -> Result<(), Problem> {
     if !report.issues.is_empty() {
         return Err(GEOMETRY);
     }
@@ -33,7 +38,7 @@ pub fn analyze(project: &Project, doc: &str, wire: &str) -> Result<Report, Probl
             return Err(GEOMETRY);
         }
     }
-    Ok(report)
+    Ok(())
 }
 
 pub fn evidence(report: &Report, wire: &str) -> Value {

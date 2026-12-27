@@ -45,6 +45,7 @@
     'pcb.apply': '应用 PCB 编辑', 'file.inspect': '查看文件工程',
     'file.records': '查询原语与历史', 'file.review': '审查原理图与物料',
     'file.diff': '比较工程差异', 'file.preview': '预览文字与属性替换',
+    'file.batch_preview':'预览跨页批量修订','file.batch_apply':'写出批量修订副本',
     'file.apply': '写出替换副本', 'file.create_preview': '预览新建工程',
     'file.create': '新建文件工程', 'file.library': '查看内嵌器件库',
     'file.design_preview': '预览自定义器件工程', 'file.design': '生成自定义器件工程',
@@ -58,6 +59,7 @@
     'editor.save_scope':'editor.save', 'editor.review_pages':'editor.save_pages',
     'schematic.preview': 'schematic.apply', 'pcb.preview': 'pcb.apply',
     'project.page_preview': 'project.page_apply', 'file.preview': 'file.apply',
+    'file.batch_preview':'file.batch_apply',
     'project.structure_preview':'project.structure_apply',
     'file.create_preview': 'file.create', 'file.design_preview': 'file.design',
     'file.wiring_preview': 'file.wiring', 'file.board_preview': 'file.board_apply'
@@ -639,7 +641,9 @@
       }
       return { view: 'records', initial };
     }
-    if (!['file.create', 'file.design', 'file.apply', 'file.wiring', 'file.board_apply'].includes(id)) return null;
+    if (!['file.create', 'file.design', 'file.apply', 'file.wiring', 'file.board_apply','file.batch_apply'].includes(id)) return null;
+    if(id==='file.batch_apply' && (result.verified!==true||result.output_sha256!==result.expected_output_sha256||
+        result.change_count!==request?.changes?.length||!Array.isArray(result.changes)||result.changes.length!==result.change_count))return null;
     const path = (id === 'file.design' ? request.project : request)?.output_dir;
     const expectedHash = result.output_sha256;
     if (result.applied !== true || typeof path !== 'string' || !path.trim() || path !== result.output_dir ||

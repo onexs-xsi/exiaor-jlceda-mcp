@@ -220,12 +220,25 @@ impl Snapshot {
                 })?,
             });
         }
-        let manifest: Vec<_> = files.iter().map(|s| (&s.file, &s.sha256)).collect();
-        let sha256 = sha256(&serde_json::to_vec(&manifest).expect("manifest strings"));
+        let sha256 = Self::fingerprint(&files);
         Ok(Self {
             files,
             ignored: layout.ignored,
             sha256,
         })
+    }
+
+    fn fingerprint(files: &[Source]) -> String {
+        let manifest: Vec<_> = files.iter().map(|s| (&s.file, &s.sha256)).collect();
+        sha256(&serde_json::to_vec(&manifest).expect("manifest strings"))
+    }
+
+    // Staging keeps the original relative file names and manifest order.
+    pub(super) fn refresh(&mut self) {
+        for f in &mut self.files {
+            f.bytes = f.raw.len();
+            f.sha256 = sha256(f.raw.as_bytes());
+        }
+        self.sha256 = Self::fingerprint(&self.files);
     }
 }

@@ -1,6 +1,7 @@
 //! Append one named wire edit to a new folder project. Never open an editor or mutate the input.
-mod impact;
+pub(super) mod impact;
 mod patch;
+pub(super) use patch::Patch;
 #[cfg(test)]
 mod tests;
 
@@ -36,9 +37,9 @@ const GEOMETRY: Problem = Problem {
     message: "The selected page has unresolved connection issues or this wire encounters coincident pins, interior contacts, overlaps, crossings or conflicting names. Inspect file.connections issues, contacts and pins on this page.",
 };
 
-#[derive(Deserialize, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-enum Change {
+pub(super) enum Change {
     /// Add a single straight WIRE and LINE with a visible NET attribute at the first endpoint.
     #[serde(rename = "add_wire")]
     Add {
@@ -73,13 +74,13 @@ enum Change {
 #[serde(deny_unknown_fields)]
 pub struct Request {
     /// Existing absolute local .eprj3 index or its project directory.
-    path: PathBuf,
+    pub(super) path: PathBuf,
     /// New absolute directory outside the source, with an existing unlinked parent.
-    output_dir: PathBuf,
+    pub(super) output_dir: PathBuf,
     /// Exact live schematic page UUID. Only the selected page's geometry is analyzed.
-    document_id: String,
+    pub(super) document_id: String,
     /// One named, single-segment wire operation. See connections for supported geometry.
-    change: Change,
+    pub(super) change: Change,
     /// Optional project.sha256 from file.connections. Preview and write require this exact project snapshot.
     #[serde(
         default,
@@ -87,11 +88,13 @@ pub struct Request {
         skip_serializing_if = "Option::is_none"
     )]
     #[schemars(with = "String", extend("pattern" = "^[0-9a-f]{64}$"))]
-    expected_source_sha256: Option<String>,
+    pub(super) expected_source_sha256: Option<String>,
 }
 
 // Only omission opts out. An explicit null must not silently drop the source check.
-fn expected_source<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<String>, D::Error> {
+pub(super) fn expected_source<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<Option<String>, D::Error> {
     let hash = String::deserialize(value)?;
     if hash.len() != 64 || !hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return Err(serde::de::Error::custom(
@@ -132,7 +135,7 @@ impl Plan {
 }
 
 impl Request {
-    fn validate(&self) -> Result<(), Problem> {
+    pub(super) fn validate(&self) -> Result<(), Problem> {
         let valid = |s: &str| {
             !s.is_empty() && s.len() <= 512 && s.trim() == s && !s.chars().any(char::is_control)
         };

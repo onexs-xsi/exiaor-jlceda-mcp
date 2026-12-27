@@ -24,6 +24,7 @@ const BAD_JSON: Problem = Problem {
 fn accepts(write: &str, args: &Value) -> bool {
     match write {
         "file.apply" => eprj::edit::Apply::deserialize(args).is_ok(),
+        "file.batch_apply" => eprj::batch::Apply::deserialize(args).is_ok(),
         "file.create" => eprj::create::Apply::deserialize(args).is_ok(),
         "file.design" => eprj::create::design::Apply::deserialize(args).is_ok(),
         "file.wiring" => eprj::wiring::Apply::deserialize(args).is_ok(),

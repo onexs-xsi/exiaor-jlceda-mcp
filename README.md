@@ -320,6 +320,8 @@ $projectName = Read-Host '输入已打开的完整工程名'
 
 ### 把文件变更写入新副本
 
+多张图页一起修改时，用 [批量修订](docs/file-batch.md) 的 `file.batch_preview` 和 `file.batch_apply`。一份清单最多包含 32 项文字、属性、单段导线或整组页序修订。所有目标都按同一份原工程指定，写出后再按预览摘要核对最终副本。
+
 用 `eda_read` 调用 `file.preview`。这个入口只替换原理图页上现有、未锁定的 `TEXT` 或 `ATTR` 的字符串 `value`。先用 `file.records` 确认原语 ID、原值和属性键。
 
 ```json

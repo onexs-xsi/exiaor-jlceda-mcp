@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const editors = ['editor.save','editor.save_pages','project.page_apply','project.structure_apply', 'schematic.apply', 'pcb.apply'];
-  const projects = ['file.create', 'file.design', 'file.apply', 'file.wiring', 'file.board_apply'];
+  const projects = ['file.create', 'file.design', 'file.apply', 'file.wiring', 'file.board_apply','file.batch_apply'];
   const exports = ['schematic.report','file.export', 'schematic.export', 'pcb.export'];
   const supported = ['editor.review_pages','editor.navigate','editor.view',...editors, ...projects, ...exports];
   const obj = x => x !== null && typeof x === 'object' && !Array.isArray(x);
@@ -311,6 +311,32 @@
         !localPath(r.output_dir) || !matching(v.output_dir,r.output_dir) || v.applied!==true || v.verified!==true ||
         !hash(v.output_sha256) || !text(v.entry) || !/^[^/\\]+\.eprj3$/i.test(v.entry)) return null;
     const rows=[['输出目录',v.output_dir],['工程入口',v.entry]];
+    if(id==='file.batch_apply'){
+      if(!localPath(r.path)||!hash(v.source_sha256)||v.output_sha256!==v.expected_output_sha256||
+          r.expected_source_sha256!=null&&r.expected_source_sha256!==v.source_sha256||
+          !Array.isArray(r.changes)||!Array.isArray(v.changes)||v.changes.length!==v.change_count||
+          !v.change_count||v.change_count>32||v.change_count!==r.changes.length||!Array.isArray(v.connections))return null;
+      for(const [i,c] of v.changes.entries()){
+        const q=r.changes[i];
+        if(!obj(c)||!matching(q?.kind,c.kind))return null;
+        if(c.kind==='reorder_pages'){
+          if(!matching(c.schematic_id,q.schematic_id)||!['old_order','new_order'].every(k=>
+            Array.isArray(q[k])&&JSON.stringify(c[k])===JSON.stringify(q[k])))return null;
+          rows.push(['图页排序',q.new_order.length+' 页']);
+        }else{
+          if(!matching(c.document_id,q.document_id)||!obj(c.revision))return null;
+          if(c.kind==='edit'){
+            if(!matching(c.record_id,q.record_id)||c.record_type!==q.record_type||
+               c.revision.before!==q.old_value||c.revision.after!==q.new_value)return null;
+            rows.push([c.record_type+' 修订',c.document_id+' · '+c.record_id]);
+          }else if(c.kind==='wiring'&&matching(c.operation,q.change?.kind)){
+            rows.push(['接线修订',c.document_id+' · '+c.operation]);
+          }else return null;
+        }
+      }
+      rows.push(['源快照 SHA-256',v.source_sha256],['输出快照 SHA-256',v.output_sha256]);
+      return answer('整批副本已写出并读回',rows,'已对照预期副本摘要。图页端点观察无法代替电气检查。');
+    }
     if (creating) {
       if (!Array.isArray(r.pages) || !Array.isArray(v.pages) || !v.pages.length ||
           v.pages.length!==r.pages.length || !v.pages.every((p,i)=>obj(p) && text(p.document_id) &&

@@ -38,9 +38,9 @@ pub(super) const STALE: Problem = Problem {
 };
 pub(super) const VALIDITY: u64 = 600;
 
-#[derive(Serialize, Deserialize, schemars::JsonSchema, PartialEq)]
+#[derive(Clone, Copy, Serialize, Deserialize, schemars::JsonSchema, PartialEq)]
 #[serde(rename_all = "UPPERCASE")]
-enum Kind {
+pub(super) enum Kind {
     Text,
     Attr,
 }
@@ -49,24 +49,24 @@ enum Kind {
 #[serde(deny_unknown_fields)]
 pub struct Request {
     /// Absolute local .eprj3 entry or project directory.
-    path: PathBuf,
+    pub(super) path: PathBuf,
     /// New absolute directory outside the source. Its parent must already exist.
-    output_dir: PathBuf,
+    pub(super) output_dir: PathBuf,
     /// Exact live SCH_PAGE UUID.
-    document_id: String,
+    pub(super) document_id: String,
     /// Existing TEXT or ATTR. Only its string value is changed.
-    record_type: Kind,
+    pub(super) record_type: Kind,
     /// Exact outer log ID of the TEXT or ATTR, not its parent.
-    record_id: String,
+    pub(super) record_id: String,
     /// Exact ATTR key. Required only for ATTR.
     #[serde(skip_serializing_if = "Option::is_none")]
-    attribute_key: Option<String>,
+    pub(super) attribute_key: Option<String>,
     /// Exact existing string in data.value.
-    old_value: String,
+    pub(super) old_value: String,
     /// Replacement data.value. NET and Designator need 1 to 512 UTF-8 bytes without
     /// outer whitespace or controls. Use a distinct placement designator on this page.
     /// NET requires one unambiguous wire group. For pin impact use file.wiring_preview.
-    new_value: String,
+    pub(super) new_value: String,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -100,8 +100,8 @@ pub(super) fn take_json(raw: &str) -> Result<(Value, &str), Problem> {
     Ok((value, &raw[stream.byte_offset()..]))
 }
 
-// Replace a top-level JSON token while preserving unknown fields and number spellings.
-pub(super) fn replace_member(raw: &str, key: &str, value: &Value) -> Result<String, Problem> {
+// Locate an exact JSON token while preserving unknown fields and number spellings.
+pub(super) fn member_range(raw: &str, key: &str) -> Result<std::ops::Range<usize>, Problem> {
     let mut rest = raw.trim_start().strip_prefix('{').ok_or(UNSUPPORTED)?;
     let mut fields = BTreeSet::new();
     let mut range = None;
@@ -124,17 +124,22 @@ pub(super) fn replace_member(raw: &str, key: &str, value: &Value) -> Result<Stri
         }
         rest = tail.trim_start().strip_prefix(',').ok_or(UNSUPPORTED)?;
     }
+    range.ok_or(UNSUPPORTED)
+}
+
+pub(super) fn replace_member(raw: &str, key: &str, value: &Value) -> Result<String, Problem> {
     let mut result = raw.to_owned();
-    result.replace_range(range.ok_or(UNSUPPORTED)?, &value.to_string());
+    result.replace_range(member_range(raw, key)?, &value.to_string());
     Ok(result)
 }
 
-fn append(
+pub(super) fn append(
     raw: &mut String,
     head: &Record,
     row: &Record,
     ticket: u64,
-    value: &str,
+    key: &str,
+    value: &Value,
 ) -> Result<(), Problem> {
     let line = |n: usize| {
         raw.lines()
@@ -153,7 +158,7 @@ fn append(
         .trim();
     let inner = inner.strip_suffix('|').unwrap_or(inner);
     let outer = replace_member(outer, "ticket", &json!(ticket))?;
-    let inner = replace_member(inner, "value", &json!(value))?;
+    let inner = replace_member(inner, key, value)?;
     let newline = if raw.contains("\r\n") { "\r\n" } else { "\n" };
     let revision = format!("{doc}{newline}{outer}||{inner}|{newline}");
     let last = raw.trim_end();
@@ -183,7 +188,7 @@ impl Request {
             .ok_or(MISMATCH)
     }
 
-    fn prepare(&self) -> Result<Plan, Problem> {
+    fn validate(&self) -> Result<(), Problem> {
         if self.document_id.trim().is_empty()
             || self.record_id.trim().is_empty()
             || (self.record_type == Kind::Attr) != self.attribute_key.is_some()
@@ -197,6 +202,11 @@ impl Request {
         {
             return Err(INVALID);
         }
+        Ok(())
+    }
+
+    fn prepare(&self) -> Result<Plan, Problem> {
+        self.validate()?;
         let source = if check_target(&self.path)?.is_dir() {
             &self.path
         } else {
@@ -211,6 +221,41 @@ impl Request {
         if project.source.ignored != 0 || project.log.docs.values().any(|d| d.conflicts > 0) {
             return Err(UNSUPPORTED);
         }
+        let ticket = project
+            .log
+            .records
+            .iter()
+            .filter_map(|r| r.header["ticket"].as_u64())
+            .max()
+            .filter(|n| *n < 9_007_199_254_740_991)
+            .ok_or(UNSUPPORTED)?
+            + 1;
+        let (change, data) = self.stage(&mut project, ticket)?;
+        let files = project
+            .source
+            .files
+            .into_iter()
+            .map(|f| (f.file, f.raw))
+            .collect();
+        output::validate(&files)?;
+        Ok(Plan {
+            source,
+            output,
+            fingerprint: project.source.sha256,
+            files,
+            change,
+            data,
+        })
+    }
+
+    // Append to the in-memory source but leave the original effective log unchanged.
+    // Batch steps must all match the same pre-edit records.
+    pub(super) fn stage(
+        &self,
+        project: &mut Project,
+        ticket: u64,
+    ) -> Result<(Value, Value), Problem> {
+        self.validate()?;
         let index = self.target(&project.log)?;
         let row = &project.log.records[index];
         if project.log.docs[&self.document_id].files.len() != 1
@@ -240,7 +285,7 @@ impl Request {
         // state in memory before appending a revision to the untouched source bytes.
         project.log.records[index].data["value"] = json!(self.new_value);
         let row = &project.log.records[index];
-        attribute::check(&project, row)?;
+        attribute::check(project, row)?;
         let head = project
             .log
             .records
@@ -248,40 +293,35 @@ impl Request {
             .rev()
             .find(|r| r.file == row.file && r.line < row.line && r.status == Status::Header)
             .ok_or(UNSUPPORTED)?;
-        let ticket = project
-            .log
-            .records
-            .iter()
-            .filter_map(|r| r.header["ticket"].as_u64())
-            .max()
-            .filter(|n| *n < 9_007_199_254_740_991)
-            .ok_or(UNSUPPORTED)?
-            + 1;
         let data = row.data.clone();
         let change = json!({"file":row.file,"line":row.line,"old_ticket":row.header["ticket"],"new_ticket":ticket,
             "before":self.old_value,"after":self.new_value,"parent_id":row.data["parentId"]});
-        let mut files: BTreeMap<_, _> = project
+        let file = project
             .source
             .files
-            .into_iter()
-            .map(|f| (f.file, f.raw))
-            .collect();
-        append(
-            files.get_mut(&row.file).ok_or(UNSUPPORTED)?,
-            head,
-            row,
-            ticket,
-            &self.new_value,
-        )?;
-        output::validate(&files)?;
-        Ok(Plan {
-            source,
-            output,
-            fingerprint: project.source.sha256,
-            files,
-            change,
-            data,
-        })
+            .iter_mut()
+            .find(|f| f.file == row.file)
+            .ok_or(UNSUPPORTED)?;
+        append(&mut file.raw, head, row, ticket, "value", &data["value"])?;
+        project.log.records[index].data["value"] = json!(self.old_value);
+        Ok((change, data))
+    }
+
+    pub(super) fn verify(
+        &self,
+        output: &Project,
+        change: &Value,
+        data: &Value,
+    ) -> Result<(), Problem> {
+        let index = self.target(&output.log)?;
+        let row = &output.log.records[index];
+        if row.data != *data
+            || row.header["ticket"] != change["new_ticket"]
+            || row.file != change["file"]
+        {
+            return Err(MISMATCH);
+        }
+        attribute::check(output, row)
     }
 
     fn plan_id(&self, plan: &Plan, expires: u64) -> String {
@@ -330,15 +370,9 @@ impl Apply {
         }
         drop(check);
         let output = publish(&plan.output, &plan.files)?;
-        let index = request.target(&output.log).map_err(|_| UNVERIFIED)?;
-        let row = &output.log.records[index];
-        if row.data != plan.data
-            || row.header["ticket"] != plan.change["new_ticket"]
-            || row.file != plan.change["file"]
-            || attribute::check(&output, row).is_err()
-        {
-            return Err(UNVERIFIED);
-        }
+        request
+            .verify(&output, &plan.change, &plan.data)
+            .map_err(|_| UNVERIFIED)?;
         let source = Snapshot::read(&request.path).map_err(|_| UNVERIFIED)?;
         if source.sha256 != plan.fingerprint || source.ignored != 0 {
             return Err(UNVERIFIED);

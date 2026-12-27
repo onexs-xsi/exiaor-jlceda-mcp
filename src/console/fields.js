@@ -15,7 +15,8 @@
     'schematic.apply': 'schematic.preview', 'project.page_apply': 'project.page_preview',
     'project.structure_apply': 'project.structure_preview',
     'pcb.apply': 'pcb.preview', 'file.apply': 'file.preview', 'file.create': 'file.create_preview',
-    'file.design': 'file.design_preview', 'file.wiring': 'file.wiring_preview', 'file.board_apply': 'file.board_preview'
+    'file.design': 'file.design_preview', 'file.wiring': 'file.wiring_preview', 'file.board_apply': 'file.board_preview',
+    'file.batch_apply':'file.batch_preview'
   };
   const pageTools = 'parts.instance schematic.page schematic.netlist schematic.drc schematic.audit schematic.interfaces schematic.substitution schematic.index';
   const boardTools = 'pcb.inspect pcb.drc pcb.audit pcb.assembly_compare';
@@ -532,7 +533,7 @@
   }
 
   // 文件渠道。区分入口、源文档、导出文件、新工程目录与副本目录。
-  add(fileTools + ' file.preview file.wiring_preview file.board_preview file.export', {
+  add(fileTools + ' file.preview file.wiring_preview file.board_preview file.batch_preview file.export', {
     path: ['文件工程路径', '本机 .eprj3 入口文件或仅含一个入口的工程目录，使用绝对路径。']
   });
   add('file.diff file.compare_library', {
@@ -584,7 +585,11 @@
     document_id: ['导出图页标识', '仅选择 page 时必填，使用有效的 SCH_PAGE 文档 UUID。选择 project 时省略。'],
     output: ['新导出文件', '在源工程目录外指定新的 .csv 或 .json 绝对文件路径，父目录须已存在。']
   });
-  add('file.preview file.wiring_preview file.board_preview', {
+  add('file.batch_preview',{
+    expected_source_sha256:['预期源摘要','可提供 file.inspect 返回的 project.sha256，预览与执行时均需一致。'],
+    changes:['多页变更清单','按原工程身份逐项填写 1～32 个对象。kind 可为 edit、wiring 或 reorder_pages。不可重复修改同一目标或引用前一步新建的记录。']
+  });
+  add('file.preview file.wiring_preview file.board_preview file.batch_preview', {
     output_dir: ['新副本目录', '填写源工程之外尚不存在的绝对目录路径。父目录须已存在，执行时保留原工程。']
   });
   add('file.preview', {
