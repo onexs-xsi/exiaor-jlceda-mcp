@@ -9,6 +9,7 @@
     'pcb.arrange':'对齐、等距或矩阵摆件',
     'board.capture_schematic':'采集原理图网表摘要',
     'board.compare_netlist':'对照原理图与 PCB 网表',
+    'parts.select':'按条件筛选候选器件','parts.binding':'核对符号与封装编号',
     'parts.compare':'比较系统库候选器件',
     'editor.save_scope': '检查保存范围',
     'editor.save': '保存并核对文档',
@@ -1206,7 +1207,7 @@
             id==='editor.save_scope'?pageContext:moduleContext;
           const selected=(reviewing || savingPages)?pageContext():null;
           let offered=null, reviewedPlan=null;
-          const choices = ['parts.search','parts.inspect','parts.libraries','parts.assets','parts.asset','parts.instance','parts.compare','file.connections','schematic.page','pcb.inspect','editor.tabs','editor.windows','editor.selection','editor.save_scope'].includes(id) ? {
+          const choices = ['parts.search','parts.inspect','parts.libraries','parts.assets','parts.asset','parts.instance','parts.compare','parts.select','parts.binding','file.connections','schematic.page','pcb.inspect','editor.tabs','editor.windows','editor.selection','editor.save_scope'].includes(id) ? {
             args:data, context:choiceContext(),endpoints,
             current:() => valid() && !busy && sameValues(readArgs(false),data) ? choiceContext() : null,
             open:next => {

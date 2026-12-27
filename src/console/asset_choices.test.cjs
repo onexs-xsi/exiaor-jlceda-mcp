@@ -100,7 +100,9 @@ test('instance drill-down uses confirmed project lookups, never a library paired
 test('only a known system code can prepare the first side of a comparison',()=>{
   const detail=summary('device','d1',{symbol:declared('s'),footprint:declared('fp'),part:'C1'});
   const args={...target,asset_type:'device',library_id,id:'d1'};
-  assert.deepEqual(next('parts.asset',args,detail,null),[]);
+  assert.deepEqual(next('parts.asset',args,detail,null),[
+    {id:'parts.binding',args:{...target,library_id,symbol_id:'s',footprint_id:'fp'}}
+  ]);
   const system={...detail,role:'system',library_id:'system'};
   const a={...args,library_id:'system',save:true,right:{id:'old'}};
   assert.deepEqual(next('parts.asset',a,system,null),[
@@ -121,6 +123,7 @@ test('comparison view changes keep both exact IDs and confirmed units and drop s
     attributes:['Voltage'],summary:{numbers:1,pins:counts,pads:counts},
     units:{pins:'10 mil',pads:'mil',rotation:'deg'},view:'summary',items:[{}]};
   const links=next('parts.compare',{...a,offset:0,limit:3},v,null);
+  assert.deepEqual(links.find(r=>r.id==='parts.select').args,{...target,candidates:[a.left,a.right]});
   assert.deepEqual(links.find(r=>r.args.view==='terminals'),{id:'parts.compare',args:{...a,view:'terminals'}});
   assert.equal(links.filter(r=>r.id==='parts.asset').length,2);
   assert.deepEqual(next('parts.compare',a,{...v,left:{...v.left,selected_sub_part:'B'}},null),[]);

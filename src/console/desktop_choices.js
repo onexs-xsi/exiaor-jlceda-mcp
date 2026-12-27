@@ -102,7 +102,7 @@
   // Links only prepare an editable form. Match returned scope to the original
   // read and its UI context both when displaying it and when following it.
   function choices(id,args,v,index,context) {
-    if (['parts.libraries','parts.assets','parts.asset','parts.instance','parts.compare'].includes(id))
+    if (['parts.libraries','parts.assets','parts.asset','parts.instance','parts.compare','parts.select','parts.binding'].includes(id))
       return globalThis.assetChoices?.(id,args,v,index,context) ?? [];
     if (!object(v)||!object(args)||!object(context)||v.issue||v.code||v.error||v.ok===false||!text(args.project)) return [];
     const row=index===null?null:v.items?.[index];

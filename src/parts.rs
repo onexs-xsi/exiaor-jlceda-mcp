@@ -1,12 +1,16 @@
 //! Read-only observations of desktop project instances and scoped library items.
+mod binding;
 mod compare;
 mod filters;
 mod instance;
 mod library;
 mod quantity;
+mod select;
+pub use binding::Binding;
 pub use compare::Compare;
 pub use instance::Instance;
 pub use library::{Asset, Assets, Libraries};
+pub use select::Select;
 
 use std::collections::BTreeSet;
 

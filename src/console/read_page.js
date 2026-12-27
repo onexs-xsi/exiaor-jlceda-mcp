@@ -10,6 +10,7 @@
     'parts.instance':['summary pins symbol_pins pads numbers attributes','id'],
     'board.compare_netlist':['findings all components terminals','board_id pcb_id capture_id net designator expected_snapshot'],
     'parts.compare':['summary specs terminals','left right attributes'],
+    'parts.binding':[null,'library_id symbol_id footprint_id sub_parts expected_mapping_sha256'],
     'parts.asset':['summary pins pads','library_id asset_type id sub_part'],
     'parts.assets':[null,'library_id asset_type query properties page page_size'],
     'project.documents': [null, 'kind name id parent_id expected_snapshot'],
@@ -181,6 +182,15 @@
           !hash(result.snapshot_id)||!optional(args.expected_snapshot,result.snapshot_id)||
           result.simultaneous!==false || result.electrical_verified!==false)return null;
       following.expected_snapshot=result.snapshot_id;
+    }
+    if (id==='parts.binding') {
+      const u=result.sub_parts;
+      if (!same(args.project_id,editor.project_id) || !hash(editor.window_id) || result.source!=='project' ||
+          !['library_id','symbol_id','footprint_id'].every(k=>same(args[k],result[k])) ||
+          !Array.isArray(u) || !u.every(text) || u.length>32 || new Set(u).size!==u.length ||
+          (args.sub_parts==null?u.length>1:!Array.isArray(args.sub_parts) || args.sub_parts.length!==u.length || !u.every(n=>args.sub_parts.includes(n))) ||
+          !hash(result.mapping_sha256) || !optional(args.expected_mapping_sha256,result.mapping_sha256)) return null;
+      following.expected_mapping_sha256=result.mapping_sha256;
     }
     if (id==='parts.compare') {
       if (result.source!=='system' || !['left','right'].every(k=>same(args[k]?.device_id,result[k]?.device_id) &&

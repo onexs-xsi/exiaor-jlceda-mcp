@@ -136,7 +136,7 @@ pub(super) fn text(s: &str, max: usize) -> bool {
     !s.trim().is_empty() && s.chars().count() <= max && !s.contains(char::is_control)
 }
 
-fn check(data: &Value, input: &Value) -> Result<(), Problem> {
+pub(super) fn check(data: &Value, input: &Value) -> Result<(), Problem> {
     if let Some(issue) = data["issue"].as_str() {
         return Err(match issue {
             "library_unavailable" => Problem {

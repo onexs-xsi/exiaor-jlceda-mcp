@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const {readFileSync}=require('node:fs');
 const {join}=require('node:path');
 const Async=Object.getPrototypeOf(async()=>{}).constructor;
-const compare=new Async('eda','req',['parts_fields','parts_public','parts_compare'].map(file=>
+const compare=new Async('eda','req',['parts_fields','parts_public','parts_candidates','parts_compare'].map(file=>
     readFileSync(join(__dirname,'editor',file+'.js'),'utf8')).join('\n'));
 
 function fixture(){
@@ -87,4 +87,75 @@ test('sensitive or unsupported links are omitted, never followed or marked read'
         f.d1.property.otherProperty.Datasheet=url;
         assert.deepEqual((await f.read()).left.details.datasheet,{url:null,status:'omitted',content_read:false});
     }
+});
+
+const select=new Async('eda','req',['parts_fields','parts_public','parts_candidates','parts_select'].map(file=>
+    readFileSync(join(__dirname,'editor',file+'.js'),'utf8')).join('\n'));
+
+function selection(){
+    const f=fixture();
+    const input={candidates:[f.input.left,f.input.right],counts:{pins:true,pads:true},attributes:['Value','Inline']};
+    return {...f,input,select:()=>select(f.eda,{input})};
+}
+
+test('selection keeps exact system units and row counts, omitting unrelated declarations and datasheets',async()=>{
+    const f=selection();
+    f.d1.association.footprint.name='R0603';
+    f.d2.association.footprint={libraryUuid:'other',uuid:'foreign',name:'R0603'};
+    const out=await f.select();
+    assert.equal(out.items[0].details.package,'R0603');
+    assert.equal(out.items[1].details.package,null);
+    assert.deepEqual(out.items.map(x=>[x.details.selected_sub_part,x.pins,x.pads]),[['B',1,1],['A',1,null]]);
+    assert.equal(out.items[0].specs[0].value,'100nF');
+    assert.equal(out.items[0].specs[1].status,'omitted');
+    assert.doesNotMatch(JSON.stringify(out),/hidden|\.pdf|foreign/);
+    assert.ok(f.calls.every(([_,library])=>library==='system'));
+    assert.ok(!f.calls.some(([id])=>id==='d2f'));
+});
+
+test('a stale ID, changed part or invalid unit never borrows values from another candidate',async()=>{
+    const f=selection();
+    f.d1.property.supplierId='C999';
+    delete f.input.candidates[1].sub_part;
+    const out=await f.select();
+    assert.deepEqual(out.items[0],{issue:'device_changed'});
+    assert.equal(out.items[1].details.symbol.status,'unit_unresolved');
+    assert.equal(out.items[1].pins,null);
+    assert.equal(out.items[1].pads,1);
+    f.d1.libraryUuid='project';
+    f.input.candidates[1].sub_part='C';
+    assert.deepEqual((await f.select()).items,[{issue:'device_missing'},{issue:'unknown_sub_part'}]);
+});
+
+test('attribute-only selection skips geometry and a changed system scope discards the batch',async()=>{
+    const f=selection();
+    f.input.counts={pins:false,pads:false};
+    await f.select();
+    assert.deepEqual(f.calls,[['d1','system'],['d2','system']]);
+    let calls=0;
+    f.eda.lib_LibrariesList.getSystemLibraryUuid=async()=>calls++?'changed':'system';
+    assert.deepEqual(await f.select(),{issue:'system_library_unavailable'});
+});
+
+test('selection never substitutes 0 or a guessed terminal count for absent or foreign geometry',async()=>{
+    const f=selection();
+    f.eda.lib_Footprint.getGeometry=async id=>({uuid:id,pads:[{}]});
+    f.eda.lib_Symbol.getGeometry=async id=>({uuid:id,libraryUuid:'other',pins:[{pinNumber:'1'}]});
+    const {items}=await f.select();
+    assert.ok(items.every(item=>item.pins===null && item.pads===null));
+    assert.equal(items[0].details.symbol.status,'identity_mismatch');
+    assert.equal(items[0].details.footprint.status,'invalid_geometry');
+});
+
+test('a failed exact device lookup does not hide the next candidate or echo an exception',async()=>{
+    const f=selection();
+    const get=f.eda.lib_Device.get;
+    f.eda.lib_Device.get=async(id,lib)=>{
+        if(id==='d1') throw Error('fixture secret');
+        return get(id,lib);
+    };
+    const out=await f.select();
+    assert.deepEqual(out.items[0],{issue:'device_unavailable'});
+    assert.equal(out.items[1].details.device_id,'d2');
+    assert.doesNotMatch(JSON.stringify(out),/fixture secret/);
 });

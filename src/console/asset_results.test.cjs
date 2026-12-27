@@ -10,6 +10,27 @@ const asset={id:'d',name:'示例芯片'};
 const args={...target,...scoped,id:asset.id};
 const detail={...base,...scoped,...page,role:'project',asset,view:'summary',units:null};
 const units={symbol_pins:'10 mil',pins:'10 mil',pads:'mil',rotation:'deg'};
+
+test('选型对照提交条件，缺失身份或规格时不得展示为符合',()=>{
+  const c={device_id:'a',expected_part:'C1'},requirements=[{field:'spec',key:'Voltage',op:'gte',value:'5V'}];
+  const a={...target,candidates:[c],requirements};
+  const r={...c,candidate_index:0,identity_verified:true,status:'unknown',preference_matches:0,
+    requirements:[{observed:null,status:'unknown'}],preferences:[]};
+  const v={...base,source:'system',library_id:'lib',requirements,preferences:[],items:[r],summary:{matched:0,conflict:0,unknown:1}};
+  assert.equal(assetResult('parts.select',v,a).rows[0][3][0],'证据不足');
+  assert.equal(assetResult('parts.select',v,{...a,requirements:[{...requirements[0],value:'2V'}]}),null);
+  assert.equal(assetResult('parts.select',{...v,items:[{...r,status:'matched'}],summary:{matched:1,conflict:0,unknown:0}},a),null);
+});
+
+test('工程库核对按整个单元集合匹配，独立指出疑似机械孔',()=>{
+  const a={...target,library_id:'lib',symbol_id:'s',footprint_id:'f',sub_parts:['B','A']};
+  const r={number:null,status:'mechanical_candidate',pins:[],pads:[{unit:null,id:'hole'}],pin_count:0,pad_count:1,omitted_pads:0,omitted_pins:0};
+  const v={...base,...page,...a,source:'project',sub_parts:['A','B'],status:'unknown',mapping_sha256:'f'.repeat(64),items:[r],
+    summary:{pins:0,pads:1,matched:0,unknown:1,conflicts:0,empty_units:2,missing_or_repeated_ids:0}};
+  assert.equal(assetResult('parts.binding',v,a).rows[0][3][0],'疑似机械孔');
+  assert.equal(assetResult('parts.binding',v,{...a,sub_parts:['B']}),null);
+  assert.equal(assetResult('parts.binding',v,{...a,expected_mapping_sha256:'1'.repeat(64)}),null);
+});
 const local={...target,page_id:'sheet',id:'part'};
 const ref=(id,status='present')=>({
   lookup_id:id,status,reported_library:'project',reported:{id,library_id:'project'},

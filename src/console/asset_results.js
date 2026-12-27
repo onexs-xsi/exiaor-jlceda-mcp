@@ -269,6 +269,84 @@
       cell(r.number),result(r.pins),result(r.pads)]));
   }
 
+  function select(m,v,a) {
+    const names={matched:'符合',unknown:'证据不足',conflict:'不符'};
+    const fields={manufacturer:'厂商',package:'封装',model:'型号',pins:'引脚数',pads:'焊盘数'};
+    const ops={within:'落入',covers:'覆盖',eq:'等于',gte:'至少',lte:'至多'};
+    const matches=(rules,input)=>Array.isArray(rules) && Array.isArray(input) && rules.length===input.length &&
+      rules.every((r,i)=>obj(r) && obj(input[i]) && known(ops,r.op) && text(r.value) &&
+        (r.field==='spec'?text(r.key):known(fields,r.field)) &&
+        ['field','key','op','value','tolerance_key'].every(k=>(r[k]??null)===(input[i][k]??null)));
+    if (v.source!=='system' || !key(v.library_id) || !Array.isArray(a.candidates) ||
+        a.candidates.length!==v.items.length || v.items.length<1 || v.items.length>8 ||
+        !matches(v.requirements,a.requirements) || !matches(v.preferences,a.preferences??[]) ||
+        !v.requirements.length || v.requirements.length+v.preferences.length>12 ||
+        !Object.keys(names).every(k=>v.items.filter(r=>r.status===k).length===v.summary?.[k])) return null;
+    const rows=[],seen=new Set();
+    const render=(rules,evidence)=>rules.map((rule,i)=>{
+      const r=evidence[i], value=show(r.observed)+(r.tolerance!=null?' '+show(r.tolerance):'');
+      return show(rule.key??fields[rule.field])+' '+ops[rule.op]+' '+show(rule.value)+' · '+value+' · '+names[r.status];
+    });
+    for(const r of v.items){
+      const i=r.candidate_index, c=a.candidates[i];
+      if (!count(i) || seen.has(i) || !key(c?.device_id) || c.device_id!==r.device_id ||
+          !text(c.expected_part) || c.expected_part.toUpperCase()!==r.expected_part ||
+          (c.sub_part??null)!==(r.sub_part??null) || !known(names,r.status) || !count(r.preference_matches)) return null;
+      seen.add(i);
+      const first=cell(r.expected_part,r.device_id,...(r.selected_sub_part?[r.selected_sub_part]:[]));
+      if (r.identity_verified===false) {
+        if (r.status!=='unknown' || r.preference_matches!==0 || !text(r.issue)) return null;
+        rows.push([first,cell('身份未核实',r.issue),cell('—'),cell('证据不足')]);
+        continue;
+      }
+      if (r.identity_verified!==true || c.sub_part!=null && r.selected_sub_part!==c.sub_part ||
+          !['requirements','preferences'].every(k=>Array.isArray(r[k]) && r[k].length===v[k].length &&
+            r[k].every(x=>known(names,x?.status))) ||
+          r.preferences.filter(x=>x.status==='matched').length!==r.preference_matches) return null;
+      const status=r.requirements.some(x=>x.status==='conflict')?'conflict':
+        r.requirements.some(x=>x.status==='unknown')?'unknown':'matched';
+      if (status!==r.status) return null;
+      rows.push([first,render(v.requirements,r.requirements),v.preferences.length?
+        [r.preference_matches+' / '+v.preferences.length,...render(v.preferences,r.preferences)]:cell('无偏好条件'),cell(names[r.status])]);
+    }
+    m.range='共 '+rows.length+' 个候选';
+    m.facts=Object.entries(names).map(([k,title])=>[title,String(v.summary[k])]);
+    m.notes.push('必选条件决定分组，偏好只影响组内顺序。未查库存、价格或手册正文。更换前请另行核对引脚和封装。');
+    return table(m,'系统器件选型',['料号 / 单元','必选条件与库中声明','偏好条件','结论'],rows);
+  }
+
+  function binding(m,v,a) {
+    const labels={matched:'编号一一对应',unknown:'无法确定',missing_pin:'缺少引脚',missing_pad:'缺少焊盘',
+      multiple_pins:'引脚重号',multiple_pads:'焊盘重号',multiple_both:'两侧均重号',mechanical_candidate:'疑似机械孔',
+      test_pad:'测试焊盘',marker:'标记',unknown_pad:'焊盘类型不明',compound_pin:'复合引脚号',compound_pad:'复合焊盘号',
+      unnumbered_pin:'引脚无编号',unnumbered_pad:'焊盘无编号',invalid_pin:'引脚编号无效',invalid_pad:'焊盘编号无效'};
+    const s=v.summary,u=v.sub_parts;
+    if (v.source!=='project' || !['library_id','symbol_id','footprint_id'].every(k=>key(a[k]) && a[k]===v[k]) ||
+        !Array.isArray(u) || u.length>32 || !u.every(text) || new Set(u).size!==u.length ||
+        (a.sub_parts!=null?(!Array.isArray(a.sub_parts) || a.sub_parts.length!==u.length || !u.every(n=>a.sub_parts.includes(n))):u.length>1) ||
+        !/^[a-f0-9]{64}$/.test(v.mapping_sha256) || a.expected_mapping_sha256!=null && a.expected_mapping_sha256!==v.mapping_sha256 ||
+        !obj(s) || !['pins','pads','matched','conflicts','unknown','empty_units','missing_or_repeated_ids'].every(k=>count(s[k])) ||
+        s.matched+s.conflicts+s.unknown!==v.total || v.status!==(s.conflicts?'conflict':s.matched>0 && s.matched===v.total && !s.empty_units?'matched':'unknown') ||
+        !paged(m,v,a)) return null;
+    const rows=[];
+    for(const r of v.items) {
+      if (!known(labels,r.status) || !['pin','pad'].every(k=>{
+        const samples=r[k+'s'],n=r[k+'_count'];
+        return count(n) && Array.isArray(samples) && samples.length===Math.min(n,4) &&
+          r['omitted_'+k+'s']===n-samples.length && samples.every(x=>obj(x) &&
+            (k==='pin'?count(x.unit) && x.unit<Math.max(1,u.length):x.unit===null));
+      })) return null;
+      const sample=(k,items)=>[r[k+'_count']+' 个',...items.map(x=>(x.unit==null?'':show(u[x.unit]??'默认单元')+' · ')+show(x.id)),
+        ...(r['omitted_'+k+'s']?['另有 '+r['omitted_'+k+'s']+' 个']:[])];
+      rows.push([cell(r.number),sample('pin',r.pins),sample('pad',r.pads),cell(labels[r.status])]);
+    }
+    m.facts=[['引脚',show(s.pins)],['焊盘',show(s.pads)],['对应',show(s.matched)],['冲突',show(s.conflicts)],['待核对',show(s.unknown)]];
+    if (s.empty_units) m.warnings.push('有 '+s.empty_units+' 个单元没有引脚记录。');
+    if (s.missing_or_repeated_ids) m.warnings.push('有 '+s.missing_or_repeated_ids+' 项标识缺失或重复。');
+    m.notes.push('只核对工程库内的声明编号。未建立绑定，也未验证封装尺寸或电气兼容性。');
+    return table(m,'工程库引脚与焊盘',['编号','符号引脚','封装焊盘','核对结果'],rows);
+  }
+
   function assetResult(id,v,a) {
     const e=v?.editor;
     if(!obj(v) || !obj(a) || !obj(e) || v.issue || v.code || v.error || v.ok===false ||
@@ -279,6 +357,8 @@
     if(id==='parts.instance') return instance(m,v,a);
     if(id==='parts.libraries') return libraries(m,v);
     if(id==='parts.compare') return compare(m,v,a);
+    if(id==='parts.select') return select(m,v,a);
+    if(id==='parts.binding') return binding(m,v,a);
     if(!known(roles,v.role) || !key(v.library_id) || v.library_id!==a.library_id ||
        !known(types,v.asset_type) || v.asset_type!==a.asset_type) return null;
     m.subject+=' · '+roles[v.role]+' '+v.library_id;

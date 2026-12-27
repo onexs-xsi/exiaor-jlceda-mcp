@@ -26,8 +26,20 @@
       if(index!==null) link('核对'+types[v.asset_type],'parts.asset',{
         library_id:v.library_id,asset_type:v.asset_type,id:v.items[index].id,view:'summary'
       });
+    } else if(id==='parts.select'){
+      const r=index===null?null:v.items[index];
+      if(r?.identity_verified===true) link('核对候选器件','parts.asset',{
+        library_id:v.library_id,asset_type:'device',id:r.device_id,view:'summary'
+      });
+    } else if(id==='parts.binding'){
+      if(index===null) {
+        link('查看符号单元','parts.asset',{asset_type:'symbol',library_id:v.library_id,id:v.symbol_id,view:'summary'});
+        link('查看封装焊盘','parts.asset',{asset_type:'footprint',library_id:v.library_id,id:v.footprint_id,view:'pads'});
+      }
     } else if(id==='parts.compare'){
       const side=d=>({device_id:d.device_id,expected_part:d.part,...(d.selected_sub_part?{sub_part:d.selected_sub_part}:{})});
+      if(v.left.device_id!==v.right.device_id)
+        link('填写选型条件','parts.select',{candidates:[side(v.left),side(v.right)]});
       for(const [view,title] of [['summary','对照摘要'],['specs','规格对照'],['terminals','引脚与焊盘对照']]){
         if(view!==v.view) link(title,id,{left:side(v.left),right:side(v.right),attributes:[...v.attributes],view});
       }
@@ -42,6 +54,10 @@
           (id==='parts.instance'?'工程库':'核对')+types[row.asset_type],'parts.asset',row);
       } else if(id==='parts.asset' && v.view!=='summary'){
         link('返回对象摘要','parts.asset',{library_id:v.library_id,asset_type:v.asset_type,id:v.asset.id,view:'summary'});
+      } else if(id==='parts.asset' && v.role==='project' && v.asset_type==='device' &&
+          v.items[0]?.symbol?.status==='declared' && v.items[0]?.footprint?.status==='declared') {
+        link('核对引脚与焊盘编号','parts.binding',{library_id:v.library_id,symbol_id:v.items[0].symbol.id,
+          footprint_id:v.items[0].footprint.id});
       } else if(id==='parts.asset' && v.role==='system' && v.asset_type==='device' &&
           typeof v.items[0]?.part==='string' && /^C\d+$/.test(v.items[0].part)){
         link('选作左侧候选','parts.compare',{left:{device_id:v.asset.id,expected_part:v.items[0].part},view:'summary'});

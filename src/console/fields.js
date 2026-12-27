@@ -21,7 +21,7 @@
   const pageTools = 'parts.instance schematic.page schematic.netlist schematic.drc schematic.audit schematic.interfaces schematic.substitution schematic.index';
   const boardTools = 'pcb.inspect pcb.drc pcb.audit pcb.assembly_compare';
   const fileTools = 'file.inspect file.records file.diff file.library file.compare_library file.review file.connections file.board file.verify file.requirements';
-  const paged = [pageTools, boardTools, fileTools, 'parts.inspect parts.asset parts.compare board.compare_netlist editor.tabs editor.selection project.documents operation.history'].join(' ');
+  const paged = [pageTools, boardTools, fileTools, 'parts.inspect parts.asset parts.compare parts.binding board.compare_netlist editor.tabs editor.selection project.documents operation.history'].join(' ');
   add(paged, {
     offset: ['跳过条数', '从 0 开始。继续查看同一查询时可填上次返回的 next_offset。'],
     limit: ['每次返回上限', '限制本次返回条数，不改变筛选范围。']
@@ -29,7 +29,7 @@
 
   // 桌面目标、查询和导出。
   add([pageTools, boardTools, 'editor.info editor.map editor.viewport editor.tabs editor.selection editor.navigate editor.view editor.save_scope editor.review_pages operation.recheck project.documents project.page_preview project.structure_preview parts.search parts.inspect',
-    'schematic.module schematic.connections schematic.preview schematic.export schematic.report pcb.preview pcb.export pcb.route pcb.route_pads pcb.placement pcb.arrange board.capture_schematic board.compare_netlist parts.compare parts.libraries parts.assets parts.asset'].join(' '), {
+    'schematic.module schematic.connections schematic.preview schematic.export schematic.report pcb.preview pcb.export pcb.route pcb.route_pads pcb.placement pcb.arrange board.capture_schematic board.compare_netlist parts.compare parts.select parts.binding parts.libraries parts.assets parts.asset'].join(' '), {
     project: ['桌面工程名称', '填写用户已打开的可见窗口中的完整工程名。重名时带上窗口标识。'],
     window_id: ['窗口标识', '从 editor.windows 或上次核验结果复制完整标识。切换窗口或模式后请重新查询。'],
     project_id: ['桌面工程标识', '使用工程文档目录中的工程 UUID，名称与标识须指向同一工程。']
@@ -237,6 +237,18 @@
     designator:['器件位号','按两侧的精确位号查看。'],
     net:['网络名称','按精确网络名筛选端子或观察行。'],
     expected_snapshot:['对照快照','续页时使用原查询的 snapshot_id。']
+  });
+  add('parts.select',{
+    candidates:['候选器件','1～8 个不同的系统器件，每项填写 device_id 和 expected_part。多单元器件还可指定 sub_part。'],
+    requirements:['必选条件','至少一项。每项填写 field、op 和字符串 value。规格用 spec 加 key，允许 eq、within、covers、gte、lte。公差属性名填 tolerance_key。'],
+    preferences:['偏好条件','与必选条件合计最多 12 项。仅在同一组内按偏好符合数排序，缺少证据不加分。']
+  });
+  add('parts.binding',{
+    library_id:['当前工程库标识','取自 parts.libraries 的 project 条目。符号和封装都必须属于这个库。'],
+    symbol_id:['元件符号标识','工程库的符号 UUID。仅支持普通元件符号。'],
+    footprint_id:['封装标识','同一工程库的封装 UUID。'],
+    sub_parts:['全部单元','多单元符号必填，列出 parts.asset 返回的所有单元名，最多 32 个，不重复。'],
+    expected_mapping_sha256:['编号映射摘要','可选。续页时输入上次的 mapping_sha256，证据变化后请从头核对。']
   });
   add('parts.compare',{
     left:['左侧候选','指定系统库 device_id、expected_part 和可选 sub_part。'],

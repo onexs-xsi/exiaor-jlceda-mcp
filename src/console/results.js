@@ -431,7 +431,7 @@
   function model(action, v, submitted) {
     const id = typeof action === 'string' ? action : action?.id;
     if (id==='board.capture_schematic' || id==='board.compare_netlist') return globalThis.boardCompare?.result(id,v,submitted)??null;
-    if (['parts.libraries','parts.assets','parts.asset','parts.instance','parts.compare'].includes(id))
+    if (['parts.libraries','parts.assets','parts.asset','parts.instance','parts.compare','parts.select','parts.binding'].includes(id))
       return globalThis.assetResult?.(id,v,submitted) ?? null;
     if(id==='schematic.page' && ['no_connect','annotations','bbox','placement','net_markers'].includes(v?.view))
       return globalThis.desktopResult?.(id,v,submitted) ?? null;
@@ -573,7 +573,7 @@
         : ['parts.search','parts.inspect'].includes(action)
         ? window.partChoices?.attach(container, action, value, index, choices)
         : window.desktopChoices?.attach(container, action, value, index, choices);
-      if (['parts.inspect','parts.asset','parts.instance','parts.compare','editor.save_scope','editor.selection',
+      if (['parts.inspect','parts.asset','parts.instance','parts.compare','parts.select','parts.binding','editor.save_scope','editor.selection',
            'schematic.page','pcb.inspect'].includes(action)) attach(block, null);
       if (m.rows.length) renderTable(block, m, choices ? attach : null);
       root.replaceChildren(block);

@@ -21,21 +21,23 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../editor/parts_public.js"),
     "\n",
+    include_str!("../editor/parts_candidates.js"),
+    "\n",
     include_str!("../editor/parts_compare.js")
 );
 
 #[derive(Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Candidate {
+pub(super) struct Candidate {
     /// Exact system-library device UUID returned by parts.search or parts.asset.
     #[schemars(regex(pattern = "^[a-zA-Z0-9_-]{1,128}$"))]
-    device_id: String,
+    pub(super) device_id: String,
     /// Required LCSC supplier code, checked against the exact device. Lowercase c is accepted.
     #[schemars(regex(pattern = "^[Cc][0-9]+$"), length(max = 128))]
-    expected_part: String,
-    /// An explicit unit is needed to compare pins of a multi-unit symbol. Omit to see available units.
+    pub(super) expected_part: String,
+    /// Select an explicit unit when checking pins of a multi-unit symbol. Omit to inspect available units.
     #[schemars(length(min = 1, max = 160))]
-    sub_part: Option<String>,
+    pub(super) sub_part: Option<String>,
 }
 
 #[derive(Default, Deserialize, Serialize, schemars::JsonSchema, PartialEq)]
@@ -68,7 +70,7 @@ pub struct Compare {
 }
 
 impl Candidate {
-    fn validate(&mut self) -> Result<(), Problem> {
+    pub(super) fn validate(&mut self) -> Result<(), Problem> {
         self.expected_part.make_ascii_uppercase();
         if !identifier(&self.device_id)
             || !super::part(&self.expected_part)
@@ -76,7 +78,7 @@ impl Candidate {
             || self.sub_part.as_deref().is_some_and(|s| !text(s, 160))
         {
             return Err(invalid(
-                "Each side requires an exact device_id and expected_part (C followed by digits). Supply a nonblank sub_part when selecting a unit.",
+                "Each candidate requires an exact device_id and expected_part (C followed by digits). Supply a nonblank sub_part when selecting a unit.",
             ));
         }
         Ok(())
@@ -133,22 +135,24 @@ fn bounds(range: Range) -> Value {
     json!({"unit":range.unit,"low":quantity::decimal(range.low),"high":quantity::decimal(range.high)})
 }
 
-fn spec(key: &str, a: &Value, b: &Value) -> Result<Value, Problem> {
-    for r in [a, b] {
-        let v = &r["value"];
-        if r["key"] != key
-            || !match r["status"].as_str() {
-                Some("present") => {
-                    v.is_number() || v.is_boolean() || v.as_str().is_some_and(|s| text(s, 160))
-                }
-                Some("not_reported" | "omitted") => v.is_null(),
-                _ => false,
+pub(super) fn scalar<'a>(key: &str, r: &'a Value) -> Result<&'a Value, Problem> {
+    let v = &r["value"];
+    if r["key"] != key
+        || !match r["status"].as_str() {
+            Some("present") => {
+                v.is_number() || v.is_boolean() || v.as_str().is_some_and(|s| text(s, 160))
             }
-        {
-            return Err(INVALID_REPLY);
+            Some("not_reported" | "omitted") => v.is_null(),
+            _ => false,
         }
+    {
+        return Err(INVALID_REPLY);
     }
-    let (l, r) = (&a["value"], &b["value"]);
+    Ok(v)
+}
+
+fn spec(key: &str, a: &Value, b: &Value) -> Result<Value, Problem> {
+    let (l, r) = (scalar(key, a)?, scalar(key, b)?);
     let x = l.as_str().and_then(quantity::parse);
     let y = r.as_str().and_then(quantity::parse);
     let status = match (x, y) {
