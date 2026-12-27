@@ -37,7 +37,7 @@ const SCHEMATIC: &[Hint] = &[
     ),
     (
         "connect_pins",
-        "按脚号接线 两脚连线 按引脚连线 连接引脚 连接管脚 连接两个引脚 pin_to_pin",
+        "按脚号接线 两脚连线 按引脚连线 引脚接线 接线引脚 引脚连线 按引脚接线 连接引脚 连接管脚 连接两个引脚 pin_to_pin",
     ),
     (
         "add_graphics",
@@ -104,7 +104,7 @@ const SCHEMATIC: &[Hint] = &[
 const FILE_WIRES: &[Hint] = &[
     (
         "add_wire",
-        "接线 添加导线 新增导线 添加线段 连接引脚 画导线 绘制导线 draw_wire connect_pins",
+        "接线 添加导线 新增导线 添加线段 连接引脚 引脚接线 引脚连线 按引脚接线 画导线 绘制导线 draw_wire connect_pins",
     ),
     ("rename_wire", "改网名 修改网络名 重命名导线 更改网络名"),
     ("remove_wire", "移除导线 删除导线 删除线段 删除连线"),
@@ -279,6 +279,45 @@ impl Capability {
     // Keep ID pairs atomic; adding "id" to the keyword lists would also match
     // unrelated fields. The caller folds case before matching.
     pub(super) fn specific_match(&self, query: &str) -> Option<bool> {
+        // Phrase boundaries in Chinese can vary. Only combine whole, known
+        // phrases. Never drop trailing instructions or infer a write action.
+        if !query.is_ascii() && query.len() <= 96 {
+            let phrase = query.split_whitespace().collect::<String>();
+            let hits: &[&str] = match phrase.as_str() {
+                "查看当前工程" | "查询当前工程" | "当前工程信息" | "当前项目信息"
+                | "查看当前项目" => &["editor.info"],
+                "读取文件" | "文件读取" | "读取文件工程" | "查看文件工程" | "读取eprj3"
+                | "读取.eprj3" => &["file.inspect", "file.records"],
+                "文件检查" | "检查文件工程" | "文件审查" => &["file.review"],
+                "保存关联页" | "关联页保存" | "关联图页保存" | "多页保存" | "保存多页"
+                | "保存多个图页" => &[
+                    "editor.save_scope",
+                    "editor.review_pages",
+                    "editor.save_pages",
+                ],
+                "复核关联页" | "关联页复核" | "重连核查" => &["operation.recheck"],
+                "网络检查" | "检查网络" | "网络审查" | "核对网络" => &[
+                    "schematic.audit",
+                    "pcb.audit",
+                    "board.compare_netlist",
+                    "file.connections",
+                ],
+                "检查原理图网络" | "原理图网络检查" | "原理图审查" => {
+                    &["schematic.audit", "schematic.netlist"]
+                }
+                "pcb网络检查" | "检查pcb网络" => &["pcb.audit", "pcb.inspect"],
+                "查看pcb" | "读取pcb" | "pcb读取" => &["pcb.inspect"],
+                "引脚接线" | "引脚连线" | "按引脚接线" | "原理图引脚接线" => {
+                    return Some(
+                        self.id == "schematic.connections" || self.matching_kind(query).is_some(),
+                    );
+                }
+                _ => &[],
+            };
+            if !hits.is_empty() {
+                return Some(hits.contains(&self.id));
+            }
+        }
         let words = query.split_whitespace();
         let contains = |want| words.clone().any(|w| w == want);
         // "place" also occurs inside "replacement" and "placement" in risk
@@ -431,6 +470,32 @@ mod tests {
             .filter(|cap| cap.matches(&query))
             .map(|cap| cap.id)
             .collect()
+    }
+
+    #[test]
+    fn chinese_task_phrases_preserve_scope_and_action() {
+        for (a, b, id) in [
+            ("引脚接线", "引脚 接线", "schematic.connections"),
+            ("关联页保存", "保存 关联页", "editor.save_pages"),
+            ("查看 当前工程", "查看当前工程", "editor.info"),
+            ("读取文件", "文件 读取", "file.inspect"),
+            ("检查网络", "网络检查", "schematic.audit"),
+        ] {
+            assert_eq!(hits(a), hits(b));
+            assert!(hits(a).contains(&id));
+        }
+        assert!(
+            hits("检查网络")
+                .iter()
+                .all(|id| super::super::lookup(id).unwrap().access == Access::Read)
+        );
+        assert!(focused("引脚接线").contains(&("schematic.preview", "connect_pins")));
+        assert!(hits("查看当前工程并保存").is_empty());
+        assert!(
+            hits("原理图引脚接线")
+                .iter()
+                .all(|id| id.starts_with("schematic."))
+        );
     }
 
     #[test]
