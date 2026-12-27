@@ -112,7 +112,7 @@
     const bar=node('div','map-connect');
     bar.hidden=true;
     const line=node('div','map-connect-line'),summary=node('strong','map-terminals');
-    const axis=selector('选择走向',[['x','先横后竖'],['y','先竖后横'],...(page?[]:[['direct','两点直连']])]);
+    const axis=selector('选择走向',[['x','先横后竖'],['y','先竖后横'],...(page?[]:[['direct','两点直连'],['avoid_layers','多层避障草稿']])]);
     const input=node('input','input');
     input.placeholder=page?'网络名':'线宽 (mil)';
     input.setAttribute('aria-label',input.placeholder);
@@ -122,7 +122,7 @@
       input.step='any';input.min='0';
       copper.placeholder='异网净距 (mil，可选)';
       copper.setAttribute('aria-label','异网铜最小净距（mil，可选）');
-      copper.title='同层异网铜外缘的保守核对，无法替代原生 DRC。';
+      copper.title='多层避障必须填写异网铜净距。走线核对所在层，贯穿孔核对跨层铜。';
       copper.inputMode='decimal';
       copper.addEventListener('input',refresh);
     }
@@ -156,9 +156,9 @@
       summary.textContent=caption(from)+' → '+caption(to);
       summary.title=summary.textContent;
       const diagonal=!!to&&from.data[0]!==to.data[0]&&from.data[1]!==to.data[1];
-      axis.hidden=!diagonal;
+      axis.hidden=page?!diagonal:!to;
       const draft=read();
-      const path=!!draft.next || diagonal && axis.value && draft.points.length>2;
+      const path=axis.value!=='avoid_layers'&&(!!draft.next || diagonal && axis.value && draft.points.length>2);
       points=draft.points.map((p,i)=>({p,draw:i>0&&path}));
       open.disabled=!draft.next;
       note.textContent=draft.message || '虚线只表示所选路径。下一步核对目标与参数，预览时会重新读取现场并检查连接。';

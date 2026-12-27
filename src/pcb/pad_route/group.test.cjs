@@ -3,7 +3,7 @@ const assert=require("node:assert/strict");
 const {readFileSync}=require("node:fs");
 const {join}=require("node:path");
 const js=name=>readFileSync(join(__dirname,"../../editor",name+".js"),"utf8");
-const scripts=["pcb_guard","source_guard","pcb_source","pcb_change","pcb_rebuild","pcb_route_guard","pcb_placement","pcb_route_constraints","pcb_pad_route_search","pcb_pad_route_group"];
+const scripts=["pcb_guard","source_guard","pcb_source","pcb_change","pcb_rebuild","pcb_route_guard","pcb_placement","pcb_route_constraints","pcb_pad_route_search","pcb_route_multilayer","pcb_pad_route_group"];
 const observe=new (Object.getPrototypeOf(async()=>{}).constructor)("req","uuid","eda",scripts.map(js).join("\n"));
 const pair=(net,a,b,layer=1,width_mil=2)=>({net,layer,width_mil,a,b,
     start_pad:{component_id:net+"a",pad_id:net+"ap"},end_pad:{component_id:net+"b",pad_id:net+"bp"}});
@@ -17,7 +17,8 @@ async function observeGroup(pairs,{names=pairs.map(p=>p.net),unstable=false,noEd
     const getters=fields=>Object.fromEntries(Object.entries(fields).map(([k,v])=>["getState_"+k,()=>v]));
     for(const row of pairs) for(const [component,at] of [
             [row.start_pad.component_id,row.a],[row.end_pad.component_id,row.b]]){
-        const {net,layer}=row;
+        const {net}=row;
+        const layer=component===row.end_pad.component_id&&row.multilayer?row.multilayer.end_layer:row.layer;
         const id=component+"p";
         record("COMPONENT",component,{layerId:layer});
         record("PAD_NET",JSON.stringify(["PAD_NET",component,"1","p"]),{padNet:net});
@@ -91,6 +92,27 @@ test("a different layer does not inherit an unrelated synthetic line",async()=>{
     const r=await observeGroup([h,v]);
     assert.deepEqual(r.items[1].points,[v.a,v.b]);
     assert.deepEqual(r.items[1].prior_indices,[]);
+});
+
+test("a cross-layer candidate reserves its drill for a later pair and reports layer-specific steps",async()=>{
+    const h=horizontal(),v=vertical();
+    h.multilayer={signal_layers:[1,2],end_layer:2,via_diameter_mil:8,via_hole_diameter_mil:4,max_vias:1};
+    const result=await observeGroup([h,v]);
+    const [first,next]=result.items;
+    assert.equal(first.state,"candidate",JSON.stringify(first.planning));
+    assert.equal(first.steps.filter(s=>s.kind==="via").length,1);
+    assert.equal(first.vertices.at(-1).layer,2);
+    assert.deepEqual(next.prior_indices,[0]);
+    assert.equal(next.prior_vias,1);
+    assert.equal(next.prior_segments,first.steps.filter(s=>s.kind==="track"&&s.from_layer===1).length);
+    assert.equal(next.state,"candidate",JSON.stringify(next.planning));
+    const via=first.vertices[first.steps.findIndex(s=>s.kind==="via")];
+    for(let i=1;i<next.points.length;i++){
+        const p=next.points[i-1],q=next.points[i];
+        const dx=Math.max(0,Math.min(p.x,q.x)-via.x,via.x-Math.max(p.x,q.x));
+        const dy=Math.max(0,Math.min(p.y,q.y)-via.y,via.y-Math.max(p.y,q.y));
+        assert.ok(Math.hypot(dx,dy)>=4+v.width_mil/2+3,"later copper must clear the reserved via");
+    }
 });
 
 test("endpoint failure, missing net or duplicate native name never reserves a fictional segment",async()=>{

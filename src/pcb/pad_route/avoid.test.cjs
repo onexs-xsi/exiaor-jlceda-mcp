@@ -54,7 +54,7 @@ test("all obstacles stay active when only a subset supplies grid coordinates",()
 });
 
 test("the complete native script binds both assembled pad IDs, one closed outline, and the source around the search",async()=>{
-    const scripts=["pcb_guard","source_guard","pcb_source","pcb_change","pcb_rebuild","pcb_route_guard","pcb_placement","pcb_route_constraints","pcb_pad_route_search","pcb_pad_route_avoid"];
+    const scripts=["pcb_guard","source_guard","pcb_source","pcb_change","pcb_rebuild","pcb_route_guard","pcb_placement","pcb_route_constraints","pcb_pad_route_search","pcb_route_multilayer","pcb_pad_route_avoid"];
     const observe=new (Object.getPrototypeOf(async()=>{}).constructor)("req","uuid","eda",scripts.map(js).join("\n"));
     const groups=[],pins=[],summaries=[],records=[];
     const record=(type,id,data)=>records.push(JSON.stringify({type,id})+"||"+JSON.stringify(data)+"|");
@@ -85,6 +85,14 @@ test("the complete native script binds both assembled pad IDs, one closed outlin
     let r=await observe({input:q},"project",eda);
     assert.equal(r.planning?.state,"candidate",JSON.stringify(r.planning??r.issue));
     assert.deepEqual(r.points,[start,end]);assert.equal(r.end_pad.number,"1");
+    const multilayer={signal_layers:[1,2],end_layer:1,via_diameter_mil:8,via_hole_diameter_mil:4,max_vias:2};
+    const layered=await observe({input:{...q,multilayer}},"project",eda);
+    assert.equal(layered.planning.state,"candidate");
+    assert.equal(layered.planning.vias_used,0);
+    assert.deepEqual(layered.vertices,[{...start,layer:1},{...end,layer:1}]);
+    const mismatch=await observe({input:{...q,multilayer:{...multilayer,end_layer:2}}},"project",eda);
+    assert.equal(mismatch.planning.reason,"endpoint_not_corroborated");
+    assert.equal(mismatch.vertices,null);
     let reads=0;
     eda.sys_FileManager.getDocumentSource=async()=>baseSource()+(++reads===2?'\n{"type":"CANVAS"}||{}|':'');
     r=await observe({input:q},"project",eda);

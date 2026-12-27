@@ -25,6 +25,8 @@ pub(super) const SCRIPT: &str = concat!(
     "\n",
     include_str!("../../editor/pcb_pad_route_search.js"),
     "\n",
+    include_str!("../../editor/pcb_route_multilayer.js"),
+    "\n",
     include_str!("../../editor/pcb_pad_route_avoid.js")
 );
 
@@ -43,20 +45,27 @@ pub(super) fn outline_detail(row: &Value) -> bool {
 }
 
 pub(super) fn validate(plan: &Value) -> Result<(), Problem> {
+    validate_method(plan, false)
+}
+
+pub(super) fn validate_method(plan: &Value, multilayer: bool) -> Result<(), Problem> {
     let state = plan["state"].as_str().ok_or(INVALID_REPLY)?;
     let reason = plan.get("reason").ok_or(INVALID_REPLY)?;
     let reason_ok = match state {
         "candidate" => reason.is_null(),
-        "planning_unverified" => matches!(
-            reason.as_str(),
-            Some(
-                "inventory_or_layer_unverified"
-                    | "single_outline_unverified"
-                    | "endpoint_not_corroborated"
-                    | "unsupported_coordinate_grid"
-                    | "unlocalized_obstacle"
-            )
-        ),
+        "planning_unverified" => {
+            (multilayer && reason == "through_span_unverified")
+                || matches!(
+                    reason.as_str(),
+                    Some(
+                        "inventory_or_layer_unverified"
+                            | "single_outline_unverified"
+                            | "endpoint_not_corroborated"
+                            | "unsupported_coordinate_grid"
+                            | "unlocalized_obstacle"
+                    )
+                )
+        }
         "no_candidate" => matches!(
             reason.as_str(),
             Some(
@@ -81,17 +90,28 @@ pub(super) fn validate(plan: &Value) -> Result<(), Problem> {
     } else {
         plan["detail"].is_null()
     };
+    let (method, states, edges) = if multilayer {
+        ("bounded_multilayer_orthogonal", 20000, 500000)
+    } else {
+        ("bounded_orthogonal_envelopes", 6200, 320000)
+    };
     if !reason_ok
         || !detail_ok
-        || plan["method"] != "bounded_orthogonal_envelopes"
+        || plan["method"] != method
         || plan["drc_run"] != false
         || plan["round_limit"] != 3
-        || plan["state_limit"] != 6200
-        || plan["outline_edge_test_limit"] != 320000
+        || plan["state_limit"] != states
+        || plan["outline_edge_test_limit"] != edges
+        || multilayer
+            && (if state == "candidate" {
+                plan["vias_used"].as_u64().is_none_or(|v| v > 4)
+            } else {
+                plan.get("vias_used") != Some(&Value::Null)
+            })
         || [
             ("rounds", 3),
-            ("states_examined", 6200),
-            ("outline_edge_tests", 320000),
+            ("states_examined", states),
+            ("outline_edge_tests", edges),
             ("obstacles", 30000),
             ("unknown_envelopes", 30000),
         ]
@@ -126,11 +146,15 @@ pub(super) fn points(raw: &Value, start: Point, end: Point) -> Result<Vec<Point>
 }
 
 pub(super) fn no_handoff(draft: &Draft, info: &Info, raw: &Value, revision: &str) -> Value {
-    json!({"workflow":"route_pads","editor":info,"pcb":raw["pcb"],"tab":raw["tab"],"revision":revision,
-        "path":"avoid","net":draft.net,"layer":draft.layer,"width_mil":draft.width_mil,"position_unit":"mil",
+    let mut result = json!({"workflow":"route_pads","editor":info,"pcb":raw["pcb"],"tab":raw["tab"],"revision":revision,
+        "path":draft.path,"net":draft.net,"layer":draft.layer,"width_mil":draft.width_mil,"position_unit":"mil",
         "state":raw["planning"]["state"],"planning":raw["planning"],"draft":null,"route":null,"next":null,
         "endpoints":{"start_pad":null,"end_pad":null},"coverage":null,
-        "applied":false,"saved":false,"electrical_verified":false,"scope":SCOPE})
+        "applied":false,"saved":false,"electrical_verified":false,"scope":if draft.multilayer.is_some(){super::multilayer::SCOPE}else{SCOPE}});
+    if let Some(m) = &draft.multilayer {
+        result["multilayer"] = json!(m);
+    }
+    result
 }
 
 #[cfg(test)]

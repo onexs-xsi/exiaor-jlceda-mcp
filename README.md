@@ -640,7 +640,7 @@ $target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
 
 ### 从焊盘查到路径
 
-两颗同网同层焊盘之间存在障碍时，用 [同层路径避障](docs/pcb-routing.md) 的 `pcb.route_pads`，设置 `path="avoid"` 和 `min_foreign_copper_gap_mil`。只有端点、边界和逐段复核通过后才会提供可带入 `pcb.route` 的草稿。搜索不写入 PCB。
+两颗同网焊盘之间存在障碍时，用 [焊盘间路径避障](docs/pcb-routing.md) 的 `pcb.route_pads`。同层用 `path="avoid"`。允许信号层之间换层时用 `path="avoid_layers"`，在 `multilayer` 指定可用层、终点层、过孔尺寸和数量上限。两种搜索都要给出 `min_foreign_copper_gap_mil`。多网用 `pcb.route_group`，同组前序走线占用本层，贯穿孔占用所有层。每次改板后重新核对后续路径。规划不写入 PCB。
 
 同板有多对焊盘需要同时考虑时，使用 `pcb.route_group` 按顺序试排 2 至 8 个不同网络，填写异网铜和板边最小净距。先生成的同层候选会占用空间。遇到某一对无解时仍可查看其余结果。每条候选都需单独带入 `pcb.route` 复核，改板后请重新试排。
 

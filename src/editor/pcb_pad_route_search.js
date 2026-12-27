@@ -1,5 +1,33 @@
 // Read-only, finite orthogonal search. Every applicable observation remains in
 // collision checks even when only some envelopes contribute candidate coordinates.
+// Prefix sums mark every grid edge (or every possible drill center) that
+// touches an envelope, without testing each candidate against every primitive.
+const pcbPadGridMasks=(xs,ys,boxes,centers=false)=>{
+    const w=xs.length,h=ys.length,stride=w+1;
+    const lower=(a,v,upper=false)=>{
+        let lo=0,hi=a.length;
+        while(lo<hi){const m=(lo+hi)>>1;if(upper?a[m]<=v:a[m]<v)lo=m+1;else hi=m;}
+        return lo;
+    };
+    const make=()=>new Int32Array(stride*(h+1));
+    const horizontal=make(),vertical=centers?null:make();
+    const mark=(g,x1,y1,x2,y2)=>{
+        if(x1>x2||y1>y2)return;
+        g[y1*stride+x1]++;g[y1*stride+x2+1]--;g[(y2+1)*stride+x1]--;g[(y2+1)*stride+x2+1]++;
+    };
+    for(const b of boxes){
+        const lx=lower(xs,b.l),rx=lower(xs,b.r,true)-1,by=lower(ys,b.b),ty=lower(ys,b.t,true)-1;
+        if(centers)mark(horizontal,lx,by,rx,ty);
+        else{
+            mark(horizontal,Math.max(0,lx-1),by,Math.min(w-2,rx),ty);
+            mark(vertical,lx,Math.max(0,by-1),rx,Math.min(h-2,ty));
+        }
+    }
+    for(const g of vertical?[horizontal,vertical]:[horizontal])for(let j=0;j<h;j++)for(let i=0;i<w;i++){
+        const k=j*stride+i;g[k]+=(i?g[k-1]:0)+(j?g[k-stride]:0)-(i&&j?g[k-stride-1]:0);
+    }
+    return {horizontal,vertical,stride};
+};
 const pcbPadSearch = (q, inventory, outline, start, end) => {
     const planning = {method:"bounded_orthogonal_envelopes", state:"planning_unverified", reason:null,
         rounds:0, states_examined:0, outline_edge_tests:0, obstacles:0, unknown_envelopes:0,
@@ -53,26 +81,7 @@ const pcbPadSearch = (q, inventory, outline, start, end) => {
         const xs=[...X].sort((a,b)=>a-b), ys=[...Y].sort((a,b)=>a-b);
         const w=xs.length,h=ys.length, px=i=>({x:xs[i%w],y:ys[Math.floor(i/w)]});
         const index=p=>ys.indexOf(p.y)*w+xs.indexOf(p.x);
-        const lower=(a,v,upper=false)=>{
-            let lo=0,hi=a.length;
-            while(lo<hi){const m=(lo+hi)>>1;if(upper?a[m]<=v:a[m]<v)lo=m+1;else hi=m;}
-            return lo;
-        };
-        // Rectangle additions mark ALL horizontal/vertical grid edges touching
-        // any inflated envelope. Prefix sums bound work independently of board size.
-        const stride=w+1, horizontal=new Int32Array(stride*(h+1)),vertical=new Int32Array(stride*(h+1));
-        const mark=(g,x1,y1,x2,y2)=>{
-            if(x1>x2 || y1>y2)return;
-            g[y1*stride+x1]++;g[y1*stride+x2+1]--;g[(y2+1)*stride+x1]--;g[(y2+1)*stride+x2+1]++;
-        };
-        for(const b of envelope) {
-            const lx=lower(xs,b.l),rx=lower(xs,b.r,true)-1,by=lower(ys,b.b),ty=lower(ys,b.t,true)-1;
-            mark(horizontal,Math.max(0,lx-1),by,Math.min(w-2,rx),ty);
-            mark(vertical,lx,Math.max(0,by-1),rx,Math.min(h-2,ty));
-        }
-        for(const g of [horizontal,vertical])for(let j=0;j<h;j++)for(let i=0;i<w;i++){
-            const k=j*stride+i;g[k]+=(i?g[k-1]:0)+(j?g[k-stride]:0)-(i&&j?g[k-stride-1]:0);
-        }
+        const {stride,horizontal,vertical}=pcbPadGridMasks(xs,ys,envelope);
         const first=index(start),last=index(end),parent=new Int32Array(w*h).fill(-1),queue=[first];
         parent[first]=first;
         let head=0;

@@ -115,6 +115,61 @@ fn silent_evidence_loss_and_wrong_prior_rows_invalidate_every_handoff() {
 }
 
 #[test]
+fn a_later_single_layer_pair_must_account_for_the_prior_track_and_through_via() {
+    let mut args = input();
+    args["pairs"][0]["multilayer"] = json!({"signal_layers":[1,2],"end_layer":2,
+        "via_diameter_mil":16.0,"via_hole_diameter_mil":8.0,"max_vias":1});
+    let group: Group = serde_json::from_value(args).unwrap();
+    group.check().unwrap();
+    let (_, mut raw) = fixture();
+    let row = &mut raw["items"][0];
+    row["points"] = Value::Null;
+    row["vertices"] = json!([{"x":10,"y":10,"layer":1},{"x":60,"y":10,"layer":1},
+        {"x":60,"y":10,"layer":2},{"x":110,"y":10,"layer":2}]);
+    for (key, value) in [
+        ("method", json!("bounded_multilayer_orthogonal")),
+        ("state_limit", json!(20000)),
+        ("outline_edge_test_limit", json!(500000)),
+        ("vias_used", json!(1)),
+    ] {
+        row["planning"][key] = value;
+    }
+    let base = row["steps"][0].clone();
+    row["steps"] = Value::Array(
+        [("track", 1, 1), ("via", 1, 2), ("track", 2, 2)]
+            .map(|(kind, from, to)| {
+                let mut s = base.clone();
+                s["kind"] = json!(kind);
+                s["from_layer"] = json!(from);
+                s["to_layer"] = json!(to);
+                s
+            })
+            .to_vec(),
+    );
+    raw["items"][1]["prior_vias"] = json!(1);
+    let report = group.listed(&raw, "w").unwrap();
+    assert_eq!(
+        report["items"][0]["route"]["args"]["steps"][1],
+        json!({"kind":"via","to_layer":2,"diameter":16.0,"hole_diameter":8.0})
+    );
+    assert_eq!(report["items"][1]["prior_segments"], 1);
+    assert_eq!(report["items"][1]["prior_vias"], 1);
+    for (ptr, wrong) in [
+        ("/items/1/prior_vias", json!(0)),
+        ("/items/1/prior_segments", json!(2)),
+        ("/items/0/steps/1/to_layer", json!(1)),
+        (
+            "/items/1/steps/0/foreign_copper/envelope_exclusions",
+            json!(1),
+        ),
+    ] {
+        let mut broken = raw.clone();
+        *broken.pointer_mut(ptr).unwrap() = wrong;
+        assert!(group.listed(&broken, "w").is_err(), "{ptr}");
+    }
+}
+
+#[test]
 fn unresolved_rows_offer_no_route_and_cannot_appear_as_reservations() {
     let (group, mut raw) = fixture();
     let first = &mut raw["items"][0];
@@ -138,10 +193,10 @@ fn unresolved_rows_offer_no_route_and_cannot_appear_as_reservations() {
 fn outline_failure_details_are_restricted_to_observation_codes() {
     let mut row = json!({"state":"planning_unverified","reason":"single_outline_unverified",
         "planning":null,"endpoint":null,"detail":"outline_missing"});
-    validate_status(&row).unwrap();
+    validate_status(&row, false).unwrap();
     row["detail"] = json!("unrecognized");
-    assert!(validate_status(&row).is_err());
+    assert!(validate_status(&row, false).is_err());
     row["reason"] = json!("inventory_unverified");
     row["detail"] = json!("outline_missing");
-    assert!(validate_status(&row).is_err());
+    assert!(validate_status(&row, false).is_err());
 }

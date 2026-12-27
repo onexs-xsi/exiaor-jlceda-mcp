@@ -178,6 +178,7 @@ fn classify(file: &str, line: u32) -> (Module, u16) {
         | "pcb/pad_route.rs"
         | "pcb/pad_route/avoid.rs"
         | "pcb/pad_route/group.rs"
+        | "pcb/pad_route/multilayer.rs"
         | "board_compare.rs"
         | "board_compare/cache.rs"
         | "board_compare/changes.rs"

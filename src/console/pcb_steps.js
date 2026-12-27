@@ -271,7 +271,7 @@
       warnings:[],headers:['步骤 / 状态',route?'路径和尺寸':'位号和位姿','现场依据'],rows:facts.rows};
     if(route && a.min_outline_gap_mil!=null)m.notes.push('要求铜边至板框中心线最少 '+a.min_outline_gap_mil+' mil。净距不含加工公差。');
     if(route && a[copperGap]!=null) {
-      m.notes.push('异网铜净距下限 '+a[copperGap]+' mil。按当前同层铜外缘保守复核，曲线、焊盘和覆铜使用包围范围，仍需原生 DRC。');
+      m.notes.push('异网铜净距下限 '+a[copperGap]+' mil。线段核对所在层，贯穿过孔核对跨层铜。曲线、焊盘和覆铜使用保守包围范围，仍需原生 DRC。');
       if(v.steps.some(s=>s.route_constraints.foreign_copper.state!=='met'))
         m.warnings.push('存在净距不足或无法核实的步骤，已停止交接。请核对异网铜和未识别图形。');
     }
@@ -358,32 +358,87 @@
     final_route_preflight_not_ready:'再次核对路径时仍有未满足的条件',outline_budget:'板框边检查达到上限',
     state_budget:'搜索状态达到上限',review_budget:'候选检查达到上限',candidate_axes_or_step_limit:'候选坐标或线段数达到上限',
     inventory_unverified:'铜图元清单未核实',net_not_unique_or_missing:'未找到唯一网络',signal_layer_unverified:'信号层未核实',
+    through_span_unverified:'贯穿孔经过的层叠未核实',
     combined_obstacle_budget:'障碍数已达上限',segment_check_unverified:'逐段复查未通过'};
   function orthogonal(points){
     return Array.isArray(points)&&points.length>=2&&points.length<=33&&points.every((p,i)=>
       xy(p)&&(!i||((p.x===points[i-1].x)!==(p.y===points[i-1].y)))&&!points.slice(0,i).some(prev=>same(prev,p)));
   }
-  function groupCandidate(a,pair,row,window_id) {
+  function validLayers(c,start){
+    return obj(c)&&Object.keys(c).length===5&&Array.isArray(c.signal_layers)&&
+      c.signal_layers.length>=2&&c.signal_layers.length<=4&&c.signal_layers.every(copper)&&
+      new Set(c.signal_layers).size===c.signal_layers.length&&c.signal_layers.includes(start)&&
+      c.signal_layers.includes(c.end_layer)&&positive(c.via_hole_diameter_mil)&&
+      positive(c.via_diameter_mil)&&c.via_diameter_mil>c.via_hole_diameter_mil&&
+      uint(c.max_vias)&&c.max_vias>=1&&c.max_vias<=4;
+  }
+  function layerPlan(plan,c,success){
+    return plan?.method==='bounded_multilayer_orthogonal'&&plan.drc_run===false&&
+      plan.state_limit===20000&&plan.outline_edge_test_limit===500000&&plan.round_limit===3&&
+      [[plan.rounds,3],[plan.states_examined,20000],[plan.outline_edge_tests,500000],[plan.obstacles,30000],
+        [plan.unknown_envelopes,plan.obstacles]].every(([n,max])=>uint(n)&&n<=max)&&
+      (success?plan.rounds>0&&plan.states_examined>0&&uint(plan.vias_used)&&plan.vias_used<=c.max_vias:plan.vias_used===null);
+  }
+  // Reconstruct each step from the observed vertices and the submitted drill
+  // dimensions. A change of layer must keep XY and use one through via.
+  function candidateSteps(d,startLayer,c,plan){
+    const points=d?.points;
+    if(!c)return d?.vertices==null&&orthogonal(points)?points.slice(1).map(to=>({kind:'track',to})):null;
+    const vs=d?.vertices;
+    if(!Array.isArray(vs)||vs.length<2||vs.length>33||!Array.isArray(points)||vs.length!==points.length||
+      vs[0]?.layer!==startLayer||vs.at(-1)?.layer!==c.end_layer)return null;
+    const steps=[],drills=new Set(),visited=new Set();
+    for(const [i,v] of vs.entries()){
+      if(!pos(v)||Object.keys(v).length!==3||!c.signal_layers.includes(v.layer)||
+        !same(points[i],{x:v.x,y:v.y}))return null;
+      const key=JSON.stringify([v.layer,v.x,v.y]);
+      if(visited.has(key))return null;
+      visited.add(key);
+      if(!i)continue;
+      const prev=vs[i-1];
+      if(prev.layer===v.layer){
+        if((prev.x===v.x)===(prev.y===v.y))return null;
+        const earlier=vs[i-2];
+        if(earlier?.layer===v.layer&&(earlier.x===v.x&&prev.x===v.x||earlier.y===v.y&&prev.y===v.y))return null;
+        steps.push({kind:'track',to:points[i]});
+      }else{
+        const center=JSON.stringify([v.x,v.y]);
+        if(!same(points[i-1],points[i])||same(points[i],points[0])||same(points[i],points.at(-1))||drills.has(center))return null;
+        drills.add(center);
+        steps.push({kind:'via',to_layer:v.layer,diameter:c.via_diameter_mil,hole_diameter:c.via_hole_diameter_mil});
+      }
+    }
+    return drills.size===plan.vias_used?steps:null;
+  }
+  function groupCandidate(a,pair,row,window_id,prior) {
     const d=row.draft,points=d?.points,plan=row.planning;
-    if(plan?.method!=='bounded_orthogonal_envelopes'||plan.state!=='candidate'||row.reason!==null||
+    const c=pair.multilayer;
+    if((c?!layerPlan(plan,c,true):plan?.method!=='bounded_orthogonal_envelopes')||plan.state!=='candidate'||row.reason!==null||
        plan.reason!==null||plan.drc_run!==false||!uint(plan.states_examined)||!plan.states_examined||
-       !orthogonal(points)||!Array.isArray(d.steps)||d.steps.length!==points.length-1)return null;
+       !Array.isArray(d?.steps))return null;
+    const steps=candidateSteps(d,pair.layer,c,plan);
+    if(!steps||d.steps.length!==steps.length)return null;
     for(const [k,i] of [['start_pad',0],['end_pad',-1]]){
       const end=d[k];
       if(!obj(end)||!precise(end.number)||!same(end.at,points.at(i))||
          end.component_id!==pair[k].component_id||end.pad_id!==pair[k].pad_id)return null;
     }
-    for(const step of d.steps){
+    let layer=pair.layer;
+    for(const [i,step] of d.steps.entries()){
+      const action=steps[i],via=action.kind==='via',to=via?action.to_layer:layer;
+      const priorCount=prior.filter(s=>via||s.layer===12||s.layer===layer).length;
       const edge=step?.outline,gap=step?.foreign_copper;
       if(step?.contact_clear!==true||edge?.state!=='met'||gap?.state!=='met'||
+         c&&(step.kind!==action.kind||step.from_layer!==layer||step.to_layer!==to)||
          edge.requested_gap_mil!==a.min_outline_gap_mil||!Number.isFinite(edge.nominal_gap_mil)||
          gap.requested_gap_mil!==a[copperGap]||gap.below_minimum!==0||gap.unverified_candidates!==0||
          !uint(gap.modeled_pairs)||!uint(gap.envelope_exclusions)||
-         gap.modeled_pairs+gap.envelope_exclusions<row.prior_segments||gap.modeled_pairs+gap.envelope_exclusions>30000)return null;
+         gap.modeled_pairs+gap.envelope_exclusions<priorCount||gap.modeled_pairs+gap.envelope_exclusions>30000)return null;
+      layer=to;
     }
     const route={id:'pcb.route',args:{project:a.project,project_id:a.project_id,pcb_id:a.pcb_id,window_id,
       net:pair.net,layer:pair.layer,line_width:pair.width_mil,start_pad:pair.start_pad,end_pad:pair.end_pad,
-      start:points[0],steps:points.slice(1).map(to=>({kind:'track',to})),
+      start:points[0],steps,
       min_outline_gap_mil:a.min_outline_gap_mil,[copperGap]:a[copperGap]}};
     return same(route,row.route)?route:null;
   }
@@ -396,11 +451,12 @@
        [copperGap,'min_outline_gap_mil'].some(k=>!validGap(a[k])||v[k]!==a[k])||
        !Array.isArray(a.pairs)||a.pairs.length<2||a.pairs.length>8||!Array.isArray(v.items)||
        v.items.length!==a.pairs.length||v.summary?.requested!==a.pairs.length)return null;
-    const rows=[],candidates=[],nets=new Set(),pads=new Set();
+    const rows=[],candidates=[],reservations=[],nets=new Set(),pads=new Set();
     for(const [i,p] of a.pairs.entries()){
       const r=v.items[i];
       if(!obj(p)||!obj(r)||!precise(p.net)||!copper(p.layer)||!positive(p.width_mil)||nets.has(p.net)||
-         r.index!==i||['net','layer','width_mil','start_pad','end_pad'].some(k=>!same(p[k],r[k])))return null;
+         r.index!==i||['net','layer','width_mil','start_pad','end_pad'].some(k=>!same(p[k],r[k]))||
+         !same(p.multilayer??null,r.multilayer??null)||p.multilayer!=null&&!validLayers(p.multilayer,p.layer))return null;
       nets.add(p.net);
       for(const ref of [p.start_pad,p.end_pad]){
         if(!obj(ref)||Object.keys(ref).length!==2||!precise(ref.component_id)||!precise(ref.pad_id))return null;
@@ -408,28 +464,47 @@
         if(pads.has(key))return null;
         pads.add(key);
       }
-      const prior=candidates.filter(c=>c.route.args.layer===p.layer);
-      if(!same(r.prior_indices,prior.map(c=>c.index))||r.prior_segments!==prior.reduce((n,c)=>n+c.route.args.steps.length,0))return null;
+      const prior=reservations.filter(s=>p.multilayer||s.layer===p.layer||s.layer===12);
+      const priorIndices=[...new Set(prior.map(s=>s.index))],priorVias=prior.filter(s=>s.layer===12).length;
+      if(!same(r.prior_indices,priorIndices)||r.prior_segments!==prior.length-priorVias||r.prior_vias!==priorVias)return null;
       let status;
       if(r.state==='candidate'){
-        const route=groupCandidate(a,p,r,v.editor.window_id);
+        const route=groupCandidate(a,p,r,v.editor.window_id,prior);
         if(!route)return null;
         candidates.push({index:i,route});
-        status=['可复核 · '+route.args.steps.length+' 段','两端焊盘 '+[r.draft.start_pad.number,r.draft.end_pad.number].map(show).join(' → ')];
+        const viaDetails=[];
+        let layer=p.layer;
+        for(const [j,step] of route.args.steps.entries()){
+          const via=step.kind==='via';
+          reservations.push({index:i,layer:via?12:layer});
+          if(via){
+            viaDetails.push('步骤 '+(j+1)+' · '+point(r.draft.points[j])+' mil · '+layer+' → '+step.to_layer);
+            layer=step.to_layer;
+          }
+        }
+        status=['可复核 · '+(route.args.steps.length-viaDetails.length)+' 段走线'+
+          (p.multilayer?' · '+viaDetails.length+' 个贯穿孔':''),
+          '两端焊盘 '+[r.draft.start_pad.number,r.draft.end_pad.number].map(show).join(' → '),...viaDetails];
       }else{
         if(!Object.hasOwn(planStates,r.state)||!Object.hasOwn(planReasons,r.reason)||r.route!==null||r.draft!==null||
-           r.planning!=null&&(r.planning.state!==r.state||r.planning.reason!==r.reason||r.planning.drc_run!==false))return null;
+           r.planning!=null&&(r.planning.state!==r.state||r.planning.reason!==r.reason||r.planning.drc_run!==false||
+             (p.multilayer?!layerPlan(r.planning,p.multilayer,false):r.planning.method!=='bounded_orthogonal_envelopes')))return null;
         status=[planStates[r.state],planReason(r)];
       }
-      rows.push([[String(i+1)+' · '+show(p.net),p.layer+' 层 · '+p.width_mil+' mil'],
-        [show(p.start_pad.pad_id),show(p.end_pad.pad_id)],[prior.length+' 条 · '+r.prior_segments+' 段'],status]);
+      const layerInfo=p.multilayer?'起 '+p.layer+' 层 → 终 '+p.multilayer.end_layer+' 层':p.layer+' 层';
+      rows.push([[String(i+1)+' · '+show(p.net),layerInfo+' · '+p.width_mil+' mil',
+        ...(p.multilayer?['可用层 '+p.multilayer.signal_layers.join('、')+' · 过孔上限 '+p.multilayer.max_vias,
+          '孔径 '+p.multilayer.via_hole_diameter_mil+' / 外径 '+p.multilayer.via_diameter_mil+' mil']:[])],
+        [show(p.start_pad.pad_id),show(p.end_pad.pad_id)],[priorIndices.length+' 条 · '+r.prior_segments+' 段'+
+          (priorVias?' · '+priorVias+' 个贯穿孔':''),...(priorIndices.length?['来自第 '+priorIndices.map(n=>n+1).join('、')+' 条']:[])],status]);
     }
     const n=candidates.length,missing=rows.length-n;
     if(v.summary.candidates!==n||v.summary.unresolved!==missing||v.state!==(n?(missing?'partial':'candidates'):'unavailable'))return null;
     return {candidates,m:{title:'多网络路径试排',range:rows.length+' 个网络 · 同一板源',subject:show(a.project),
-      facts:[['可复核',n],['未生成',missing],['异网铜净距',a[copperGap]+' mil'],['板边净距',a.min_outline_gap_mil+' mil']],
-      headers:['顺序 / 网络','起点 / 终点焊盘','已预留的同层候选','试排结果'],rows,warnings:[],
-      notes:['仅考虑靠前的同层候选和当前障碍。可逐条带入手动布线清单复核，修改 PCB 后请重新试排。','本次未写板、未保存，也未运行原生 DRC。']}};
+      facts:[['可复核',n],['未生成',missing],['异网铜净距',a[copperGap]+' mil'],['板边净距',a.min_outline_gap_mil+' mil'],
+        ...(a.pairs.some(p=>p.multilayer)?[['候选贯穿孔总数',reservations.filter(s=>s.layer===12).length]]:[]),['板面修订',v.revision]],
+      headers:['顺序 / 网络','起点 / 终点焊盘','纳入的前序占用','试排结果'],rows,warnings:[],
+      notes:['前序候选线段占用各自所在层，贯穿孔占用所有层。每条须重新读板并与本组修订核对，改板后请重新试排。','本次未写板、未保存，也未运行原生 DRC。']}};
   }
   function groupRoutes(id,v,submitted,current,context){
     if(id!=='pcb.route_group'||!same(submitted,current)||!obj(context)||context.page_id)return [];
@@ -438,7 +513,7 @@
     return deepFreeze(structuredClone(candidates));
   }
   function padDraft(v,a) {
-    const directions={direct:'直线',x:'先横后竖',y:'先竖后横',avoid:'同层正交避障'};
+    const directions={direct:'直线',x:'先横后竖',y:'先竖后横',avoid:'同层正交避障',avoid_layers:'多层正交避障'};
     if(!obj(a)||!obj(v)||v.issue||v.error||v.code||v.workflow!=='route_pads'||v.position_unit!=='mil'||
       v.applied!==false||v.saved!==false||v.electrical_verified!==false||!hash(v.revision)||!precise(v.tab)||
       ![a.project,a.project_id,a.pcb_id,a.net].every(precise)||v.editor?.project!==a.project||
@@ -447,15 +522,19 @@
       v.width_mil!==a.width_mil||!positive(a.width_mil)||v.path!==a.path||!Object.hasOwn(directions,a.path)||
       a[copperGap]!=null&&!validGap(a[copperGap])||
       a.min_outline_gap_mil!=null&&(!Number.isFinite(a.min_outline_gap_mil)||a.min_outline_gap_mil<0))return null;
-    const search=a.path==='avoid',plan=v.planning;
+    const c=a.multilayer,layered=a.path==='avoid_layers',search=a.path==='avoid'||layered,plan=v.planning;
+    if(layered?!validLayers(c,a.layer)||!same(c,v.multilayer):c!=null||v.multilayer!=null)return null;
+    const layerRange=layered?'起 '+a.layer+' 层 → 终 '+c.end_layer+' 层':'同层 '+a.layer;
+    const layerFacts=layered?[['可走信号层',c.signal_layers.join('、')],['过孔上限',c.max_vias],
+      ['孔径 / 外径',c.via_hole_diameter_mil+' / '+c.via_diameter_mil+' mil']]:[];
     if(search) {
-      if(!validGap(a[copperGap])||plan?.method!=='bounded_orthogonal_envelopes'||plan.state!==v.state||
+      if(!validGap(a[copperGap])||(layered?!layerPlan(plan,c,v.state==='ready'):plan?.method!=='bounded_orthogonal_envelopes')||plan.state!==v.state||
           !uint(plan.states_examined)||!uint(plan.rounds)||!uint(plan.obstacles)||plan.drc_run!==false)return null;
       if(v.state!=='ready'){
         const labels=planStates,why=planReasons;
         if(!Object.hasOwn(labels,v.state)||!Object.hasOwn(why,plan.reason)||v.route!==null||v.next!==null||v.draft!==null)return null;
-        return {m:{title:'焊盘避障 · '+labels[v.state],range:'同层 '+a.layer+' · '+show(a.net),
-          subject:show(a.project),facts:[['障碍范围',plan.obstacles],['已查状态',plan.states_examined]],
+        return {m:{title:'焊盘避障 · '+labels[v.state],range:layerRange+' · '+show(a.net),
+          subject:show(a.project),facts:[...layerFacts,['异网净距',a[copperGap]+' mil'],['障碍范围',plan.obstacles],['已查状态',plan.states_examined]],
           headers:[],rows:[],warnings:[planReason(plan)],notes:['本次没有写入。未运行原生 DRC。']},handoff:null};
       }
       if(plan.reason!=null||!plan.rounds||!plan.states_examined)return null;
@@ -464,11 +543,12 @@
     const ends=[],details=[];
     for(const [key,label] of [['start_pad','起点'],['end_pad','终点']]) {
       const ref=a[key],r=v.endpoints?.[key];
+      const wanted=layered&&key==='end_pad'?c.end_layer:a.layer;
       if(!obj(ref)||Object.keys(ref).length!==2||!precise(ref.pad_id)||!precise(ref.component_id)||!obj(r)||ref.component_id!==r.component_id||
-        ref.pad_id!==r.pad_id||r.requested_net!==a.net||r.requested_layer!==a.layer||!xy(r.requested_at)||
+        ref.pad_id!==r.pad_id||r.requested_net!==a.net||r.requested_layer!==wanted||!xy(r.requested_at)||
         !uint(r.candidate_count))return null;
       if(r.state==='met'){
-        if(r.reason!==null||r.candidate_count!==1||r.observed_layer!==a.layer||r.observed_net!==a.net||
+        if(r.reason!==null||r.candidate_count!==1||r.observed_layer!==wanted||r.observed_net!==a.net||
           !same(r.observed_at,r.requested_at)||!precise(r.source_local_id)||r.component_id+r.source_local_id!==r.pad_id||
           !precise(r.pad_number))return null;
       }else if(!['blocked','unverified'].includes(r.state)||!precise(r.reason))return null;
@@ -485,10 +565,11 @@
         rows:details,notes:['本次只读。端点证据不足，无法带入路径表单。'],warnings:[]},handoff:null};
     }
     const points=search?v.draft?.points:templatePoints(start,end,a.path);
-    if(search&&(!orthogonal(points)||!same(points[0],start)||!same(points.at(-1),end)))return null;
+    const steps=search?candidateSteps(v.draft,a.layer,c,plan):points.slice(1).map(to=>({kind:'track',to}));
+    if(!steps||!same(points[0],start)||!same(points.at(-1),end))return null;
     const args={project:a.project,project_id:a.project_id,pcb_id:a.pcb_id,window_id:v.editor.window_id,
       layer:a.layer,line_width:a.width_mil,start,net:a.net,start_pad:a.start_pad,end_pad:a.end_pad,
-      steps:points.slice(1).map(to=>({kind:'track',to}))};
+      steps};
     if(search||a.min_outline_gap_mil!=null)args.min_outline_gap_mil=a.min_outline_gap_mil??0;
     const handoff={id:'pcb.route',args};
     if(a[copperGap]!=null)args[copperGap]=a[copperGap];
@@ -502,7 +583,9 @@
     const m=check.m;
     m.title='双焊盘路径 · '+(v.state==='ready'?'草稿可复核':title[v.state]);
     if(search){
-      m.facts.push(['折点',points.length-2],['已查状态',plan.states_examined],['障碍范围',plan.obstacles]);
+      m.facts.push(...(layered?[...layerFacts,['采用贯穿孔',plan.vias_used],['走线段',steps.length-plan.vias_used]]:
+        [['折点',points.length-2]]),['已查状态',plan.states_examined],['障碍范围',plan.obstacles]);
+      if(layered)m.notes.push(layerRange+'。贯穿孔按整个已观察层叠核对，每个换层位置见步骤表。');
       m.notes.push('已核对当前板上的候选折线。未运行原生 DRC，不能保证全局最短或制造合规。');
     }
     m.facts.unshift(['方向',directions[a.path]],['线宽',a.width_mil+' mil']);

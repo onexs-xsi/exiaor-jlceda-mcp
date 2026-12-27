@@ -316,14 +316,20 @@
     min_foreign_copper_gap_mil:['异网铜最小净距（mil）','可选，填写非负数。逐步核对同层其他网络的当前铜外缘，曲线、焊盘及覆铜按包围范围保守检查。证据不足时停止。仍需原生 DRC。']
   });
   add('pcb.route_group',{
-    pairs:['有序焊盘对','填 2 至 8 项，每项指定唯一网络 net、同一铜层 layer、线宽 width_mil，以及两端 start_pad 和 end_pad 的 component_id、pad_id。按输入顺序搜索。'],
-    min_foreign_copper_gap_mil:['异网铜最小净距（mil）','必填非负数。包括靠前的同层候选走线。'],
+    pairs:['有序焊盘对','按顺序填 2 至 8 对。每对填写不同的 net、起始层 layer、width_mil，以及 start_pad、end_pad 的 component_id 和 pad_id。默认同层。需要换层的行另填 multilayer，包含 signal_layers、end_layer、via_diameter_mil、via_hole_diameter_mil 和 max_vias。'],
+    min_foreign_copper_gap_mil:['异网铜最小净距（mil）','必填非负数。前序候选走线占用所在层，贯穿过孔占用所有层。'],
     min_outline_gap_mil:['板边最小净距（mil）','必填非负数。按单一闭合直边板框中心线检查。']
   });
   add('pcb.route_pads',{
-    path:['路径方向','direct 为直线，x 先横后竖，y 先竖后横。avoid 在同层搜索正交折线，必须填写异网铜净距，板边净距默认 0 mil。'],
-    min_foreign_copper_gap_mil:['异网铜最小净距（mil）','avoid 模式必填，其他路径可选。按非负数核对同层异网铜外缘，无法确定障碍范围或未通过逐段核对时不提供路径。仍需原生 DRC。'],
-    layer:['铜层','填写两个器件焊盘所在的同一铜层编号。'],
+    path:['路径方式','direct 为直线，x 先横后竖，y 先竖后横。avoid 在同层避障，avoid_layers 允许按 multilayer 指定的信号层与贯穿孔搜索。两种避障均须填写异网铜净距。'],
+    multilayer:['换层与贯穿孔','仅 avoid_layers 必填。指定 signal_layers、end_layer、via_diameter_mil、via_hole_diameter_mil、max_vias。请按实际板层和工艺填写。'],
+    'multilayer.signal_layers':['允许走线的信号层','填 2 至 4 个不重复、已启用且未锁定的信号层编号，含两个焊盘所在层。例如双面板可选 [1,2]。'],
+    'multilayer.end_layer':['终点焊盘所在层','填写该器件实例焊盘实际所在的信号层。允许与起始层相同。'],
+    'multilayer.via_diameter_mil':['贯穿孔外径（mil）','填写过孔铜盘外径，须大于钻孔直径。'],
+    'multilayer.via_hole_diameter_mil':['贯穿孔孔径（mil）','填写正数钻孔直径，小于过孔铜盘外径。'],
+    'multilayer.max_vias':['最多使用的贯穿过孔数','允许 1 至 4 个。同层端点需要绕到其他层再返回时通常至少需要 2 个，候选也可以采用零孔。'],
+    min_foreign_copper_gap_mil:['异网铜最小净距（mil）','avoid 和 avoid_layers 必填，其余可选。走线核对同层异网铜，贯穿过孔核对跨层铜。附近铜无法核实，或低于要求时不交接。仍需原生 DRC。'],
+    layer:['起始铜层','填写起点实例焊盘所在的信号层编号。终点位于不同层时请选择 avoid_layers，并明确填写 multilayer.end_layer。'],
     net:['网络','两个焊盘必须属于同一具名网络。'],
     width_mil:['线宽（mil）','每段共用此正数线宽。'],
     min_outline_gap_mil:['板边最小间距（mil）','可选。要求铜边到已识别直边板框中心线达到指定净距。'],

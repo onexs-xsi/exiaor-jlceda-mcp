@@ -26,17 +26,20 @@
   function prepare(v,from,to,options) {
     const page=v.document.kind==='page',a=endpoint(v,from),b=endpoint(v,to);
     const reject=message=>({message,points:[from,to].filter(Boolean).map(r=>r.data)});
-    if(!a || !b)return reject('请在同一图面中选择另一个'+(page?'可接线引脚':'同层同网焊盘')+'。');
+    if(!a || !b)return reject('请在同一图面中选择另一个'+(page?'可接线引脚':'同网焊盘')+'。');
     const [x,y]=from.data,[u,z]=to.data;
     if(x===u && y===z)return reject('两个端点坐标重合，请重新选择。');
-    if(!page && (from.net!==to.net || from.layer!==to.layer))
-      return reject('此入口要求两个焊盘同网、同层。含过孔路径可在 PCB 路径清单中指定。');
     const diagonal=x!==u&&y!==z;
     const axis=options.axis;
-    if(diagonal&&!['x','y',...(page?[]:['direct'])].includes(axis))
+    const layered=!page&&axis==='avoid_layers';
+    if(!page && from.net!==to.net)return reject('请选择同一具名网络的两个焊盘。');
+    if(!page && from.layer!==to.layer&&!layered)return reject('两端在不同铜层，请选择多层避障草稿。');
+    if(layered && (!a.component_id||!b.component_id||a.pad_id===b.pad_id))
+      return reject('多层草稿需要两个具有明确器件归属和不同完整标识的实例焊盘。');
+    if(diagonal&&!layered&&!['x','y',...(page?[]:['direct'])].includes(axis))
       return reject('请选择两点之间的走线方向。');
     const points=[from.data];
-    if(diagonal && axis!=='direct')points.push(axis==='x'?[u,y]:[x,z]);
+    if(diagonal && !layered && axis!=='direct')points.push(axis==='x'?[u,y]:[x,z]);
     points.push(to.data);
     const {project,project_id,window_id}=v.editor;
     const target={project,project_id,window_id};
@@ -52,6 +55,14 @@
       return {points,message:'异网铜最小净距请填写非负数（mil），或留空。'};
     const width=Number(options.width);
     if(!Number.isFinite(width)||width<=0)return {points,message:'请填写正数线宽，单位 mil。'};
+    if(layered){
+      if(![project,project_id,v.document.id].every(text)||typeof window_id!=='string'||!/^[a-f0-9]{64}$/.test(window_id))
+        return reject('无法核对本次图面的工程、窗口和 PCB。');
+      if(gap===undefined)return reject('多层避障需要填写异网铜净距，单位 mil。');
+      return {points,message:'仅带入已选端点及其层。请在表单中指定允许的信号层、孔径、外径和过孔上限，再读取草稿。',
+        next:{id:'pcb.route_pads',args:{...target,pcb_id:v.document.id,path:'avoid_layers',net:from.net,
+          start_pad:a,end_pad:b,layer:from.layer,width_mil:width,min_foreign_copper_gap_mil:gap,multilayer:{end_layer:to.layer}}}};
+    }
     return {points,next:{id:'pcb.route',args:{...target,pcb_id:v.document.id,layer:from.layer,line_width:width,
       net:from.net,start:{x,y},start_pad:a,end_pad:b,...(gap===undefined?{}:{min_foreign_copper_gap_mil:gap}),
       steps:points.slice(1).map(([x,y])=>({kind:'track',to:{x,y}}))}}};

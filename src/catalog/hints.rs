@@ -599,10 +599,25 @@ impl Capability {
             | "多网布线"
             | "多网避障"
             | "批量避障"
+            | "多网络跨层布线"
+            | "多网跨层"
+            | "多层试排"
             | "多网络路径试排" => &["pcb.route_group"],
-            "route_around_obstacles" | "pcb避障布线" | "焊盘避障" | "焊盘间避障布线" => {
-                &["pcb.route_pads"]
-            }
+            "跨层布线"
+            | "换层走线"
+            | "多层避障"
+            | "跨层避障"
+            | "多层布线"
+            | "双面布线"
+            | "过孔避障"
+            | "avoid_layers"
+            | "multilayer_routing"
+            | "跨面走线"
+            | "多层避障草稿"
+            | "route_around_obstacles"
+            | "pcb避障布线"
+            | "焊盘避障"
+            | "焊盘间避障布线" => &["pcb.route_pads"],
             // The file qualifier consumes the format in "create an eprj3 project".
             "create_an_project" if file_scope => &["file.create_preview", "file.create"],
             "create_project"
@@ -964,6 +979,8 @@ mod tests {
             ("compare bom cpl xlsx", "pcb.assembly_compare"),
             ("对齐、等距或矩阵摆件", "pcb.arrange"),
             ("焊盘间避障布线", "pcb.route_pads"),
+            ("多层避障", "pcb.route_pads"),
+            ("多网络跨层布线", "pcb.route_group"),
             ("多网络布线", "pcb.route_group"),
             ("批量换料预检", "schematic.substitution_batch"),
         ] {

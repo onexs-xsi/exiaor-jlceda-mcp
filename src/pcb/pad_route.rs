@@ -1,6 +1,7 @@
-//! Construct a same-layer route between two explicitly identified component pads.
+//! Draft routes between two explicitly identified component pads.
 mod avoid;
 mod group;
+mod multilayer;
 use super::{
     change::{Point, copper},
     workflow::Route,
@@ -43,6 +44,8 @@ enum Path {
     Y,
     /// Bounded orthogonal detour search on one observed signal layer. Requires an explicit foreign-copper gap and a verified single outline.
     Avoid,
+    /// Bounded orthogonal search over explicitly allowed signal layers and through-via dimensions.
+    AvoidLayers,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -61,14 +64,16 @@ pub struct Draft {
     end_pad: Endpoint,
     /// Exact existing nonempty net on both pads.
     net: String,
-    /// One enabled signal layer shared by both pads.
+    /// Enabled start signal layer. Also applies to the end pad unless multilayer.end_layer is supplied.
     layer: u32,
     /// Width of each proposed track in mil.
     width_mil: f64,
     path: Path,
+    /// Required only for avoid_layers. Select allowed signal layers, the end layer and the through-via geometry and budget.
+    multilayer: Option<multilayer::Options>,
     /// Required gap in mil from the track copper edge to a verified straight closed board outline centerline.
     min_outline_gap_mil: Option<f64>,
-    /// Minimum edge gap in mil to observed foreign copper. Required for avoid. An unverified or insufficient gap prevents route handoff.
+    /// Minimum edge gap in mil to observed foreign copper. Required for avoid and avoid_layers. An unverified or insufficient gap prevents route handoff.
     min_foreign_copper_gap_mil: Option<f64>,
 }
 
@@ -116,7 +121,7 @@ fn read_error(issue: &str) -> Problem {
 }
 
 fn points(path: Path, start: Point, end: Point) -> Result<Vec<Point>, Problem> {
-    if path == Path::Avoid {
+    if matches!(path, Path::Avoid | Path::AvoidLayers) {
         return Err(INVALID_REPLY);
     }
     if !start.finite() || !end.finite() {
@@ -136,7 +141,7 @@ fn points(path: Path, start: Point, end: Point) -> Result<Vec<Point>, Problem> {
                 x: start.x,
                 y: end.y,
             }),
-            Path::Direct | Path::Avoid => {}
+            Path::Direct | Path::Avoid | Path::AvoidLayers => {}
         }
     }
     path_points.push(end);
@@ -145,9 +150,21 @@ fn points(path: Path, start: Point, end: Point) -> Result<Vec<Point>, Problem> {
 
 impl Draft {
     fn check(&self) -> Result<(), Problem> {
-        if self.path == Path::Avoid && self.min_foreign_copper_gap_mil.is_none() {
+        if (self.path == Path::AvoidLayers) != self.multilayer.is_some()
+            || self
+                .multilayer
+                .as_ref()
+                .is_some_and(|m| !m.valid(self.layer))
+        {
             return Err(invalid(
-                "For path=avoid, explicitly specify min_foreign_copper_gap_mil. The minimum outline gap defaults to zero.",
+                "For avoid_layers specify two to four distinct allowed signal layers including the start and end, a positive via hole smaller than its diameter, and a maximum of one to four vias. Omit multilayer for other paths.",
+            ));
+        }
+        if matches!(self.path, Path::Avoid | Path::AvoidLayers)
+            && self.min_foreign_copper_gap_mil.is_none()
+        {
+            return Err(invalid(
+                "For an obstacle search, explicitly specify min_foreign_copper_gap_mil. The minimum outline gap defaults to zero.",
             ));
         }
         let keys = [
@@ -194,12 +211,16 @@ impl Draft {
             .skip(1)
             .map(|p| json!({"kind":"track","to":p}))
             .collect();
+        self.route_steps(window_id, points[0], &steps)
+    }
+
+    fn route_steps(&self, window_id: &str, start: Point, steps: &[Value]) -> Value {
         let mut args = json!({"project":self.project,"project_id":self.project_id,"pcb_id":self.pcb_id,
-            "window_id":window_id,"start":points[0],"start_pad":self.start_pad,"end_pad":self.end_pad,
+            "window_id":window_id,"start":start,"start_pad":self.start_pad,"end_pad":self.end_pad,
             "net":self.net,"layer":self.layer,"line_width":self.width_mil,"steps":steps});
-        if let Some(gap) = self
-            .min_outline_gap_mil
-            .or((self.path == Path::Avoid).then_some(0.))
+        if let Some(gap) =
+            self.min_outline_gap_mil
+                .or(matches!(self.path, Path::Avoid | Path::AvoidLayers).then_some(0.))
         {
             args["min_outline_gap_mil"] = json!(gap);
         }
@@ -250,14 +271,14 @@ impl Action for Draft {
             project_id: Some(self.project_id.clone()),
             window_id: self.window_id.clone(),
         };
-        let searching = self.path == Path::Avoid;
+        let searching = matches!(self.path, Path::Avoid | Path::AvoidLayers);
         let (info, raw) = editor::query(
             &target,
             if searching { avoid::SCRIPT } else { CENTERS },
             json!({"pcb_id":self.pcb_id,"net":self.net,"layer":self.layer,
             "width_mil":self.width_mil,"min_outline_gap_mil":self.min_outline_gap_mil.unwrap_or(0.),
             "min_foreign_copper_gap_mil":self.min_foreign_copper_gap_mil,
-            "start_pad":self.start_pad,"end_pad":self.end_pad}),
+            "start_pad":self.start_pad,"end_pad":self.end_pad,"multilayer":self.multilayer}),
         )
         .await?;
         if let Some(issue) = raw.get("issue") {
@@ -272,9 +293,15 @@ impl Action for Draft {
                 &self.pcb_id,
                 "PCB",
             )?;
-            avoid::validate(&raw["planning"])?;
+            if self.multilayer.is_some() {
+                avoid::validate_method(&raw["planning"], true)?
+            } else {
+                avoid::validate(&raw["planning"])?
+            };
             if raw["planning"]["state"] != "candidate" {
-                if raw.get("points") != Some(&Value::Null) {
+                if raw.get("points") != Some(&Value::Null)
+                    || self.multilayer.is_some() && raw.get("vertices") != Some(&Value::Null)
+                {
                     return Err(INVALID_REPLY);
                 }
                 return Ok(avoid::no_handoff(&self, &info, &raw, &rev));
@@ -285,13 +312,19 @@ impl Action for Draft {
         };
         let start = observation(&raw, "start_pad", &self.start_pad)?;
         let end = observation(&raw, "end_pad", &self.end_pad)?;
-        let points = if searching {
-            avoid::points(&raw, start.at, end.at)?
-        } else {
-            points(self.path, start.at, end.at)?
-        };
         let window_id = info.window_id();
-        let args = self.route_args(&window_id, &points);
+        let (points, args) = if let Some(m) = &self.multilayer {
+            let (points, steps) = m.path(&raw, self.layer, start.at, end.at)?;
+            (points, self.route_steps(&window_id, start.at, &steps))
+        } else {
+            let points = if searching {
+                avoid::points(&raw, start.at, end.at)?
+            } else {
+                points(self.path, start.at, end.at)?
+            };
+            let args = self.route_args(&window_id, &points);
+            (points, args)
+        };
         let route: Route = serde_json::from_value(args.clone()).map_err(|_| INVALID_REPLY)?;
         // Reuse the ordinary route's bound source, per-step clearance observations
         // and next preview. No write or persistence capability is dispatched here.
@@ -323,9 +356,16 @@ impl Action for Draft {
             "route":null,"next":null,"endpoints":{"start_pad":constraints["start_pad"],"end_pad":constraints["end_pad"]},
             "coverage":review["coverage"],"applied":false,"saved":false,"electrical_verified":false,
             "scope":"User-selected same-layer template. Known contact and explicitly requested edge gaps use current modeled copper and envelopes only. No automatic detour, manufacturing rule certification, or connectivity proof."});
+        if let Some(m) = &self.multilayer {
+            result["multilayer"] = json!(m);
+        }
         if searching {
             result["planning"] = raw["planning"].clone();
-            result["scope"] = json!(avoid::SCOPE);
+            result["scope"] = json!(if self.multilayer.is_some() {
+                multilayer::SCOPE
+            } else {
+                avoid::SCOPE
+            });
             if !anchors_met
                 || review["state"] != "ready"
                 || review["next"]["id"] != "pcb.preview"
@@ -340,6 +380,9 @@ impl Action for Draft {
                 result["state"] = json!("planning_unverified");
                 result["planning"]["state"] = json!("planning_unverified");
                 result["planning"]["reason"] = json!("final_route_preflight_not_ready");
+                if self.multilayer.is_some() {
+                    result["planning"]["vias_used"] = Value::Null;
+                }
                 return Ok(result);
             }
             result["planning"]["state"] = json!("ready");
@@ -347,6 +390,9 @@ impl Action for Draft {
         if anchors_met {
             result["state"] = review["state"].clone();
             result["draft"] = json!({"points":points,"steps":review["steps"]});
+            if self.multilayer.is_some() {
+                result["draft"]["vertices"] = raw["vertices"].clone();
+            }
             if self.permits_gap_handoff(steps) {
                 result["route"] = json!({"id":"pcb.route","args":args});
                 result["next"] = review["next"].clone();

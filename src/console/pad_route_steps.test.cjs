@@ -216,8 +216,8 @@ function makeGroup(){
   const v={workflow:'route_group',editor,pcb:{id:'B'},tab:'tab',revision:rev,position_unit:'mil',shared_observation:true,
     min_outline_gap_mil:1,[gapKey]:5,applied:false,saved:false,drc_run:false,electrical_verified:false,next:null,
     state:'partial',summary:{requested:2,candidates:1,unresolved:1},items:[
-      {...pair,state:'candidate',index:0,reason:null,prior_indices:[],prior_segments:0,draft,route,planning},
-      {...other,state:'planning_unverified',reason:'endpoint_not_corroborated',index:1,prior_indices:[0],prior_segments:2,
+      {...pair,state:'candidate',index:0,reason:null,prior_indices:[],prior_segments:0,prior_vias:0,draft,route,planning},
+      {...other,state:'planning_unverified',reason:'endpoint_not_corroborated',index:1,prior_indices:[0],prior_segments:2,prior_vias:0,
         draft:null,route:null,planning:null}
     ]};
   return {a:structuredClone(a),v:JSON.parse(JSON.stringify(v))};
@@ -246,4 +246,98 @@ test('多网试排只能带入对应的只读复核表单，保留同层预留�
     assert.equal(workflowResult(id,copy,a),null);
     assert.deepEqual(groupRoutes(id,copy,a,a,context),[]);
   }
+});
+
+function layeredSample(){
+  const {a,v}=withCopper(5),cfg={signal_layers:[1,2],end_layer:2,via_diameter_mil:10,via_hole_diameter_mil:5,max_vias:2};
+  v.path=a.path='avoid_layers';a.multilayer=cfg;v.multilayer={...cfg};
+  v.route.args.min_outline_gap_mil=0;
+  v.planning={method:'bounded_multilayer_orthogonal',state:'ready',reason:null,round_limit:3,
+    state_limit:20000,outline_edge_test_limit:500000,rounds:1,states_examined:19,outline_edge_tests:90,
+    obstacles:2,unknown_envelopes:0,vias_used:1,drc_run:false};
+  const [start,at,end]=v.draft.points;
+  const [first,last]=v.draft.steps;
+  const via={...last,index:1,kind:'add_via',from_layer:1,to_layer:2,geometry:{at,diameter:10,hole_diameter:5}};
+  Object.assign(last,{index:2,from_layer:2,to_layer:2});
+  v.draft.steps=[first,via,last];v.draft.points=[start,at,at,end];
+  v.draft.vertices=v.draft.points.map((p,i)=>({...p,layer:i<2?1:2}));
+  v.route.args.steps.splice(1,0,{kind:'via',to_layer:2,diameter:10,hole_diameter:5});
+  Object.assign(v.endpoints.end_pad,{observed_layer:2,requested_layer:2});
+  for(const s of v.draft.steps){
+    const e=s.route_constraints;
+    Object.assign(e.requested,{min_outline_gap_mil:0});
+    e.requested.end_pad.layer=2;
+    e.end_pad=v.endpoints.end_pad;
+    e.outline={requested_gap_mil:0,state:'met',outline_id:'edge',nominal_gap_mil:3};
+  }
+  return {a,v};
+}
+
+test('跨层草稿逐步显示过孔并重建只读手动路径；断裂、层或孔径不符均不能交接',()=>{
+  const {a,v}=layeredSample();
+  const m=workflowResult(id,v,a);
+  assert.ok(m?.rows[1][1].includes('贯穿过孔 · 1 → 2'));
+  assert.ok(m.facts.some(([key,n])=>key==='采用贯穿孔'&&n===1));
+  assert.deepEqual(padRouteTarget(id,v,a,a,context),v.route);
+  for(const mutate of [
+    r=>r.draft.vertices[2].y++,r=>r.draft.points[2]={x:0,y:0},
+    r=>r.planning.vias_used++,r=>r.route.args.steps[1].hole_diameter++,
+    r=>r.multilayer.signal_layers=[1,15],r=>r.endpoints.end_pad.observed_layer=1,
+    r=>r.draft.steps[1].to_layer=1,r=>r.draft.steps[1].route_constraints.foreign_copper.state='unverified'
+  ]){
+    const copy=structuredClone(v);mutate(copy);
+    assert.equal(padRouteTarget(id,copy,a,a,context),null);
+  }
+  Object.assign(v,{state:'planning_unverified',route:null,next:null,draft:null,coverage:null});
+  Object.assign(v.planning,{state:v.state,reason:'through_span_unverified',vias_used:null});
+  assert.match(workflowResult(id,v,a).warnings.join(' '),/贯穿孔经过的层叠未核实/);
+  assert.equal(padRouteTarget(id,v,a,a,context),null);
+});
+
+test('多网候选分别计算同层线和全层孔；保留换层位置和每步的最低证据数',()=>{
+  const {groupRoutes}=require('./pcb_steps.js'),group='pcb.route_group';
+  const {a,v}=makeGroup(),{a:single,v:layered}=layeredSample();
+  const row=v.items[0],d=row.draft;
+  a.pairs[0].multilayer=single.multilayer;row.multilayer=structuredClone(single.multilayer);
+  row.planning={...layered.planning,state:'candidate'};
+  d.vertices=layered.draft.vertices;d.points=layered.draft.points;
+  d.steps=layered.draft.steps.map(s=>({...structuredClone(d.steps[0]),
+    kind:s.kind==='add_via'?'via':'track',from_layer:s.from_layer,to_layer:s.to_layer}));
+  row.route.args.steps=layered.route.args.steps;
+  const later=v.items[1];
+  later.prior_segments=1;later.prior_vias=1;
+  let m=workflowResult(group,v,a);
+  assert.match(m.rows[0][3].join(' '),/步骤 2.*1 → 2/);
+  assert.match(m.rows[1][2].join(' '),/1 段.*1 个贯穿孔/);
+  assert.deepEqual(groupRoutes(group,v,a,a,context),[{index:0,route:row.route}]);
+  // A subsequent request which permits drilling also considers foreign
+  // segments on other layers, even if those layers are not selected for tracks.
+  const cfg={...single.multilayer,end_layer:1,signal_layers:[1,15]};
+  a.pairs[1].multilayer=cfg;later.multilayer=cfg;later.prior_segments=2;
+  m=workflowResult(group,v,a);
+  assert.match(m.rows[1][2].join(' '),/2 段.*1 个贯穿孔/);
+  for(const mutate of [copy=>copy.items[1].prior_vias=0,copy=>copy.items[1].prior_segments=1,
+    copy=>copy.items[0].draft.steps[1].to_layer=1,copy=>copy.items[0].route.args.steps[1].diameter++]){
+    const copy=structuredClone(v);mutate(copy);
+    assert.deepEqual(groupRoutes(group,copy,a,a,context),[]);
+  }
+});
+
+test('图面可以选两面同网器件焊盘，进入未执行的表单，工艺参数由用户填写',()=>{
+  const {prepare}=require('./map_links.js');
+  const pad={kind:'pad',shape:'point',basis:'native_component_pad_center',owner_id:'P',net:'N',layer:1};
+  const start={...pad,id:'P1',number:'1',data:[0,0]},end={...pad,id:'P2',number:'2',data:[12,0],layer:2};
+  const board={view:'canvas',editor,document:{kind:'pcb',id:'B'},items:[{kind:'component',id:'P'},start,end]};
+  const config={axis:'avoid_layers',width:'5',copper:'0'};
+  const proposed=prepare(board,start,end,config);
+  assert.equal(proposed.next.id,id);
+  assert.deepEqual(proposed.next.args.multilayer,{end_layer:2});
+  assert.deepEqual(proposed.next.args.start_pad,{component_id:'P',pad_id:'P1'});
+  assert.equal(proposed.next.args[gapKey],0);
+  assert.equal(proposed.next.args.steps,undefined);
+  assert.equal(prepare(board,start,end,{...config,axis:'direct'}).next,undefined);
+  assert.equal(prepare(board,start,end,{...config,copper:''}).next,undefined);
+  end.net='OTHER';assert.equal(prepare(board,start,end,config).next,undefined);
+  end.net='N';delete end.owner_id;end.basis='source_matched_board_pad_center';
+  assert.equal(prepare(board,start,end,config).next,undefined);
 });
