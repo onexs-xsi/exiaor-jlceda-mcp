@@ -1421,7 +1421,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::pcb::write::Apply>(
             "pcb.apply",
             Channel::Cli,
-            "Apply a single pcb.preview plan after a local PCB backup. Check the native primitive and source delta, including derived fill, an explicitly requested new via net or host cleanup of an unused net and default rule selector. Saving includes pending edits on this board. Use operation.status and operation.recheck for uncertain results.",
+            "Apply one pcb.preview plan after a local PCB backup. Check native geometry, derived fill and the source delta. The host may initialize or remove the empty net and default rule selector. A via can explicitly create a named net. Removing the last via may clear an unused net and its selector. Saving includes pending edits on this board. If uncertain, check operation.status and operation.recheck before any further changes.",
             "PCB 应用 写入 设计 移动 封装 板框 丝印 孔 打孔 走线 过孔 覆铜 铺铜 线路 布线 直线 铜线 placement edit layout outline track via pour silkscreen",
             &[
                 "plan_id",
