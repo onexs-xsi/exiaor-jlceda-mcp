@@ -7,7 +7,7 @@ const {join}=require("node:path");
 const load=name=>readFileSync(join(__dirname,"../editor",name+".js"),"utf8");
 const AsyncFunction=Object.getPrototypeOf(async()=>{}).constructor;
 function script(entry) {
-    const files=["page","source_guard","page_evidence","drawing","components","replace_part",entry];
+    const files=["page","source_guard","page_evidence","drawing","item_evidence","components","replace_part",entry];
     if(entry==="apply") files.unshift("page_commit");
     return new AsyncFunction("eda","req","uuid","friendlyName","version","const confirmSaveBinding=async()=>true;\n"+files.map(load).join("\n"));
 }
@@ -33,6 +33,13 @@ function fixture(change,fault,initialRows=[]) {
     const source=[row("CANVAS","canvas",{originX:0,originY:0}),...initialRows];
     let serialize=doc;
     const calls={create:0,save:0};
+    if(change.kind==="update_part"){
+        components.push({primitiveId:"U",componentType:"part",component:{uuid:"device"},supplierId:"C1",
+            subPartName:"local-unit",x:0,y:0,rotation:0,mirror:false,name:"Original",designator:"U1"});
+        pins.set("U",[{primitiveId:"p1",pinNumber:"1",x:2,y:0,noConnected:false}]);
+        source.push(component("U",0,0),row("ATTR","device",{parentId:"U",key:"Device",value:"device"}),
+            row("ATTR","name",{parentId:"U",key:"Name",value:"Original"}));
+    }
     if(change===wire) {
         for(const [id,x,y,pin] of [["left",2,3,"a"],["right",11,9,"b"]]) {
             components.push({primitiveId:id,componentType:"part",x,y,mirror:false,rotation:0});
@@ -61,8 +68,20 @@ function fixture(change,fault,initialRows=[]) {
         lib_Device:{get:async()=>lib},
         lib_Symbol:{get:async()=>({name:"symbol"}),getGeometry:async()=>({pins:[{pinNumber:"1"}]})},
         sch_PrimitiveComponent:{
+            get:async id=>components.find(p=>p.primitiveId===id),
             getAll:async()=>components,
             getAllPinsByPrimitiveId:async id=>pins.get(id),
+            modify:async(id,patch)=>{
+                const item=components.find(p=>p.primitiveId===id);
+                Object.assign(item,patch);
+                Object.assign(source.find(r=>r.id===id).data,{x:item.x,y:-item.y,rotation:item.rotation,isMirror:item.mirror});
+                source.find(r=>r.id==="name").data.value=item.name;
+                const offset=[[2,0],[0,2],[-2,0],[0,-2]][item.rotation/90];
+                Object.assign(pins.get(id)[0],{x:item.x+(item.mirror?-1:1)*offset[0],y:item.y+offset[1]});
+                calls.modify=(calls.modify??0)+1;
+                if(typeof fault==="function")fault(pins,source);
+                return item;
+            },
             create:async(ref,x,y,unit,angle,mirror)=>{
                 assert.deepEqual([ref,x,y,unit,angle,mirror],[{uuid:"catalog",libraryUuid:"system"},8,15,"A",270,true]);
                 const rotation=(360-angle)%360;
@@ -96,7 +115,7 @@ function fixture(change,fault,initialRows=[]) {
         const v=await inspect();
         assert.equal(v.issue,undefined);
         const input={page_id:"sheet",change,save:true,guard:v.guard,tab:v.tab,version:"v",expires:Math.floor(Date.now()/1000)+60};
-        if(change===place) input.part_binding=Object.fromEntries(["device_id","part","unit","library_id","symbol_id",
+        if(change===place || change.kind==="update_part") input.part_binding=Object.fromEntries(["device_id","part","unit","library_id","symbol_id",
             "footprint_id","pin_numbers","symbol","footprint","model","manufacturer","name"].map(k=>[k,v.before[k]??null]));
         else input.drawing_before=v.before;
         return input;
@@ -193,6 +212,64 @@ test("unrelated source edits cannot confirm a missing returned ID",async()=>{
         await expectUnknown(fixture(change,records=>{
             records.splice(0,records.length,row("TEXT","note",{value:"annotation || only"}));
         }));
+    }
+});
+
+test("placement keeps all older page records and only adds the witnessed component and its own attributes",async()=>{
+    const original=()=>row("TEXT","old",{value:"keep",x:4,y:-3});
+    for(const fault of [
+        (_,s)=>s.splice(s.findIndex(r=>r.id==="old"),1),
+        (_,s)=>{s.find(r=>r.id==="old").data.value="changed";},
+        added=>added.push(row("ATTR","leak",{parentId:"old",key:"Name",value:"changed"})),
+        added=>added.push(component("second",70,100)),
+        added=>added.push(row("WIRE","extra",{}))
+    ])await expectUnknown(fixture(place,fault,[original()]));
+    const h=fixture(place,(added,s)=>{
+        // Object keys may be serialized in a different order. Native field
+        // values and record identities (including tickets) remain identical.
+        s.find(r=>r.id==="old").data={y:-3,x:4,value:"keep"};
+        added.push(row("ATTR","newName",{parentId:"placed1",key:"Name",value:"device"}));
+    },[original()]);
+    assert.equal((await h.dispatch(await h.prepare())).state,"verified");
+    assert.deepEqual(h.calls,{create:1,save:1});
+});
+
+const moving={kind:"update_part",id:"U",x:8,y:0,properties:{}};
+test("ordinary part poses reject old and proposed wire or pin contacts, including independent getter-only evidence on dispatch",async()=>{
+    const raw=(x,y)=>branch("neighbor",x,y,x,y+2);
+    for(const x of [2,10]){
+        for(const rows of [raw(x,0),[row("WIRE","dots",{dots:[[x,0,x,-2]]})]]){
+            const h=fixture(moving,null,rows);
+            assert.equal((await h.inspect()).issue,"part_pose_contact");
+            assert.deepEqual(h.calls,{create:0,save:0});
+        }
+        const live=fixture(moving),q=await live.prepare();
+        live.wires.push({primitiveId:"late",net:"N",line:[x,-2,x,2]});
+        assert.equal((await live.dispatch(q)).state,"rejected");
+        assert.deepEqual(live.calls,{create:0,save:0});
+        const neighbor=fixture(moving,null,[component("other",40,0)]);
+        neighbor.components.push({primitiveId:"other",componentType:"part",x:40,y:0,rotation:0,mirror:false});
+        neighbor.pins.set("other",[{primitiveId:"p1",pinNumber:"1",x,y:0,noConnected:false}]);
+        assert.equal((await neighbor.inspect()).issue,"part_pose_contact");
+    }
+});
+test("a free move or rotation verifies the placed pins, while property-only changes on wired parts remain available",async()=>{
+    for(const change of [moving,{...moving,x:.5,y:-2.5,rotation:90,mirror:true},
+        {kind:"update_part",id:"U",name:"Renamed",properties:{}}]){
+        const nameOnly=!!change.name;
+        const h=fixture(change,null,branch("wire",nameOnly?2:70,0,nameOnly?3:75,0));
+        const r=await h.dispatch(await h.prepare());
+        assert.equal(r.state,"verified");assert.equal(r.saved,true);
+        assert.deepEqual(h.calls,{create:0,modify:1,save:1});
+    }
+    for(const fault of [
+        pins=>{pins.get("U")[0].x+=1;},
+        (_,s)=>{s.find(r=>r.type==="TEXT").data.value="lost";},
+        (_,s)=>{s.push(...branch("auto",10,0,10,8));}
+    ]){
+        const h=fixture(moving,fault,[row("TEXT","existing",{value:"keep"})]);
+        assert.equal((await h.dispatch(await h.prepare())).state,"unknown");
+        assert.deepEqual(h.calls,{create:0,modify:1,save:0});
     }
 });
 test("a returned ID formerly used by an annotation cannot confirm a new part",async()=>{

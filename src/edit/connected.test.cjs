@@ -190,6 +190,16 @@ test("a plan retains the opposite endpoint, all actual pin contacts and every in
         assert.equal((await f.inspect()).issue,"connection_conflict");
     }
 });
+test("a diagonal neighbor must reach the moving pin, not just enclose it in its bounding box",async()=>{
+    const f=fixture();
+    // U's original terminal is (2,0). This diagonal crosses y=0 at x=1,
+    // to the left of the original wire. The proposed route is clear as well.
+    f.wires.push(run("diagonal",[-1,-2,3,2],"OTHER"));
+    assert.equal((await f.inspect()).issue,undefined);
+    f.wires[1].line=[0,-2,4,2];
+    assert.equal((await f.inspect()).issue,"connection_conflict");
+    assert.deepEqual(f.calls,[]);
+});
 test("preview reconciles getter and serialized geometry, identity, label and hidden wires",async()=>{
     for(const alter of [
         rows=>rows[0].data.x++,

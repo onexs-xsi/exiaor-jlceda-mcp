@@ -62,6 +62,19 @@ test("perpendicular requested paths cross away from all pins; both steps identif
         ["blocked","requested_paths_touch",[1]],["blocked","requested_paths_touch",[0]]]);
     assert.deepEqual(f.calls,[]);
 });
+test("an unnumbered sibling pin stays a geometric obstacle without preventing use of another numbered pin",async()=>{
+    const f=fixture(),extra={primitiveId:"mount",pinNumber:"",x:100,y:100,noConnected:false};
+    f.pins.A.push(extra);
+    assert.deepEqual((await f.inspect()).steps.map(r=>r.status),["pending","pending"]);
+    // The other net's requested route passes through (15,20).
+    Object.assign(extra,{x:15,y:20});
+    const r=await f.inspect();
+    assert.equal(r.steps[1].reason,"pin_or_path_unverified");
+    assert.equal(r.steps[0].status,"pending");
+    Object.assign(extra,{x:0,y:5,noConnected:true});
+    assert.equal((await f.inspect()).steps[0].reason,"pin_or_path_unverified");
+    assert.deepEqual(f.calls,[]);
+});
 test("explicitly routed bends are checked against existing wires, third pins, no-connects, aliases and missing source records",async()=>{
     const edits=[{...links[0],first_axis:"x"}],f=fixture([[0,5],[25,15],[8,40],[31,41]]);
     assert.deepEqual((await f.inspect(edits)).steps[0].before.wire.points,[[0,5],[25,5],[25,15]]);

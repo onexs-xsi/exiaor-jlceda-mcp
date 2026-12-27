@@ -58,6 +58,60 @@ test("typed text and ordinary part removals save only the witnessed source diff"
         assert.deepEqual(f.calls,outcome==="clean"?["delete","save"]:["delete"]);
     }
 });
+test("newly placed parts can have an explicit blank Unique ID in all four observations",async()=>{
+    const fresh=()=>{
+        const f=fixture("remove_part");
+        f.part.uniqueId="";
+        f.attributes[2].value="";
+        f.rows.find(r=>r.head.id==="attr2").data.value="";
+        return f;
+    };
+    const ok=fresh(), verified=await ok.preview();
+    assert.equal(verified.before.unique_id,"");
+    assert.equal((await ok.apply(verified)).state,"verified");
+    assert.deepEqual(ok.calls,["delete","save"]);
+    for(const alter of [
+        f=>{delete f.part.uniqueId;},
+        f=>{delete f.attributes[2].value;},
+        f=>{f.attributes[2].value="temporary";},
+        f=>{f.rows.find(r=>r.head.id==="attr2").data.value=null;},
+        f=>{f.part.uniqueId=f.attributes[2].value=f.rows.find(r=>r.head.id==="attr2").data.value=" ";},
+        f=>{f.part.designator="";f.rows.find(r=>r.head.id==="attr3").data.value="";},
+        f=>{f.rows.find(r=>r.head.id==="attr2").data.key="Different";},
+    ]){
+        const f=fresh(), plan=await f.preview();
+        alter(f);
+        assert.ok((await f.preview()).issue);
+        assert.equal((await f.apply(plan)).state,"rejected");
+        assert.deepEqual(f.calls,[]);
+    }
+});
+
+test("only complete one-based deletion compaction can move later tickets",async()=>{
+    for(const kind of ["remove_part","remove_text"]){
+        for(const change of ["compaction","shift","bad_origin","name","extra_header","order","body"]){
+            const f=fixture(kind);
+            if(change==="bad_origin") f.rows[0].head.ticket=9;
+            const plan=await f.preview();
+            f.after=()=>{
+                f.rows.forEach((r,i)=>{r.head.ticket=i+1;});
+                const last=f.rows.at(-1);
+                if(change==="shift") last.head.ticket+=1;
+                if(change==="name") last.head.id="other-new";
+                if(change==="extra_header") last.head.extra=0;
+                if(change==="order"){
+                    [f.rows[0],f.rows[1]]=[f.rows[1],f.rows[0]];
+                    f.rows.forEach((r,i)=>{r.head.ticket=i+1;});
+                }
+                if(change==="body") last.data.note="changed";
+            };
+            const result=await f.apply(plan),ok=change==="compaction";
+            assert.equal(result.state,ok?"verified":"unknown",kind+":"+change);
+            assert.deepEqual(f.calls,ok?["delete","save"]:["delete"]);
+        }
+    }
+});
+
 test("unlocked ownership and unique ordinary identity must still agree at dispatch",async()=>{
     for(const alter of [
         f=>{f.rows.find(r=>r.head.id==="attr3").data.locked=true;},

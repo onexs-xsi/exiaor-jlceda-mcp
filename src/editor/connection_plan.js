@@ -1,12 +1,13 @@
 // Page-local circuit census shared with the single connect_pins edit.
-const partApi=eda.sch_PrimitiveComponent,selectedOwners=new Set(query.connections.flatMap(d=>[d.from.component_id,d.to.component_id]));
+const partApi=eda.sch_PrimitiveComponent;
+const selectedPins=new Set(query.connections.flatMap(d=>[d.from,d.to].map(t=>JSON.stringify([t.component_id,t.pin_id]))));
 const parts={
     getAll:(...args)=>partApi.getAll(...args),
     get:id=>partApi.get?.(id),
     getAllPinsByPrimitiveId:async id=>{
         const pins=await partApi.getAllPinsByPrimitiveId(id);
-        if(selectedOwners.has(id) && (!Array.isArray(pins)||pins.some(p=>!(
-            connectionText(p?.pinNumber) || Number.isSafeInteger(p?.pinNumber)&&p.pinNumber>=0))))return null;
+        if(!Array.isArray(pins)||pins.some(p=>selectedPins.has(JSON.stringify([id,p?.primitiveId])) && !(
+            connectionText(p?.pinNumber) || Number.isSafeInteger(p?.pinNumber)&&p.pinNumber>=0)))return null;
         return pins;
     }
 };

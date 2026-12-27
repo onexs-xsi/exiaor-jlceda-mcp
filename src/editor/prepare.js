@@ -29,14 +29,20 @@ return readPage(async () => {
     if(["replace_text","remove_text","update_part","remove_part"].includes(change.kind)){
         const issue=existingItemIssue(change,before,source);
         if(issue) return {issue};
+        if(change.kind==="update_part" && changesPartPose(change,before) &&
+            (!await isolatedPartPose(change,before,source) ||
+            !samePageSource(source,await eda.sys_FileManager.getDocumentSource())))return {issue:"part_pose_contact"};
         if(removesPageItem(change) && (!await inspectedItemRemoval(change,before,source) ||
             !samePageSource(source,await eda.sys_FileManager.getDocumentSource()))) return {issue:"item_source_conflict"};
     }
     if(change.kind==="drawing" && change.edit.kind==="rename_wire" &&
         change.edit.net===before?.net) return {issue:"no_change"};
     if(reviewed!==undefined && !samePageSource(reviewed,source)) return {issue:"connection_unavailable"};
-    if(change.kind==="add_part" && !await pagePositionAvailable(pageEvidence(source),change))
-        return {issue:"position_unavailable"};
+    if(change.kind==="add_part"){
+        try{if(!drawingRecords(source,true))return {issue:"item_source_conflict"};}
+        catch{return {issue:"item_source_conflict"};}
+        if(!await pagePositionAvailable(pageEvidence(source),change))return {issue:"position_unavailable"};
+    }
 
     const scope=query.save?await saveScene(page.uuid,source):null;
     if(query.save && !scope) return {issue:"save_scope_changed"};

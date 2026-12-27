@@ -39,6 +39,97 @@ const itemField=(r,k,v)=>{
     return rows?.length===1 && rows[0].value===v;
 };
 const removesPageItem=c=>c.kind==="remove_part" || c.kind==="remove_text";
+// Compare page records by their explicit IDs, including their native tickets.
+// Keep unidentified records in order. JSON spelling and object-key order are
+// serialization details; the meaning of an unknown header/body field is not.
+const partNeighborsMatch=(old,source,id,adding)=>{
+    const now=drawingRecords(source,true), target=now?.byId.get(id);
+    if(!old || target?.type!=="COMPONENT" || target.data.parentId || target.data.lineGroup ||
+        adding===old.byId.has(id) || !drawingEqual(old.header,now.header))return false;
+    const owned=r=>r.id===id || (r.type==="ATTR" && r.data.parentId===id && !r.data.lineGroup &&
+        typeof r.id==="string" && !!r.id.trim() && typeof r.data.key==="string" && !!r.data.key.trim());
+    const unchanged=(a,b)=>!!b && (a.line===b.line || drawingEqual([a.header,a.data],[b.header,b.data]));
+    const prior=adding?old.rows:old.rows.filter(r=>!owned(r));
+    const remaining=now.rows.filter(r=>!owned(r));
+    if(prior.length!==remaining.length || adding && old.rows.some(owned))return false;
+    const unkeyed=remaining.filter(r=>!now.byId.has(r.id));
+    let n=0;
+    return prior.every(r=>unchanged(r,old.byId.has(r.id)?now.byId.get(r.id):unkeyed[n++])) &&
+        n===unkeyed.length;
+};
+const changesPartPose=(c,p)=>c.kind==="update_part" &&
+    ["x","y","rotation","mirror"].some(k=>c[k]!=null && c[k]!==p[k]);
+// Track each actual placed pin. Translation needs no catalog or symbol unit.
+// Rotate getter offsets in page coordinates, undoing the current mirror first.
+const partPinMotion=(c,p)=>{
+    if(!Array.isArray(p.pins)||!p.pins.length||p.pins.length>512 ||
+        ![p.x,p.y,p.rotation].every(Number.isFinite)||typeof p.mirror!=="boolean")return null;
+    const angle=(((c.rotation??p.rotation)-p.rotation)%360+360)%360;
+    if(![0,90,180,270].includes(angle))return null;
+    const [a,b]=[[1,0],[0,1],[-1,0],[0,-1]][angle/90],mirror=c.mirror??p.mirror;
+    const motion=new Map();
+    for(const pin of p.pins){
+        if(typeof pin.id!=="string" || !pin.id.trim() || motion.has(pin.id) ||
+            ![pin.x,pin.y].every(Number.isFinite) || typeof pin.no_connect!=="boolean")return null;
+        const x=(pin.x-p.x)*(p.mirror?-1:1),y=pin.y-p.y;
+        const to=angle===0 && p.mirror===mirror ?
+            [pin.x+((c.x??p.x)-p.x),pin.y+((c.y??p.y)-p.y)] :
+            [(c.x??p.x)+(mirror?-1:1)*(a*x-b*y),(c.y??p.y)+b*x+a*y];
+        if(!to.every(Number.isFinite))return null;
+        motion.set(pin.id,{pin,to});
+    }
+    return motion;
+};
+const isolatedPartPose=async(c,p,source,after=false)=>{
+    try{
+        const motion=partPinMotion(c,p),evidence=pageEvidence(source);
+        if(!motion || !evidence)return false;
+        const sites=new Map();
+        for(const {pin,to} of motion.values()){
+            if(pin.x===to[0] && pin.y===to[1])continue;
+            for(const [x,y] of [[pin.x,pin.y],to])sites.set(JSON.stringify([x,y]),[x,y,x,y]);
+        }
+        const probes=[...sites.values()];
+        if(probes.length && evidence.wirePathStatus(probes,null,true)!=="clear")return false;
+        const here=async()=>{
+            const d=await active();
+            return d?.documentType===1 && d.uuid===page.uuid && d.tabId===current.tabId && d.parentProjectUuid===uuid;
+        };
+        if(!await here())return false;
+        const [rows,wires]=await Promise.all([parts.getAll(undefined,false),eda.sch_PrimitiveWire.getAll()]);
+        if(!evidence.matchesComponents(rows)||!Array.isArray(wires)||!rows.some(r=>r.primitiveId===c.id&&r.componentType==="part"))return false;
+        let spans=0;
+        for(const w of wires){
+            const path=wireGroups(w?.line);
+            if(!path || (spans+=path.length)>50000 || spans*probes.length>2000000 ||
+                path.some(s=>probes.some(t=>drawingTouches(s,t))))return false;
+        }
+        const onSite=(x,y)=>sites.has(JSON.stringify([x,y]));
+        if(rows.some(r=>r.componentType!=="part" && r.componentType!=="sheet" && onSite(r.x,r.y)))return false;
+        const owners=rows.filter(r=>r.componentType==="part");
+        if(owners.length>2000)return false;
+        let count=0;
+        for(let i=0;i<owners.length;i+=8){
+            if(!await here())return false;
+            const group=owners.slice(i,i+8),lists=await Promise.all(group.map(r=>parts.getAllPinsByPrimitiveId(r.primitiveId)));
+            for(const [j,list] of lists.entries()){
+                const selected=group[j].primitiveId===c.id;
+                if(!Array.isArray(list)||!list.length||(count+=list.length)>50000 || selected && list.length!==motion.size)return false;
+                const ids=new Set();
+                for(const pin of list){
+                    if(typeof pin?.primitiveId!=="string" || !pin.primitiveId.trim() || ids.has(pin.primitiveId) ||
+                        ![pin.x,pin.y].every(Number.isFinite))return false;
+                    ids.add(pin.primitiveId);
+                    if(!selected){if(onSite(pin.x,pin.y))return false;continue;}
+                    const m=motion.get(pin.primitiveId);
+                    if(!m || pin.pinNumber!==m.pin.number || pin.noConnected!==m.pin.no_connect ||
+                        pin.x!==(after?m.to[0]:m.pin.x) || pin.y!==(after?m.to[1]:m.pin.y))return false;
+                }
+            }
+        }
+        return await here();
+    }catch{return false;}
+};
 // A delete may affect the owner and its verified direct attributes only.
 // Keep unrelated source lines in this invocation, outside the public plan.
 const inspectedItemRemoval=async(c,before,source)=>{
@@ -59,7 +150,12 @@ const inspectedItemRemoval=async(c,before,source)=>{
             for(const [key,value] of [["Device",before.device_id],["Symbol",before.symbol_id],
                 ["Unique ID",before.unique_id],["Designator",before.designator]]){
                 const fields=[...attrs.values()].filter(a=>a.key===key);
-                if(typeof value!=="string" || !value.trim() || fields.length!==1 || fields[0].value!==value) return null;
+                // A newly placed 4.1.140 part can have a real, explicitly
+                // empty "Unique ID" attribute. Its page primitive ID is still
+                // exact. Never treat a missing field or whitespace as empty.
+                const pending=key==="Unique ID" && value==="";
+                if(typeof value!=="string" || (!pending && !value.trim()) ||
+                    fields.length!==1 || fields[0].value!==value) return null;
             }
             const [placed,children]=await Promise.all([parts.getAll("part",false),eda.sch_PrimitiveAttribute.getAll(c.id)]);
             if(!Array.isArray(placed) || !Array.isArray(children) || children.length!==attrs.size) return null;
@@ -71,6 +167,7 @@ const inspectedItemRemoval=async(c,before,source)=>{
             for(const a of children){
                 if(!a || !attrs.has(a.primitiveId) || attrs.get(a.primitiveId).key!==a.key ||
                     a.parentPrimitiveId!==c.id || !drawingUnlocked(a))return null;
+                if(a.key==="Unique ID" && before.unique_id==="" && a.value!=="")return null;
                 attrs.delete(a.primitiveId);
             }
         }else{

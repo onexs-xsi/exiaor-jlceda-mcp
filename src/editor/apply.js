@@ -29,6 +29,12 @@ return readPage(async () => {
     if(["update_part","remove_part"].includes(c.kind) &&
         existingItemIssue(c,partBefore,source)) return reject();
     const addingPart=c.kind==="add_part";
+    const movingPart=c.kind==="update_part" && changesPartPose(c,partBefore);
+    let partPage;
+    if(addingPart || movingPart){
+        try{partPage=drawingRecords(source,true);}catch{return reject();}
+        if(!partPage)return reject();
+    }
     const addingWire=c.kind==="drawing" && ["add_wire","connect_pins"].includes(c.edit.kind);
     const prior=addingPart || addingWire ? pageEvidence(source) : null;
     if((addingPart || addingWire) && !prior) return reject();
@@ -75,6 +81,7 @@ return readPage(async () => {
         case "remove_part":
             if(addingPart && (!await pagePositionAvailable(prior,c) || !await confirmDispatch()))
                 return reject();
+            if(movingPart && (!await isolatedPartPose(c,partBefore,source) || !await confirmDispatch()))return reject();
             id=await applyPart(c,partBefore);
             accepted=!!id;
             break;
@@ -101,6 +108,8 @@ return readPage(async () => {
         if(!await matches()) return false;
         if((addingPart || addingWire) && prior.hasId(id)) return false;
         if(addingPart && !pageEvidence(snapshot)?.hasComponent(id,c)) return false;
+        if((addingPart || movingPart) && !partNeighborsMatch(partPage,snapshot,id,addingPart))return false;
+        if(movingPart && !await isolatedPartPose(c,partBefore,snapshot,true))return false;
         // verifyDrawing reconciles both channels and terminal contacts for
         // wire creation, renaming and removal on every save checkpoint.
         if(c.kind==="save_document") return true;

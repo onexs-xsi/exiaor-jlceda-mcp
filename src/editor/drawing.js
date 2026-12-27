@@ -35,8 +35,7 @@ const drawingFields = (kind,row) => {
         return [row.net,row.x,row.y,row.rotation,row.mirror];
     return null;
 };
-const drawingCovers = ([a,b,c,d],x,y) =>
-    Math.min(a,c)<=x && x<=Math.max(a,c) && Math.min(b,d)<=y && y<=Math.max(b,d);
+const drawingCovers = (segment,x,y) => drawingTouches(segment,[x,y,x,y]);
 const drawingTouches = ([a,b,c,d],[x,y,u,v]) => {
     if(Math.max(a,c)<Math.min(x,u) || Math.max(x,u)<Math.min(a,c) ||
         Math.max(b,d)<Math.min(y,v) || Math.max(y,v)<Math.min(b,d)) return false;
@@ -64,11 +63,11 @@ const drawingRecords=(source,keepLines=false)=>{
         if(!line) continue;
         if(!line.endsWith("|") && i!==list.length-1) return null;
         const [outer,inner]=sourceFields(line);
-        const {type,id}=sourceHeaderObject(outer);
+        const header=sourceHeaderObject(outer),{type,id}=header;
         if(typeof type!=="string" || !type.trim() || type==="DOCHEAD") return null;
         const data=sourceHeaderObject(inner.replace(/\|$/,""));
         const record={type,id,data};
-        if(keepLines) record.line=line.replace(/\|$/,"");
+        if(keepLines){record.line=line.replace(/\|$/,"");record.header=header;}
         rows.push(record);
         if(typeof id!=="string" || !id.trim()) continue;
         if(byId.has(id)) return null;
@@ -81,11 +80,25 @@ const drawingUnlocked=d=>d && [false,0,null,undefined].includes(d.locked) &&
     [false,0,null,undefined].includes(d.isLocked) && ["",0,null,undefined].includes(d.groupId);
 
 const checkedRemoval=d=>["remove_net_port","remove_circle","remove_polygon","remove_rectangle"].includes(d.kind);
+// After deletion the desktop can compact every later one-based ticket.
+// Check the complete numbering on both sides, including rows being removed.
+// Only the ticket may change. Keep the ordered identities and exact body bytes.
 const removalScope=(records,removed)=>({header:records.header,
-    lines:records.rows.filter(r=>!removed.has(r.id)).map(r=>r.line)});
-const sameRemovalScope=(a,b)=>!!a && !!b && drawingEqual(a.header,b.header) &&
-    a.lines.length===b.lines.length && a.lines.every((s,i)=>s===b.lines[i]);
-const remainingSourceMatches=(scene,records)=>!!records && sameRemovalScope(scene,removalScope(records,new Set()));
+    numbered:records.rows.every((r,i)=>r.header?.ticket===i+1),
+    rows:records.rows.filter(r=>!removed.has(r.id))});
+const compactedTicket=(a,b)=>{
+    const basic=r=>typeof r.id==="string" && !!r.id.trim() &&
+        Object.keys(r.header).every(k=>k==="ticket" || k==="type" || k==="id");
+    return a.header.ticket>b.header.ticket && a.id===b.id && a.type===b.type &&
+        basic(a) && basic(b) && sourceFields(a.line)[1]===sourceFields(b.line)[1];
+};
+const sameRemovalScope=(a,b,deletion=false)=>{
+    if(!a || !b || !drawingEqual(a.header,b.header) || a.rows.length!==b.rows.length)return false;
+    const compact=deletion && a.numbered && b.numbered;
+    return a.rows.every((r,i)=>r.line===b.rows[i].line || compact && compactedTicket(r,b.rows[i]));
+};
+const remainingSourceMatches=(scene,records)=>!!records &&
+    sameRemovalScope(scene,removalScope(records,new Set()),true);
 const wireEditScope=(records,id,wire)=>{
     const owner=records?.byId.get(id);
     if(owner?.type!=="WIRE" || !drawingUnlocked(owner.data) || !drawingUnlocked(wire) || wire.parentPrimitiveId ||

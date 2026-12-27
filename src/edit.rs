@@ -382,6 +382,10 @@ impl Request {
                     code: "item_source_conflict",
                     message: "The selected item is locked, ambiguous or inconsistent with the active page source. Read the page again before editing.",
                 },
+                "part_pose_contact" => Problem {
+                    code: "part_pose_contact",
+                    message: "Cannot confirm that the moving pins are free at their old and proposed positions. Inspect placed pins and wires. Use move_connected_part with the attached wire IDs and paths for a connected move.",
+                },
                 "property_conflict" => Problem {
                     code: "property_conflict",
                     message: "Cannot preserve every existing custom field in a string attribute update.",

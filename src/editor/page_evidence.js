@@ -20,7 +20,8 @@ const pageEvidence = source => {
         }
         return JSON.stringify(rows.sort());
     };
-    let unsupportedWire=false;
+    const dotWires=new Map();
+    let unmodeledElectrical=false;
     try {
         const {body}=sourceDocument(source,page.uuid,"SCH_PAGE");
         const rows=body.trimEnd().split("\n");
@@ -36,6 +37,8 @@ const pageEvidence = source => {
             if(h.type==="DOCHEAD") return null;
             const id=h.id;
             if(typeof id==="string" && id) seen.add(id);
+            if(h.type.startsWith("BUS") || ["_NETLABEL_","NETLABEL","JUNCTION","PORT","NO_CONNECT"].includes(h.type) ||
+                h.type==="ATTR" && d.key==="_NETLABEL_") unmodeledElectrical=true;
             if(!["COMPONENT","WIRE","LINE","ATTR"].includes(h.type)) continue;
             if(typeof id!=="string" || !id || ids.has(id)) return null;
             ids.add(id);
@@ -48,7 +51,7 @@ const pageEvidence = source => {
             }
             if(h.type==="WIRE"){
                 if(d.dots==null || Array.isArray(d.dots) && d.dots.length===0) wires.add(id);
-                else unsupportedWire=true;
+                else dotWires.set(id,d.dots);
             }
             if(h.type==="LINE" && typeof d.lineGroup==="string"){
                 const {startX:x,startY:y,endX:u,endY:v}=d;
@@ -80,18 +83,30 @@ const pageEvidence = source => {
         emptyAt:(x,y)=>Number.isFinite(x) && Number.isFinite(y) && !at.has(key(x,y)),
         // Check all source WIREs, including ones not yet visible through getAll().
         // Exempt only an independently verified bound wire. Never exempt its neighbors.
-        wirePathStatus:(target,except=null)=>{
-            if(unsupportedWire) return "unavailable";
+        wirePathStatus:(target,except=null,pose=false)=>{
+            if(pose && unmodeledElectrical || !pose && dotWires.size) return "unavailable";
+            let queried=0;
+            const touches=s=>(pose && (queried+=target.length)>2000000) || target.some(t=>drawingTouches(t,s));
+            for(const [id,paths] of dotWires){
+                if(spans.has(id) || !Array.isArray(paths) || !paths.length) return "unavailable";
+                for(const path of paths){
+                    if(!Array.isArray(path) || path.length<4 || path.length%2 || !path.every(Number.isFinite)) return "unavailable";
+                    for(let i=2;i<path.length;i+=2){
+                        const s=[path[i-2],-path[i-1],path[i],-path[i+1]];
+                        if(touches(s)) return queried>2000000?"unavailable":"occupied";
+                    }
+                }
+            }
             for(const id of wires){
                 if(id===except) continue;
                 const lines=spans.get(id);
                 if(!lines?.length || lines.some(s=>!s)) return "unavailable";
-                if(lines.some(s=>target.some(t=>drawingTouches(t,s)))) return "occupied";
+                if(lines.some(touches)) return queried>2000000?"unavailable":"occupied";
             }
             // A grouped line whose parent is absent cannot be classified. An
             // independent graphic line, or a line of an identified non-wire, is not a WIRE.
             for(const [parent,lines] of spans){
-                if(parent && !seen.has(parent) && lines.some(s=>!s || target.some(t=>drawingTouches(t,s))))
+                if(parent && !seen.has(parent) && lines.some(s=>!s || touches(s)))
                     return "unavailable";
             }
             return "clear";
