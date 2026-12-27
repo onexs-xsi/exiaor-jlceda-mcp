@@ -379,19 +379,7 @@ pub(in crate::pcb) fn visit(
     scan(bytes, placement, true, observe)
 }
 
-fn scan(
-    bytes: &[u8],
-    placement: bool,
-    compare: bool,
-    mut observe: impl FnMut(&str, Option<&str>, Option<&'static str>) -> Option<()>,
-) -> Option<Value> {
-    let (encoding, s) = decode(bytes)?;
-    let mut fields = 0;
-    let mut ref_col = 0;
-    let mut quantity = Column::Missing;
-    let mut placement_data = None;
-    let mut count = 0usize;
-    let mut explicit = 0usize;
+fn header_separator(s: &str) -> Option<char> {
     // The desktop can label a UTF-16 tab-separated table as a CSV.
     // Decide once from the header, ignoring delimiters inside quoted fields.
     let mut quoted = false;
@@ -408,7 +396,67 @@ fn scan(
             _ => {}
         }
     }
-    let separator = sep?;
+    sep
+}
+
+pub(super) fn test_points(bytes: &[u8]) -> Option<Value> {
+    let (encoding, text) = decode(bytes)?;
+    let separator = header_separator(&text)?;
+    let mut layout: Option<(usize, [usize; 2])> = None;
+    let mut count = 0usize;
+    records(&text, separator, |row| {
+        if let Some((width, [x, y])) = layout {
+            if count >= 100_000 || row.len() != width {
+                return None;
+            }
+            for cell in [x, y] {
+                let raw = row.get(cell)?.as_str().trim().to_ascii_lowercase();
+                if !split_unit(&raw).0.parse::<f64>().ok()?.is_finite() {
+                    return None;
+                }
+            }
+            count += 1;
+        } else {
+            if !(6..=1024).contains(&row.len()) {
+                return None;
+            }
+            let names: Vec<_> = row
+                .iter()
+                .map(|cell| cell.trim().to_ascii_lowercase())
+                .collect();
+            let index = |name: &str| Column::find(&names, &[name]).index();
+            // These six columns identify the native report. Neither a BOM
+            // reference nor a pick-and-place midpoint is a test-point key.
+            for name in ["number", "net", "layer", "hole size"] {
+                index(name)?;
+            }
+            layout = Some((row.len(), [index("center x")?, index("center y")?]));
+        }
+        Some(())
+    })?;
+    let (width, _) = layout?;
+    Some(
+        json!({"check":"test_point_csv_records","report_kind":"test_points","encoding":encoding,
+        "delimiter":if separator=='\t'{"tab"}else{"comma"},"header_columns":width,
+        "all_records_parsed":true,"data_rows":count,"numeric_coordinate_rows":count,"header_only":count==0,
+        "coordinate_units_checked":false,"coordinate_origin_checked":false,"test_point_inventory_compared":false}),
+    )
+}
+
+fn scan(
+    bytes: &[u8],
+    placement: bool,
+    compare: bool,
+    mut observe: impl FnMut(&str, Option<&str>, Option<&'static str>) -> Option<()>,
+) -> Option<Value> {
+    let (encoding, s) = decode(bytes)?;
+    let mut fields = 0;
+    let mut ref_col = 0;
+    let mut quantity = Column::Missing;
+    let mut placement_data = None;
+    let mut count = 0usize;
+    let mut explicit = 0usize;
+    let separator = header_separator(&s)?;
     records(&s, separator, |row| {
         if fields == 0 {
             if row.len() < 2 {
@@ -513,6 +561,54 @@ fn scan(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn material_or_placement_reports_are_not_test_point_reports() {
+        for other in [
+            b"Designator,Quantity,Footprint\nR1,1,Small\n".as_slice(),
+            b"Designator,Mid X,Mid Y,Layer,Rotation\nR1,1,2,Top,90\n",
+            b"PK\x03\x04",
+            b"",
+        ] {
+            assert!(test_points(other).is_none());
+        }
+    }
+    #[test]
+    fn native_test_point_header_only_is_a_valid_report_with_unknown_board_coverage() {
+        let header = b"Number,Net,Center X,Center Y,Layer,Hole Size";
+        assert_eq!(
+            test_points(header).unwrap(),
+            json!({"check":"test_point_csv_records",
+            "report_kind":"test_points","encoding":"utf-8","delimiter":"comma","header_columns":6,
+            "data_rows":0,"numeric_coordinate_rows":0,"header_only":true,"all_records_parsed":true,
+            "coordinate_units_checked":false,"coordinate_origin_checked":false,"test_point_inventory_compared":false})
+        );
+        for invalid in [
+            "Number,Net,Center X,Center X,Layer,Hole Size",
+            "Number,Net,Center X,Center Y,Layer,Hole Size,Net",
+            "Number,Net,Center X,Center Y,Layer,Hole Size\n1,N,,3,Top,",
+            "Number,Net,Center X,Center Y,Layer,Hole Size\n1,N,4,Inf,Top,",
+            "Number,Net,Center X,Center Y,Layer,Hole Size\n1,N,4,3,Top",
+        ] {
+            assert!(test_points(invalid.as_bytes()).is_none());
+        }
+    }
+    #[test]
+    fn test_point_csv_accepts_reordered_columns_and_quoted_extra_data_without_publishing_cells() {
+        let table = "Net\tNumber\tLayer\tCenter Y\tHole Size\tCenter X\tComment\r\n信号\t1\tTop\t-1.5\t\t2.5mm\t\"line1\nline2\"";
+        let bytes: Vec<_> = [0xff, 0xfe]
+            .into_iter()
+            .chain(table.encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        let check = test_points(&bytes).unwrap();
+        assert_eq!(check["encoding"], "utf-16le");
+        assert_eq!(check["delimiter"], "tab");
+        assert_eq!(check["header_columns"], 7);
+        assert_eq!(check["data_rows"], 1);
+        assert_eq!(check["numeric_coordinate_rows"], 1);
+        assert_eq!(check["header_only"], false);
+        assert_eq!(check["coordinate_units_checked"], false);
+        assert!(!check.to_string().contains("信号"));
+    }
     #[test]
     fn multiline_and_escaped_names_preserve_empty_fields_and_original_encoding() {
         let mut bytes = vec![0xff, 0xfe];

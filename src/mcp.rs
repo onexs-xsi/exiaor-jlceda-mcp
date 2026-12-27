@@ -436,6 +436,9 @@ mod tests {
         let server = Server::default();
         for (id, fmt) in [
             ("pcb.export", "pick_place_xlsx"),
+            ("pcb.export", "bom_xlsx"),
+            ("pcb.export", "test_point_csv"),
+            ("pcb.export", "test_point_xlsx"),
             ("schematic.export", "pdf"),
             ("file.export", "materials_csv"),
             ("schematic.report", "html"),

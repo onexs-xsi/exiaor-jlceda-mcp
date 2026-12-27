@@ -690,7 +690,10 @@ $target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
 | 格式 | 宿主输出与校验 |
 |---|---|
 | `viewport_png` | 当前缩放下的可见图面。检查 PNG 块、校验码和解压的扫描行。 |
-| `bom_csv` | 原生物料表。核对表头及每一行的列数。 |
+| `bom_csv` | 原生物料 CSV。核对表头及每一行的列数。 |
+| `bom_xlsx` | 当前 PCB 的原生物料工作簿。核对文件结构、各成员校验和、工作表链接，未逐格核对采购数量或器件覆盖。 |
+| `test_point_csv` | 原生测试点 CSV。核对必需列与记录，`data_rows` 可为 0。坐标数值不代表已核实单位或制造原点。 |
+| `test_point_xlsx` | 原生测试点工作簿。检查工作簿链接和成员校验和，测试点数、实际坐标与板面需另查。 |
 | `pick_place_csv` | 以 mm 请求贴片坐标。回执中的 `format_check.placement_summary` 汇总位号、板面、SMD 标记、旋转和三组坐标的单位证据。器件覆盖和原点需另行核对。 |
 | `pick_place_xlsx` | 以 mm 请求的原生贴片坐标工作簿。检查包内成员和工作表链接，按原字节保存。另行核对位号覆盖、面、旋转、实际单位和 Gerber 原点。 |
 | `pads_netlist_asc` | 按同一活动标签与板源连续读两次 PADS 声明。比对通过后把第一次的完整正文写入新 `.asc` 文件。实际编码 UTF-8，头内如有 CP936 声明会单独报告。 |

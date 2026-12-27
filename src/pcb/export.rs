@@ -48,6 +48,12 @@ enum Format {
     ViewportPng,
     /// The active PCB's native BOM CSV, preserving original encoding and host columns.
     BomCsv,
+    /// Native PCB BOM workbook. Check its XLSX package, sheet links and checksums. BOM cells and component coverage are unverified.
+    BomXlsx,
+    /// Native test-point report CSV. Preserve the original native bytes. No coordinate unit is requested and board test-point coverage is unverified.
+    TestPointCsv,
+    /// Native test-point workbook. Check its XLSX package, sheet links and checksums. Test-point cells, inventory, units and origin are unverified.
+    TestPointXlsx,
     /// Native placement CSV requested in mm. Summarize designators, sides, SMD flags, rotation and coordinate labels where available. Board coverage and origin are not compared.
     PickPlaceCsv,
     /// Native pick-and-place workbook requested in mm. Preserve its bytes and check ZIP members and sheet links. Coordinate cells, origin and placement coverage are unverified.
@@ -87,8 +93,8 @@ impl Format {
     fn extension(&self) -> &'static str {
         match self {
             Self::ViewportPng => "png",
-            Self::BomCsv | Self::PickPlaceCsv => "csv",
-            Self::PickPlaceXlsx => "xlsx",
+            Self::BomCsv | Self::PickPlaceCsv | Self::TestPointCsv => "csv",
+            Self::BomXlsx | Self::PickPlaceXlsx | Self::TestPointXlsx => "xlsx",
             Self::GerberZip => "zip",
             Self::AssemblyStep => "step",
             Self::PadsNetlistAsc => "asc",
@@ -110,14 +116,28 @@ impl Format {
                 Ok(r)
             }
             Self::BomCsv => bom_csv(bytes).ok_or(UNEXPECTED_FORMAT),
+            Self::TestPointCsv => csv::test_points(bytes).ok_or(UNEXPECTED_FORMAT),
             Self::PickPlaceCsv => csv::validate(bytes, true).ok_or(UNEXPECTED_FORMAT),
-            Self::PickPlaceXlsx => {
+            Self::BomXlsx | Self::TestPointXlsx | Self::PickPlaceXlsx => {
                 let mut check = crate::export::workbook(bytes, content).ok_or(UNEXPECTED_FORMAT)?;
                 check["workbook_sheet_links_checked"] = json!(true);
-                check["coordinate_unit_requested"] = json!("mm");
-                check["coordinate_units_evidence"] = json!("api_request_only");
-                check["coordinate_cells_checked"] = json!(false);
-                check["coordinate_origin_checked"] = json!(false);
+                match self {
+                    Self::PickPlaceXlsx => {
+                        check["coordinate_unit_requested"] = json!("mm");
+                        check["coordinate_units_evidence"] = json!("api_request_only");
+                        check["coordinate_cells_checked"] = json!(false);
+                        check["coordinate_origin_checked"] = json!(false);
+                    }
+                    _ => {
+                        let points = matches!(self, Self::TestPointXlsx);
+                        check["report_kind"] = json!(if points { "test_points" } else { "bom" });
+                        check["report_cells_checked"] = json!(false);
+                        if points {
+                            check["test_point_inventory_compared"] = json!(false);
+                            check["coordinate_origin_checked"] = json!(false);
+                        }
+                    }
+                }
                 Ok(check)
             }
             Self::GerberZip => gerber_zip(bytes, content).ok_or(UNEXPECTED_FORMAT),
@@ -566,6 +586,16 @@ mod tests {
         }
         assert!(Format::BomCsv.valid_origin(&json!({})));
         assert!(!Format::ViewportPng.valid_origin(&known));
+        for (format, ext) in [
+            (Format::BomXlsx, "xlsx"),
+            (Format::TestPointXlsx, "xlsx"),
+            (Format::TestPointCsv, "csv"),
+        ] {
+            assert_eq!(format.extension(), ext);
+            assert!(format.valid_origin(&json!({})));
+            assert!(!format.valid_origin(&known));
+            assert!(format.validate(b"not a report", &Value::Null).is_err());
+        }
     }
 
     #[test]

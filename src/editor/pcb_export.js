@@ -1,5 +1,6 @@
 return readPcb(async () => {
     const observeOrigin=["pick_place_csv","pick_place_xlsx","gerber_zip"].includes(q.format);
+    const workbook=["bom_xlsx","pick_place_xlsx","test_point_xlsx"].includes(q.format);
     const snapshot=async(readOrigin=observeOrigin)=>{
         if (!(await sameTab())) return {issue:"pcb_changed"};
         const raw=await eda.sys_FileManager.getDocumentSource();
@@ -28,7 +29,12 @@ return readPcb(async () => {
         blob = await eda.dmt_EditorControl.getCurrentRenderedAreaImage(first.tabId);
         break;
     case "bom_csv":
-        blob = await eda.pcb_ManufactureData.getBomFile("materials", "csv");
+    case "bom_xlsx":
+        blob = await eda.pcb_ManufactureData.getBomFile("materials", workbook?"xlsx":"csv");
+        break;
+    case "test_point_csv":
+    case "test_point_xlsx":
+        blob = await eda.pcb_ManufactureData.getTestPointFile?.("test-points", workbook?"xlsx":"csv");
         break;
     case "assembly_step":
         blob = await eda.pcb_ManufactureData.get3DFile("assembly", "step", ["Component Model"], "Outfit", false);
@@ -55,15 +61,15 @@ return readPcb(async () => {
         if (!blob || !Number.isSafeInteger(blob.size) || blob.size < 1) return {issue:"no_file"};
         if (blob.size > q.max_bytes) return {issue:"too_large"};
         size=blob.size;
-        if(size<=5*1024*1024 || ["viewport_png","pick_place_xlsx","gerber_zip"].includes(q.format)){
+        if(size<=5*1024*1024 || workbook || ["viewport_png","gerber_zip"].includes(q.format)){
             bytes=new Uint8Array(await blob.arrayBuffer());
             if(size!==bytes.length)return {issue:"invalid_file"};
         }
     }
     size??=bytes.length;
-    if(q.format==="gerber_zip" || q.format==="viewport_png" || q.format==="pick_place_xlsx"){
+    if(q.format==="gerber_zip" || q.format==="viewport_png" || workbook){
         try {
-            content=q.format==="pick_place_xlsx"?await inspectBomWorkbook(bytes):await inspectExportBytes(bytes,q.format);
+            content=workbook?await inspectBomWorkbook(bytes):await inspectExportBytes(bytes,q.format);
         }catch{return {issue:"invalid_file"};}
         if(!content)return {issue:"invalid_file"};
         if(content.issue)return {issue:content.issue};

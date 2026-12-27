@@ -22,10 +22,12 @@
   const formatNames = {
     png:'原理图 PNG', svg:'原理图 SVG', pdf:'原理图 PDF', xlsx:'原生物料 XLSX', csv:'原生物料 CSV', json:'原生网表 JSON',
     viewport_png:'PCB 可视区域 PNG', bom_csv:'PCB 原生物料 CSV', pick_place_csv:'贴装坐标 CSV',
+    bom_xlsx:'PCB 原生物料表 XLSX', test_point_csv:'PCB 原生测试点清单 CSV', test_point_xlsx:'PCB 原生测试点清单 XLSX',
     pick_place_xlsx:'PCB 原生贴片坐标 XLSX',
     assembly_step:'PCB 装配 STEP', gerber_zip:'Gerber ZIP', pads_netlist_asc:'PCB 原生 PADS 网表 (.asc)', materials_csv:'器件明细 CSV', connections_json:'图页接线证据 JSON'
   };
 
+  const boardReports={bom_xlsx:'xlsx',test_point_csv:'csv',test_point_xlsx:'xlsx'};
   const itemTypes={board:'逻辑板',schematic:'原理图',pcb:'PCB',page:'图页'};
   function structureRequest(r) {
     if(!obj(r) || ![r.project,r.project_id,r.document_id,r.name,r.kind].every(text) ||
@@ -516,17 +518,41 @@
       return [['STEP 结构','Part 21 文件头、数据段和实体引用已核对'],['实体记录数',c.entity_records],
         ['模型请求','已关联的器件模型，不按高度生成替代模型']];
     }
-    if (format==='pick_place_xlsx') {
+    if (format==='test_point_csv') {
+      if (c.check!=='test_point_csv_records' || c.report_kind!=='test_points' || c.all_records_parsed!==true ||
+          !['utf-8','utf-16le','utf-16be'].includes(c.encoding) || !['comma','tab'].includes(c.delimiter) ||
+          !count(c.header_columns) || c.header_columns<6 || c.header_columns>1024 ||
+          !count(c.data_rows) || c.data_rows>100000 || c.header_only!==(c.data_rows===0) ||
+          c.numeric_coordinate_rows!==c.data_rows || c.test_point_inventory_compared!==false ||
+          c.coordinate_units_checked!==false || c.coordinate_origin_checked!==false ||
+          ['coordinate_unit_requested','coordinate_units_evidence','placement_summary','workbook_sheet_links_checked',
+            'report_cells_checked','component_inventory_compared'].some(k=>Object.hasOwn(c,k))) return null;
+      return [['清单类型','PCB 测试点'],['文件编码',c.encoding],['分隔符',c.delimiter==='tab'?'制表符':'逗号'],
+        ['表头列数',c.header_columns],['数据行',c.data_rows],['坐标为数值的记录',c.numeric_coordinate_rows]];
+    }
+    if (format==='pick_place_xlsx' || boardReports[format]==='xlsx') {
       if (c.check!=='xlsx_package_and_sheet_links' || c.member_checksums_verified!==true ||
           c.workbook_sheet_links_checked!==true || !count(c.zip_entries) || c.zip_entries<5 || c.zip_entries>512 ||
           !count(c.worksheets) || c.worksheets<1 || c.worksheets>c.zip_entries-4 ||
           !count(c.uncompressed_bytes) || !c.uncompressed_bytes || c.uncompressed_bytes>96*1024*1024 ||
-          c.coordinate_unit_requested!=='mm' || c.coordinate_units_evidence!=='api_request_only' ||
-          c.coordinate_cells_checked!==false || c.coordinate_origin_checked!==false ||
           c.component_inventory_compared!==false) return null;
-      return [['坐标单位','请求值为毫米（mm），未核实文件中的实际单位'],
+      const rows=[
         ['工作表数',c.worksheets],['压缩包成员数',c.zip_entries],['解压后字节数',c.uncompressed_bytes],
         ['文件结构','已核对成员校验和及工作簿与工作表的关联']];
+      if(format==='pick_place_xlsx'){
+        if(c.coordinate_unit_requested!=='mm' || c.coordinate_units_evidence!=='api_request_only' ||
+            c.coordinate_cells_checked!==false || c.coordinate_origin_checked!==false || Object.hasOwn(c,'report_kind')) return null;
+        rows.unshift(['坐标单位','请求值为毫米（mm），未核实文件中的实际单位']);
+      }else{
+        const points=format==='test_point_xlsx';
+        if(c.report_kind!==(points?'test_points':'bom') || c.report_cells_checked!==false ||
+            ['coordinate_unit_requested','coordinate_units_evidence','coordinate_cells_checked','coordinate_units_checked',
+              'placement_summary','all_records_parsed','header_only','data_rows'].some(k=>Object.hasOwn(c,k)) ||
+            (points ? c.test_point_inventory_compared!==false || c.coordinate_origin_checked!==false :
+              Object.hasOwn(c,'test_point_inventory_compared') || Object.hasOwn(c,'coordinate_origin_checked'))) return null;
+        rows.unshift(['清单类型',points?'PCB 测试点':'PCB 物料表']);
+      }
+      return rows;
     }
     if (['bom_csv','pick_place_csv'].includes(format)) {
       const placement=format==='pick_place_csv';
@@ -745,6 +771,16 @@
           rows.push(['导出前后','活动 PCB 源正文及规范化文件头一致']);
           note='实体记录数不能用于统计器件。请在机械 CAD 中另查模型覆盖、装配位置、轴向和碰撞。';
           tone='warn';
+        } else if (Object.hasOwn(boardReports,v.format)) {
+          if (!v.output.toLowerCase().endsWith('.'+boardReports[v.format]) || !hash(v.editor.window_id) ||
+              Object.hasOwn(v.source_stability,'canvas_origin') || v.saved===true || v.error || v.issue || v.ok===false || v.state!=null) return null;
+          rows.push(['导出前后','活动 PCB 源正文及规范化文件头一致']);
+          note=v.format==='bom_xlsx'?'未核对物料单元格或板上器件覆盖。请逐项确认位号、料号及数量。':
+            (v.format==='test_point_csv' ? (v.format_check.header_only?
+              '本次清单只有表头，未返回数据行。无法据此判断板上是否设置了测试点。':'数据行数仅统计文件记录。') :
+              '未核对测试点单元格。')+
+              '未与板上测试点逐项比对，也未核实坐标单位和原点。请按测试设备要求复核。';
+          tone='warn';
         } else if (v.format==='pick_place_xlsx') {
           if (!/\.xlsx$/i.test(v.output) || v.bytes>10*1024*1024 || !hash(v.editor.window_id) ||
               v.saved===true || v.error || v.issue || v.ok===false || v.state!=null) return null;
@@ -783,13 +819,17 @@
     if ((file||exporting) && !localPath(output)) return null;
     if (exporting && (id==='file.export' ? !localPath(s.path) || !['materials_csv','connections_json'].includes(s.format) :
         !text(s.project) || !text(s.project_id) || (id==='pcb.export' ?
-          !text(s.pcb_id) || !['viewport_png','bom_csv','pick_place_csv','pick_place_xlsx','gerber_zip','assembly_step','pads_netlist_asc'].includes(s.format) :
+          !text(s.pcb_id) || !['viewport_png','bom_csv',...Object.keys(boardReports),'pick_place_csv','pick_place_xlsx','gerber_zip','assembly_step','pads_netlist_asc'].includes(s.format) :
           !text(s.page_id) || !(id==='schematic.report'?['html','json']:['png','svg','csv','xlsx','pdf','json']).includes(s.format)))) return null;
     const rows=[['返回代码',e.code]];
     if (native || file) rows.push(['请求计划',s.plan_id]);
     if (file || exporting) rows.push(['请求输出位置',output]);
     if(['pcb.export','schematic.export','schematic.report'].includes(id) && ['transfer_too_large','transfer_unavailable','transfer_mismatch'].includes(e.code)){
       if(s.window_id!=null&&!hash(s.window_id)||['editor','pcb','page','format','output','saved','format_check','transfer','netlist_transfer','save_effect'].some(k=>Object.hasOwn(e,k)))return null;
+      if (id==='pcb.export' && Object.hasOwn(boardReports,s.format)) {
+        if(!output.toLowerCase().endsWith('.'+boardReports[s.format]))return null;
+        rows.push(['请求格式',formatNames[s.format]],['请求 PCB 标识',s.pcb_id]);
+      }
       const why={transfer_too_large:'压缩后仍超过桌面 CLI 的回包限额。可在 EDA 中手动导出。',
         transfer_unavailable:'桌面无法压缩这份导出物。可在 EDA 中手动导出。',
         transfer_mismatch:'无法验证压缩数据、原文长度或校验和。请先核对桌面状态。'};
@@ -802,6 +842,20 @@
       const notes={too_large:'装配 STEP 原文超过 32 MiB。',step_entity_limit:'实体定义或被引用的不同编号超过 50 万个。',
         unexpected_format:'未能核实 STEP 文件结构和实体引用。'};
       return answer('装配 STEP 未发布',rows,notes[e.code],'warn');
+    }
+    if (id==='pcb.export' && Object.hasOwn(boardReports,s.format)) {
+      const ext=boardReports[s.format];
+      if (s.window_id!=null&&!hash(s.window_id) ||
+          ['editor','pcb','format','output','saved','format_check','transfer'].some(k=>Object.hasOwn(e,k))) return null;
+      rows.push(['请求格式',formatNames[s.format]],['请求 PCB 标识',s.pcb_id]);
+      if(e.code==='invalid_output') return answer('未完成文件发布',rows,'请指定已有目录中的新 .'+ext+' 文件，使用本机绝对路径。','warn');
+      if(!output.toLowerCase().endsWith('.'+ext))return null;
+      const why={too_large:'原生文件超过 10 MiB。',no_file:'编辑器未返回非空文件。',
+        unexpected_format:ext==='xlsx'?'未能核实 XLSX 包结构或工作表关联。':'未能核实测试点 CSV 的编码或记录结构。',
+        export_revision_changed:'导出期间检测到源文档变化。',pcb_changed:'请先重新核对活动 PCB 和标签页。',
+        write_failed:'请检查目标目录权限和剩余空间。'};
+      if (Object.hasOwn(why,e.code)) return answer(formatNames[s.format]+' 未发布',rows,why[e.code],'warn');
+      if (!['verify_failed','output_exists'].includes(e.code))return null;
     }
     if (id==='pcb.export' && s.format==='pick_place_xlsx') {
       if (s.window_id!=null && !hash(s.window_id) || e.code.startsWith('gerber_') ||

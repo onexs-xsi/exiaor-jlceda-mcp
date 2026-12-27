@@ -30,14 +30,14 @@ function archive(members) {
 }
 const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNo+A8AAgIBgG5WixMAAAAASUVORK5CYII=","base64");
 
-function placementWorkbook(sheetTarget="worksheets/sheet1.xml"){
+function nativeWorkbook(sheetTarget="worksheets/sheet1.xml"){
     const office="http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     const pkg="http://schemas.openxmlformats.org/package/2006";
     const sheet="http://schemas.openxmlformats.org/spreadsheetml/2006/main";
     return archive([
         ["[Content_Types].xml",`<Types xmlns="${pkg}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`],
         ["_rels/.rels",`<Relationships xmlns="${pkg}/relationships"><Relationship Id="r1" Type="${office}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
-        ["xl/workbook.xml",`<workbook xmlns="${sheet}" xmlns:r="${office}"><sheets><sheet name="贴片坐标" sheetId="1" r:id="p1"/></sheets></workbook>`],
+        ["xl/workbook.xml",`<workbook xmlns="${sheet}" xmlns:r="${office}"><sheets><sheet name="Sheet1" sheetId="1" r:id="p1"/></sheets></workbook>`],
         ["xl/_rels/workbook.xml.rels",`<Relationships xmlns="${pkg}/relationships"><Relationship Id="p1" Type="${office}/worksheet" Target="${sheetTarget}"/></Relationships>`],
         ["xl/worksheets/sheet1.xml",`<worksheet xmlns="${sheet}"><sheetData/></worksheet>`]
     ].map(([name,xml])=>({name,payload:Buffer.from(xml)})));
@@ -58,7 +58,7 @@ function fixture(format, overrides = {}) {
         dmt_Pcb:{getCurrentPcbInfo:async () => ({uuid:"board",name:"Board",parentProjectUuid:"project"})},
         dmt_EditorControl:{getCurrentRenderedAreaImage:file("canvas")},
         pcb_Document:overrides.origin && {getCanvasOrigin:()=>overrides.origin(doc)},
-        pcb_ManufactureData:{getBomFile:file("bom"),getPickAndPlaceFile:file("placement"),getGerberFile:file("gerber"),get3DFile:file("step")}
+        pcb_ManufactureData:{getBomFile:file("bom"),getTestPointFile:file("test-points"),getPickAndPlaceFile:file("placement"),getGerberFile:file("gerber"),get3DFile:file("step")}
     };
     const input = {pcb_id:"board",format,max_bytes:1024,...overrides.input};
     const compressor=Object.hasOwn(overrides,"compressor")?overrides.compressor:globalThis.CompressionStream;
@@ -161,7 +161,7 @@ test("placement and Gerber capture two independent finite canvas offsets in mil 
     for(const format of ["pick_place_csv","pick_place_xlsx","gerber_zip"]){
         let reads=0;
         const options={input:{max_bytes:65536},origin:()=>{reads++;return {offsetX:-2.5,offsetY:0};}};
-        if(format==="pick_place_xlsx")options.makeBlob=()=>new Blob([placementWorkbook()]);
+        if(format==="pick_place_xlsx")options.makeBlob=()=>new Blob([nativeWorkbook()]);
         const r=await fixture(format,options).invoke();
         assert.equal(reads,2);
         assert.deepEqual(r.source_stability.canvas_origin,{offset_x_mil:-2.5,offset_y_mil:0,manufacturing_origin_verified:false});
@@ -195,7 +195,7 @@ test("switching tabs before or during the origin getter cannot hand off foreign 
     assert.equal(reads,2);assert.equal(result.issue,"pcb_changed");assert.equal(result.encoded,undefined);
 });
 test("placement XLSX comes directly from the mm workbook API and preserves the exact returned bytes",async()=>{
-    const bytes=placementWorkbook(),input={max_bytes:65536};
+    const bytes=nativeWorkbook(),input={max_bytes:65536};
     const pick=extra=>fixture("pick_place_xlsx",{input,makeBlob:()=>new Blob([bytes]),...extra});
     const native=pick(),result=await native.invoke();
     assert.deepEqual(native.calls,[["placement","placement","xlsx","mm"]]);
@@ -205,7 +205,7 @@ test("placement XLSX comes directly from the mm workbook API and preserves the e
     assert.equal(result.content.workbook_sheet_links_checked,true);
     assert.equal(result.content.member_checksums_verified,true);
     const corrupt=Buffer.from(bytes);corrupt[corrupt.readUInt32LE(corrupt.length-6)+16]^=1;
-    for(const bad of [Buffer.from("Designator,X,Y\nR1,1,2"),zip(),placementWorkbook("worksheets/sheet9.xml"),corrupt]){
+    for(const bad of [Buffer.from("Designator,X,Y\nR1,1,2"),zip(),nativeWorkbook("worksheets/sheet9.xml"),corrupt]){
         const rejected=await pick({makeBlob:()=>new Blob([bad])}).invoke();
         assert.equal(rejected.issue,"invalid_file");assert.equal(rejected.encoded,undefined);
     }
@@ -214,6 +214,40 @@ test("placement XLSX comes directly from the mm workbook API and preserves the e
     assert.equal(changed.issue,"export_revision_changed");assert.equal(changed.encoded,undefined);
     const wrong=pick({input:{...input,pcb_id:"another"}});
     assert.equal((await wrong.invoke()).issue,"pcb_changed");assert.deepEqual(wrong.calls,[]);
+});
+test("BOM and test reports use the selected native format, preserve original bytes and stay bound to the active board",async()=>{
+    const rows=[
+        ["bom_xlsx",["bom","materials","xlsx"]],
+        ["test_point_xlsx",["test-points","test-points","xlsx"]],
+        ["test_point_csv",["test-points","test-points","csv"]]
+    ];
+    for(const [format,expected] of rows){
+        const xlsx=format.endsWith("_xlsx"),input={max_bytes:65536};
+        // CSV is parsed in Rust. Keep the host test independent of the report language and encoding.
+        const raw=xlsx?nativeWorkbook():Buffer.from([0xff,0xfe,84,0,9,0,88,0]);
+        let originReads=0;
+        const sample=(options={})=>fixture(format,{input,origin:()=>{originReads++;},
+            makeBlob:()=>new Blob([raw]),...options});
+        const request=sample(),result=await request.invoke();
+        assert.deepEqual(request.calls,[expected]);
+        assert.deepEqual(Buffer.from(result.encoded,"base64"),raw);
+        assert.equal(result.source_stability.body_equal,true);
+        assert.ok(!Object.hasOwn(result.source_stability,"canvas_origin"));
+        if(xlsx){
+            assert.equal(result.content.worksheets,1);
+            assert.equal(result.content.member_checksums_verified,true);
+            assert.equal(result.content.crc32,crc32(raw));
+            const bad=await sample({makeBlob:()=>new Blob([zip()])}).invoke();
+            assert.equal(bad.issue,"invalid_file");assert.equal(bad.encoded,undefined);
+        }
+        assert.equal((await sample({makeBlob:()=>undefined}).invoke()).issue,"no_file");
+        let count=0;
+        const changed=await sample({source:()=>count++?rawSource.replace("CANVAS","LINE"):rawSource}).invoke();
+        assert.equal(changed.issue,"export_revision_changed");assert.equal(changed.encoded,undefined);
+        const switched=await sample({makeBlob:doc=>{doc.tabId="other";return new Blob([raw]);}}).invoke();
+        assert.equal(switched.issue,"pcb_changed");assert.equal(switched.encoded,undefined);
+        assert.equal(originReads,0);
+    }
 });
 test("real deflate and stored Gerber members require format, terminator, length and CRC",async()=>{
     const check=async bytes=>fixture("gerber_zip",{makeBlob:()=>new Blob([bytes])}).invoke();

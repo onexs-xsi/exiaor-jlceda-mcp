@@ -8,20 +8,22 @@ const {
 
 // Synthetic inputs and local scripts only. No host or transport.
 test('a format selected in discovery fills format only and retains the required destination', () => {
-  const id='pcb.export',kind='pick_place_xlsx';
-  const info={id,tool:'eda_write',channel:'cli',kind,selector:'format',inputSchema:{
-    type:'object',required:['format','output'],properties:{
-      format:{oneOf:[{type:'string',const:kind}]},output:{type:'string'}
-    }
-  }};
-  const {active,args,kinds}=prepare(id,kind,undefined,info,{}, {});
-  assert.deepEqual(args,{format:kind});
-  assert.deepEqual(kinds,[kind]);
-  assert.throws(()=>validateArgs(active,args),/output/);
-  validateArgs(active,{...args,output:'new.xlsx'});
-  assert.throws(()=>validateArgs(active,{format:'pick_place_csv',output:'new.csv'}),/不一致/);
-  assert.throws(()=>prepare(id,kind,undefined,info,{format:'pick_place_csv'},{}),/不一致/);
-  assert.throws(()=>prepare(id,kind,undefined,{...info,selector:'kind'},{},{}),/不一致/);
+  const id='pcb.export';
+  for (const kind of ['pick_place_xlsx','bom_xlsx','test_point_csv','test_point_xlsx']) {
+    const info={id,tool:'eda_write',channel:'cli',kind,selector:'format',inputSchema:{
+      type:'object',required:['format','output'],properties:{
+        format:{oneOf:[{type:'string',const:kind}]},output:{type:'string'}
+      }
+    }};
+    const {active,args,kinds}=prepare(id,kind,undefined,info,{}, {});
+    assert.deepEqual(args,{format:kind});
+    assert.deepEqual(kinds,[kind]);
+    assert.throws(()=>validateArgs(active,args),/output/);
+    validateArgs(active,{...args,output:'new.'+kind.split('_').at(-1)});
+    assert.throws(()=>validateArgs(active,{format:'pick_place_csv',output:'new.csv'}),/不一致/);
+    assert.throws(()=>prepare(id,kind,undefined,info,{format:'pick_place_csv'},{}),/不一致/);
+    assert.throws(()=>prepare(id,kind,undefined,{...info,selector:'kind'},{},{}),/不一致/);
+  }
 });
 
 test('a wiring action switch carries only its source and exact sheet together', () => {
@@ -169,6 +171,13 @@ test('rule checks and active document changes describe the actual side effects',
   assert.match(impact('add_pour_rect', 'GND', false), /定义.*不重新铺铜/);
   assert.match(impact('add_via', 'GND', true), /顶底信号层.*活动铜层.*未锁定/);
   assert.match(effect('pcb.export',{format:'gerber_zip'}), /非金属化.*没有识别到钻孔文件/);
+  assert.match(effect('pcb.export',{format:'bom_xlsx'}),/PCB.*\.xlsx.*工作簿结构.*数量/);
+  for(const extension of ['csv','xlsx']) {
+    const hint=effect('pcb.export',{format:'test_point_'+extension});
+    assert.match(hint,/PCB.*测试点清单.*未指定坐标单位.*原点/);
+    assert.ok(hint.includes('.'+extension));
+    assert.doesNotMatch(hint,/毫米|贴片/);
+  }
   const workbook=effect('pcb.export',{format:'pick_place_xlsx'});
   assert.match(workbook,/当前 PCB.*新的 \.xlsx 文件并读回.*不保存 PCB/);
   assert.match(workbook,/毫米仅为请求单位.*不核实实际单位、坐标值、原点或器件是否齐全/);

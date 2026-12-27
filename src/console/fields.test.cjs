@@ -79,6 +79,20 @@ test('layer, via and net constraints stay specific to the action and channel', (
   assert.match(tip('pcb.drc', 'mode').hint, /刷新.*早于/);
 });
 
+test('PCB 物料工作簿和测试点清单分别说明文件类型及核查边界', () => {
+  assert.match(tip('pcb.export','format').hint,/物料表.*测试点清单.*贴片坐标/);
+  assert.match(tip('pcb.export','output').hint,/10 MiB.*5 MiB.*无损/);
+  assert.match(tip('pcb.export','output','bom_xlsx').hint,/\.xlsx.*工作簿.*物料/);
+  for (const ext of ['csv','xlsx']) {
+    const field=tip('pcb.export','output','test_point_'+ext);
+    assert.match(field.label,/PCB 测试点/);
+    assert.ok(field.hint.includes('.'+ext));
+    assert.match(field.hint,/单位.*原点/);
+    assert.doesNotMatch(field.hint,/贴片|毫米/);
+  }
+  assert.doesNotMatch(tip('schematic.export','output','bom_xlsx').label,/PCB/);
+});
+
 test('nested file creation uses a directory while export requires a new file', () => {
   assert.deepEqual(tip('file.design', 'request.project.output_dir'), tip('file.create_preview', 'output_dir'));
   assert.match(tip('file.design_preview', 'page').hint, /图页列表/);

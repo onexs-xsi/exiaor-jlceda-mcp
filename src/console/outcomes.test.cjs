@@ -9,7 +9,7 @@ const script=readFileSync(join(__dirname,"outcomes.js"),"utf8");
 const digest="a".repeat(64), plan_id="123456-"+digest;
 const editor={project:"示例",project_id:"project",editor_version:"4",mode:"OFFLINE"};
 const apply=request=>({request,plan_id});
-test("PCB 贴片坐标 XLSX 仅带入当前板的导出表单，使用独立扩展名",async()=>{
+test("PCB 坐标、物料和测试点 仅带入当前板的导出表单，使用独立扩展名",async()=>{
   const {window,root}=createDom(readFileSync(join(__dirname,"export_choices.js"),"utf8"),"export_choices.js");
   const {extension,attach}=window.exportChoices;
   assert.equal(extension("pcb.export","pick_place_xlsx"),"xlsx");
@@ -36,9 +36,26 @@ test("PCB 贴片坐标 XLSX 仅带入当前板的导出表单，使用独立扩�
   await button.fire();
   assert.deepEqual(opened,[["pcb.export",{project:args.project,project_id:args.project_id,
     window_id:digest,pcb_id:"b",format:"pick_place_xlsx"}]]);
+  for(const [format,ext,hint] of [
+    ['bom_xlsx','xlsx',/物料和数量/],['test_point_csv','csv',/测试点清单/],['test_point_xlsx','xlsx',/测试点、单位/]
+  ]){
+    const [entry]=findAll(root,n=>n.localName==='option' && n.value==='pcb.export/'+format+'/default');
+    assert.equal(extension('pcb.export',format),ext);
+    assert.equal(extension('schematic.export',format),'');
+    assert.equal(extension('file.export',format),'');
+    select.value=entry.value;
+    await select.fire('change');
+    assert.match(root.textContent,hint);
+    const before=opened.length;
+    await button.fire();
+    assert.equal(opened.length,before+1);
+    assert.deepEqual(opened.at(-1),['pcb.export',{...opened[0][1],format}]);
+    assert.equal(opened.at(-1)[1].output,undefined);
+    assert.equal(opened.at(-1)[1].confirmed_scope,undefined);
+  }
   context.pcb_id="changed";
   await button.fire();
-  assert.equal(opened.length,1);
+  assert.equal(opened.length,4);
 });
 function show(id,data,submitted,expected) {
   const {window,root}=createDom(script,"outcomes.js");
@@ -110,6 +127,89 @@ test("原生贴片工作簿回执只确认包结构、工作表关联和毫米�
   show("pcb.export",err("unexpected_format"),s,["坐标文件未发布","原生 XLSX"]);
   show("pcb.export",err("verify_failed"),s,["已发布，读回未通过"]);
   show("pcb.export",err("gerber_unit_mismatch"),s,null);
+});
+function pcbList(format,check) {
+  const s={project:editor.project,project_id:editor.project_id,window_id:digest,pcb_id:"b",
+    format,output:drive+"\\out\\board."+format.split("_").at(-1).toUpperCase()};
+  const v={editor:{...editor,window_id:digest},pcb:{id:s.pcb_id},format:s.format,format_check:check,
+    transfer:{method:'inline_base64',payload_bytes:2400,blob_crc32_verified:false},
+    bytes:2400,sha256:digest,output:s.output,readback_verified:true,source_stability:{body_equal:true,
+      canonical_header_equal:true,body_utf16_units:42,started_at:"2026-01-01T12:00:00.000Z",
+      finished_at:"2026-01-01T12:00:01.000Z",scope:"active PCB document; excludes volatile client, version and updateTime header fields"}};
+  return {s,v};
+}
+const sheets=(points=false)=>{
+  const c={check:"xlsx_package_and_sheet_links",zip_entries:9,worksheets:2,uncompressed_bytes:4200,
+    member_checksums_verified:true,workbook_sheet_links_checked:true,component_inventory_compared:false,
+    report_kind:points?'test_points':'bom',report_cells_checked:false};
+  if(points)Object.assign(c,{test_point_inventory_compared:false,coordinate_origin_checked:false});
+  return c;
+};
+const reportCsv={check:'test_point_csv_records',report_kind:'test_points',encoding:'utf-8',delimiter:'comma',
+  header_columns:6,data_rows:0,numeric_coordinate_rows:0,header_only:true,all_records_parsed:true,
+  coordinate_units_checked:false,coordinate_origin_checked:false,test_point_inventory_compared:false};
+
+test('PCB 物料及测试点工作簿分别核对接口类型、结构和校验和，不解读单元格',()=>{
+  for (const points of [true,false]){
+    const format=points?'test_point_xlsx':'bom_xlsx',c=sheets(points);
+    const {s,v}=pcbList(format,c);
+    const view=show('pcb.export',v,s,['工作表数2','成员数9','校验和',digest,
+      points?'PCB 原生测试点清单 XLSX':'PCB 原生物料表 XLSX',points?'未核对测试点单元格':'未核对物料单元格']);
+    assert.match(view.children[0].className,/is-warn/);
+    assert.doesNotMatch(view.textContent,/请求值为毫米|数据行|实际单位已核对|已保存|检查通过|贴片坐标/);
+    for(const patch of [{check:'test_point_csv_records'},{member_checksums_verified:false},
+        {workbook_sheet_links_checked:false},{component_inventory_compared:true},
+        {coordinate_unit_requested:'mm'},{report_cells_checked:true},{worksheets:0},{uncompressed_bytes:96*1024*1024+1},
+        {report_kind:points?'bom':'test_points'},{test_point_inventory_compared:true},{coordinate_origin_checked:true}])
+      show('pcb.export',{...v,format_check:{...c,...patch}},s,null);
+    const format2=points?'bom_xlsx':'test_point_xlsx';
+    show('pcb.export',{...v,format:format2},{...s,format:format2},null);
+    show('schematic.export',v,{...s,page_id:'p'},null);
+    show('pcb.export',{...v,format:'xlsx'},{...s,format:'xlsx'},null);
+  }
+});
+test('测试点 CSV 仅表头时明确没有返回数据行，不能据此推断板上覆盖',()=>{
+  const {v,s}=pcbList('test_point_csv',reportCsv);
+  const render=(patch,expected=null)=>show('pcb.export',{...v,format_check:{...reportCsv,...patch}},s,expected);
+  const empty=render({},['PCB 原生测试点清单 CSV','表头列数6','数据行0','本次清单只有表头','无法据此判断']);
+  assert.doesNotMatch(empty.textContent,/板上没有测试点|已解析文件记录|毫米|贴片坐标|工作表数/);
+  const rows=render({encoding:'utf-16le',delimiter:'tab',header_only:false,header_columns:8,
+    data_rows:3,numeric_coordinate_rows:3},['数据行3','制表符','utf-16le','仅统计文件记录','坐标单位和原点']);
+  assert.doesNotMatch(rows.textContent,/只有表头|制造通过/);
+  for(const patch of [{check:'bom_headers_and_record_widths'},{report_kind:'bom'},{header_only:false},
+      {header_columns:5},{header_columns:1025},{encoding:'auto'},{delimiter:'pipe'},{all_records_parsed:false},
+      {coordinate_origin_checked:true},{coordinate_units_checked:true},{coordinate_unit_requested:'mm'},
+      {test_point_inventory_compared:true},{numeric_coordinate_rows:1},{data_rows:-1},
+      {data_rows:100001,numeric_coordinate_rows:100001,header_only:false}])render(patch);
+});
+test('PCB 清单核对目标和扩展名，原文及无损回包适用独立大小限制，发布与读回失败分开',()=>{
+  const mib=1024*1024;
+  for(const [format,c] of [['test_point_csv',reportCsv],['test_point_xlsx',sheets(true)],['bom_xlsx',sheets()]]){
+    const {s,v}=pcbList(format,c);
+    const render=(patch,expected=null)=>show('pcb.export',{...v,...patch},s,expected);
+    const transfer={method:'zlib_base64',payload_bytes:6225920,blob_crc32_verified:true};
+    const bytes=10*mib;
+    render({bytes,transfer},['无损压缩后','CRC32']);
+    for(const patch of [{bytes:bytes+1,transfer},{bytes},{bytes,transfer:null},
+        {bytes,transfer:{...transfer,payload_bytes:6225921}},{bytes,transfer:{...transfer,blob_crc32_verified:false}},
+        {bytes,transfer:{...transfer,method:'inline_base64'}},{pcb:{id:'other'}},{editor},
+        {sha256:null},{saved:true},{readback_verified:false},{ok:false},
+        {source_stability:{...v.source_stability,canvas_origin:null}},
+        {source_stability:{...v.source_stability,body_equal:false}}])render(patch);
+    const output=s.output+'.txt';
+    show('pcb.export',{...v,output},{...s,output},null);
+    const err=code=>({code,message:'fixture'});
+    show('pcb.export',err('invalid_output'),{...s,output},['新 .'+format.split('_').at(-1)+' 文件']);
+    show('pcb.export',err('too_large'),s,['10 MiB']);
+    show('pcb.export',err('unexpected_format'),s,[format==='test_point_csv'?'CSV':'XLSX']);
+    show('pcb.export',err('no_file'),s,['未返回非空文件']);
+    show('pcb.export',err('verify_failed'),s,['已发布，读回未通过']);
+    show('pcb.export',err('transfer_too_large'),s,['压缩后','未发布']);
+    show('pcb.export',err('transfer_mismatch'),s,['校验和']);
+    show('pcb.export',err('transfer_unavailable'),s,['无法压缩']);
+    show('pcb.export',err('gerber_unit_mismatch'),s,null);
+    show('pcb.export',{...err('unexpected_format'),format_check:c},s,null);
+  }
 });
 test("贴片 CSV 区分中心、参考点和焊盘单位，并核对位号、板面、贴片标记和角度统计",()=>{
   const s={...editor,pcb_id:"b",format:"pick_place_csv",output:drive+"\\out\\贴片.csv"};

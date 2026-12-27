@@ -63,6 +63,7 @@ test('桌面保存、本机取消和直接导出的影响范围不同', () => {
   }
   assert.match(describeTool('project.page_apply'), /留下新页.*不会保存原图页/);
   assert.match(describeTool('operation.cancel'), /本机取消回执.*不能中止.*撤销.*文件操作/);
+  assert.match(describeTool('pcb.export'),/PCB 物料表.*测试点清单.*CSV 或 XLSX.*10 MiB.*5 MiB.*无损压缩/);
   for (const id of ['schematic.export', 'pcb.export', 'file.export']) {
     assert.match(describeTool(id), /写入.*新文件.*回读/, id);
     assert.doesNotMatch(describeTool(id), /计划/, id);

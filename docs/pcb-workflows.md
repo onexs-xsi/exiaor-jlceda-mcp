@@ -180,6 +180,22 @@ $graphic = Read-Capability 'pcb.preview' ($pcb + @{
 
 如果调用超时、保存失败或结果不明确，用原 `plan_id` 读取 `operation.status`，再在 `pcb.inspect` 按确切图元 ID 查现场。需要比较备份和当前文档时，可用 `operation.recheck` 提供同一工程、`document_id` 与 `plan_id`。先弄清已发生的操作，避免重复创建。
 
+## 导出 PCB 物料表与测试点报告
+
+PCB 的物料工作簿用 `pcb.export` 的 `bom_xlsx`。原理图的物料工作簿用 `schematic.export` 的 `xlsx`。在中控台按工程和活动文档选定来源。使用 MCP 时可以先查 `eda_schema` 的 `{"id":"pcb.export","kind":"test_point_csv"}`，查看单项参数。
+
+```powershell
+# $pcb 使用上文已核实的活动板标识，重名时还需包含 window_id。
+$output = Join-Path (Get-Location) 'test-points.csv'
+($pcb + @{format='test_point_csv'; output=$output}) |
+    ConvertTo-Json -Compress | exiaor-jlceda-mcp write pcb.export --stdin
+if ($LASTEXITCODE -ne 0) { throw '导出失败，请先检查目标路径和编辑器状态。' }
+```
+
+- `test_point_csv` 读取原生测试点报告，按列名核对 `Number`、`Net`、`Center X`、`Center Y`、`Layer` 和 `Hole Size`。记录中的两轴须是有限数值。若 `format_check.header_only=true`，保留原始表头，报告数据行数为零。仍需查看 PCB 上的测试点设置。
+- `test_point_xlsx` 和 `bom_xlsx` 应指定新的 `.xlsx` 路径。程序从各自的原生接口取得工作簿，核实包成员校验和与工作表链接。文件的来源见 `format_check.report_kind`，未读取具体单元格。
+- 测试点接口没有选择坐标单位的参数。程序未核实测试点覆盖、坐标单位、原点以及与制造资料的对齐情况。原生接口无文件或返回格式不符时停止，不更换来源或重新生成。
+
 ## 导出当前 PCB 的贴片坐标工作簿
 
 激活目标 PCB，为 `pcb.export` 指定格式 `pick_place_xlsx` 和一个尚不存在的本地 `.xlsx` 文件。需要原生 CSV 时，分别调用 `pick_place_csv` 并指定 `.csv` 文件。两种格式都向桌面请求毫米单位。

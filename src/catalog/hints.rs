@@ -283,7 +283,22 @@ fn formats(id: &str) -> &'static [Hint] {
                 "viewport_png",
                 "视口png 当前视口png 导出视口png 导出当前视口png",
             ),
-            ("bom_csv", "物料csv 物料表csv 导出物料表csv 导出bomcsv"),
+            (
+                "bom_csv",
+                "物料csv 物料表csv 导出物料表csv 导出bomcsv 导出bom_csv",
+            ),
+            (
+                "bom_xlsx",
+                "物料xlsx 物料表xlsx 物料表excel 导出物料表xlsx 导出物料表excel 导出bomxlsx 导出bomexcel 导出bom_xlsx 导出bom_excel bom_excel 物料工作簿 采购bomxlsx",
+            ),
+            (
+                "test_point_csv",
+                "测试点csv 测试点清单csv 测试点报告csv 导出测试点csv 导出测试点清单csv 导出测试点报告csv testpoint_csv test_points_csv test_point_report_csv",
+            ),
+            (
+                "test_point_xlsx",
+                "测试点xlsx 测试点excel 测试点工作簿 测试点清单xlsx 测试点清单excel 测试点报告xlsx 测试点报告excel 导出测试点xlsx 导出测试点excel 导出测试点清单xlsx 导出测试点清单excel 导出测试点报告xlsx 导出测试点报告excel testpoint_xlsx test_points_xlsx test_point_report_xlsx test_point_excel",
+            ),
             (
                 "pick_place_csv",
                 "贴片坐标csv 导出贴片坐标csv 贴装坐标csv 贴片csv cpl_csv pick_and_place_csv placement_csv",
@@ -1305,6 +1320,16 @@ mod tests {
     fn format_search_preserves_ambiguous_and_conflicting_requests() {
         for (q, id, fmt) in [
             ("导出 PCB 贴片坐标 Excel", "pcb.export", "pick_place_xlsx"),
+            ("导出 PCB BOM Excel", "pcb.export", "bom_xlsx"),
+            ("PCB 物料表 Excel", "pcb.export", "bom_xlsx"),
+            ("原理图 物料表 Excel", "schematic.export", "xlsx"),
+            ("PCB 测试点报告 CSV", "pcb.export", "test_point_csv"),
+            ("导出测试点清单 Excel", "pcb.export", "test_point_xlsx"),
+            (
+                "pcb.export test point xlsx",
+                "pcb.export",
+                "test_point_xlsx",
+            ),
             ("导出 PCB 装配 STEP", "pcb.export", "assembly_step"),
             ("pick and place csv", "pcb.export", "pick_place_csv"),
             ("原理图 PDF", "schematic.export", "pdf"),
@@ -1317,6 +1342,9 @@ mod tests {
         for q in [
             "导出贴片坐标",
             "pcb.export csv",
+            "pcb.export xlsx",
+            "PCB 测试点报告",
+            "pcb.export read test point csv",
             "贴片坐标csv xlsx",
             "file.export cli materials csv",
             "pcb.export read gerber",

@@ -48,7 +48,8 @@
     ['网表 JSON · 原理图','json','schematic',true]
   ];
   const reports=[['物料核查报告 HTML','html',null,true],['物料核查报告 JSON','json',null,true]];
-  const board=[['当前视口 PNG','viewport_png'],['物料 CSV','bom_csv'],['贴片坐标 CSV','pick_place_csv'],
+  const board=[['当前视口 PNG','viewport_png'],['PCB 物料 CSV','bom_csv'],['PCB 物料 XLSX','bom_xlsx'],
+    ['测试点 CSV','test_point_csv'],['测试点 XLSX','test_point_xlsx'],['贴片坐标 CSV','pick_place_csv'],
     ['贴片坐标 XLSX','pick_place_xlsx'],['Gerber ZIP','gerber_zip'],['装配 STEP','assembly_step'],['原生 PADS 网表 .asc（UTF-8）','pads_netlist_asc']];
 
   function extension(id,format) {
@@ -93,6 +94,9 @@
       note.textContent=row?.guarded?
         '此原生导出可能保存编辑器中待处理的修改。请核对上方全部 '+initial.total+' 个已识别标签，其中同一原理图已打开 '+initial.related+' 页。其他图页的源内容和待保存状态尚未核实。':
         row?.format==='assembly_step'?'请指定新的 .step 文件。编辑器可能加载已关联的模型。未核查模型覆盖、三维位置及碰撞。':
+        row?.format==='bom_xlsx'?'请指定新的 .xlsx 文件。可核对工作簿结构，物料和数量须另与板上器件核对。':
+        row?.format==='test_point_csv'?'请指定新的 .csv 文件。测试点清单若只有表头，不能据此认定板上没有测试点。数据未与板上对象比对，请确认文件里的坐标单位和原点。':
+        row?.format==='test_point_xlsx'?'请指定新的 .xlsx 文件。仅核对工作簿结构，测试点、单位和坐标原点均须另查。':
         row?.format==='pick_place_xlsx'?'请指定新的 .xlsx 文件。毫米仅为请求单位，文件中的坐标、单位、原点和器件覆盖需另行核对。':
         initial.page && !initial.identified?'仍有 '+initial.unresolved+' 个未识别标签。需要保存范围确认的格式暂不可选。':
         '打开表单后填写新的本机输出文件路径。';

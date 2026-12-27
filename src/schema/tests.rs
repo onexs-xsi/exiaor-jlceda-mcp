@@ -184,7 +184,7 @@ fn catalog_schema(id: &str) -> &'static Value {
 #[test]
 fn export_views_keep_every_other_field_and_the_selected_format_description() {
     for (id, count) in [
-        ("pcb.export", 7),
+        ("pcb.export", 10),
         ("schematic.export", 6),
         ("file.export", 2),
         ("schematic.report", 2),
@@ -194,11 +194,17 @@ fn export_views_keep_every_other_field_and_the_selected_format_description() {
         let choices = full["$defs"]["Format"]["oneOf"].as_array().unwrap();
         assert_eq!(choices.len(), count, "{id}");
         if id == "pcb.export" {
-            assert!(
-                choices
-                    .iter()
-                    .any(|entry| entry["const"] == "assembly_step")
-            );
+            for format in [
+                "assembly_step",
+                "bom_xlsx",
+                "test_point_csv",
+                "test_point_xlsx",
+            ] {
+                assert!(
+                    choices.iter().any(|entry| entry["const"] == format),
+                    "{format}"
+                );
+            }
         }
         assert_eq!(capability_variants(cap).len(), count, "{id}");
         for branch in choices {

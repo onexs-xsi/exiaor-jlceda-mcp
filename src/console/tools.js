@@ -71,7 +71,8 @@
     'file.wiring_preview': 'file.wiring', 'file.board_preview': 'file.board_apply'
   };
   const operations = {
-    viewport_png:'当前视口', bom_csv:'PCB 物料表', pick_place_csv:'贴片坐标 CSV', pick_place_xlsx:'贴片坐标 Excel',
+    viewport_png:'当前视口', bom_csv:'PCB 物料表 CSV', bom_xlsx:'PCB 物料表 XLSX', pick_place_csv:'贴片坐标 CSV', pick_place_xlsx:'贴片坐标 Excel',
+    test_point_csv:'PCB 测试点 CSV', test_point_xlsx:'PCB 测试点 XLSX',
     assembly_step:'装配 STEP', gerber_zip:'光绘压缩包', pads_netlist_asc:'PADS 网表', materials_csv:'器件明细', connections_json:'接线证据',
     png:'图纸 PNG', svg:'矢量图纸', pdf:'图纸 PDF', csv:'物料表 CSV', xlsx:'物料表 Excel',
     html:'离线报告', json:'结构化数据',
@@ -214,6 +215,13 @@
     if(id==='schematic.report') return '生成原生网表可能同时保存编辑器中待处理的修改。请核对保存范围和报告中的工程信息。';
     if(id==='schematic.export' && (['pdf','svg','json'].includes(args?.format) || args?.format==='png' && args.scope!=null))
       return '该宿主接口可能触发保存，确认已核对 editor.save_scope 中的文档和待保存修改。';
+    if (id === 'pcb.export' && args?.format === 'bom_xlsx')
+      return '将当前 PCB 的原生物料表写入新的 .xlsx 文件并读回，不保存 PCB。只检查工作簿结构，未逐格核对料号、数量或板上器件覆盖。';
+    if (id === 'pcb.export' && ['test_point_csv','test_point_xlsx'].includes(args?.format)) {
+      const csv=args.format==='test_point_csv';
+      return '将当前 PCB 的原生测试点清单写入新的 '+(csv?'.csv':'.xlsx')+' 文件并读回，不保存 PCB。'+
+        (csv?'检查 CSV 记录结构。':'仅检查工作簿结构。')+'未指定坐标单位。请核对实际单位、原点及板上测试点，导出不代表可测试性或制造检查通过。';
+    }
     if (id === 'pcb.export' && args?.format === 'pick_place_xlsx')
       return '将当前 PCB 的原生贴片坐标写入新的 .xlsx 文件并读回，不保存 PCB。毫米仅为请求单位。工作簿结构检查不核实实际单位、坐标值、原点或器件是否齐全。';
     if (id === 'pcb.export' && args?.format === 'assembly_step')
@@ -681,7 +689,8 @@
     const values = type === 'boolean' ? [true, false] : info.enum?.filter(v => v !== null);
     const initial = value ?? fixed;
     if (values?.length) {
-      const items = values.map(v => [pretty(v), v === true ? '是' : v === false ? '否' : key === 'kind' ? kindLabel(v) : String(v)]);
+      const named=key==='kind' || key==='format' && id==='pcb.export';
+      const items = values.map(v => [pretty(v), v === true ? '是' : v === false ? '否' : named ? kindLabel(v) : String(v)]);
       input = select(name, [['', required ? '请选择' : '使用默认值'], ...items], initial == null ? '' : pretty(initial));
     } else if (['integer', 'number', 'string'].includes(type)) {
       input = el('input', 'input');
