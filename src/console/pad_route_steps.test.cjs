@@ -262,7 +262,7 @@ function makeGroup(){
   Object.assign(route.args,{min_outline_gap_mil:1,[gapKey]:5});
   const v={workflow:'route_group',editor,pcb:{id:'B'},tab:'tab',revision:rev,position_unit:'mil',shared_observation:true,
     min_outline_gap_mil:1,[gapKey]:5,applied:false,saved:false,drc_run:false,electrical_verified:false,next:null,
-    state:'partial',summary:{requested:2,candidates:1,unresolved:1},items:[
+    state:'partial',summary:{requested:2,candidates:1,existing_paths:0,unresolved:1},items:[
       {...pair,state:'candidate',index:0,reason:null,prior_indices:[],prior_segments:0,prior_vias:0,draft,route,planning},
       {...other,state:'planning_unverified',reason:'endpoint_not_corroborated',index:1,prior_indices:[0],prior_segments:2,prior_vias:0,
         draft:null,route:null,planning:null}
@@ -480,4 +480,136 @@ test('已确认的单段回执可续接同一焊盘路线或同一组的已选�
       assert.deepEqual(sourceForm(binding,context),{id:name,args:a});
     }
   }
+});
+
+function observed(pair){
+  const cfg=pair.multilayer;
+  const vertices=[{x:0,y:0},{x:-3.125,y:7.5},{x:3,y:7.5}];
+  const existing_path={net:pair.net,layer:pair.layer,outline_id:'edge',segment_count:2,
+    start_pad:{...pair.start_pad,number:'01',at:{...vertices[0]}},
+    end_pad:{...pair.end_pad,number:'2',at:{...vertices[2]}},
+    segment_ids:[pair.net+'-line-1',pair.net+'-line-2'],vertices,clearance_verified:false,electrical_verified:false};
+  const state='existing_path_observed';
+  const planning={state,method:cfg?'bounded_multilayer_orthogonal':'bounded_orthogonal_envelopes',
+    rounds:0,states_examined:0,outline_edge_tests:8,obstacles:0,unknown_envelopes:0,reason:null,drc_run:false,
+    ...(cfg?{state_limit:20000,round_limit:3,outline_edge_test_limit:500000,vias_used:null}:
+      {state_limit:6200,round_limit:3,outline_edge_test_limit:320000})};
+  return {planning,state,existing_path,draft:null,route:null};
+}
+function observedSample(multi=false){
+  const {a,v}=withCopper(5);
+  v.path=a.path=multi?'avoid_layers':'avoid';
+  if(multi){
+    a.multilayer={signal_layers:[1,2],end_layer:1,via_diameter_mil:10,via_hole_diameter_mil:5,max_vias:2};
+    v.multilayer={...a.multilayer};
+  }
+  const r=observed(a);
+  Object.assign(v,r,{next:null,coverage:null,endpoints:structuredClone({
+    start_pad:r.existing_path.start_pad,end_pad:r.existing_path.end_pad})});
+  return {a,v};
+}
+
+test('同网已有斜线按原 ID 和原始负坐标显示，零搜索且不能带入候选',()=>{
+  for(const multi of [false,true]){
+    const {a,v}=observedSample(multi),m=workflowResult(id,v,a);
+    assert.match(m.title,/仅观察到已有路径/);
+    assert.deepEqual(m.rows,[[['1 · N-line-1'],['0, 0'],['-3.125, 7.5']],[['2 · N-line-2'],['-3.125, 7.5'],['3, 7.5']]]);
+    assert.match(JSON.stringify(m.facts),/Ua.*01.*Jb/);
+    assert.match(m.warnings.join(''),/电气.*DRC/);
+    assert.equal(padRouteTarget(id,v,a,a,context),null);
+    if(multi){
+      for(const mutate of [o=>o.planning.vias_used=0,o=>o.multilayer.end_layer=2]){
+        const copy=structuredClone(v);mutate(copy);
+        assert.equal(workflowResult(id,copy,a),null);
+      }
+      a.multilayer.end_layer=v.multilayer.end_layer=2;
+      assert.equal(workflowResult(id,v,a),null);
+    }
+  }
+});
+
+test('existing copper requires consistent endpoints, exact native evidence and no contradictory candidate handoff',()=>{
+  const {a,v}=observedSample();
+  for(const mutate of [
+    (p,o)=>o.state='ready',(p,o)=>o.next={},(p,o)=>o.draft={},(p,o)=>o.route={},
+    (p,o)=>o.planning.states_examined=1,(p,o)=>o.planning.rounds=1,(p,o)=>o.planning.outline_edge_tests=5,
+    (p,o)=>o.planning.reason='state_budget',(p,o)=>o.planning.drc_run=true,(p,o)=>o.saved=true,
+    (p,o)=>o.endpoints.start_pad.number='1',(p,o)=>o.endpoints.end_pad.at.y=0,
+    p=>p.layer=2,p=>p.net='other',p=>p.segment_count=1,p=>p.segment_ids.pop(),
+    p=>p.segment_ids[1]=p.segment_ids[0],p=>p.segment_ids[0]=p.outline_id,p=>p.segment_ids[0]='',
+    p=>p.segment_ids[1]='界'.repeat(171),p=>p.segment_ids[0]=p.start_pad.pad_id,
+    p=>p.vertices[0].x=1,p=>p.vertices.reverse(),p=>p.vertices[1].x=0.00001,p=>p.vertices[1]=p.vertices[0],
+    p=>p.start_pad.pad_id='other',p=>p.end_pad.component_id='U',p=>p.clearance_verified=true,p=>delete p.electrical_verified
+  ]){
+    const copy=structuredClone(v);
+    mutate(copy.existing_path,copy);
+    assert.equal(workflowResult(id,copy,a),null,String(mutate));
+    assert.equal(padRouteTarget(id,copy,a,a,context),null);
+  }
+  const ordinary=sample();
+  ordinary.v.existing_path=v.existing_path;
+  assert.equal(padRouteTarget(id,ordinary.v,ordinary.a,ordinary.a,context),null);
+  v.path=a.path='x';
+  assert.equal(workflowResult(id,v,a),null);
+});
+
+test('一至六十四个实际线段可查，超过上限不能作为路径证据',()=>{
+  for(const n of [1,64,65]){
+    const {a,v}=observedSample(),p=v.existing_path;
+    p.segment_count=n;
+    p.segment_ids=Array.from({length:n},(_,i)=>'seg'+i);
+    p.vertices=Array.from({length:n+1},(_,x)=>({x,y:0}));
+    p.end_pad.at=v.endpoints.end_pad.at={...p.vertices[n]};
+    v.planning.outline_edge_tests=n*4;
+    const m=workflowResult(id,v,a);
+    if(n>64)assert.equal(m,null);
+    else assert.equal(m.rows.length,n);
+  }
+});
+
+test('observed group rows neither reserve nor produce routes, only actual candidates retain their own index',()=>{
+  const {groupRoutes}=require('./pcb_steps.js'),group='pcb.route_group';
+  const {a,v}=makeGroup();
+  const see=i=>Object.assign(v.items[i],observed(a.pairs[i]),{reason:null});
+  const actions=()=>groupRoutes(group,v,a,a,context);
+  const model=()=>workflowResult(group,v,a);
+  see(1);
+  Object.assign(v.summary,{existing_paths:1,unresolved:0});
+  assert.deepEqual(actions(),[{index:0,route:v.items[0].route}]);
+  assert.match(model().rows[1][3].join(' '),/已有路径.*M-line-1.*-3\.125, 7\.5.*M-line-2/);
+  assert.match(model().rows[1][2].join(' '),/1 条.*无新增/);
+  // An observation first must not add any footprint to the second candidate.
+  v.items.reverse();a.pairs.reverse();
+  v.items.forEach((r,index)=>Object.assign(r,{index,prior_indices:[],prior_segments:0}));
+  assert.deepEqual(actions(),[{index:1,route:v.items[1].route}]);
+  for(const mutate of [
+    x=>x.items[0].prior_segments++,x=>x.items[1].prior_indices=[0],
+    x=>x.items[1].existing_path=x.items[0].existing_path,x=>x.items[0].route=x.items[1].route,
+    x=>x.items[0].existing_path.layer=2,x=>x.items[0].reason='unsupported_coordinate_grid',
+    x=>x.summary.existing_paths=0,x=>x.summary.unresolved=1,x=>x.state='candidates'
+  ]){
+    const bad=structuredClone(v);mutate(bad);
+    assert.equal(workflowResult(group,bad,a),null,String(mutate));
+    assert.deepEqual(groupRoutes(group,bad,a,a,context),[]);
+  }
+  see(1);
+  Object.assign(v.summary,{existing_paths:2,candidates:0});
+  v.state='existing_paths_observed';
+  assert.deepEqual(actions(),[]);
+  assert.deepEqual(model().facts.slice(0,3).map(r=>r[1]),[0,2,0]);
+  assert.match(model().warnings.join(''),/电气.*DRC/);
+  const second=v.items[1].existing_path;
+  second.outline_id='wrong';assert.equal(model(),null);
+  second.outline_id='edge';second.segment_ids[0]=v.items[0].existing_path.segment_ids[1];
+  assert.equal(model(),null);
+});
+
+test('an observed row and an unresolved row are partial, with no new candidate',()=>{
+  const {a,v}=makeGroup(),group='pcb.route_group';
+  Object.assign(v.items[0],observed(a.pairs[0]));
+  Object.assign(v.items[1],{prior_indices:[],prior_segments:0});
+  Object.assign(v.summary,{existing_paths:1,candidates:0});
+  assert.deepEqual(workflowResult(group,v,a).facts.slice(0,3).map(r=>r[1]),[0,1,1]);
+  v.state='unavailable';
+  assert.equal(workflowResult(group,v,a),null);
 });

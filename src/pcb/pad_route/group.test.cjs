@@ -110,6 +110,86 @@ test("a different layer does not inherit an unrelated synthetic line",async()=>{
     assert.deepEqual(r.items[1].prior_indices,[]);
 });
 
+function placedLines(lines){
+    return (_q,eda,{record,summaries,getters})=>{
+        const native=[];
+        for(const {id,a,b,layer=1,net="N",space=true,sourceEnd=b} of lines){
+            record("LINE",id,{startX:a.x,startY:a.y,endX:sourceEnd.x,endY:sourceEnd.y,layerId:layer,
+                width:2,netName:net,locked:false,groupId:0});
+            native.push(getters({PrimitiveId:id,PrimitiveType:"Line",Layer:layer,Net:net,PrimitiveLock:false,
+                StartX:a.x,StartY:a.y,EndX:b.x,EndY:b.y,LineWidth:2}));
+            summaries.push({type:"Line",primitiveId:id,layerId:layer,net,bbox:space?{
+                left:Math.min(a.x,b.x)-1,right:Math.max(a.x,b.x)+1,
+                bottom:Math.min(a.y,b.y)-1,top:Math.max(a.y,b.y)+1}:null});
+        }
+        eda.pcb_PrimitiveLine.getAll=async(_net,layer)=>layer===11?[]:native;
+    };
+}
+
+test("observed placed copper is ordered from the requested pad and never reserves a new route",async()=>{
+    const n=horizontal(),m=pair("M",{x:36,y:12},{x:84,y:12});
+    const u={x:22,y:58},v={x:98,y:58};
+    const lines=[{id:"s2",a:v,b:u},{id:"s3",a:n.b,b:v},{id:"s1",a:n.a,b:u}];
+    for(const reversed of [false,true]){
+        const p=reversed?{...n,a:n.b,b:n.a}:n;
+        const result=await observeGroup([p,m],{modify:placedLines(lines)});
+        const [observed,candidate]=result.items;
+        assert.equal(observed.state,"existing_path_observed");
+        assert.equal(observed.planning.state,observed.state);
+        assert.equal(observed.steps,null);
+        assert.equal(observed.points,null);
+        assert.deepEqual(observed.existing_path,{
+            net:"N",layer:1,outline_id:"edge",start_pad:{...p.start_pad,number:"1",at:p.a},
+            end_pad:{...p.end_pad,number:"1",at:p.b},segment_count:3,
+            segment_ids:reversed?["s3","s2","s1"]:["s1","s2","s3"],
+            vertices:reversed?[n.b,v,u,n.a]:[n.a,u,v,n.b],clearance_verified:false,electrical_verified:false});
+        assert.equal(candidate.state,"candidate");assert.equal(candidate.prior_segments,0);
+        assert.deepEqual(candidate.prior_indices,[]);
+    }
+    const options={signal_layers:[1,2],end_layer:1,max_vias:2,via_diameter_mil:8,via_hole_diameter_mil:4};
+    const multi=await observeGroup([{...n,multilayer:options},m],{modify:placedLines(lines)});
+    assert.equal(multi.items[0].state,"existing_path_observed");
+    assert.equal(multi.items[0].planning.vias_used,null);
+    assert.equal(multi.items[0].vertices,null);
+});
+
+test("a missing link, a crossing, another layer, stale source or missing spatial extent cannot witness a path",async()=>{
+    const n=horizontal(),m=vertical(2),mid={x:60,y:40};
+    const base=[{id:"first",a:n.a,b:mid},{id:"last",a:mid,b:n.b}];
+    const inconsistent=[
+        [base[0],{...base[1],a:{x:60.001,y:40}}],
+        [base[0],{...base[1],a:{x:48,y:40}}],
+        [base[0],{...base[1],layer:2}],
+        [base[0],{...base[1],net:"M"}],
+        [base[0],{...base[1],sourceEnd:{x:97,y:40}}],
+        [base[0],{...base[1],space:false}],
+        [base[0],{...base[1],id:"first"}],
+    ];
+    for(const lines of inconsistent){
+        const result=await observeGroup([n,m],{modify:placedLines(lines)});
+        assert.ok(!result.items?.[0]?.existing_path);
+        assert.notEqual(result.items?.[0]?.state,"existing_path_observed");
+    }
+    const noEdge=await observeGroup([n,m],{modify:placedLines(base),noEdge:true});
+    assert.equal(noEdge.items[0].reason,"single_outline_unverified");
+    assert.ok(!noEdge.items[0].existing_path);
+    const changed=await observeGroup([n,m],{modify:placedLines(base),unstable:true});
+    assert.equal(changed.issue,"pcb_changed");assert.equal(changed.items,undefined);
+});
+
+test("path evidence is bounded by actual placed segments and never returns a truncated prefix",async()=>{
+    for(const count of [64,65]){
+        const n=horizontal(22,22+count),m=pair("M",{x:20,y:15},{x:65,y:15},2);
+        const lines=Array.from({length:count},(_,i)=>({id:"piece-"+i,
+            a:{x:22+i,y:40},b:{x:23+i,y:40}}));
+        const row=(await observeGroup([n,m],{modify:placedLines(lines)})).items[0];
+        if(count===64){
+            assert.equal(row.existing_path.segment_count,64);
+            assert.deepEqual(row.existing_path.segment_ids,lines.map(x=>x.id));
+        }else assert.equal(row.existing_path,undefined);
+    }
+});
+
 test("a cross-layer candidate reserves its drill for a later pair and reports layer-specific steps",async()=>{
     const h=horizontal(),v=vertical();
     h.multilayer={signal_layers:[1,2],end_layer:2,via_diameter_mil:8,via_hole_diameter_mil:4,max_vias:1};

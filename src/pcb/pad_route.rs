@@ -81,7 +81,7 @@ pub struct Draft {
     min_foreign_copper_gap_mil: Option<f64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize, PartialEq)]
 struct Observation {
     component_id: String,
     pad_id: String,
@@ -343,13 +343,24 @@ impl Action for Draft {
             } else {
                 avoid::validate(&raw["planning"])?
             };
+            let observed = raw["planning"]["state"] == "existing_path_observed";
+            if observed != raw.get("existing_path").is_some() {
+                return Err(INVALID_REPLY);
+            }
             if raw["planning"]["state"] != "candidate" {
                 if raw.get("points") != Some(&Value::Null)
                     || self.multilayer.is_some() && raw.get("vertices") != Some(&Value::Null)
                 {
                     return Err(INVALID_REPLY);
                 }
-                return Ok(avoid::no_handoff(&self, &info, &raw, &rev));
+                let mut result = avoid::no_handoff(&self, &info, &raw, &rev);
+                if observed {
+                    let evidence = avoid::existing(&self, &raw)?;
+                    result["endpoints"] =
+                        json!({"start_pad":evidence["start_pad"],"end_pad":evidence["end_pad"]});
+                    result["existing_path"] = evidence;
+                }
+                return Ok(result);
             }
             Some(rev)
         } else {

@@ -2064,7 +2064,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::pcb::pad_route::Group>(
             "pcb.route_group",
             Channel::Cli,
-            "Plan 2–8 distinct nets in order on one active PCB. Specify exact component pad pairs, width and gaps in mil. By default each pair stays on its layer. Optional pairs[].multilayer allows bounded signal-layer changes. Earlier tracks reserve their layer and through vias reserve every layer. Review partial results and recheck each with pcb.route. Replan after edits. No write, save or DRC.",
+            "Plan 2–8 distinct nets in order on one active PCB. Specify exact component pad pairs, width and gaps in mil. By default each pair stays on its layer. Optional pairs[].multilayer allows bounded signal-layer changes. Earlier tracks reserve their layer and through vias reserve every layer. Existing same-layer paths with corroborated endpoints are reported without new reservations. Review partial results and recheck each with pcb.route. Replan after edits. No write, save or DRC.",
             "ordered multinet routing group pad pairs pcb multiple nets PCB 多网络布线 多网布线 多网避障 批量避障 顺序布线 多对焊盘 路径试排 多网跨层 多层试排 多网络换层布线",
             &[
                 "workflow",
@@ -2090,8 +2090,8 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::pcb::pad_route::Draft>(
             "pcb.route_pads",
             Channel::Cli,
-            "Plan a same-net route between two exact component pad centers on the active PCB. Use direct, x, y, diagonal_first or diagonal_last (45-degree diagonal with one axial segment, bends on a 0.001 mil grid), avoid (one layer), or avoid_layers with 2–4 signal layers, end layer, through-via diameter and hole diameter in mil and a 1–4 via budget. Avoidance needs a supported outline and min_foreign_copper_gap_mil. Reviewed candidates include pcb.route arguments checked on the same revision. No write, save or DRC.",
-            "pcb route pads pad to pad template 45° 45度走线 先斜后直 先直后斜 diagonal_first diagonal_last path between endpoints avoid obstacles routing 器件焊盘 两焊盘走线 按焊盘布线 端点布线 焊盘间连线 焊盘路径 折线模板 异网铜净距 异网间距 板边间距 自动避障 自动布线 绕障 路径搜索 多折线路径 多层避障 跨层布线 换层走线 过孔避障 双面布线 multilayer through via avoid_layers",
+            "Plan a same-net route between two exact component pad centers on the active PCB. Use direct, x, y, diagonal_first or diagonal_last (45-degree diagonal with one axial segment, bends on a 0.001 mil grid), avoid (one layer), or avoid_layers with 2–4 signal layers, end layer, through-via diameter and hole diameter in mil and a 1–4 via budget. Avoidance needs a supported outline and min_foreign_copper_gap_mil. Avoidance reports existing_path_observed for an identified same-layer track chain without claiming clearance or electrical connectivity. Reviewed candidates include pcb.route arguments checked on the same revision. No write, save or DRC.",
+            "pcb route pads pad to pad template existing_path_observed 已有走线 既有路径 已布线识别 45° 45度走线 先斜后直 先直后斜 diagonal_first diagonal_last path between endpoints avoid obstacles routing 器件焊盘 两焊盘走线 按焊盘布线 端点布线 焊盘间连线 焊盘路径 折线模板 异网铜净距 异网间距 板边间距 自动避障 自动布线 绕障 路径搜索 多折线路径 多层避障 跨层布线 换层走线 过孔避障 双面布线 multilayer through via avoid_layers",
             &[
                 "workflow",
                 "editor",
@@ -2106,6 +2106,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 "position_unit",
                 "state",
                 "planning",
+                "existing_path",
                 "draft",
                 "route",
                 "next",

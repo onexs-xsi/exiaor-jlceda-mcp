@@ -96,10 +96,85 @@ const pcbPadGridMasks=(xs,ys,boxes,centers=false,budget=pcbPadMaskBudget())=>{
     }
     return {horizontal,vertical,stride};
 };
-const pcbPadSearch = (q, inventory, outline, start, end) => {
-    const planning = {method:"bounded_orthogonal_envelopes", state:"planning_unverified", reason:null,
+const pcbPadPlanning=()=>({method:"bounded_orthogonal_envelopes", state:"planning_unverified", reason:null,
         rounds:0, states_examined:0, outline_edge_tests:0, obstacles:0, unknown_envelopes:0,
-        round_limit:3,state_limit:6200,outline_edge_test_limit:320000,drc_run:false};
+        round_limit:3,state_limit:6200,outline_edge_test_limit:320000,drc_run:false});
+// Positive evidence only. Arc interiors, crossings, fills and vias do not add
+// graph edges. Earlier synthetic reservations cannot witness existing copper.
+const pcbPadExistingPath=(q,inv,outline,start,end)=>{
+    if(!outline || !inv || inv.foreign_inventory_incomplete || !inv.signal(q.layer) ||
+        q.multilayer && (q.multilayer.end_layer!==q.layer || !q.multilayer.signal_layers.every(inv.signal)) ||
+        !pcbRouteNamed(outline.id) || ![start.at,end.at].every(pcbRouteGridPoint) || pcbEqual(start.at,end.at) ||
+        [q.width_mil,q.min_outline_gap_mil,q.min_foreign_copper_gap_mil,
+            ...(q.multilayer?[q.multilayer.via_diameter_mil,q.multilayer.via_hole_diameter_mil]:[])]
+            .some(v=>pcbRouteGrid(v)===null))return null;
+    const encoder=new TextEncoder();
+    const exactId=s=>pcbRouteNamed(s) && s.length<=512 && !/[\x00-\x1f\x7f-\x9f]/.test(s) && encoder.encode(s).length<=512;
+    if(!exactId(outline.id))return null;
+    const counts=new Map();
+    for(const o of inv.obs)if(typeof o.id==="string")counts.set(o.id,(counts.get(o.id)??0)+1);
+    for(const p of [start,end]){
+        if(counts.get(p.pad_id)!==1 || !exactId(p.number) ||
+            pcbRouteAnchorCheck({...p,layer:q.layer},inv,q.net).state!=="met")return null;
+    }
+    const key=p=>JSON.stringify([p.x,p.y]),graph=new Map();
+    const link=(from,to,id,width)=>{
+        const k=key(from);
+        if(!graph.has(k))graph.set(k,[]);
+        graph.get(k).push({from,to,id,width});
+    };
+    let edges=0;
+    const reservedIds=new Set([outline.id,start.component_id,start.pad_id,end.component_id,end.pad_id]);
+    for(const o of inv.obs){
+        if(o.kind!=="line" || o.type!=="Line" || o.layer!==q.layer || o.net!==q.net || o.owner ||
+            !o.trusted || !o.clearance_geometry_verified || !o.spatial_geometry_verified || !o.bbox ||
+            !exactId(o.id) || counts.get(o.id)!==1 || reservedIds.has(o.id) ||
+            !pcbRouteGridPoint(o.a) || !pcbRouteGridPoint(o.b) || pcbEqual(o.a,o.b) ||
+            !(pcbRouteGrid(o.width)>0n))continue;
+        if(++edges>8192)return null;
+        link(o.a,o.b,o.id,o.width);link(o.b,o.a,o.id,o.width);
+    }
+    const first=key(start.at),last=key(end.at);
+    if(!graph.has(first) || !graph.has(last))return null;
+    // Choose the same witness when the user exchanges the two pads, even
+    // with equal-length branches or a different native enumeration order.
+    const reverse=first>last,origin=reverse?last:first,goal=reverse?first:last;
+    const queue=[origin],parents=new Map([[origin,{depth:0}]]);
+    for(let i=0;i<queue.length && !parents.has(goal);i++){
+        const current=queue[i],depth=parents.get(current).depth;
+        if(depth===64)continue;
+        for(const edge of graph.get(current).sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0)){
+            const next=key(edge.to);
+            if(parents.has(next))continue;
+            if(parents.size>=4096)return null;
+            parents.set(next,{parent:current,edge,depth:depth+1});
+            queue.push(next);
+            if(next===goal)break;
+        }
+    }
+    if(!parents.has(goal))return null;
+    const path=[];
+    for(let k=goal;k!==origin;){
+        const {parent,edge}=parents.get(k);
+        path.push(edge);k=parent;
+    }
+    if(!reverse)path.reverse();
+    const planning=q.multilayer?pcbLayerPlanning():pcbPadPlanning();
+    const vertices=[start.at],segment_ids=[];
+    for(const e of path){
+        const to=reverse?e.from:e.to;
+        const c={kind:"add_track",net:q.net,layer:q.layer,start:vertices.at(-1),end:to,line_width:e.width};
+        if(pcbRouteEdgeCheck(c,outline,0).state!=="met")return null;
+        planning.outline_edge_tests+=outline.vertices.length;
+        segment_ids.push(e.id);vertices.push(to);
+    }
+    planning.state="existing_path_observed";
+    return {planning,points:null,...(q.multilayer?{vertices:null}:{}),existing_path:{
+        net:q.net,layer:q.layer,outline_id:outline.id,start_pad:start,end_pad:end,segment_count:path.length,
+        segment_ids,vertices,clearance_verified:false,electrical_verified:false}};
+};
+const pcbPadSearch = (q, inventory, outline, start, end) => {
+    const planning = pcbPadPlanning();
     const stop = (state,reason) => ({planning:{...planning,state,reason},points:null});
     if (!inventory || inventory.foreign_inventory_incomplete || !inventory.signal(q.layer))
         return stop("planning_unverified","inventory_or_layer_unverified");

@@ -24,7 +24,8 @@ return readPcb(async()=>{
             start=anchor(q.start_pad,q.layer);end=anchor(q.end_pad,q.multilayer?.end_layer??q.layer);
             if(start && end){
                 const diagnostic={},outline=await pcbRouteOutline(before,inv,diagnostic);
-                value=q.multilayer?pcbLayerSearch(q,inv,outline,start.at,end.at):pcbPadSearch(q,inv,outline,start.at,end.at);
+                value=pcbPadExistingPath(q,inv,outline,start,end)??
+                    (q.multilayer?pcbLayerSearch(q,inv,outline,start.at,end.at):pcbPadSearch(q,inv,outline,start.at,end.at));
                 if(value.planning.reason==="single_outline_unverified")value.planning.detail=diagnostic.detail;
             }else value=unavailable("endpoint_not_corroborated");
         }

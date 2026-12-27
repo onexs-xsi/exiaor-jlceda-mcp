@@ -192,6 +192,49 @@ fn unresolved_rows_offer_no_route_and_cannot_appear_as_reservations() {
 }
 
 #[test]
+fn observed_copper_is_bound_to_the_two_pads_and_not_counted_as_a_candidate_or_reservation() {
+    let (group, mut raw) = fixture();
+    for (i, id) in ["placed-a", "placed-b"].into_iter().enumerate() {
+        let row = &mut raw["items"][i];
+        row["prior_indices"] = json!([]);
+        row["prior_segments"] = json!(0);
+        row["state"] = json!("existing_path_observed");
+        row["planning"]["state"] = row["state"].clone();
+        row["planning"]["rounds"] = json!(0);
+        row["planning"]["states_examined"] = json!(0);
+        row["planning"]["outline_edge_tests"] = json!(4);
+        row["points"] = Value::Null;
+        row["steps"] = Value::Null;
+        row["existing_path"] = json!({"net":row["net"],"layer":row["layer"],"outline_id":"outline",
+            "start_pad":row["start_pad"],"end_pad":row["end_pad"],"segment_count":1,"segment_ids":[id],
+            "vertices":[row["start_pad"]["at"],row["end_pad"]["at"]],"clearance_verified":false,"electrical_verified":false});
+    }
+    let result = group.listed(&raw, "w", "r").unwrap();
+    assert_eq!(result["state"], "existing_paths_observed");
+    assert_eq!(
+        result["summary"],
+        json!({"requested":2,"candidates":0,"unresolved":0,"existing_paths":2})
+    );
+    for item in result["items"].as_array().unwrap() {
+        assert!(item["route"].is_null() && item["draft"].is_null());
+        assert_eq!(item["existing_path"]["start_pad"]["number"], "1");
+    }
+    for (pointer, value) in [
+        ("/items/0/existing_path/segment_count", json!(2)),
+        ("/items/0/existing_path/vertices/0/x", json!(9)),
+        ("/items/0/existing_path/start_pad/number", json!("01")),
+        ("/items/1/existing_path/segment_ids/0", json!("placed-a")),
+        ("/items/1/existing_path/outline_id", json!("another")),
+        ("/items/0/existing_path/electrical_verified", json!(true)),
+        ("/items/1/prior_indices", json!([0])),
+    ] {
+        let mut altered = raw.clone();
+        *altered.pointer_mut(pointer).unwrap() = value;
+        assert!(group.listed(&altered, "w", "r").is_err(), "{pointer}");
+    }
+}
+
+#[test]
 fn outline_failure_details_are_restricted_to_observation_codes() {
     let mut row = json!({"state":"planning_unverified","reason":"single_outline_unverified",
         "planning":null,"endpoint":null,"detail":"outline_missing"});

@@ -385,6 +385,7 @@ const pcbReadRouteInventory=async(source,acceptNames,diagnostics,strictForeign)=
         if(conflict)obs.push({...spatial,kind:"unknown",source_or_native_conflict:true});
         obs.push(track?{...track,type,owner:embedded?owner:null,trusted:!!(direct&&!conflict||embedded),
             clearance_bbox:clearanceBox,clearance_geometry_verified:!!verified,parallel_strip:parallelStrip,
+            spatial_geometry_verified:!!(direct && spatial?.bbox && !conflict),
             direct_unlocked:!!direct && !conflict && pcbStandaloneUnlocked(raw.d) && p.getState_PrimitiveLock()===false}:
             {kind:"unknown",id,type,layer,net:n,bbox:pcbRouteUnion(sums.map(s=>s.bbox))});
     };

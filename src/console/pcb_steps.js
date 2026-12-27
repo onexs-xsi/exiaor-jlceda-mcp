@@ -467,6 +467,58 @@
       min_outline_gap_mil:a.min_outline_gap_mil,[copperGap]:a[copperGap]}};
     return same(route,row.route)?route:null;
   }
+  const observedState='existing_path_observed';
+  const observedWarning='已有路径只观察到同层同网线段按端点相接。未验证净距、电气连通或原生 DRC，无法判定整网是否布通。';
+  function evidenceId(value){
+    if(typeof value!=='string'||!value.trim()||value.length>512||/[\x00-\x1f\x7f-\x9f]/.test(value))return false;
+    let bytes=0;
+    for(const ch of value){
+      const cp=ch.codePointAt(0);
+      if(cp>=0xd800&&cp<=0xdfff)return false;
+      bytes+=cp<128?1:cp<2048?2:cp<65536?3:4;
+    }
+    return bytes<=512;
+  }
+  function observedPath(pair,row){
+    const path=row.existing_path,p=row.planning,c=pair.multilayer;
+    if(row.state!==observedState || p?.state!==observedState || p.reason!==null || p.rounds!==0 ||
+       p.states_examined!==0 || !uint(p.outline_edge_tests) || !p.outline_edge_tests ||
+       p.drc_run!==false || row.draft!==null || row.route!==null ||
+       row.next!=null || row.reason!=null || row.detail!=null || row.endpoint!=null ||
+       (c?c.end_layer!==pair.layer || !layerPlan(p,c,false):p.method!=='bounded_orthogonal_envelopes') ||
+       !obj(path) || path.net!==pair.net || path.layer!==pair.layer || !evidenceId(path.outline_id) ||
+       path.clearance_verified!==false || path.electrical_verified!==false)return null;
+    const {segment_ids:ids,vertices:points,segment_count:n}=path;
+    if(!uint(n)||n<1||n>64||!Array.isArray(ids)||ids.length!==n||
+       !Array.isArray(points)||points.length!==n+1 || p.outline_edge_tests%n!==0 ||
+       p.outline_edge_tests/n<3 || p.outline_edge_tests/n>128 ||
+       pair.start_pad?.pad_id===pair.end_pad?.pad_id)return null;
+    // Existing host lines need not follow a proposed orthogonal path. Preserve
+    // native coordinates and order; never synthesize track steps from evidence.
+    const seen=new Set(),segments=new Set([path.outline_id,pair.start_pad?.component_id,
+      pair.start_pad?.pad_id,pair.end_pad?.component_id,pair.end_pad?.pad_id]);
+    const onGrid=v=>Number.isFinite(v)&&Math.abs(v)<=1e9&&Math.round(v*1000)/1000===v;
+    for(const [i,q] of points.entries()){
+      if(!xy(q)||!onGrid(q.x)||!onGrid(q.y))return null;
+      const key=JSON.stringify([q.x,q.y]);
+      if(seen.has(key))return null;
+      seen.add(key);
+      if(i===0)continue;
+      const id=ids[i-1];
+      if(!evidenceId(id)||segments.has(id))return null;
+      segments.add(id);
+    }
+    for(const [key,i] of [['start_pad',0],['end_pad',n]]){
+      const ref=pair[key],pad=path[key];
+      if(!obj(ref)||Object.keys(ref).length!==2||!precise(ref.component_id)||!precise(ref.pad_id)||
+          !ref.pad_id.startsWith(ref.component_id)||!evidenceId(ref.pad_id.slice(ref.component_id.length))||
+          !evidenceId(pad?.number)||!same(pad,{...ref,number:pad.number,at:points[i]}))return null;
+    }
+    return path;
+  }
+  const observedPad=p=>p.component_id+' / '+p.pad_id+' · 脚号 '+p.number;
+  const observedRows=p=>p.segment_ids.map((id,i)=>[[String(i+1)+' · '+id],[point(p.vertices[i])],[point(p.vertices[i+1])]]);
+
   function groupDraft(v,a){
     if(!obj(a)||!obj(v)||v.issue||v.error||v.code||v.workflow!=='route_group'||v.position_unit!=='mil'||
        v.shared_observation!==true||v.drc_run!==false||v.applied!==false||v.saved!==false||v.next!==null||
@@ -477,6 +529,8 @@
        !Array.isArray(a.pairs)||a.pairs.length<2||a.pairs.length>8||!Array.isArray(v.items)||
        v.items.length!==a.pairs.length||v.summary?.requested!==a.pairs.length)return null;
     const rows=[],candidates=[],reservations=[],nets=new Set(),pads=new Set();
+    const observedIds=new Set();
+    let observed=0,outline;
     for(const [i,p] of a.pairs.entries()){
       const r=v.items[i];
       if(!obj(p)||!obj(r)||!precise(p.net)||!copper(p.layer)||!positive(p.width_mil)||nets.has(p.net)||
@@ -492,7 +546,25 @@
       const prior=reservations.filter(s=>p.multilayer||s.layer===p.layer||s.layer===12);
       const priorIndices=[...new Set(prior.map(s=>s.index))],priorVias=prior.filter(s=>s.layer===12).length;
       if(!same(r.prior_indices,priorIndices)||r.prior_segments!==prior.length-priorVias||r.prior_vias!==priorVias)return null;
+      const included=[priorIndices.length+' 条 · '+r.prior_segments+' 段'+
+          (priorVias?' · '+priorVias+' 个贯穿孔':''),...(priorIndices.length?['来自第 '+priorIndices.map(n=>n+1).join('、')+' 条']:[])];
       let status;
+      if(r.state!==observedState && Object.hasOwn(r,'existing_path'))return null;
+      if(r.state===observedState){
+        const path=observedPath(p,r);
+        if(!path || r.reason!==null || outline!=null&&path.outline_id!==outline)return null;
+        outline=path.outline_id;
+        for(const id of path.segment_ids){
+          if(observedIds.has(id))return null;
+          observedIds.add(id);
+        }
+        observed++;
+        const ends=[observedPad(path.start_pad),observedPad(path.end_pad)];
+        const pieces=observedRows(path).map(([id,start,end])=>id[0]+' · '+start[0]+' → '+end[0]+' mil');
+        rows.push([[String(i+1)+' · '+p.net,'同层 '+p.layer,'板框 '+path.outline_id],ends,
+          [...included,'本行无新增预留'],['仅观察到已有路径 · '+path.segment_count+' 段',...pieces]]);
+        continue;
+      }
       if(r.state==='candidate'){
         const route=groupCandidate(a,p,r,v.editor.window_id,v.revision,prior);
         if(!route)return null;
@@ -520,16 +592,19 @@
       rows.push([[String(i+1)+' · '+show(p.net),layerInfo+' · '+p.width_mil+' mil',
         ...(p.multilayer?['可用层 '+p.multilayer.signal_layers.join('、')+' · 过孔上限 '+p.multilayer.max_vias,
           '孔径 '+p.multilayer.via_hole_diameter_mil+' / 外径 '+p.multilayer.via_diameter_mil+' mil']:[])],
-        [show(p.start_pad.pad_id),show(p.end_pad.pad_id)],[priorIndices.length+' 条 · '+r.prior_segments+' 段'+
-          (priorVias?' · '+priorVias+' 个贯穿孔':''),...(priorIndices.length?['来自第 '+priorIndices.map(n=>n+1).join('、')+' 条']:[])],status]);
+        [show(p.start_pad.pad_id),show(p.end_pad.pad_id)],included,status]);
     }
-    const n=candidates.length,missing=rows.length-n;
-    if(v.summary.candidates!==n||v.summary.unresolved!==missing||v.state!==(n?(missing?'partial':'candidates'):'unavailable'))return null;
-    return {candidates,m:{title:'多网络路径试排',range:rows.length+' 个网络 · 同一板源',subject:show(a.project),
-      facts:[['可复核',n],['未生成',missing],['异网铜净距',a[copperGap]+' mil'],['板边净距',a.min_outline_gap_mil+' mil'],
+    const n=candidates.length,missing=rows.length-n-observed;
+    const state=n===rows.length?'candidates':observed===rows.length?'existing_paths_observed':
+      missing===rows.length?'unavailable':'partial';
+    if(v.summary.candidates!==n||v.summary.existing_paths!==observed||v.summary.unresolved!==missing||v.state!==state)return null;
+    return {candidates,m:{title:observed===rows.length?'多网络 · 全部仅观察到已有路径':'多网络路径试排',range:rows.length+' 个网络 · 同一板源',subject:show(a.project),
+      facts:[['可复核候选',n],['观察到已有路径',observed],['待核实',missing],
+        ['请求异网铜净距',a[copperGap]+' mil'],['请求板边净距',a.min_outline_gap_mil+' mil'],
         ...(a.pairs.some(p=>p.multilayer)?[['候选贯穿孔总数',reservations.filter(s=>s.layer===12).length]]:[]),['板面修订',v.revision]],
-      headers:['顺序 / 网络','起点 / 终点焊盘','纳入的前序占用','试排结果'],rows,warnings:[],
-      notes:['前序候选线段占用各自所在层，贯穿孔占用所有层。每条须重新读板并与本组修订核对，改板后请重新试排。','本次未写板、未保存，也未运行原生 DRC。']}};
+      headers:['顺序 / 网络','起点 / 终点焊盘','纳入的前序占用','试排结果'],rows,warnings:observed?[observedWarning]:[],
+      notes:[...(observed?['已有路径按板上真实线段顺序列出。仅候选可带入复核，观察行不增加试排预留。']:[]),
+          '前序候选线段占用各自所在层，贯穿孔占用所有层。每条须重新读板并与本组修订核对，改板后请重新试排。','本次未写板、未保存，也未运行原生 DRC。']}};
   }
   function groupRoutes(id,v,submitted,current,context){
     if(id!=='pcb.route_group'||!same(submitted,current)||!obj(context)||context.page_id)return [];
@@ -552,9 +627,20 @@
     const layerRange=layered?'起 '+a.layer+' 层 → 终 '+c.end_layer+' 层':'同层 '+a.layer;
     const layerFacts=layered?[['可走信号层',c.signal_layers.join('、')],['过孔上限',c.max_vias],
       ['孔径 / 外径',c.via_hole_diameter_mil+' / '+c.via_diameter_mil+' mil']]:[];
+    if(v.state!==observedState && Object.hasOwn(v,'existing_path'))return null;
     if(search) {
       if(!validGap(a[copperGap])||(layered?!layerPlan(plan,c,v.state==='ready'):plan?.method!=='bounded_orthogonal_envelopes')||plan.state!==v.state||
           !uint(plan.states_examined)||!uint(plan.rounds)||!uint(plan.obstacles)||plan.drc_run!==false)return null;
+      if(v.state===observedState){
+        const path=observedPath(a,v);
+        if(!path||v.next!==null||v.coverage!==null||v.drc_run!=null&&v.drc_run!==false||
+          !same(v.endpoints,{start_pad:path.start_pad,end_pad:path.end_pad}))return null;
+        return {handoff:null,m:{title:'焊盘避障 · 仅观察到已有路径',range:'同层 '+path.layer+' · '+path.net,
+          subject:show(a.project),facts:[['实际线段',path.segment_count],['板框',path.outline_id],
+            ['起点焊盘',observedPad(path.start_pad)],['终点焊盘',observedPad(path.end_pad)],['板面修订',v.revision]],
+          headers:['顺序 / 线段 ID','起点 X, Y（mil）','终点 X, Y（mil）'],rows:observedRows(path),
+          warnings:[observedWarning],notes:['本次没有生成候选或写入。按板上原始坐标从起点列至终点，未按请求线宽或间距做合规判定。']}};
+      }
       if(v.state!=='ready'){
         const labels=planStates,why=planReasons;
         if(!Object.hasOwn(labels,v.state)||!Object.hasOwn(why,plan.reason)||!planReason(plan)||v.route!==null||v.next!==null||v.draft!==null)return null;

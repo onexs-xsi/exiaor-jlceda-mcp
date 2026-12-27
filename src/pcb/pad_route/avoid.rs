@@ -1,4 +1,4 @@
-use super::{Draft, Point};
+use super::{Draft, Observation, Point, exact, observation};
 use crate::{
     catalog::Problem,
     editor::{INVALID_REPLY, Info},
@@ -43,7 +43,7 @@ pub(super) fn validate_method(plan: &Value, multilayer: bool) -> Result<(), Prob
     let state = plan["state"].as_str().ok_or(INVALID_REPLY)?;
     let reason = plan.get("reason").ok_or(INVALID_REPLY)?;
     let reason_ok = match state {
-        "candidate" => reason.is_null(),
+        "candidate" | "existing_path_observed" => reason.is_null(),
         "planning_unverified" => {
             (multilayer && reason == "through_span_unverified")
                 || matches!(
@@ -114,6 +114,79 @@ pub(super) fn validate_method(plan: &Value, multilayer: bool) -> Result<(), Prob
         return Err(INVALID_REPLY);
     }
     Ok(())
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Existing {
+    net: String,
+    layer: u32,
+    outline_id: String,
+    start_pad: Observation,
+    end_pad: Observation,
+    segment_count: usize,
+    segment_ids: Vec<String>,
+    vertices: Vec<Point>,
+    clearance_verified: bool,
+    electrical_verified: bool,
+}
+
+pub(super) fn existing(draft: &Draft, raw: &Value) -> Result<Value, Problem> {
+    let e: Existing =
+        serde_json::from_value(raw["existing_path"].clone()).map_err(|_| INVALID_REPLY)?;
+    let start = observation(raw, "start_pad", &draft.start_pad)?;
+    let end = observation(raw, "end_pad", &draft.end_pad)?;
+    let grid = |v: f64| v.abs() <= 1e9 && (v * 1000.).round() / 1000. == v;
+    let n = e.segment_count;
+    if e.start_pad != start
+        || e.end_pad != end
+        || e.net != draft.net
+        || e.layer != draft.layer
+        || draft
+            .multilayer
+            .as_ref()
+            .is_some_and(|m| m.end_layer != draft.layer)
+        || !exact(&e.outline_id)
+        || e.clearance_verified
+        || e.electrical_verified
+        || !(1..=64).contains(&n)
+        || e.segment_ids.len() != n
+        || e.vertices.len() != n + 1
+        || e.vertices.first() != Some(&start.at)
+        || e.vertices.last() != Some(&end.at)
+        || [&start, &end].iter().any(|p| {
+            !exact(&p.number)
+                || !p
+                    .pad_id
+                    .strip_prefix(p.component_id.as_str())
+                    .is_some_and(exact)
+        })
+        || e.vertices
+            .iter()
+            .enumerate()
+            .any(|(i, p)| !grid(p.x) || !grid(p.y) || e.vertices[..i].contains(p))
+        || e.segment_ids.iter().enumerate().any(|(i, id)| {
+            !exact(id)
+                || e.segment_ids[..i].contains(id)
+                || [
+                    &e.outline_id,
+                    &start.component_id,
+                    &start.pad_id,
+                    &end.component_id,
+                    &end.pad_id,
+                ]
+                .contains(&id)
+        })
+        || raw["planning"]["state"] != "existing_path_observed"
+        || raw["planning"]["rounds"] != 0
+        || raw["planning"]["states_examined"] != 0
+        || !raw["planning"]["outline_edge_tests"]
+            .as_u64()
+            .is_some_and(|t| t % n as u64 == 0 && (3..=128).contains(&(t / n as u64)))
+    {
+        return Err(INVALID_REPLY);
+    }
+    Ok(json!(e))
 }
 
 pub(super) fn points(raw: &Value, start: Point, end: Point) -> Result<Vec<Point>, Problem> {

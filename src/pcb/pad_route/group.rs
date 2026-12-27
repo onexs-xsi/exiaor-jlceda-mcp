@@ -163,6 +163,9 @@ impl Group {
         let mut items = Vec::new();
         let mut reservations = Vec::<(usize, u32)>::new();
         let mut ready = 0;
+        let mut existing = 0usize;
+        let mut observed_outline = None;
+        let mut observed_segments = BTreeSet::new();
         for (index, (pair, row)) in self.pairs.iter().zip(rows).enumerate() {
             let multi = pair.multilayer.is_some();
             let relevant: Vec<_> = reservations
@@ -193,6 +196,10 @@ impl Group {
                 "route":null,"draft":null});
             if let Some(m) = &pair.multilayer {
                 item["multilayer"] = json!(m);
+            }
+            let observed = row["state"] == "existing_path_observed";
+            if observed != row.get("existing_path").is_some() {
+                return Err(INVALID_REPLY);
             }
             if row["state"] == "candidate" {
                 let start = observation(row, "start_pad", &pair.start_pad)?;
@@ -256,12 +263,30 @@ impl Group {
             {
                 return Err(INVALID_REPLY);
             }
+            if observed {
+                let evidence = avoid::existing(&self.plan(pair), row)?;
+                let outline = evidence["outline_id"].as_str().ok_or(INVALID_REPLY)?;
+                if observed_outline
+                    .as_deref()
+                    .is_some_and(|old| old != outline)
+                {
+                    return Err(INVALID_REPLY);
+                }
+                observed_outline = Some(outline.to_owned());
+                for id in evidence["segment_ids"].as_array().ok_or(INVALID_REPLY)? {
+                    if !observed_segments.insert(id.as_str().ok_or(INVALID_REPLY)?.to_owned()) {
+                        return Err(INVALID_REPLY);
+                    }
+                }
+                item["existing_path"] = evidence;
+                existing += 1;
+            }
             items.push(item);
         }
         let wanted = self.pairs.len();
         Ok(
-            json!({"state":if ready==0{"unavailable"}else if ready==wanted{"candidates"}else{"partial"},
-            "summary":{"requested":wanted,"candidates":ready,"unresolved":wanted-ready},"items":items}),
+            json!({"state":if existing==wanted{"existing_paths_observed"}else if ready==wanted{"candidates"}else if ready+existing==0{"unavailable"}else{"partial"},
+            "summary":{"requested":wanted,"candidates":ready,"existing_paths":existing,"unresolved":wanted-ready-existing},"items":items}),
         )
     }
 }

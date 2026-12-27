@@ -35,6 +35,8 @@ const pcbGroupDraft=(batch,inventory,known,outline,diagnostic)=>{
             if(check.state!=="met") return skip("endpoint_not_corroborated",side,check.reason);
             endpoints[side]={...e,number:pad.number,at:pad.center};
         }
+        const existing=pcbPadExistingPath(request,inventory,outline,endpoints.start_pad,endpoints.end_pad);
+        if(existing)return {...context,...endpoints,...existing,state:existing.planning.state,reason:null,steps:null};
         const search=pair.multilayer?pcbLayerSearch:pcbPadSearch;
         const {points,vertices,planning}=search(request,inv,outline,endpoints.start_pad.at,endpoints.end_pad.at);
         const result={...context,...endpoints,state:planning.state,reason:planning.reason,planning,points,steps:null,

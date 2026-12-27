@@ -141,6 +141,23 @@ test("the complete native script binds both assembled pad IDs, one closed outlin
     const mismatch=await observe({input:{...q,multilayer:{...multilayer,end_layer:2}}},"project",eda);
     assert.equal(mismatch.planning.reason,"endpoint_not_corroborated");
     assert.equal(mismatch.vertices,null);
+    const nativeLine=eda.pcb_PrimitiveLine.getAll;
+    const {x:startX,y:startY}=end,{x:endX,y:endY}=start;
+    record("LINE","placed",{startX,startY,endX,endY,layerId:1,netName:"N",width:2,locked:false,groupId:0});
+    const line=getters({PrimitiveId:"placed",PrimitiveType:"Line",Layer:1,Net:"N",PrimitiveLock:false,
+        StartX:startX,StartY:startY,EndX:endX,EndY:endY,LineWidth:2});
+    eda.pcb_PrimitiveLine.getAll=async(_net,layer)=>layer===11?[]:[line];
+    summaries.push({primitiveId:"placed",type:"Line",net:"N",layerId:1,bbox:{left:Math.min(startX,endX)-1,
+        right:Math.max(startX,endX)+1,bottom:Math.min(startY,endY)-1,top:Math.max(startY,endY)+1}});
+    for(const request of [q,{...q,multilayer}]){
+        const result=await observe({input:request},"project",eda);
+        assert.equal(result.planning.state,"existing_path_observed");
+        assert.equal(result.points,null);
+        assert.equal(result.planning.rounds,0);
+        assert.deepEqual(result.existing_path.segment_ids,["placed"]);
+        assert.deepEqual(result.existing_path.vertices,[start,end]);
+    }
+    eda.pcb_PrimitiveLine.getAll=nativeLine;records.pop();summaries.pop();
     let reads=0;
     eda.sys_FileManager.getDocumentSource=async()=>baseSource()+(++reads===2?'\n{"type":"CANVAS"}||{}|':'');
     r=await observe({input:q},"project",eda);
