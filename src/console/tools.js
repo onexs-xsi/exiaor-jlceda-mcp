@@ -797,6 +797,7 @@
   window.operationLabel = kindLabel;
   window.toolTitle = title;
   window.renderTools = (root, ui, initial = {}) => {
+    const assetPair=window.assetChoices?.pairing?.();
     // One manually picked start, local to this toolbox. Never persist a pin ID.
     const endpoints={start:null};
     const host = el('section', 'toolspace');
@@ -840,6 +841,7 @@
       }
     }
     function list(focus = false) {
+      assetPair?.sync(null,ui.context());
       const search = el('input', 'input');
       search.type = 'search';
       search.value = query;
@@ -979,6 +981,7 @@
       ui.notify('已带入清单。请重新读取现场，核对后再决定是否继续。');
     }
     async function detail(id, kind = '', seed, base, binding, treePlan) {
+      assetPair?.sync(id,ui.context(),seed);
       clearTimeout(timer);
       const rev = ++generation;
       const back = action('工具列表', 'back', () => list(true), 'tool-link');
@@ -1371,6 +1374,8 @@
             return;
           }
           const payload = { id, args: step?.args ?? data };
+          const partContext=id==='parts.asset'||id==='parts.create_apply'?ui.context():null;
+          assetPair?.sync(id,partContext??ui.context(),data);
           const substitutionContext=id==='schematic.substitution_batch'?moduleContext():null;
           const treeContext=id==='project.structure_preview'?moduleContext():null;
           const context = id === 'schematic.module' ? moduleContext() : null;
@@ -1534,6 +1539,12 @@
             copyResult.title = '复制完整结果，可能包含本机路径、工程内容和计划标识。';
             actions.append(copyResult);
             if (exact !== undefined) return;
+            if(partContext) {
+              const currentPart=()=>valid() && !busy ? {args:readArgs(false),context:ui.context()}:null;
+              const openPart=next=>detail(next.id,'',next.args);
+              if(id==='parts.asset')assetPair?.attach(actions,response,data,partContext,currentPart,openPart,ui.notify);
+              if(id==='parts.create_apply')libraryCreate?.attachResume(actions,response,data,partContext,currentPart,openPart,ui.notify);
+            }
             if (id==='editor.save_scope' && summary.parentNode===output) {
               window.exportChoices?.attach(summary,ui,data,response,choices.current,(next,args)=>{
                 if(valid() && !busy) detail(next,'',args);

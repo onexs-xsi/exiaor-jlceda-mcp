@@ -81,6 +81,69 @@ function dom(){
   const path=require.resolve('./library_create.js');
   return createDom(readFileSync(path,'utf8'),path);
 }
+
+const paused={state:'unknown',verified:false,operation:'create_project_device',phase:'inspect_symbol',
+  page_id:'s',window_id:project.window_id,project_id:'p',library_id:'project',plan_id,
+  before_revision:read.revision,saved:false,independent_persistence_verified:false,symbol_id:'sym'};
+
+test('resuming preserves the submitted text and terminals and only ever targets a new preview',()=>{
+  const request=structuredClone({...base,name:'板载 · 01',supplier_part:'C0012'});
+  request.terminals[0].number='01';
+  request.terminals[0].name='数据 / 正';
+  delete request.terminals[1].direction;
+  const sent={request,plan_id};
+  const expected={id:'parts.create_preview',args:{...request,continue_plan_id:plan_id}};
+  const pairs={footprint_id:'fp'},all={...pairs,device_id:'device'};
+  for(const [phase,ids] of [['inspect_symbol',{}],['verify_symbol',{}],['inspect_footprint',pairs],
+      ['verify_symbol',pairs],['verify_footprint',pairs],['verify_symbol',all],['verify_footprint',all],['verify_device',all]]){
+    const v={...paused,phase,...ids};
+    const next=api.resume(v,sent,project);
+    assert.deepEqual(next,expected);
+    next.args.terminals[0].number='02';
+    assert.equal(request.terminals[0].number,'01');
+    assert.equal(Object.hasOwn(request,'continue_plan_id'),false);
+    assert.equal(api.receipt(v,sent).tone,'warn');
+  }
+  const prior='12222-'+'a'.repeat(64),continued={...sent,request:{...request,continue_plan_id:prior}};
+  const repeated={...paused,continue_plan_id:prior,continued_from_phase:'inspect_symbol'};
+  assert.equal(api.resume(repeated,continued,project),null);
+  assert.deepEqual(api.resume({...repeated,phase:'verify_symbol'},continued,project),expected);
+});
+
+test('a missing ID, uncertain dispatch or unrelated form cannot authorize a continuation shortcut',()=>{
+  for(const delta of [{symbol_id:null},{symbol_id:''},{device_id:'gap'},{phase:'write_symbol'},
+      {phase:'bind_device',footprint_id:'fp'},{phase:'inspect_footprint'},{phase:'verify_device'},
+      {phase:'inspect_footprint',footprint_id:'sym'},{after_revision:read.revision},
+      {plan_id:'22222-'+'b'.repeat(64)},{state:'verified'},{verified:true},{saved:true}])
+    assert.equal(api.resume({...paused,...delta},args,project),null);
+  for(const delta of [{project:'another'},{project_id:'else'},{window_id:''},{pcb_id:'pcb'},
+      {document_id:'another'},{page_id:'another'}])
+    assert.equal(api.resume(paused,args,{...project,...delta}),null);
+  for(const delta of [{library_id:'system'},{save:true},{continue_plan_id:null},{terminals:[]},
+      {terminals:[{...base.terminals[0],extra:true}]}])
+    assert.equal(api.resume(paused,{...args,request:{...base,...delta}},project),null);
+  assert.equal(api.resume(write,args,project),null);
+});
+
+test('a continuation button is single-use and rechecks edits, returned IDs and active tab',async()=>{
+  for(const drift of ['none','form','receipt','tab']){
+    const {root,window,clipboard}=dom(),v={...paused},opens=[],errors=[];
+    const ctx={...project,tab_id:'t'},now={args:structuredClone(args),context:{...ctx}};
+    window.libraryCreate.attachResume(root,v,args,ctx,()=>now,next=>opens.push(next),msg=>errors.push(msg));
+    if(drift==='form')now.args.request.terminals[0].name='changed';
+    if(drift==='receipt')v.symbol_id='changed';
+    if(drift==='tab')now.context.tab_id='new';
+    const b=named(root,'带原设计预览续建');
+    assert.deepEqual(opens,[]);
+    await b.fire();
+    assert.ok(b.disabled);
+    assert.deepEqual(clipboard,[]);
+    assert.equal(opens.length,drift==='none'?1:0);
+    assert.equal(errors.length,drift==='none'?0:1);
+    if(!errors.length)assert.deepEqual(JSON.parse(JSON.stringify(opens[0])),api.resume(paused,args,ctx));
+  }
+});
+
 test('terminal rows round-trip optional fields and reject a fractional pad position',()=>{
   const {root,window}=dom();
   const data=structuredClone(base.terminals);

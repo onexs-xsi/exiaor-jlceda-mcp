@@ -116,6 +116,80 @@
     }
     return out;
   }
+  // One half of a pair belongs only to this open toolbox. Carry no query
+  // text, submitted permissions or host responses across the two searches.
+  assetChoices.pairing=function pairing(doc=globalThis.document) {
+    let held=null, generation=0;
+    const scope=c=>c && key(c.page_id) && !c.pcb_id && (c.document_id==null||c.document_id===c.page_id)?
+      JSON.stringify([c.project,c.project_id,c.window_id,c.page_id,c.tab_id??null]):null;
+    function sync(id,c,a) {
+      generation++;
+      if(!held)return;
+      if(!['parts.assets','parts.asset'].includes(id)||held.scope!==scope(c)||
+          a && (a.library_id!=null&&a.library_id!=='project'||a.asset_type!=null&&!['symbol','footprint'].includes(a.asset_type)||
+          ['project','project_id','window_id'].some(k=>a[k]!=null&&a[k]!==c[k])))held=null;
+    }
+    const selected=(v,a,c)=>{
+      const next=assetChoices('parts.asset',a,v,null,c).find(x=>x.next.id==='parts.link_preview')?.next;
+      if(!next)return null;
+      const type=v.asset_type;
+      return {type,id:next.args[type+'_id'],name:next.args[type+'_name'],scope:scope(c)};
+    };
+    function attach(root,v,a,c,current,open,notify) {
+      sync('parts.asset',c,a);
+      const pick=selected(v,a,c);
+      if(!pick)return;
+      const token=generation, prior=held, sent={...a};
+      const joining=prior && prior.type!==pick.type;
+      const other=pick.type==='symbol'?'footprint':'symbol';
+      const buttons=[];
+      const add=(title,take)=>{
+        const b=doc.createElement('button');
+        b.type='button';
+        b.className='btn tool-link';
+        b.textContent=title;
+        b.addEventListener('click',()=>{
+          if(b.disabled||token!==generation||b.parentNode!==root)return;
+          for(const control of buttons)control.disabled=true;
+          let now;
+          try{now=current();}catch{ /* An invalid form cannot be handed off. */ }
+          if(!now?.args || Object.keys(sent).length!==Object.keys(now.args).length ||
+             !Object.keys(sent).every(k=>Object.hasOwn(now.args,k)&&now.args[k]===sent[k]) ||
+             JSON.stringify(selected(v,now.args,now.context))!==JSON.stringify(pick)){
+            sync(null);
+            notify('参数、工程窗口或图页已变化，暂选已清空，请重新核对详情。','error');
+            return;
+          }
+          generation++;
+          held=null;
+          take(now.context);
+        });
+        buttons.push(b);
+        root.append(b);
+      };
+      if(prior){
+        const label=doc.createElement('span');
+        label.className='muted';
+        label.textContent='已暂选'+types[prior.type]+' · '+prior.id;
+        root.append(label);
+        add('清空暂选',()=>{label.textContent='已清空暂选，请重新读取详情后再配对。';});
+      }
+      if(joining && prior.id===pick.id)return;
+      add(joining?'带入符号和封装 · 填写关联器件':'暂选此'+types[pick.type]+' · 查'+types[other],ctx=>{
+        const {project,project_id,window_id}=ctx;
+        const target={project,project_id,window_id,library_id:'project'};
+        if(!joining){
+          held=pick;
+          open({id:'parts.assets',args:{...target,asset_type:other}});
+          return;
+        }
+        open({id:'parts.link_preview',args:{...target,page_id:ctx.page_id,
+          [prior.type+'_id']:prior.id,[prior.type+'_name']:prior.name,
+          [pick.type+'_id']:pick.id,[pick.type+'_name']:pick.name}});
+      });
+    }
+    return {sync,attach};
+  };
   if(typeof window==='undefined') module.exports={assetChoices};
   else globalThis.assetChoices=assetChoices;
 })();

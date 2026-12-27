@@ -1,6 +1,7 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {assetChoices}=require('./asset_choices.js');
+const {createDom,named}=require('./test_dom.cjs');
 
 const target={project:'示例',project_id:'proj',window_id:'a'.repeat(64)};
 const base={editor:target,observed_at:'2026-12-26T00:00:00Z'};
@@ -147,6 +148,70 @@ test('only a project inventory and detail match can seed one existing definition
     const outOfScope=asset_type==='symbol'?{sub_part_count:2,sub_parts:['A','B']}:
       {model_3d:declared('model')};
     assert.deepEqual(choices(page,{items:[{...v.items[0],...outOfScope}]}),[]);
+  }
+});
+
+function pairFixture(){
+  const {window,root}=createDom('window.doc=document;','asset-pair');
+  const pair=assetChoices.pairing(window.doc);
+  const opened=[],errors=[];
+  const ctx={...target,page_id:'sheet',document_id:'sheet',tab_id:'tab',pcb_id:''};
+  function attach(type){
+    const sym=type==='symbol',id=sym?'s':'f';
+    const fields=sym?{symbol_type:2,sub_part_count:1,sub_parts:['A'],sub_parts_truncated:false}:
+      {model_3d:{status:'not_reported'}};
+    const v={...summary(type,id,fields),identity_evidence:'project_search_and_get'};
+    v.items[0].name=v.asset.name=sym?'双端 · A':'顶层焊盘';
+    if(sym)v.asset.symbol_type=2;
+    const a={...target,asset_type:type,id,library_id,view:'summary'};
+    const now={args:{...a},context:{...ctx}};
+    root.replaceChildren();
+    pair.attach(root,v,a,ctx,()=>now,next=>opened.push(next),msg=>errors.push(msg));
+    return {v,now};
+  }
+  return {root,pair,opened,errors,ctx,attach};
+}
+
+test('a scoped choice opens the other search then carries only the two exact assets into one preview form',async()=>{
+  for(const first of ['symbol','footprint']){
+    const f=pairFixture(),symbol=first==='symbol',other=symbol?'footprint':'symbol';
+    f.attach(first);
+    const start=named(f.root,symbol?'暂选此符号 · 查封装':'暂选此封装 · 查符号');
+    await start.fire();
+    assert.ok(start.disabled);
+    assert.deepEqual(f.opened,[{id:'parts.assets',args:{...target,library_id,asset_type:other}}]);
+    f.pair.sync('parts.assets',f.ctx,{...f.opened[0].args,query:'只用于查询'});
+    f.attach(other);
+    const take=named(f.root,'带入符号和封装 · 填写关联器件');
+    await take.fire();
+    assert.ok(take.disabled);
+    assert.deepEqual(f.opened[1],{id:'parts.link_preview',args:{...target,library_id,page_id:'sheet',
+      symbol_id:'s',symbol_name:'双端 · A',footprint_id:'f',footprint_name:'顶层焊盘'}});
+    f.attach(other);
+    assert.doesNotMatch(f.root.textContent,/已暂选/);
+    assert.deepEqual(f.errors,[]);
+  }
+});
+
+test('switching context, editing the result or clearing the selection cannot combine old evidence',async()=>{
+  for(const alter of ['window','args','result','clear','tab','library','list']){
+    const f=pairFixture();
+    f.attach('symbol');
+    await named(f.root,'暂选此符号 · 查封装').fire();
+    if(alter==='tab')f.pair.sync('parts.assets',{...f.ctx,tab_id:'elsewhere'});
+    if(alter==='library')f.pair.sync('parts.assets',f.ctx,{library_id:'system'});
+    if(alter==='list')f.pair.sync(null,f.ctx);
+    const {v,now}=f.attach('footprint');
+    if(alter==='args')now.args.id='changed';
+    if(alter==='window')now.context.window_id='b'.repeat(64);
+    if(alter==='result')v.items[0].name=v.asset.name='another';
+    if(['window','args','result'].includes(alter)){
+      await named(f.root,'带入符号和封装 · 填写关联器件').fire();
+      assert.equal(f.errors.length,1);
+    }else if(alter==='clear')await named(f.root,'清空暂选').fire();
+    f.attach('footprint');
+    assert.doesNotMatch(f.root.textContent,/已暂选|带入符号和封装/);
+    assert.equal(f.opened.length,1);
   }
 });
 

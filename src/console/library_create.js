@@ -65,6 +65,14 @@
     });
   }
 
+  const assetKeys=['symbol_id','footprint_id','device_id'];
+  // A verification phase may recur after additional IDs have been bound.
+  // The server also compares the prior intent and consumes a checkpoint once.
+  function stage(phase,n) {
+    if(n===1)return phase==='inspect_symbol'?1:phase==='verify_symbol'?2:0;
+    if(n===2)return phase==='inspect_footprint'?3:['verify_symbol','verify_footprint'].includes(phase)?4:0;
+    return n===3&&['verify_symbol','verify_footprint','verify_device'].includes(phase)?5:0;
+  }
   function preview(v,a) {
     const r=v?.request, e=v?.editor;
     if (!obj(a)||!obj(r)||!obj(e)||v.applied!==false||v.issue||v.error||v.code||
@@ -84,10 +92,8 @@
     if(Object.hasOwn(r,'continue_plan_id')) {
       if(!plan(r.continue_plan_id)||r.continue_plan_id===v.plan_id||!obj(c?.created)||!hash(v.continuation_sha256))return null;
       const n=Object.keys(c.created).length;
-      const allowed=[[],['inspect_symbol','verify_symbol'],['inspect_footprint','verify_symbol','verify_footprint'],
-        ['verify_symbol','verify_footprint','verify_device']];
-      if(!allowed[n]?.includes(c.phase)||c.pending_source!==(c.phase==='inspect_symbol'?'symbol':c.phase==='inspect_footprint'?'footprint':null))return null;
-      const keys=['symbol_id','footprint_id','device_id'].slice(0,n);
+      if(!stage(c.phase,n)||c.pending_source!==(c.phase==='inspect_symbol'?'symbol':c.phase==='inspect_footprint'?'footprint':null))return null;
+      const keys=assetKeys.slice(0,n);
       if(!keys.every(k=>asset(c.created[k]))||new Set(Object.values(c.created)).size!==n)return null;
       existing.push(['原计划',r.continue_plan_id],['前次停在',phases[c.phase]]);
       keys.forEach((k,i)=>existing.push([['已有符号','已有封装','已有器件'][i],c.created[k]]));
@@ -153,6 +159,55 @@
   const fields=[['number','编号'],['name','引脚名'],['side','位置',sides],['direction','电气类型',names],
     ['pin_y','引脚 Y',true],['pad_x','焊盘 X',true],['pad_y','焊盘 Y',true],
     ['pad_width','焊盘宽',true],['pad_height','焊盘高',true]];
+  const designKeys=['project','project_id','window_id','page_id','library_id','name','designator',
+    'supplier_part','body_width','body_height','pin_length','terminals','continue_plan_id'];
+  function resume(v,a,c){
+    const r=a?.request;
+    if(!obj(c)||!obj(r)||v?.state!=='unknown'||v.verified!==false||receipt(v,a)?.tone!=='warn'||
+       ['after_revision','readback_sha256','device_evidence','layout_sha256','definition_sha256'].some(k=>Object.hasOwn(v,k))||
+       v.name!=null&&v.name!==r.name||v.terminal_count!=null&&v.terminal_count!==r.terminals?.length||
+       !text(r.project)||c.project!==r.project||
+       c.project_id!==v.project_id||c.window_id!==v.window_id||c.page_id!==v.page_id||
+       c.pcb_id||c.document_id!=null&&c.document_id!==v.page_id||
+       Object.keys(a).some(k=>!['request','plan_id'].includes(k))||
+       Object.keys(r).some(k=>!designKeys.includes(k))||
+       Object.hasOwn(r,'window_id')&&!hash(r.window_id)||
+       [...r.name].length>64||r.name!==r.name.trim()||r.name.endsWith('.')||/[\\/:*?"<>|\x00-\x1f\x7f-\x9f]/.test(r.name)||
+       !text(r.designator)||!/^[A-Z]{1,8}\?$/.test(r.designator)||
+       Object.hasOwn(r,'supplier_part')&&(!text(r.supplier_part)||!/^C[0-9]{1,31}$/.test(r.supplier_part))||
+       !Array.isArray(r.terminals)||r.terminals.some(t=>!obj(t)||Object.hasOwn(t,'direction')&&t.direction==null||
+         Object.keys(t).some(k=>!fields.some(([name])=>name===k))))return null;
+    const n=assetKeys.filter(k=>Object.hasOwn(v,k)).length,step=stage(v.phase,n);
+    if(!step||!assetKeys.slice(0,n).every(k=>asset(v[k])))return null;
+    // The interruption reply does not include the predecessor's ID count.
+    // Reject impossible progress here; the server checks the exact count.
+    if(r.continue_plan_id && ![1,2,3].some(count=>{
+      const previous=stage(v.continued_from_phase,count);
+      return previous>0&&previous<step;
+    }))return null;
+    try{geometry(r);}catch{return null;}
+    return {id:'parts.create_preview',args:{...r,terminals:r.terminals.map(t=>({...t})),continue_plan_id:v.plan_id}};
+  }
+  function attachResume(root,v,a,c,current,open,notify){
+    const next=resume(v,a,c);
+    if(!next)return;
+    const sent=JSON.parse(JSON.stringify(a)),original=JSON.parse(JSON.stringify(v)),tab=c.tab_id;
+    const take=button('带原设计预览续建',()=>{
+      if(take.disabled||take.parentNode!==root)return;
+      take.disabled=true;
+      let now;
+      try{now=current();}catch{ /* Keep the original receipt on screen. */ }
+      if(!now||!same(sent,now.args)||!same(original,v)||tab!==now.context?.tab_id||
+          !same(next,resume(v,now.args,now.context))){
+        notify('创建参数、回执或活动图页已变化，请先核对原操作和工程库。','error');
+        return;
+      }
+      open(next);
+    });
+    take.className='btn tool-link';
+    take.title='仅将原设计和本次中断的计划号带入新表单。请先核实已创建的对象，手动预览后再确认。';
+    root.append(take);
+  }
   function terminals(value) {
     if (value!==undefined && (!Array.isArray(value) || value.length>128 || value.some(t=>!obj(t)||
         Object.keys(t).some(key=>!fields.some(([k])=>k===key))))) throw Error('端子结构无法在这里呈现，请在 JSON 模式核对。');
@@ -324,7 +379,7 @@
     return root;
   }
 
-  const api={designer,terminals,template,geometry,preview,receipt};
+  const api={designer,terminals,template,geometry,preview,receipt,resume,attachResume};
   if(typeof window!=='undefined')window.libraryCreate=api;
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
 })();
