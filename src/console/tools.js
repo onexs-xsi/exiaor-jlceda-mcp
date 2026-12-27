@@ -60,6 +60,10 @@
     'file.wiring_preview': 'file.wiring', 'file.board_preview': 'file.board_apply'
   };
   const operations = {
+    viewport_png:'当前视口', bom_csv:'PCB 物料表', pick_place_csv:'贴片坐标 CSV', pick_place_xlsx:'贴片坐标 Excel',
+    gerber_zip:'光绘压缩包', pads_netlist_asc:'PADS 网表', materials_csv:'器件明细', connections_json:'接线证据',
+    png:'图纸 PNG', svg:'矢量图纸', pdf:'图纸 PDF', csv:'物料表 CSV', xlsx:'物料表 Excel',
+    html:'离线报告', json:'结构化数据',
     add_board:'新建逻辑板',add_schematic:'新建原理图',add_pcb:'新建 PCB',
     rename_board:'重命名逻辑板',rename_schematic:'重命名原理图',rename_pcb:'重命名 PCB',
     branch_wire:'引出导线分支',move_net_marker:'移动网络标记',extend_wire:'延伸导线',
@@ -409,6 +413,17 @@
     const writing = info.tool === 'eda_write';
     const { fields: active, kinds: available } = describe(info.inputSchema);
     const kinds = !kind ? available : full ? describe(full.inputSchema).kinds : [kind];
+    const format = ['pcb.export','schematic.export','file.export','schematic.report'].includes(id);
+    if ((kind && format) || info.selector === 'format') {
+      const f = active.find(field => field.keys.length === 1 && field.key === 'format');
+      const fixed = f?.info.const ?? (f?.info.enum?.length === 1 ? f.info.enum[0] : undefined);
+      if (!writing || !kind || !format || info.selector !== 'format' || !f?.required || fixed !== kind ||
+          (object(seed) && Object.hasOwn(seed,'format') && seed.format !== kind)) {
+        throw new Error('导出格式与所选工具参数不一致，请重新选择。');
+      }
+      f.fixed = fixed;
+      if (!kinds.length) kinds.push(kind);
+    }
     if (id === 'schematic.preview') {
       const save = active.find(f => f.key === 'save' && f.keys.length === 1);
       if (save) {
@@ -964,8 +979,9 @@
             }, 'tool-link'));
         }
         if (!step && !flow && kinds.length) {
-          const picker = select('操作类型', [['', '全部操作 · 完整结构'], ...kinds.map(k => [k, kindLabel(k)])], kind);
-          panel.append(el('label', 'tool-field', el('span', 'label', '聚焦操作'), picker));
+          const byFormat = info.selector === 'format';
+          const picker = select(byFormat?'导出格式':'操作类型', [['', byFormat?'全部格式 · 完整结构':'全部操作 · 完整结构'], ...kinds.map(k => [k, kindLabel(k)])], kind);
+          panel.append(el('label', 'tool-field', el('span', 'label', byFormat?'聚焦格式':'聚焦操作'), picker));
           picker.addEventListener('change', async () => {
             const next = picker.value;
             picker.value = kind;

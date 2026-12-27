@@ -182,6 +182,99 @@ fn catalog_schema(id: &str) -> &'static Value {
 }
 
 #[test]
+fn export_views_keep_every_other_field_and_the_selected_format_description() {
+    for (id, count) in [
+        ("pcb.export", 6),
+        ("schematic.export", 6),
+        ("file.export", 2),
+        ("schematic.report", 2),
+    ] {
+        let cap = crate::catalog::lookup(id).unwrap();
+        let full = cap.schema.clone();
+        let choices = full["$defs"]["Format"]["oneOf"].as_array().unwrap();
+        assert_eq!(choices.len(), count, "{id}");
+        assert_eq!(capability_variants(cap).len(), count, "{id}");
+        for branch in choices {
+            let name = branch["const"].as_str().unwrap();
+            assert!(branch["description"].is_string());
+            let mut expected = full.clone();
+            expected["$defs"]["Format"]["oneOf"] = json!([branch]);
+            let view = focused_input(cap, name).unwrap();
+            assert_eq!(view, expected, "{id} {name}");
+            assert_eq!(view_variants(cap, &view), [name]);
+        }
+        assert_eq!(*cap.schema, full);
+        assert_eq!(focused_input(cap, "PRIVATE_INPUT"), Err(UNKNOWN));
+    }
+    // Identical names have tool-specific effects and distinct cached views.
+    let export =
+        focused_input(crate::catalog::lookup("schematic.export").unwrap(), "json").unwrap();
+    let report =
+        focused_input(crate::catalog::lookup("schematic.report").unwrap(), "json").unwrap();
+    assert_ne!(export["$defs"]["Format"], report["$defs"]["Format"]);
+}
+
+#[test]
+fn required_format_is_local_even_if_another_field_shares_its_reference() {
+    let mut input = json!({"type":"object","required":["format"],
+        "properties":{"format":{"$ref":"#/$defs/F","description":"Output format."},
+            "other":{"$ref":"#/$defs/F"}},
+        "$defs":{"F":{"type":"string","enum":["csv","json"]},"SelectedFormat":{"type":"integer"}}});
+    let view = focus_format(&input, "json").unwrap();
+    let field = &view["properties"]["format"];
+    assert_eq!(field["description"], "Output format.");
+    assert_eq!(
+        resolve(&view, field, String::new()).unwrap().0["enum"],
+        json!(["json"])
+    );
+    assert_eq!(view["properties"]["other"], input["properties"]["other"]);
+    assert_eq!(view["$defs"]["F"], input["$defs"]["F"]);
+    assert_eq!(
+        view["$defs"]["SelectedFormat"],
+        input["$defs"]["SelectedFormat"]
+    );
+    input["properties"]["format"] = json!({"enum":["pdf","png"],"type":"string"});
+    let view = focus_format(&input, "pdf").unwrap();
+    assert_eq!(view["properties"]["format"]["enum"], json!(["pdf"]));
+    assert_eq!(view["$defs"], input["$defs"]);
+}
+
+#[test]
+fn optional_nested_and_non_finite_format_selectors_do_not_become_operations() {
+    let mut input = json!({"type":"object","properties":{
+        "format":{"enum":["a","b"]},
+        "nested":{"type":"object","required":["format"],"properties":{"format":{"enum":["a","b"]}}}
+    }});
+    assert_eq!(focus_format(&input, "a"), Err(UNKNOWN));
+    input["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("format");
+    assert_eq!(focus_format(&input, "a"), Err(UNKNOWN));
+    input["required"] = json!(["format"]);
+    for field in [
+        json!({"type":"string"}),
+        json!({"enum":["a",null]}),
+        json!({"enum":["a","a"]}),
+        json!({"enum":["a"," "]}),
+        json!({"enum":["a"],"const":"b"}),
+        json!({"enum":["a"],"oneOf":[{"const":"b"}]}),
+        json!({"type":["null","string"],"enum":["a"]}),
+        json!({"anyOf":[{"const":"a"},{"const":"b"}]}),
+        json!({"oneOf":[{"const":"a"},{"const":"a"}]}),
+        json!({"oneOf":[{"const":"a"},{"type":"string"}]}),
+        json!({"oneOf":[{"const":"a"},{"const":0}]}),
+        json!({"$ref":"#/$defs/missing"}),
+    ] {
+        input["properties"]["format"] = field;
+        assert!(focus_format(&input, "a").is_err());
+    }
+    input["properties"]["format"] = json!({"enum":["a","b"]});
+    assert_eq!(focus(&input, "a"), Err(UNKNOWN));
+    assert!(view_variants(crate::catalog::lookup("project.documents").unwrap(), &input).is_empty());
+}
+
+#[test]
 fn concurrent_focus_reuses_only_the_same_capability_and_exact_kind() {
     let cache = Views::default();
     let operations = [

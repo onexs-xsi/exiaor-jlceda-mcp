@@ -17,7 +17,23 @@ $OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 if ($LASTEXITCODE -ne 0) { throw '批量调用已停止，请查看最后的响应。' }
 ```
 
-第三行的 `result` 含程序名称和版本。第四行的 `result.items` 包含刚调用的 `server.info`。最近列表仅在本进程内记录成功执行的能力 ID 和适用的操作名，不缓存参数或结果。用 `offset` 接续 `next_offset`，翻阅最近列表时可一并传回 `recent_revision`。遇到 `stale_recent` 时重新查询第一页。
+第三行的 `result` 含程序名称和版本。第四行的 `result.items` 包含刚调用的 `server.info`。最近列表仅在本进程内为每个能力 ID 保留最后一次成功执行的操作名或格式（如适用），不缓存请求和结果。用 `offset` 接续 `next_offset`，翻阅最近列表时可一并传回 `recent_revision`。遇到 `stale_recent` 时重新查询第一页。
+
+## 只查一种导出格式
+
+下面三行仅查找和查看参数，无需打开工程、允许写入或先列出所有工具。
+
+```powershell
+@(
+  '{"op":"find","args":{"query":"pick_place_xlsx"}}'
+  '{"op":"schema","args":{"id":"pcb.export","kind":"pick_place_xlsx"}}'
+  '{"op":"schema","args":{"id":"schematic.export","kind":"pdf"}}'
+) | .\exiaor-jlceda-mcp.exe batch --stdin
+```
+
+当 `find` 的匹配项带有 `"selector":"format"` 时，取该项的 `id` 和 `kind` 查询 `schema`。已知两者可跳过查找。单次终端调用也可用 `.\exiaor-jlceda-mcp.exe schema pcb.export --kind pick_place_xlsx`。此用法适用于 `pcb.export`、`schematic.export`、`file.export` 和 `schematic.report`。
+
+`schema` 的 `result.selector` 同样为 `format`，输入定义只缩小格式候选，保留目标、路径、保存确认等约束。查询不会触发导出或更新最近记录。实际执行 `write` 时，将格式传入内层 `args.format`（如 `"format":"pdf"`），不传 `kind` 或 `selector`。原理图 PDF 导出可能触发宿主保存，必须先核对 `editor.save_scope`，经用户确认后再提供 `confirmed_scope`。
 
 ## 请求与确认
 

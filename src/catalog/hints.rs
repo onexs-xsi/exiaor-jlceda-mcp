@@ -266,6 +266,65 @@ const PAGE: &[Hint] = &[
     ("rename_page", "重命名图页 重命名页面 修改图页名称 图页改名"),
 ];
 
+// A precise export request can narrow the format without discarding the
+// destination, save confirmation or other arguments required by its channel.
+fn formats(id: &str) -> &'static [Hint] {
+    match id {
+        "pcb.export" => &[
+            (
+                "viewport_png",
+                "视口png 当前视口png 导出视口png 导出当前视口png",
+            ),
+            ("bom_csv", "物料csv 物料表csv 导出物料表csv 导出bomcsv"),
+            (
+                "pick_place_csv",
+                "贴片坐标csv 导出贴片坐标csv 贴装坐标csv 贴片csv cpl_csv pick_and_place_csv placement_csv",
+            ),
+            (
+                "pick_place_xlsx",
+                "贴片坐标xlsx 导出贴片坐标xlsx 贴片坐标excel 导出贴片坐标excel 贴装坐标xlsx 贴片xlsx 贴片excel cpl_xlsx pick_and_place_xlsx placement_xlsx",
+            ),
+            (
+                "gerber_zip",
+                "gerber 导出gerber gerber压缩包 导出光绘文件 光绘zip",
+            ),
+            (
+                "pads_netlist_asc",
+                "pads_netlist pads网表 导出pads网表 原生pads网表 导出pads网络表",
+            ),
+        ],
+        "schematic.export" => &[
+            ("png", "图纸png 导出图纸png 导出原理图png"),
+            ("svg", "图纸svg 导出图纸svg 导出原理图svg"),
+            ("pdf", "图纸pdf 导出图纸pdf 导出原理图pdf 原理图pdf 导出pdf"),
+            ("csv", "物料csv 物料表csv 导出物料表csv 导出bomcsv bom_csv"),
+            (
+                "xlsx",
+                "物料表xlsx 物料表excel 导出物料表xlsx 导出物料表excel 导出bomxlsx bom_xlsx",
+            ),
+            ("json", "网表json 导出网表json 导出原理图网表 netlist_json"),
+        ],
+        "file.export" => &[
+            ("materials_csv", "器件明细csv 导出器件明细csv 文件物料csv"),
+            (
+                "connections_json",
+                "图页接线json 接线证据json 导出接线证据json",
+            ),
+        ],
+        "schematic.report" => &[
+            (
+                "html",
+                "用料报告html 设计报告html 导出物料报告html 物料报告html",
+            ),
+            (
+                "json",
+                "用料报告json 设计报告json 导出物料报告json 物料报告json",
+            ),
+        ],
+        _ => &[],
+    }
+}
+
 fn hints(id: &str) -> &'static [Hint] {
     match id {
         "editor.navigate" => NAVIGATE,
@@ -276,7 +335,7 @@ fn hints(id: &str) -> &'static [Hint] {
         "file.wiring_preview" | "file.wiring" => FILE_WIRES,
         "project.structure_preview" | "project.structure_apply" => STRUCTURE,
         "project.page_preview" | "project.page_apply" => PAGE,
-        _ => &[],
+        _ => formats(id),
     }
 }
 
@@ -290,6 +349,10 @@ fn append_word(out: &mut String, word: &str) {
 }
 
 impl Capability {
+    pub(crate) fn selects_format(&self) -> bool {
+        !formats(self.id).is_empty()
+    }
+
     pub(crate) fn operation_kinds(&self) -> Vec<&'static str> {
         hints(self.id).iter().map(|&(kind, _)| kind).collect()
     }
@@ -1022,6 +1085,29 @@ mod tests {
     }
 
     #[test]
+    fn format_search_preserves_ambiguous_and_conflicting_requests() {
+        for (q, id, fmt) in [
+            ("导出 PCB 贴片坐标 Excel", "pcb.export", "pick_place_xlsx"),
+            ("pick and place csv", "pcb.export", "pick_place_csv"),
+            ("原理图 PDF", "schematic.export", "pdf"),
+            ("文件 导出接线证据 JSON", "file.export", "connections_json"),
+            ("物料报告 HTML", "schematic.report", "html"),
+        ] {
+            assert_eq!(focused(q), [(id, fmt)], "{q}");
+            assert!(hits(q).contains(&id), "{q}");
+        }
+        for q in [
+            "导出贴片坐标",
+            "pcb.export csv",
+            "贴片坐标csv xlsx",
+            "file.export cli materials csv",
+            "pcb.export read gerber",
+        ] {
+            assert!(focused(q).is_empty(), "{q}");
+        }
+    }
+
+    #[test]
     fn every_action_is_searchable_and_focusable() {
         for cap in CATALOG.iter() {
             for &(kind, aliases) in hints(cap.id) {
@@ -1032,13 +1118,13 @@ mod tests {
             }
             let mut expected = cap.operation_kinds();
             expected.sort_unstable();
-            assert_eq!(schema::variants(&cap.schema), expected, "{}", cap.id);
+            assert_eq!(schema::capability_variants(cap), expected, "{}", cap.id);
             for kind in expected {
                 assert_eq!(cap.matching_kind(kind), Some(kind), "{}", cap.id);
                 let scoped = format!("{} {}", cap.id, kind.replace('_', " "));
                 assert_eq!(focused(&scoped), vec![(cap.id, kind)], "{scoped}");
-                let view = schema::focus(&cap.schema, kind).unwrap();
-                assert!(schema::variants(&view).contains(&kind.to_owned()));
+                let view = schema::focused_input(cap, kind).unwrap();
+                assert!(schema::view_variants(cap, &view).contains(&kind.to_owned()));
             }
         }
     }

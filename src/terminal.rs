@@ -33,14 +33,17 @@ pub(crate) fn help() {
         "
 Capability diagnostics:
   {NAME} find <query> [--channel <channel>] [--access read|write] [--offset N] [--limit 1..25] [--output <file>]
-  {NAME} schema <id> [--kind <operation>] [--output <file>]
+  {NAME} schema <id> [--kind <operation-or-format>] [--output <file>]
   {NAME} read <id> (--stdin | --json <object>) [--output <file>]
   {NAME} plan <write-id> --expect-plan <complete-plan-id> --stdin
   {NAME} write <id> (--stdin | --json <object>)
   {NAME} batch --stdin [--allow-write]
 
-find      Search by keywords or ID. Use next_offset for the next page.
-schema    Show one input schema and its effects. Use --kind for one operation.
+find      Search by keyword, ID or format. Use next_offset for the next page.
+schema    Use --kind to focus on one operation or format, e.g.
+          {NAME} schema pcb.export --kind pick_place_xlsx
+          For selector=format, pass format in the write JSON, without kind
+          or selector. Other inputs and save confirmations still apply.
           Neither find nor schema contacts EDA.
 read      Call an eda_read capability. Use {{}} for an empty argument object.
 plan      Extract request and plan_id (2 MiB) from one tagged read --output

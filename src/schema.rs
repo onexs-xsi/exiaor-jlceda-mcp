@@ -250,6 +250,95 @@ fn collect_refs(root: &Value, node: &Value, used: &mut BTreeSet<String>) -> Resu
     Ok(())
 }
 
+// Only catalog-approved exporters use a required root format as their
+// selector. Never walk into a nested format or treat a scope as an action.
+fn formats(schema: &Value) -> Result<(&'static str, BTreeMap<&str, usize>), Problem> {
+    if schema["type"] != "object"
+        || !schema["required"]
+            .as_array()
+            .is_some_and(|keys| keys.iter().any(|key| key == "format"))
+    {
+        return Err(UNKNOWN);
+    }
+    let field = &schema["properties"]["format"];
+    let (source, _) = resolve(schema, field, String::new())?;
+    let key = match (source.get("enum"), source.get("oneOf")) {
+        (Some(_), None) => "enum",
+        (None, Some(_)) => "oneOf",
+        _ => return Err(UNSUPPORTED),
+    };
+    if [field, source].iter().any(|node| {
+        node.get("type").is_some_and(|ty| ty != "string")
+            || ["anyOf", "allOf", "const"]
+                .iter()
+                .any(|key| node.get(*key).is_some())
+    }) {
+        return Err(UNSUPPORTED);
+    }
+    let entries = source[key].as_array().ok_or(UNSUPPORTED)?;
+    if entries.is_empty() {
+        return Err(UNSUPPORTED);
+    }
+    let mut options = BTreeMap::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let name = match key {
+            "enum" => entry.as_str().filter(|s| !s.trim().is_empty()),
+            _ if entry.get("const").is_some() => literal(entry),
+            _ => None,
+        }
+        .ok_or(UNSUPPORTED)?;
+        if options.insert(name, index).is_some() {
+            return Err(AMBIGUOUS);
+        }
+    }
+    Ok((key, options))
+}
+
+fn focus_format(schema: &Value, name: &str) -> Result<Value, Problem> {
+    let (key, choices) = formats(schema)?;
+    let index = *choices.get(name).ok_or(UNKNOWN)?;
+    let mut view = schema.clone();
+    let field = &mut view["properties"]["format"];
+    let selected = if let Some(link) = field.as_object_mut().ok_or(UNSUPPORTED)?.remove("$ref") {
+        let mut def = definition(link.as_str().ok_or(UNSUPPORTED)?)?;
+        // Temporarily detach only this reference to detect other users of
+        // the definition. A shared definition must retain all its formats.
+        let mut used = BTreeSet::new();
+        collect_refs(&view, &view, &mut used)?;
+        if used.contains(&def) {
+            let mut local = "SelectedFormat".to_owned();
+            while view["$defs"].get(&local).is_some() {
+                local.push('_');
+            }
+            view["$defs"][&local] = schema["$defs"][&def].clone();
+            def = local;
+        }
+        view["properties"]["format"]["$ref"] = Value::String(format!("#/$defs/{}", token(&def)));
+        &mut view["$defs"][&def]
+    } else {
+        field
+    };
+    let entries = selected[key].as_array_mut().ok_or(UNSUPPORTED)?;
+    let keep = entries.get_mut(index).ok_or(UNSUPPORTED)?.take();
+    *entries = vec![keep];
+    Ok(view)
+}
+
+#[cfg(test)]
+pub(crate) fn capability_variants(cap: &Capability) -> Vec<String> {
+    view_variants(cap, &cap.schema)
+}
+
+#[cfg(test)]
+pub(crate) fn view_variants(cap: &Capability, schema: &Value) -> Vec<String> {
+    if cap.selects_format() {
+        return formats(schema)
+            .map(|(_, options)| options.into_keys().map(str::to_owned).collect())
+            .unwrap_or_default();
+    }
+    variants(schema)
+}
+
 #[cfg(test)]
 pub(crate) fn variants(schema: &Value) -> Vec<String> {
     let Ok(index) = Index::build(schema) else {
@@ -279,7 +368,14 @@ impl Views {
         let mut views = self.0.lock().unwrap();
         let view = match views.entry((cap.id, name)) {
             Entry::Occupied(hit) => hit.into_mut(),
-            Entry::Vacant(slot) => slot.insert(Arc::new(focus(&cap.schema, name)?)),
+            Entry::Vacant(slot) => {
+                let view = if cap.selects_format() {
+                    focus_format(&cap.schema, name)?
+                } else {
+                    focus(&cap.schema, name)?
+                };
+                slot.insert(Arc::new(view))
+            }
         };
         Ok(Arc::clone(view))
     }

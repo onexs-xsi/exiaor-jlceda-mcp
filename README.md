@@ -107,6 +107,7 @@ $projectName = Read-Host '输入已打开的完整工程名'
 cargo run --locked -- find "原理图" --channel cli --access read --limit 3
 cargo run --locked -- schema schematic.page
 cargo run --locked -- schema schematic.preview --kind add_wire
+cargo run --locked -- schema pcb.export --kind pick_place_xlsx
 '{}' | cargo run --locked -- read server.info --stdin
 $projectName = Read-Host '输入已打开的完整工程名'
 @{project=$projectName; view='summary'} | ConvertTo-Json -Compress | cargo run --locked -- read schematic.page --stdin
@@ -155,12 +156,11 @@ $projectName = Read-Host '输入已打开的完整工程名'
 若 `eda_write` 返回回执但未能核实写入结果，MCP 会标记 `isError:true`，并在 `structuredContent` 中保留回执、`warning` 和错误码 `write_unverified`。操作可能已生效，切勿自动重放。请先核对原目标和回执。读取 `operation.status` 成功时，`state:"unknown"` 仅表示原操作结果未明，查询本身仍然成功。
 
 - 查看 MCP 程序自身的名称、版本、提交标记和构建选项可直接调用 `eda_read`，参数为 `{"id":"server.info"}`。其中 `desktop` 表示是否包含 Windows 中控台，不代表 WebView2 或 EDA 正在运行。
-- 查询本次连接成功用过的能力可调用 `eda_find`，参数为 `{"recent":true}`。结果按最近使用时间倒序排列，同一 ID 仅出现一次。
-- 参数定义按需生成并在进程内复用。用 `{"recent":true}` 查看本连接成功用过的能力 ID。支持单项操作的工具还会返回上次成功的 `kind`，可以直接交给 `eda_schema` 查看该动作。加上查询词时按本次查询选择动作。每个能力只保留一项，失败不替换成功记录。
+- 用 `eda_find` 查询 `{"recent":true}` 可查看本次连接成功执行的能力，按最近使用时间倒序排列。每个 ID 只保留最近一次成功的操作或格式，失败不替换成功记录。若有 `kind`，可将它与 `id` 一起交给 `eda_schema`。加上查询词时按本次查询选择操作或格式。参数定义按需生成并在进程内复用。
 - 最近使用的列表会返回当前连接的 `recent_revision`。翻页时保留相同筛选条件，把它和 `next_offset` 对应的 `offset` 一起传回。顺序或最近成功的动作已改变、服务已重连时，会返回 `stale_recent`。清除标记，从 `offset:0` 重查即可。中控台会提示并回到第一页。省略标记时按当下顺序读取，普通搜索无需标记。
 - 近期记录不保存工程、路径、请求内容、计划号或执行结果。重新打开时请核对当前目标并重新提供参数。连接结束后清空。中控台有独立会话，单次终端命令不会跨进程共享近期记录。
 
-已知字段名时，可以直接搜索 `project_id` 查工程身份、`device_id` 查器件、`plan_id` 查本机操作状态。搜索 `place component preview` 可聚焦放置操作，`new project` 可找到创建文件工程的预览和写入。遇到 `wrong_tool`，按消息提示核对读写入口。遇到 `unknown_kind`，只需更正当前能力的操作名，或省略 `kind` 查看这一项的完整参数。
+已知字段名时，可以直接搜索 `project_id` 查工程身份、`device_id` 查器件、`plan_id` 查本机操作状态。搜索 `place component preview` 可聚焦放置操作，`new project` 可找到创建文件工程的预览和写入。遇到 `wrong_tool`，按消息提示核对读写入口。遇到 `unknown_kind`，请核对当前能力的操作名或格式名，或省略 `kind` 查看这一项的完整参数。
 
 搜索支持用空格分隔多个关键词。可用 `channel` 将结果限定在本机服务（`local`）、桌面 EDA（`cli`）或目录工程（`file`）。可用 `access` 限定 `read` 或 `write`。每项包含调用入口 `tool`、渠道、ID 和摘要，完整参数只在查看具体能力时生成。默认返回 5 项，可设 `limit` 为 1 到 25。将非空的 `next_offset` 传给下次查询的 `offset` 可继续查看。过滤与分页也适用于最近使用列表。
 
@@ -179,6 +179,18 @@ $projectName = Read-Host '输入已打开的完整工程名'
 ```
 
 返回的参数定义保留工程、图页、保存选项和 `change.kind="drawing"`，`change.edit` 仅展开 `add_wire`。查询 `schematic.apply` 时还会保留预览返回的 `request` 和 `plan_id`。查询参数 `kind` 只控制说明范围，执行时仍按 `inputSchema` 给出完整的 `args`。省略它可查看该能力的全部参数。查询说明不会执行操作或改变最近使用记录。
+
+### 按导出格式查参数
+
+`pcb.export`、`schematic.export`、`file.export` 和 `schematic.report` 可按格式查询，无需枚举全部工具。以 PCB 贴片坐标工作簿为例，用 `eda_find` 查 `{"query":"pick_place_xlsx"}`。匹配项中的 `"selector":"format"` 表示 `kind` 对应实际的 `format` 值。只把 `id` 和 `kind` 传给 `eda_schema`。
+
+```json
+{"id":"pcb.export","kind":"pick_place_xlsx"}
+```
+
+返回的说明也带有 `"selector":"format"`，只将 `format` 的候选值缩小到这一项，保留目标、输出路径、适用的保存确认和其他约束。实际导出时用 `eda_write`，在 `args` 中填 `"format":"pick_place_xlsx"` 及其余必需参数，不传 `kind` 或 `selector`。此格式按 mm 请求，工作簿结构校验不能证明坐标单位或原点。
+
+同理，查询原理图 PDF 可直接向 `eda_schema` 传 `{"id":"schematic.export","kind":"pdf"}`。实际导出可能保存待处理的编辑，须先核对 `editor.save_scope` 并确认受影响的标签，再将 `scope_id` 作为 `args.confirmed_scope` 与 `args.format="pdf"` 一起提交。
 
 ## 独立读取 .eprj3 目录工程
 

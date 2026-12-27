@@ -7,6 +7,23 @@ const {
 } = require('./tools.js');
 
 // Synthetic inputs and local scripts only. No host or transport.
+test('a format selected in discovery fills format only and retains the required destination', () => {
+  const id='pcb.export',kind='pick_place_xlsx';
+  const info={id,tool:'eda_write',channel:'cli',kind,selector:'format',inputSchema:{
+    type:'object',required:['format','output'],properties:{
+      format:{oneOf:[{type:'string',const:kind}]},output:{type:'string'}
+    }
+  }};
+  const {active,args,kinds}=prepare(id,kind,undefined,info,{}, {});
+  assert.deepEqual(args,{format:kind});
+  assert.deepEqual(kinds,[kind]);
+  assert.throws(()=>validateArgs(active,args),/output/);
+  validateArgs(active,{...args,output:'new.xlsx'});
+  assert.throws(()=>validateArgs(active,{format:'pick_place_csv',output:'new.csv'}),/不一致/);
+  assert.throws(()=>prepare(id,kind,undefined,info,{format:'pick_place_csv'},{}),/不一致/);
+  assert.throws(()=>prepare(id,kind,undefined,{...info,selector:'kind'},{},{}),/不一致/);
+});
+
 test('a wiring action switch carries only its source and exact sheet together', () => {
   const args = {path:'local', document_id:'p', output_dir:'copy', plan_id:'old',
     change:{kind:'rename_net', wire_id:'w', old_net:'a', new_net:'b'}};

@@ -78,7 +78,7 @@ fn default_limit() -> u32 {
 pub(crate) struct Lookup {
     /// Exact capability ID.
     id: String,
-    /// Optional exact operation from an eda_find result. Keeps outer request fields.
+    /// Exact operation or format from eda_find. When selector is format, execute with args.format, not args.kind.
     kind: Option<String>,
 }
 
@@ -105,6 +105,15 @@ fn unknown_id() -> CallToolResult {
 
 fn unknown_kind(cap: &Capability) -> CallToolResult {
     let kinds = cap.operation_kinds();
+    if cap.selects_format() {
+        return failure(
+            "unknown_kind",
+            &format!(
+                "Omit kind or choose one format: {}. Execute with args.format.",
+                kinds.join(", ")
+            ),
+        );
+    }
     if kinds.is_empty() {
         return failure(
             "unknown_kind",
@@ -115,6 +124,13 @@ fn unknown_kind(cap: &Capability) -> CallToolResult {
         "unknown_kind",
         &format!("Omit kind or choose one of: {}.", kinds.join(", ")),
     )
+}
+
+fn describe_selection(info: &mut Value, cap: &Capability, kind: &str) {
+    info["kind"] = json!(kind);
+    if cap.selects_format() {
+        info["selector"] = json!("format");
+    }
 }
 
 #[tool_router]
@@ -183,7 +199,7 @@ impl Server {
                     cap.matching_kind(&query)
                 };
                 if let Some(kind) = kind {
-                    info["kind"] = json!(kind);
+                    describe_selection(&mut info, cap, kind);
                 }
                 info
             })
@@ -199,7 +215,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Describe one capability, its execution tool, args schema and returned fields. Set kind for just one operation and its required wrappers. Does not execute it.",
+        description = "Describe one capability, its tool, arguments and returned fields. Pass kind to focus on one operation or format while keeping required wrappers. Does not execute it.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     pub(crate) fn eda_schema(
@@ -219,7 +235,7 @@ impl Server {
                 Err(e) if e.code == "unknown_kind" => return unknown_kind(cap),
                 Err(e) => return failure(e.code, e.message),
             };
-            info["kind"] = json!(kind);
+            describe_selection(&mut info, cap, &kind);
             focused
         } else {
             cap.schema.clone()
@@ -257,6 +273,13 @@ impl Server {
 // Accept only exact static action names at known discriminator locations.
 // The catalog tests check the allowlist against every focusable schema branch.
 fn operation(cap: &Capability, args: &Value) -> Option<&'static str> {
+    if cap.selects_format() {
+        let requested = args.get("format")?.as_str()?;
+        return cap
+            .operation_kinds()
+            .into_iter()
+            .find(|&name| name == requested);
+    }
     let input = match cap.access {
         Access::Read => args,
         Access::Write if matches!(cap.id, "editor.navigate" | "editor.view") => args,
@@ -406,6 +429,45 @@ impl ServerHandler for Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remembered_formats_are_known_top_level_values_and_only_follow_success() {
+        let server = Server::default();
+        for (id, fmt) in [
+            ("pcb.export", "pick_place_xlsx"),
+            ("schematic.export", "pdf"),
+            ("file.export", "materials_csv"),
+            ("schematic.report", "html"),
+        ] {
+            let cap = lookup(id).unwrap();
+            let kind = operation(cap, &json!({"format":fmt}));
+            assert_eq!(kind, Some(fmt));
+            for wrong in [
+                json!({"format":"PRIVATE_INPUT"}),
+                json!({"kind":fmt}),
+                json!({"request":{"format":fmt}}),
+            ] {
+                assert!(operation(cap, &wrong).is_none());
+            }
+            let _ = server.respond(cap, kind, json!({"readback_verified":true}));
+            let recent = server.eda_find(Parameters(
+                serde_json::from_value(json!({"recent":true})).unwrap(),
+            ));
+            let items = &recent.structured_content.unwrap()["items"][0];
+            assert_eq!(items["id"], id);
+            assert_eq!(items["kind"], fmt);
+            assert_eq!(items["selector"], "format");
+            let focused = server.eda_schema(Parameters(Lookup {
+                id: id.to_owned(),
+                kind: Some(fmt.to_owned()),
+            }));
+            let result = focused.structured_content.unwrap();
+            assert_eq!(result["selector"], "format");
+            assert_eq!(result["kind"], fmt);
+            assert!(result["inputSchema"]["properties"].get("format").is_some());
+            assert!(result["inputSchema"]["properties"].get("kind").is_none());
+        }
+    }
 
     #[test]
     fn uncertain_writes_keep_evidence_without_becoming_successful_recent_calls() {
