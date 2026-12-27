@@ -412,7 +412,7 @@
         (guarded?!hash(s.confirmed_scope) || s.confirmed_scope!==v.save_scope?.scope_id ||
          s.page_id!==v.save_scope?.active?.id : s.confirmed_scope!=null || v.save_scope!==null)) return null;
     if(report)return true;
-    rows.push(['导出范围',scope==='page'?'指定图页':scope==='schematic'?'原理图上下文，目录共 '+v.page_ids.length+' 页':'编辑器默认范围'],
+    rows.push(['接口请求范围',scope==='page'?'指定图页':scope==='schematic'?'原理图上下文，目录共 '+v.page_ids.length+' 页':'编辑器默认范围'],
       ['原理图标识',v.schematic_id],['导出前后','活动图页源内容与目录一致']);
     if (f==='pdf') rows.push(['PDF 结构','文件头、交叉引用及结束标记']);
     if (f==='xlsx') rows.push(['工作表',c.worksheets],['完整性检查','工作簿、工作表关联及包内校验']);
@@ -420,7 +420,7 @@
     if (f==='json') rows.push(['网表器件数',c.components]);
     if (guarded) rows.push(['原生保存','已确认范围，是否触发保存未知']);
     return (parent?'原生物料表或网表可能包含同一原理图的其他图页。':'请核对图面范围。')+
-      '文件已读回，未核验全部图页及器件的覆盖情况。'+(guarded?'编辑器可能同时保存待处理改动。':'');
+      '文件已读回，未核验全部图页及器件的覆盖情况。'+(guarded?'编辑器可能同时保存待处理改动。':'宿主是否另行保存未知。');
   }
 
   function reportOutcome(v,s) {
@@ -574,10 +574,29 @@
       return answer('导出文件未发布',rows,'没有可用于本次导出的图页。请核对文档、冲突状态及图页坐标轴。','warn');
     if (id==='file.export' && e.code==='unsafe_csv_identity' && s.format==='materials_csv')
       return answer('物料明细未发布',rows,'无法原样保留图页、组件或源文件标识，请核对原始记录。','warn');
-    if (['schematic.export','schematic.report'].includes(id) && ['save_scope_required','save_scope_changed'].includes(e.code))
-      return answer('请重新核对原生保存范围',rows,'先读取目标图页的保存范围，核对关联标签后带入范围标识。','neutral');
-    if (['schematic.export','schematic.report'].includes(id) && ['unexpected_format','export_revision_changed','drawing_archive','export_context_unavailable','invalid_netlist','report_too_large','unsupported_export'].includes(e.code))
-      return answer('原理图文件未发布',rows,'请核对原生格式、导出范围和当前文档。原生接口可能已保存改动。','warn');
+    if (['schematic.export','schematic.report'].includes(id)) {
+      const warning='原生接口可能已保存待处理修改。文件校验不能证明宿主保存结果，请先核对编辑器再决定是否重试。';
+      if (['save_scope_required','save_scope_changed'].includes(e.code))
+        return answer('请重新核对原生保存范围',rows,'先读取目标图页的保存范围，核对关联标签后带入范围标识。','neutral');
+      if (e.code==='verify_failed')
+        return answer('文件已发布，读回未通过',rows,'请先在请求位置检查文件内容。'+warning,'warn');
+      if (e.code==='output_exists')
+        return answer('输出位置已存在',rows,'本次未覆盖目标。若导出过程中出现同名文件，请核对编辑器中的修改及保存状态。','warn');
+      if (['write_failed','invalid_output'].includes(e.code))
+        return answer('未完成文件发布',rows,'检查目标目录、扩展名及权限。若已调用原生导出，请另查宿主的保存状态。','warn');
+      if (['cli_failed','cli_timeout','target_mismatch','invalid_reply'].includes(e.code))
+        return answer('未取得可核实的导出结果',rows,'未发布本次文件。请核对目标窗口和编辑器状态。若原生调用已开始，保存结果仍待核实。','warn');
+      if (['export_context_unavailable','export_unsupported'].includes(e.code))
+        return answer('未调用原生导出接口',rows,'请核对当前图页、父原理图和宿主支持的导出接口。','neutral');
+      if (['unexpected_format','export_revision_changed','drawing_archive','invalid_netlist',
+          'report_too_large','export_failed','no_file','too_large'].includes(e.code))
+        return answer('原理图文件未发布',rows,({
+          export_revision_changed:'导出时身份、图页清单、源内容或确认范围发生变化。',
+          no_file:'未取得可用的原生文件。',too_large:'原生文件超过 10 MiB。',report_too_large:'报告超出大小限制。',
+          drawing_archive:'收到压缩包，不能作为单张图纸发布。',export_failed:'原生导出接口未能完成生成。',
+          unexpected_format:'文件字节不符合所选格式。',invalid_netlist:'未能核实原生网表记录。'
+        })[e.code]+warning,'warn');
+    }
     if (e.code==='no_file' && exporting && id!=='file.export')
       return answer('桌面编辑器未生成导出文件',rows,'本次调用未收到可发布的文件。','neutral');
     if (id==='pcb.export' && ['unexpected_format','export_revision_changed','gerber_settings_mismatch','gerber_unit_mismatch',

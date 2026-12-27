@@ -150,7 +150,7 @@ pub struct Export {
 
 const UNEXPECTED: Problem = Problem {
     code: "unexpected_format",
-    message: "Native output did not pass format checks. No file was published. A confirmed native save may already have occurred.",
+    message: "Native bytes were missing or inconsistent with the requested format. No file published. The editor may have saved pending edits. Check before retrying.",
 };
 
 fn issue(reason: &str) -> Problem {
@@ -174,24 +174,62 @@ fn issue(reason: &str) -> Problem {
         ),
         "export_failed" => (
             "export_failed",
-            "Native export failed. Check the active documents before retrying. A confirmed native save may already have occurred.",
+            "Native export failed. No file published. The editor may have saved pending edits. Check the affected documents before retrying.",
         ),
         "drawing_archive" => (
             "drawing_archive",
-            "The native output was an archive, not a single drawing. No file was published. Check pending edits and consider explicit page scope.",
+            "The host returned an archive where a single drawing was required. No file published. Check pending edits for a possible native save before considering page scope.",
         ),
         "no_file" => (
             "no_file",
-            "The desktop did not generate a nonempty file. A confirmed native save may already have occurred.",
+            "The host returned no usable file. No file published. Check the editor for a possible native save before retrying.",
         ),
         "too_large" => (
             "too_large",
-            "Native file exceeds the 10 MiB export limit. A confirmed native save may already have occurred.",
+            "Native file exceeds the 10 MiB export limit. No file published. Check the editor for a possible native save before reducing the scope.",
         ),
         "invalid_file" => return UNEXPECTED,
         _ => return page_error(reason),
     };
     Problem { code, message }
+}
+
+// Only call this for the export invocation itself. An unbound reply must
+// not be interpreted as evidence of a particular page, file or save.
+fn transport_failure(err: editor::InvocationFailure) -> Problem {
+    let message = match err.stage {
+        editor::TransportStage::NotAttempted => return err.problem,
+        editor::TransportStage::NoConfirmedReply => {
+            "Desktop export invocation started without a verifiable reply. No file published. Check the editor for a possible native save before retrying."
+        }
+        editor::TransportStage::ReplyUnbound => {
+            "The desktop reply could not be bound to the requested target. No file published. Check the active project and pending edits for a possible native save before retrying."
+        }
+    };
+    Problem {
+        message,
+        ..err.problem
+    }
+}
+
+// Retain the existing machine-readable output codes. A failed readback needs
+// a different next step from a refusal to publish to an occupied name.
+pub(crate) fn publication_failure(problem: Problem) -> Problem {
+    let message = match problem.code {
+        "output_exists" => {
+            "The destination became occupied after native export. No overwrite attempted. Check the editor for a possible save before selecting another path."
+        }
+        "invalid_output" => {
+            "The output location changed or became invalid after native export. No file published. Check the editor for a possible save before retrying."
+        }
+        "verify_failed" => {
+            "The output was published after native export but readback failed. Inspect the destination and check the editor for a possible save. Do not replay this call."
+        }
+        _ => {
+            "Publication failed after native export. Check permissions, space, destination and possible editor save before retrying."
+        }
+    };
+    Problem { message, ..problem }
 }
 
 impl Destination {
@@ -232,6 +270,16 @@ impl Export {
     fn validate(&self) -> Result<Plan, Problem> {
         self.destination.validate()?;
         let plan = self.format.plan(self.scope)?;
+        if self.confirmed_scope.as_ref().is_some_and(|id| {
+            id.len() != 64
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        }) {
+            return Err(invalid(
+                "Use the exact lowercase scope_id from editor.save_scope.",
+            ));
+        }
         if plan.guarded() && self.confirmed_scope.is_none() {
             return Err(Problem {
                 code: "save_scope_required",
@@ -306,19 +354,24 @@ impl Export {
         } else {
             None
         };
-        let (info,data)=editor::invoke_bound(
+        let (info,data)=editor::invoke_evidenced(
             &target,
             EXPORT,
             json!({"page_id":origin.page_id,"schematic_id":origin.schematic_id,"scope":plan.scope,
                 "format":self.format,"max_bytes":MAX_BYTES,"save_binding":snapshot.as_ref().map(|s|&s.binding)}),
             snapshot.as_ref().map(|s|&s.info),
-        ).await?;
-        let page_ids = self.verify_scope(plan, &data)?;
+        ).await.map_err(transport_failure)?;
+        let page_ids = self.verify_scope(plan, &data).map_err(|err| {
+            if err==INVALID_REPLY { UNEXPECTED }
+            else if err==editor::CHANGED {
+                Problem { message: "Could not bind the returned file to this page and parent. No file published. Check the editor for a possible native save before retrying.", ..err }
+            } else { err }
+        })?;
         let bytes = STANDARD
-            .decode(data["encoded"].as_str().ok_or(INVALID_REPLY)?)
-            .map_err(|_| INVALID_REPLY)?;
+            .decode(data["encoded"].as_str().ok_or(UNEXPECTED)?)
+            .map_err(|_| UNEXPECTED)?;
         if data["size"] != bytes.len() || bytes.len() > MAX_BYTES || bytes.is_empty() {
-            return Err(INVALID_REPLY);
+            return Err(UNEXPECTED);
         }
         let check = self
             .format
@@ -344,7 +397,7 @@ impl Action for Export {
         let path = outputs::check_file(output, self.format.extension())?;
         let _lock = crate::state::project_lock(&self.destination.project_id)?;
         let (bytes, result) = self.capture(&plan).await?;
-        publish(output, &path, self.format.extension(), &bytes, result)
+        publish(output, &path, self.format.extension(), &bytes, result).map_err(publication_failure)
     }
 }
 

@@ -173,16 +173,16 @@ fn decode(bytes: &[u8]) -> Result<Value, Problem> {
 /// dispatch. A parsed but unbound reply cannot establish a host outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
-enum TransportStage {
+pub(crate) enum TransportStage {
     NotAttempted,
     NoConfirmedReply,
     ReplyUnbound,
 }
 
 #[derive(Debug)]
-struct InvocationFailure {
-    problem: Problem,
-    stage: TransportStage,
+pub(crate) struct InvocationFailure {
+    pub(crate) problem: Problem,
+    pub(crate) stage: TransportStage,
 }
 
 async fn run(
@@ -306,7 +306,7 @@ pub async fn invoke_bound(
 
 // The stage lives outside the timed future so a timeout during the final
 // session check retains evidence of a reply but never the untrusted data.
-async fn invoke_evidenced(
+pub(crate) async fn invoke_evidenced(
     target: &Target,
     script: &'static str,
     input: Value,

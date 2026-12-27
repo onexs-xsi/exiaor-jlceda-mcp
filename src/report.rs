@@ -21,11 +21,11 @@ use crate::{
 
 const INVALID: Problem = Problem {
     code: "invalid_netlist",
-    message: "Cannot verify the native component records. No report published. The editor may already have saved pending changes.",
+    message: "The host returned an unrecognized netlist. No report published. Check the editor for a possible native save before retrying.",
 };
 const TOO_LARGE: Problem = Problem {
     code: "report_too_large",
-    message: "The report exceeds its 32 MiB limit. No report published. The editor may already have saved pending changes.",
+    message: "The report exceeds the 32 MiB limit. No report published. Check the editor for a possible native save before reducing the report.",
 };
 const LIMIT: usize = 32 * 1024 * 1024;
 
@@ -205,5 +205,6 @@ impl Action for Report {
         let (native, mut receipt) = self.destination.netlist(self.confirmed_scope).await?;
         let report = generate(&native, &mut receipt, &self.expected, self.format)?;
         export::publish(&output, &path, extension, &report, receipt)
+            .map_err(export::publication_failure)
     }
 }

@@ -85,15 +85,15 @@ fn workbook(bytes: &[u8], proof: &Value) -> Option<Value> {
     )
 }
 
-// Preserve custom native BOM layouts with unfamiliar column titles. Never
-// describe a text-only check as a successful row or component comparison.
-fn csv(bytes: &[u8]) -> Option<Value> {
-    if let Some(v) = bom_csv(bytes) {
-        return Some(v);
-    }
-    let encoding = if bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"\xfe\xff") {
+// Decode for inspection only. Publish the exact original bytes.
+fn text(bytes: &[u8]) -> Option<(&'static str, std::borrow::Cow<'_, str>)> {
+    use std::borrow::Cow;
+    if bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"\xfe\xff") {
         let little = bytes[0] == 0xff;
         let (words, tail) = bytes[2..].as_chunks::<2>();
+        if !tail.is_empty() {
+            return None;
+        }
         let units = words.iter().copied().map(|w| {
             if little {
                 u16::from_le_bytes(w)
@@ -101,21 +101,100 @@ fn csv(bytes: &[u8]) -> Option<Value> {
                 u16::from_be_bytes(w)
             }
         });
-        if words.is_empty()
-            || !tail.is_empty()
-            || char::decode_utf16(units).any(|c| !c.is_ok_and(|ch| ch != '\0'))
-        {
+        let value = char::decode_utf16(units)
+            .collect::<Result<String, _>>()
+            .ok()?;
+        return Some((
+            if little { "utf-16le" } else { "utf-16be" },
+            Cow::Owned(value),
+        ));
+    }
+    let utf8 = std::str::from_utf8(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)).ok()?;
+    Some(("utf-8", Cow::Borrowed(utf8)))
+}
+
+// Skip the XML declaration, comments and processing instructions. No XML
+// entities are resolved and no external resource is opened.
+fn skip_misc(mut doc: &str) -> Option<&str> {
+    loop {
+        doc = doc.trim_start();
+        doc = if let Some(comment) = doc.strip_prefix("<!--") {
+            comment.split_once("-->")?.1
+        } else if let Some(instruction) = doc.strip_prefix("<?") {
+            instruction.split_once("?>")?.1
+        } else {
+            return Some(doc);
+        }
+    }
+}
+
+fn root(mut doc: &str) -> Option<&str> {
+    doc = skip_misc(doc)?;
+    // Account for quoted system identifiers and internal DTD declarations.
+    if let Some(decl) = doc.strip_prefix("<!DOCTYPE") {
+        let mut quote = None;
+        let mut subset = false;
+        for (i, ch) in decl.char_indices() {
+            if quote == Some(ch) {
+                quote = None;
+            } else if quote.is_none() {
+                match ch {
+                    '"' | '\'' => quote = Some(ch),
+                    '[' => subset = true,
+                    ']' => subset = false,
+                    '>' if !subset => return skip_misc(&decl[i + 1..]),
+                    _ => {}
+                }
+            }
+        }
+        return None;
+    }
+    Some(doc)
+}
+
+fn svg(bytes: &[u8]) -> Option<Value> {
+    let (_, text) = text(bytes)?;
+    let rest = root(&text)?.strip_prefix("<svg")?;
+    if !rest.starts_with(['>', ' ', '\t', '\n', '\r']) || text.contains('\0') {
+        return None;
+    }
+    let (drawing, tail) = rest.rsplit_once("</svg")?;
+    if !drawing.contains('>') || !skip_misc(tail.trim_start().strip_prefix('>')?)?.is_empty() {
+        return None;
+    }
+    Some(json!({"check":"svg_tags","rendering_checked":false}))
+}
+
+// Preserve custom native BOM layouts with unfamiliar column titles. Never
+// describe a text-only check as a successful row or component comparison.
+fn csv(bytes: &[u8]) -> Option<Value> {
+    if let Some(v) = bom_csv(bytes) {
+        return Some(v);
+    }
+    let (encoding, decoded) = text(bytes)?;
+    let raw = decoded.trim();
+    if raw.is_empty() || raw.contains('\0') {
+        return None;
+    }
+    // Do not pass an editor error page or a complete JSON artifact through
+    // the permissive custom-header path just because the encoding is valid.
+    if raw.starts_with(['{', '[']) && serde_json::from_str::<serde::de::IgnoredAny>(raw).is_ok()
+        || raw.starts_with("%PDF-") && raw.ends_with("%%EOF")
+    {
+        return None;
+    }
+    if raw.starts_with('<')
+        && let Some(doc) = root(raw)
+    {
+        let is_root = |name: &str| {
+            doc.get(..name.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(name))
+                && doc[name.len()..].starts_with(['>', ' ', '\t', '\n', '\r'])
+        };
+        if is_root("<html") || is_root("<svg") || is_root("<body") {
             return None;
         }
-        if little { "utf-16le" } else { "utf-16be" }
-    } else {
-        let text =
-            std::str::from_utf8(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)).ok()?;
-        if text.trim().is_empty() || text.contains('\0') {
-            return None;
-        }
-        "utf-8"
-    };
+    }
     Some(
         json!({"check":"text_encoding_only","encoding":encoding,"all_records_parsed":false,
         "component_inventory_compared":false}),
@@ -133,14 +212,7 @@ impl Format {
                 info["check"] = json!("png_structure_and_chunk_checksums");
                 Some(info)
             }
-            Self::Svg => {
-                let text = std::str::from_utf8(bytes).ok()?.trim_end();
-                let (_, rest) = text.split_once("<svg")?;
-                if !rest.starts_with(['>', ' ', '\t', '\n', '\r']) || !text.ends_with("</svg>") {
-                    return None;
-                }
-                Some(json!({"check":"svg_tags","rendering_checked":false}))
-            }
+            Self::Svg => svg(bytes),
             Self::Json => {
                 let Unique(doc) =
                     serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))

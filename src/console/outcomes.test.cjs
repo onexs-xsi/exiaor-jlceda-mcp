@@ -140,7 +140,7 @@ test("local exports expose omitted pages, native CSVs distinguish requested and 
     source_stability:{body_equal:true,canonical_header_equal:true,inventory_equal:true},
     format_check:{check:"text_encoding_only",encoding:"UTF-8"},save_scope:null,
     save_effect:{confirmation_required:false,explicit_save_requested:false,host_saved:null,other_sources_verified:false}};
-  show("schematic.export",schematic,{...request,page_id:"p",format:"csv"},["其他图页"]);
+  show("schematic.export",schematic,{...request,page_id:"p",format:"csv"},["其他图页","宿主是否另行保存未知"]);
   show("schematic.export",{...schematic,format:"gerber_zip"},{...request,page_id:"p",format:"gerber_zip"},null);
 });
 test("PADS 回执按请求绑定窗口、PCB 与新文件，分别展示 UTF-8、原生标头、观察时间及声明范围",()=>{
@@ -228,6 +228,17 @@ test("error summaries follow the dispatched capability and actual Rust or bridge
   show("pcb.apply",err("busy"),req,null);
   show("file.design",err("output_unverified"),apply({project:{output_dir:drive+"\\new"}}),["可能已创建"]);
   show("file.export",err("verify_failed"),local,["已发布，读回未通过"]);
+  const drawing={...editor,page_id:"p",output:drive+"\\out\\电源.pdf",format:"pdf"};
+  const report={...drawing,format:"html",output:drive+"\\out\\电源.html"};
+  for(const c of ["no_file","export_failed","drawing_archive","unexpected_format","too_large","export_revision_changed"])
+    show("schematic.export",err(c),drawing,["原理图文件未发布","可能已保存","不能证明宿主保存"]);
+  show("schematic.report",err("invalid_netlist"),report,["未能核实原生网表","可能已保存"]);
+  show("schematic.report",err("verify_failed"),report,["文件已发布","读回未通过","可能已保存"]);
+  show("schematic.export",err("export_unsupported"),drawing,["未调用原生导出接口"]);
+  show("schematic.export",err("cli_timeout"),drawing,["未取得可核实","保存结果仍待核实"]);
+  show("schematic.export",err("output_exists"),drawing,["未覆盖目标","保存状态"]);
+  show("schematic.export",err("invalid_output"),drawing,["检查目标目录","宿主的保存状态"]);
+  show("schematic.export",err("export_failed",{notSent:true}),drawing,null);
   show("pcb.export",err("no_file"),pcb,["未生成导出文件"]);
   show("file.export",err("no_file"),local,null);
   show("file.export",err("unsafe_csv_identity"),local,["物料明细未发布","图页、组件或源文件标识"]);

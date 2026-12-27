@@ -41,7 +41,7 @@ function scene(format="pdf",scope="page"){
         sch_ManufactureData:factory
     };
     const invoke=fn=>fn(eda,{input},"pr","Project","test");
-    return {calls,model,pages,tabs,input,factory,read:()=>invoke(run),confirm:async()=>{input.save_binding=await invoke(getBinding);}};
+    return {doc,calls,model,pages,tabs,input,factory,read:()=>invoke(run),confirm:async()=>{input.save_binding=await invoke(getBinding);}};
 }
 
 test("bound drawings use exactly the selected scope and reject unavailable APIs without fallback",async()=>{
@@ -99,6 +99,32 @@ test("native default drawings, BOM and changed inventories are not mislabelled",
     changed.model.onExport=()=>{changed.model.body+="\n";};
     assert.equal((await changed.read()).issue,"export_revision_changed");
     assert.equal(changed.calls.length,1);
+});
+
+test("post-generator byte failures and active-tab drift stay distinct from preflight refusals",async()=>{
+    for(const file of [
+        {size:3,arrayBuffer:async()=>{throw Error("private bytes");}},
+        {size:3,arrayBuffer:async()=>new ArrayBuffer(2)},
+        {size:3},
+    ]){
+        const f=scene("svg","page");
+        await f.confirm();
+        f.factory.getExportDocumentFile=async()=>file;
+        const got=await f.read();
+        assert.equal(got.issue,"invalid_file");
+        assert.equal(got.encoded,undefined);
+        assert.ok(!JSON.stringify(got).includes("private"));
+    }
+    const drift=scene("png","native");
+    drift.model.onExport=()=>{drift.doc.tabId="other-tab";};
+    const changed=await drift.read();
+    assert.equal(changed.issue,"export_revision_changed");
+    assert.equal(drift.calls.length,1);
+    assert.equal(changed.encoded,undefined);
+    const bom=scene("csv","schematic");
+    bom.model.bytes=Buffer.from("PK\x03\x04");
+    assert.equal((await bom.read()).issue,"invalid_file");
+    assert.equal(bom.calls.length,1);
 });
 
 function workbook(target="worksheets/sheet1.xml",method=8){
