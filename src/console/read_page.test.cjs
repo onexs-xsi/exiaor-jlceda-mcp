@@ -41,6 +41,29 @@ test('跨页索引续查固定父图、窗口、页标识和查询摘要',()=>{
   for(const patch of [{schematic_id:'other'},{target_page_id:'a'},{pin_number:'1'},{expected_snapshot:'a'.repeat(64)}])
     assert.equal(boundReadPage('schematic.index',{...args,...patch},v),null);
 });
+test('两侧可独立读取当前板、CSV 或 XLSX；续页只带回原选择和同一快照',()=>{
+  const id='pcb.assembly_compare',window_id='b'.repeat(64),snapshot_id='c'.repeat(64);
+  const csv={origin:'user_selected_csv',format:'csv',active_board_capture:false,sha256:'a'.repeat(64)};
+  const book={origin:'user_selected_xlsx',format:'xlsx',encoding:null,delimiter:null,active_board_capture:false,sha256:'d'.repeat(64)};
+  const local={...csv,origin:'native_active_pcb',active_board_capture:true};
+  for(const bom of [book,csv,local])for(const placement of [book,csv,local]){
+    const a={...editor,pcb_id:pcb.id,limit:1,designator:'R1'};
+    if(bom!==local)a['bom_'+bom.format]='/测量/示例.'+bom.format.toUpperCase();
+    if(placement!==local)a['placement_'+placement.format]='/chosen/placement.'+placement.format;
+    const v=rows({designator:'R1'},{view:'items',pcb,editor:{...editor,window_id},snapshot_id,
+      source:{bom,placement},summary:{manufacturing_verified:false}});
+    check(id,a,v,{window_id,expected_snapshot:snapshot_id});
+    for(const patch of [{bom_csv:'/b.csv',bom_xlsx:'/b.xlsx'},{placement_csv:'/p.csv',placement_xlsx:'/p.xlsx'},
+        {placement_xlsx:' '},{bom_xlsx:'relative.xlsx'},{bom_xlsx:'/tmp/wrong.csv'},{window_id:snapshot_id}])
+      assert.equal(boundReadPage(id,{...a,...patch},v),null);
+    for(const patch of [{format:'png'},{sha256:'bad'},{active_board_capture:bom!==local},
+        {origin:bom===book?'user_selected_csv':'user_selected_xlsx'},...(bom===book?[{encoding:'utf-8'},{delimiter:'tab'},{format:undefined}]:[])]){
+      const altered={...v,source:{bom:{...bom,...patch},placement}};
+      assert.equal(boundReadPage(id,a,altered),null);
+    }
+  }
+});
+
 const rows = (row, extra={}) => ({ items:[row], total:3, offset:0, next_offset:1, ...extra });
 function check(id, args, result, extra={}) {
   const snapshot = structuredClone(args);

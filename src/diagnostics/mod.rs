@@ -163,6 +163,8 @@ fn classify(file: &str, line: u32) -> (Module, u16) {
         "pcb.rs"
         | "pcb/assembly.rs"
         | "pcb/assembly/table.rs"
+        | "pcb/assembly/package.rs"
+        | "pcb/assembly/workbook.rs"
         | "pcb/arrange.rs"
         | "pcb/workflow.rs"
         | "pcb/write.rs"

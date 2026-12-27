@@ -122,7 +122,10 @@
     try { window.ipc.postMessage(message); } catch(e) {fileAnswer=null;reject(e);}
   });
   const pickFile=()=>pickPath('pick-file');
-  const pickOutput=ext=>['csv','xlsx','png','svg','pdf','json','html','zip','asc'].includes(ext)
+  const pickInput=ext=>['csv','xlsx'].includes(ext)
+    ? pickPath('pick-input:'+ext)
+    : Promise.reject(error('invalid_extension','请选择 CSV 或 XLSX 原生清单。'));
+  const pickOutput=ext=>['csv','xlsx','png','svg','pdf','json','html','zip','asc','step'].includes(ext)
     ? pickPath('pick-output:'+ext)
     : Promise.reject(error('invalid_extension','请选择支持的输出文件格式。'));
   window.receiveFile=result=>{
@@ -211,7 +214,7 @@
                   tools:window.renderTools,records:window.renderRecords,support:window.renderSupport}[id];
     render(page,ui,initial);
   }
-  const ui={call,preflight,icon,notify,confirm,go,pickFile,pickOutput,copyText,context,connect,disconnect,syncDirectory,invalidateDirectory,setFile,documents:()=>Array.isArray(documents?.items)?documents:null};
+  const ui={call,preflight,icon,notify,confirm,go,pickFile,pickInput,pickOutput,copyText,context,connect,disconnect,syncDirectory,invalidateDirectory,setFile,documents:()=>Array.isArray(documents?.items)?documents:null};
   function mount() {
     for (const [id,title,name,group] of nav) {
       if (group) $('nav').append(element('div','nav-group',group));

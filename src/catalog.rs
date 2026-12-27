@@ -1555,8 +1555,8 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::pcb::assembly::Inspect>(
             "pcb.assembly_compare",
             Channel::Cli,
-            "Compare active PCB component references, BOM and millimetre pick-and-place rows. Request native CSVs in memory or specify individual existing local CSVs. Identify missing or duplicate references, side conflicts, exclusions and unknowns. Continue with expected_snapshot. Does not verify external file origin, coordinate alignment, XLSX cells or assembly correctness. No edit or output files.",
-            "pcb assembly BOM CPL SMT pick and place csv inventory references compare 贴片表核对 装配对账 物料一致性 漏件 重复位号 错面 反面 比对贴片坐标 物料对账 板上有但清单没有 生产资料核对",
+            "Compare active PCB component references, BOM and millimetre pick-and-place rows. Request native CSVs in memory or select an existing native CSV or single-sheet XLSX independently for each table. Identify missing or duplicate references, side conflicts, exclusions and unknowns. Continue with expected_snapshot. Does not verify external file origin, coordinate alignment, rotation or assembly correctness. No edit or output files.",
+            "pcb assembly BOM CPL SMT pick and place csv xlsx excel workbook 核对已有Excel 装配表格核对 BOM贴片Excel核对 inventory references compare 贴片表核对 装配对账 物料一致性 漏件 重复位号 错面 反面 比对贴片坐标 物料对账 板上有但清单没有 生产资料核对",
             &[
                 "editor",
                 "pcb",

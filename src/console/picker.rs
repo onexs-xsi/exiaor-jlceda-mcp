@@ -1,4 +1,4 @@
-//! Return a selected path only. The exporting tool checks and creates the file.
+//! Return a selected path only. The receiving action validates files independently.
 use serde_json::{Value, json};
 use windows_sys::Win32::UI::Controls::Dialogs::{
     CommDlgExtendedError, GetOpenFileNameW, GetSaveFileNameW, OFN_DONTADDTORECENT,
@@ -6,25 +6,49 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
     OFN_NOTESTFILECREATE, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 
-pub(super) fn choose(owner: isize, output: Option<&str>) -> Value {
-    let (filter, title, flags) = match output {
-        None => (
+pub(super) enum Dialog {
+    Project,
+    Table(String),
+    Output(String),
+}
+
+pub(super) fn choose(owner: isize, request: Dialog) -> Value {
+    let (filter, title, flags) = match &request {
+        Dialog::Project => (
             super::wide("目录工程入口 (*.eprj3)\0*.eprj3\0"),
             super::wide("选择 .eprj3 工程入口"),
             OFN_FILEMUSTEXIST,
         ),
-        Some(ext @ ("csv" | "xlsx" | "png" | "svg" | "pdf" | "json" | "html" | "zip" | "asc")) => (
+        Dialog::Table(ext) if matches!(ext.as_str(), "csv" | "xlsx") => (
             super::wide(&format!(
                 "{} 文件 (*.{ext})\0*.{ext}\0",
                 ext.to_ascii_uppercase()
             )),
-            super::wide("选择新输出文件名（仅填入路径，不创建或覆盖文件）"),
-            // Suppress the common dialog's test-file creation as well.
-            OFN_NOTESTFILECREATE | OFN_HIDEREADONLY,
+            super::wide("选择已有的装配清单（只读）"),
+            OFN_FILEMUSTEXIST | OFN_HIDEREADONLY,
         ),
-        Some(_) => return Value::Null,
+        Dialog::Output(ext)
+            if matches!(
+                ext.as_str(),
+                "csv" | "xlsx" | "png" | "svg" | "pdf" | "json" | "html" | "zip" | "asc" | "step"
+            ) =>
+        {
+            (
+                super::wide(&format!(
+                    "{} 文件 (*.{ext})\0*.{ext}\0",
+                    ext.to_ascii_uppercase()
+                )),
+                super::wide("选择新输出文件名（仅填入路径，不创建或覆盖文件）"),
+                // Suppress the common dialog's test-file creation as well.
+                OFN_NOTESTFILECREATE | OFN_HIDEREADONLY,
+            )
+        }
+        _ => return Value::Null,
     };
-    let extension = output.map(super::wide);
+    let extension = match &request {
+        Dialog::Output(ext) => Some(super::wide(ext)),
+        _ => None,
+    };
     let mut path = vec![0u16; 32768];
     let mut dialog = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
@@ -44,7 +68,7 @@ pub(super) fn choose(owner: isize, output: Option<&str>) -> Value {
     // SAFETY: owner is the live main window. The input buffers are terminated,
     // the mutable output buffer matches nMaxFile, and the dialog is synchronous.
     let selected = unsafe {
-        if output.is_some() {
+        if extension.is_some() {
             GetSaveFileNameW(&mut dialog)
         } else {
             GetOpenFileNameW(&mut dialog)

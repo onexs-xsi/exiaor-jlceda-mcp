@@ -23,7 +23,7 @@
     'schematic.substitution': ['summary fields pins terminals contacts units', 'id device_id expected_part sub_part pin_number'],
     'pcb.inspect': ['summary layers outline components pads tracks arcs nets vias copper texts pad_links designators netlist net_objects rules component_bounds drawing', 'id layer net designator component_id expected_snapshot rule_type rule_name include_revision'],
     'pcb.audit': ['summary contacts groups unmatched edge_distances hole_distances', 'id net relation'],
-    'pcb.assembly_compare':['items summary','status designator bom_csv placement_csv expected_snapshot'],
+    'pcb.assembly_compare':['items summary','status designator bom_csv bom_xlsx placement_csv placement_xlsx expected_snapshot'],
     'operation.history': [null, 'project_id'],
     'file.inspect': ['documents profile files', 'doc_type document_id'],
     'file.verify': ['differences files', 'manifest_path manifest_sha256 expected_source_sha256'],
@@ -42,6 +42,29 @@
   const same = (value, observed) => text(value) && value === observed;
   const optional = (value, observed) => value == null || value === observed;
   const snapshot = s => hash(s?.sha256) && text(s.entry);
+
+  // The snapshot binds the original file bytes, paths and filters on the host.
+  // Retain the submitted paths locally and verify the evidence for each side.
+  function assemblySources(args, source) {
+    if(!object(source) || (args!=null && !object(args)))return false;
+    return ['bom','placement'].every(key=>{
+      const meta=source[key];
+      if(!object(meta))return false;
+      const xlsx=meta.origin==='user_selected_xlsx', native=meta.origin==='native_active_pcb';
+      if(!xlsx && !native && meta.origin!=='user_selected_csv')return false;
+      if(xlsx){
+        if(meta.format!=='xlsx' || meta.encoding!==null || meta.delimiter!==null)return false;
+      } else if(Object.hasOwn(meta,'format') && meta.format!=='csv')return false;
+      if(Object.hasOwn(meta,'active_board_capture') && meta.active_board_capture!==native)return false;
+      if(args==null)return true;
+      const csv=args[key+'_csv'],book=args[key+'_xlsx'];
+      if(csv!=null && book!=null || !hash(meta.sha256))return false;
+      if(native)return csv==null && book==null;
+      const chosen=xlsx?book:csv;
+      return text(chosen) && /^(?:[a-z]:[\\/]|\/(?!\/))/i.test(chosen) &&
+        chosen.toLowerCase().endsWith(xlsx?'.xlsx':'.csv');
+    });
+  }
 
   function fileMatches(id, a, v) {
     // Results identify file contents, but do not echo the absolute input path
@@ -233,8 +256,7 @@
         !hash(editor.window_id) || result.scope?.electrical_connectivity_verified!==false)) return null;
     if (id==='pcb.assembly_compare' && (!text(args.pcb_id)||!text(args.project_id)||!hash(editor.window_id)||
         result.summary?.manufacturing_verified!==false||
-        !['bom','placement'].every(k=>result.source?.[k]?.origin===(args[k+'_csv']==null?'native_active_pcb':'user_selected_csv') &&
-            hash(result.source[k].sha256))))return null;
+        !assemblySources(args,result.source)))return null;
     if (id==='project.documents' || id==='schematic.index' || id==='pcb.assembly_compare' ||
         id==='pcb.inspect' && ['pad_links','netlist','net_objects','rules','component_bounds'].includes(result.view)) {
       if (!hash(result.snapshot_id) || !optional(args.expected_snapshot,result.snapshot_id)) return null;
@@ -259,6 +281,6 @@
     return following;
   }
 
-  if (typeof window === 'undefined') module.exports = { boundReadPage };
-  else window.boundReadPage = boundReadPage;
+  if (typeof window === 'undefined') module.exports = { boundReadPage, assemblySources };
+  else Object.assign(window,{boundReadPage,assemblySources});
 })();

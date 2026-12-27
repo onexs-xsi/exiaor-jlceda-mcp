@@ -93,6 +93,21 @@ test('PCB 物料工作簿和测试点清单分别说明文件类型及核查边�
   assert.doesNotMatch(tip('schematic.export','output','bom_xlsx').label,/PCB/);
 });
 
+test('装配资料的两个来源分别说明互斥字段及工作表边界',()=>{
+  for(const [side,name] of [['bom','物料表'],['placement','贴片表']]){
+    for(const ext of ['csv','xlsx']){
+      const entry=tip('pcb.assembly_compare',side+'_'+ext);
+      assert.ok(entry.label.includes(name));
+      assert.match(entry.hint,/绝对路径.*3 MiB/);
+      assert.ok(entry.hint.includes(side+(ext==='csv'?'_xlsx':'_csv')));
+      if(ext==='xlsx')assert.match(entry.hint,/可见工作表.*公式/);
+      else assert.match(entry.hint,/留空.*当前 PCB/);
+    }
+  }
+  assert.match(tip('pcb.assembly_compare','placement_xlsx').hint,/毫米/);
+  assert.doesNotMatch(tip('pcb.export','output','bom_xlsx').hint,/互斥|可见工作表/);
+});
+
 test('nested file creation uses a directory while export requires a new file', () => {
   assert.deepEqual(tip('file.design', 'request.project.output_dir'), tip('file.create_preview', 'output_dir'));
   assert.match(tip('file.design_preview', 'page').hint, /图页列表/);

@@ -158,7 +158,7 @@ fn window_icon() -> Option<Icon> {
 enum EventMessage {
     Request(String),
     Response(Value),
-    Pick(Option<String>),
+    Pick(picker::Dialog),
 }
 
 // Never interpolate user data into executable JavaScript. Parse a quoted JSON
@@ -213,9 +213,11 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
         .with_ipc_handler(move |req| {
             let raw = req.into_body();
             let msg = if raw == "pick-file" {
-                EventMessage::Pick(None)
+                EventMessage::Pick(picker::Dialog::Project)
+            } else if let Some(ext) = raw.strip_prefix("pick-input:") {
+                EventMessage::Pick(picker::Dialog::Table(ext.to_owned()))
             } else if let Some(ext) = raw.strip_prefix("pick-output:") {
-                EventMessage::Pick(Some(ext.to_owned()))
+                EventMessage::Pick(picker::Dialog::Output(ext.to_owned()))
             } else {
                 EventMessage::Request(raw)
             };
@@ -264,8 +266,8 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             Event::UserEvent(EventMessage::Pick(_) | EventMessage::Request(_)) if closing => {}
-            Event::UserEvent(EventMessage::Pick(output)) => {
-                let result = picker::choose(window.hwnd(), output.as_deref());
+            Event::UserEvent(EventMessage::Pick(dialog)) => {
+                let result = picker::choose(window.hwnd(), dialog);
                 let _ = web.evaluate_script(&deliver("receiveFile", &result));
             }
             Event::UserEvent(EventMessage::Request(raw)) => match queue.submit(&raw) {

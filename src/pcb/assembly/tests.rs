@@ -110,7 +110,13 @@ fn rejects_cpl_supplied_as_bom_and_changed_local_input() {
         table_bytes(Some(&path), Some(old), &Value::Null),
         Err(STALE)
     );
-    assert!(input(&path.with_extension("xlsx")).is_err());
+    let sheet = path.with_extension("XLSX");
+    assert_eq!(selected(None, Some(&sheet)), Ok(Some(sheet.as_path())));
+    assert_eq!(selected(Some(&path), Some(&sheet)), Err(LOCAL));
+    assert_eq!(selected(Some(&sheet), None), Err(LOCAL));
+    assert_eq!(selected(None, Some(&path)), Err(LOCAL));
+    assert_eq!(selected(None, Some(Path::new("local.xlsx"))), Err(LOCAL));
+    assert!(workbook::rows(b"Designator,Qty\nB1,1").is_none());
 }
 
 #[test]

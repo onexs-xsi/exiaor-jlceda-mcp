@@ -1,7 +1,9 @@
 //! Compare placed board components with exact references observed in BOM and placement tables.
+mod package;
 mod table;
 #[cfg(test)]
 mod tests;
+mod workbook;
 
 use crate::{
     catalog::{Action, Outcome, Problem},
@@ -29,11 +31,15 @@ const SOURCE: Problem = Problem {
 };
 const TABLE: Problem = Problem {
     code: "assembly_table",
-    message: "A bounded native BOM or millimetre placement CSV with recognized columns and consistent records is required.",
+    message: "Use a native BOM or millimetre placement table with recognized columns and consistent records.",
 };
 const LOCAL: Problem = Problem {
     code: "assembly_input",
-    message: "Supply an existing absolute local .csv file (up to 3 MiB) with no redirected file or directory. XLSX cell comparison is unavailable.",
+    message: "Supply one matching absolute local .csv or .xlsx path per table (up to 3 MiB each). Do not use redirected files or directories.",
+};
+const WORKBOOK: Problem = Problem {
+    code: "assembly_workbook",
+    message: "Use an original, single-sheet BOM or pick-and-place XLSX without formulas or external relationships. The package, worksheet or expansion limit check failed.",
 };
 const STALE: Problem = Problem {
     code: "assembly_snapshot_changed",
@@ -76,10 +82,14 @@ pub struct Inspect {
     /// Optional window_id from editor.windows for this project.
     #[schemars(length(min = 64, max = 64), regex(pattern = "^[a-f0-9]{64}$"))]
     window_id: Option<String>,
-    /// Compare this existing local native BOM CSV instead of requesting it from the board.
+    /// Absolute path to an existing native BOM CSV, up to 3 MiB. Excludes bom_xlsx.
     bom_csv: Option<PathBuf>,
-    /// Compare this existing local native placement CSV instead of requesting it in mm from the board.
+    /// Absolute path to an original single-sheet BOM XLSX, up to 3 MiB. Excludes bom_csv.
+    bom_xlsx: Option<PathBuf>,
+    /// Absolute path to an existing millimetre placement CSV, up to 3 MiB. Excludes placement_xlsx.
     placement_csv: Option<PathBuf>,
+    /// Absolute path to an original single-sheet millimetre placement XLSX, up to 3 MiB. Excludes placement_csv.
+    placement_xlsx: Option<PathBuf>,
     #[serde(default)]
     view: View,
     /// Select rows by their primary status. All reasons remain on each row.
@@ -109,13 +119,27 @@ fn hash(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn input(path: &Path) -> Result<Vec<u8>, Problem> {
-    if !path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
+fn selected<'a>(
+    csv: Option<&'a Path>,
+    xlsx: Option<&'a Path>,
+) -> Result<Option<&'a Path>, Problem> {
+    let (path, ext) = match (csv, xlsx) {
+        (None, None) => return Ok(None),
+        (Some(path), None) => (path, "csv"),
+        (None, Some(path)) => (path, "xlsx"),
+        (Some(_), Some(_)) => return Err(LOCAL),
+    };
+    if !path.is_absolute()
+        || !path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case(ext))
     {
         return Err(LOCAL);
     }
+    Ok(Some(path))
+}
+
+fn input(path: &Path) -> Result<Vec<u8>, Problem> {
     let resolved = local::checked_leaf(path).map_err(|_| LOCAL)?;
     let size = resolved.symlink_metadata().map_err(|_| LOCAL)?.len();
     if size == 0 || size > MAX_BYTES as u64 || !local::regular_file(&resolved, size) {
@@ -179,8 +203,11 @@ impl Action for Inspect {
                 "Use exact project and board identities, item filters only in items view, and expected_snapshot for every continuation.",
             ));
         }
-        let bom_path = self.bom_csv.as_deref();
-        let cpl_path = self.placement_csv.as_deref();
+        let bom_path = selected(self.bom_csv.as_deref(), self.bom_xlsx.as_deref())?;
+        let cpl_path = selected(
+            self.placement_csv.as_deref(),
+            self.placement_xlsx.as_deref(),
+        )?;
         let local_bom = bom_path.map(input).transpose()?;
         let local_placement = cpl_path.map(input).transpose()?;
         let target = Target {
@@ -246,15 +273,27 @@ impl Action for Inspect {
         let placement = table_bytes(cpl_path, local_placement, &raw["placement"])?;
         let mut tables = table::Tables::board(&parts);
         let mut source = json!({"pcb_revision":rev,"component_getters_repeated":true});
-        for (name, data, path, is_placement) in [
-            ("bom", &bom, bom_path, false),
-            ("placement", &placement, cpl_path, true),
+        for (name, data, path, is_placement, xlsx) in [
+            ("bom", &bom, bom_path, false, self.bom_xlsx.is_some()),
+            (
+                "placement",
+                &placement,
+                cpl_path,
+                true,
+                self.placement_xlsx.is_some(),
+            ),
         ] {
-            let mut meta = tables.read(data, is_placement)?;
-            meta["origin"] = json!(if path.is_some() {
-                "user_selected_csv"
+            let mut meta = if xlsx {
+                let rows = workbook::rows(data).ok_or(WORKBOOK)?;
+                tables.read_rows(rows, is_placement)?
             } else {
-                "native_active_pcb"
+                tables.read(data, is_placement)?
+            };
+            meta["format"] = json!(if xlsx { "xlsx" } else { "csv" });
+            meta["origin"] = json!(match (path, xlsx) {
+                (Some(_), true) => "user_selected_xlsx",
+                (Some(_), false) => "user_selected_csv",
+                _ => "native_active_pcb",
             });
             meta["active_board_capture"] = json!(path.is_none());
             meta["sha256"] = json!(outputs::sha256(data));
@@ -268,8 +307,8 @@ impl Action for Inspect {
                 tab,
                 source,
                 parts,
-                self.bom_csv,
-                self.placement_csv,
+                bom_path,
+                cpl_path,
                 self.view,
                 self.status,
                 self.designator

@@ -81,21 +81,24 @@ pub(crate) fn decode(data: &mut Value, limit: usize) -> Result<(Vec<u8>, Value),
 }
 
 fn unpack(packed: &[u8], size: usize, crc: u32) -> Result<Vec<u8>, Problem> {
-    // Give the decoder one extra byte to detect excess output while still
-    // consuming the zlib checksum for an exactly full payload. No resizing.
-    let mut bytes = vec![0; size + 1];
-    let flags = inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER
-        | inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
+    inflate_exact(packed, size, crc, true).ok_or(MISMATCH)
+}
+
+// Callers bound the original size before allocating. ZIP entries have no zlib
+// wrapper. Require one complete stream and CRC32 in either case.
+pub(crate) fn inflate_exact(packed: &[u8], size: usize, crc: u32, zlib: bool) -> Option<Vec<u8>> {
+    let mut bytes = vec![0; size.checked_add(1)?];
+    let mut flags = inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
+    if zlib {
+        flags |= inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER;
+    }
     let (status, consumed, produced) =
         decompress(&mut DecompressorOxide::new(), packed, &mut bytes, 0, flags);
     if status != TINFLStatus::Done || consumed != packed.len() || produced != size {
-        return Err(MISMATCH);
+        return None;
     }
     bytes.truncate(size);
-    if crc32(&bytes) != crc {
-        return Err(MISMATCH);
-    }
-    Ok(bytes)
+    (crc32(&bytes) == crc).then_some(bytes)
 }
 
 #[cfg(test)]

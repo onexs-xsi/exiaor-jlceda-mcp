@@ -65,6 +65,24 @@ test('装配对账保留全量统计、单项冲突及外部来源提示',()=>{
   assert.equal(result.rows[0][2][0],'面冲突');
   assert.match(result.warnings[0],/物料表/);
   assert.ok(result.facts.some(([key,value])=>key==='一致'&&value==='9'));
+  const path='/chosen/private-name.xlsx';
+  const args={pcb_id:'A',project_id:'project',project:'示例工程',bom_xlsx:path,placement_csv:'/selected/positions.csv'};
+  const book={origin:'user_selected_xlsx',format:'xlsx',encoding:null,delimiter:null,active_board_capture:false,
+    rows:2,sha256:'a'.repeat(64)};
+  const csv={origin:'user_selected_csv',format:'csv',active_board_capture:false,rows:4,sha256:'b'.repeat(64)};
+  const v={...data,editor:{project_id:'project',project:'示例工程'},source:{bom:book,placement:csv}};
+  const mixed=model('pcb.assembly_compare',v,args);
+  assert.equal(mixed.warnings.length,2);
+  assert.match(mixed.warnings[0],/物料表.*本机 XLSX/);
+  assert.match(mixed.warnings[1],/贴片表.*本机 CSV/);
+  assert.match(mixed.notes.join(' '),/物料表原文件 SHA-256.*单个可见工作表/);
+  assert.doesNotMatch(JSON.stringify(mixed),/private-name|positions.csv|工作表名称/);
+  for(const patch of [{pcb_id:'stale'},{bom_csv:'/chosen/other.csv'},{placement_xlsx:path},{bom_xlsx:null}])
+    assert.equal(model('pcb.assembly_compare',v,{...args,...patch}),null);
+  const twoBooks={...v,source:{bom:book,placement:book},items:[],total:0,view:'summary'};
+  assert.ok(model('pcb.assembly_compare',twoBooks,{...args,placement_csv:null,placement_xlsx:path}));
+  for(const patch of [{format:'csv'},{delimiter:'tab'},{encoding:'utf-8'},{active_board_capture:true}])
+    assert.equal(model('pcb.assembly_compare',{...v,source:{bom:{...book,...patch},placement:csv}},args),null);
   data.summary.manufacturing_verified=true;
   assert.equal(model('pcb.assembly_compare',data),null);
 });

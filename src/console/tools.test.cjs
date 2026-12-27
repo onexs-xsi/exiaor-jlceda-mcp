@@ -633,6 +633,55 @@ test('recent paging keeps the revision through navigation and starts fresh after
   assert.equal(queries.at(-1).recent_revision,undefined);
 });
 
+test('装配资料的两个来源可混用，换表重置续页，JSON 冲突不提交',async()=>{
+  const {assemblyChoice,assemblyArgs}=require('./tools.js');
+  const first={project:'演示',project_id:'P',pcb_id:'B',bom_csv:'/native/bom.csv',
+    placement_xlsx:'/native/place.xlsx',offset:10,limit:10,expected_snapshot:'b'.repeat(64),status:'missing'};
+  const book=assemblyChoice(first,'bom','xlsx','/native/bom.XLSX');
+  assert.deepEqual(book,{project:'演示',project_id:'P',pcb_id:'B',bom_xlsx:'/native/bom.XLSX',
+    placement_xlsx:first.placement_xlsx,limit:10,status:'missing'});
+  assert.ok(first.bom_csv && first.expected_snapshot);
+  assert.equal(assemblyChoice(first,'bom','csv',first.bom_csv),first);
+  assert.throws(()=>assemblyChoice(first,'placement','xlsx','/x.xlsx.pdf'),/xlsx/);
+  for(const inputs of [{},{bom_csv:'/board/b.csv'},{placement_xlsx:book.placement_xlsx},book,
+      {placement_csv:'/输入/板.csv',bom_xlsx:'/x.xlsx'}])assemblyArgs(inputs);
+  for(const invalid of [{...first,bom_xlsx:'/new.xlsx'},{...book,placement_csv:'/other.csv'},
+      {bom_xlsx:'a.xlsx'},{bom_csv:'/my.xlsx'},{placement_xlsx:' '},{placement_csv:['/opt/p.csv']}])
+    assert.throws(()=>assemblyArgs(invalid),/绝对路径|只能指定/);
+  assert.match(effect('pcb.assembly_compare',first),/物料表.*本机 CSV.*贴片表.*本机 XLSX/);
+  assert.match(effect('pcb.assembly_compare',{}),/当前 PCB 原生 CSV.*当前 PCB 原生 CSV/);
+});
+
+test('选择已有文件后需手动读取，不将迟到的路径覆盖表单',async()=>{
+  const {root,window}=createDom(browserTools,'tools.js');
+  Object.assign(window,{findAll,now:Date.now(),clone:structuredClone,describeTool:()=>'',describeField:()=>null});
+  const id='pcb.assembly_compare',input={project:'演示',project_id:'P',pcb_id:'B'};
+  const calls=[],selected=[];
+  const ui={context:()=>input,icon:()=>'',notify:()=>{},preflight:()=>null,confirm:async()=>true,
+    pickInput:async ext=>{selected.push(ext);return '/chosen/parts.'+ext;},
+    call:async(op,q)=>{
+      calls.push(op);
+      return {id,channel:'cli',tool:'eda_read',inputSchema:obj(Object.fromEntries(
+        [...Object.keys(input),'bom_csv','bom_xlsx','placement_csv','placement_xlsx'].map(k=>[k,{type:'string'}])),Object.keys(input))};
+    }};
+  window.renderTools(root,ui,{id,args:input});
+  await settle();
+  const raw=()=>cls(root,'tool-json'),click=label=>named(root,label).fire();
+  await click('选择物料表 XLSX');
+  assert.deepEqual(JSON.parse(raw().value),{...input,bom_xlsx:'/chosen/parts.xlsx'});
+  await click('选择贴片表 CSV');
+  const both={...input,bom_xlsx:'/chosen/parts.xlsx',placement_csv:'/chosen/parts.csv'};
+  assert.deepEqual(JSON.parse(raw().value),both);
+  ui.confirm=async()=>false;
+  await click('选择物料表 CSV');
+  assert.deepEqual(JSON.parse(raw().value),both);
+  ui.pickInput=async()=>{raw().value=JSON.stringify(input);return '/other.xlsx';};
+  await click('选择贴片表 XLSX');
+  assert.deepEqual(JSON.parse(raw().value),input);
+  assert.deepEqual(selected,['xlsx','csv','csv']);
+  assert.deepEqual(calls,['schema']);
+});
+
 async function moduleForm() {
   const {root, window} = createDom(browserTools, 'tools.js');
   Object.assign(window, { findAll, now:Date.now(), clone:structuredClone, describeTool:()=>'', describeField:()=>null });

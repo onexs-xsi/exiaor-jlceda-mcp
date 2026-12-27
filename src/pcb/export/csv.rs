@@ -356,7 +356,7 @@ impl Placement {
 }
 
 pub(super) fn validate(bytes: &[u8], placement: bool) -> Option<Value> {
-    scan(bytes, placement, false, |_, _, _| Some(()))
+    scan(Input::Csv(bytes), placement, false, |_, _, _| Some(()))
 }
 
 fn placement_side(cell: &str) -> Option<&'static str> {
@@ -369,14 +369,20 @@ fn placement_side(cell: &str) -> Option<&'static str> {
     }
 }
 
+pub(in crate::pcb) enum Input<'a> {
+    Csv(&'a [u8]),
+    /// Native worksheet cells, including the header. No CSV unquoting or delimiter inference.
+    Rows(Vec<Vec<String>>),
+}
+
 /// Consume exact reference cells, optional declared BOM quantity, and recognized CPL side.
 /// The ordinary export receipt is unchanged.
 pub(in crate::pcb) fn visit(
-    bytes: &[u8],
+    input: Input<'_>,
     placement: bool,
     observe: impl FnMut(&str, Option<&str>, Option<&'static str>) -> Option<()>,
 ) -> Option<Value> {
-    scan(bytes, placement, true, observe)
+    scan(input, placement, true, observe)
 }
 
 fn header_separator(s: &str) -> Option<char> {
@@ -444,20 +450,18 @@ pub(super) fn test_points(bytes: &[u8]) -> Option<Value> {
 }
 
 fn scan(
-    bytes: &[u8],
+    input: Input<'_>,
     placement: bool,
     compare: bool,
     mut observe: impl FnMut(&str, Option<&str>, Option<&'static str>) -> Option<()>,
 ) -> Option<Value> {
-    let (encoding, s) = decode(bytes)?;
     let mut fields = 0;
     let mut ref_col = 0;
     let mut quantity = Column::Missing;
     let mut placement_data = None;
     let mut count = 0usize;
     let mut explicit = 0usize;
-    let separator = header_separator(&s)?;
-    records(&s, separator, |row| {
+    let mut consume = |row: &[String]| {
         if fields == 0 {
             if row.len() < 2 {
                 return None;
@@ -534,17 +538,56 @@ fn scan(
         }
         count += 1;
         Some(())
-    })?;
+    };
+    let (encoding, delimiter) = match input {
+        Input::Csv(bytes) => {
+            let (encoding, text) = decode(bytes)?;
+            let separator = header_separator(&text)?;
+            records(&text, separator, consume)?;
+            (
+                Some(encoding),
+                Some(if separator == '\t' { "tab" } else { "comma" }),
+            )
+        }
+        Input::Rows(mut rows) => {
+            // The native workbook can retain an empty formatting row at the
+            // end. A missing reference in any populated row is still evidence.
+            while rows
+                .last()
+                .is_some_and(|row| row.iter().all(String::is_empty))
+            {
+                rows.pop();
+            }
+            for row in rows {
+                if row.len() > 1024
+                    || row.iter().any(|cell| {
+                        cell.len() > 1024 * 1024
+                            || cell
+                                .chars()
+                                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+                    })
+                {
+                    return None;
+                }
+                consume(&row)?;
+            }
+            (None, None)
+        }
+    };
     if fields == 0 {
         return None;
     }
-    let mut result = json!({"encoding":encoding,"delimiter":if separator=='\t'{"tab"}else{"comma"},"header_columns":fields,"data_rows":count,"all_records_parsed":true,
+    let mut result = json!({"encoding":encoding,"delimiter":delimiter,"header_columns":fields,"data_rows":count,"all_records_parsed":true,
         "check":if placement{"placement_headers_and_numeric_coordinates"}else{"bom_headers_and_record_widths"},
         "component_inventory_compared":false});
     if let Some(data) = placement_data {
         result["placement_summary"] = data.summary(count);
-        result["coordinate_unit_requested"] = json!("mm");
         result["explicit_mm_values"] = json!(explicit);
+        // Only native export knows that an API request specified millimetres.
+        if compare {
+            return Some(result);
+        }
+        result["coordinate_unit_requested"] = json!("mm");
         result["coordinate_units_evidence"] = json!(if data.mid.units == [Some("mm"), Some("mm")]
             || (count > 0 && explicit == count * 2)
         {

@@ -178,8 +178,10 @@
   });
   add('pcb.assembly_compare',{
     view:['核对结果','items 逐位号列出差异与原因。summary 只看全表统计。'],
-    bom_csv:['已有物料表 CSV','选填本机绝对路径，单个文件不超过 3 MiB。留空时在内存中请求当前 PCB 的原生物料表。'],
-    placement_csv:['已有贴片表 CSV','选填本机原生毫米贴片表的绝对路径。留空时从当前 PCB 读取。无法证明外部文件来自当前板。'],
+    bom_csv:['已有物料表 CSV','选填本机原生物料 CSV 的绝对路径，与 bom_xlsx 二选一。单份上限 3 MiB。两项都留空时从当前 PCB 读取原生 CSV。'],
+    bom_xlsx:['已有物料表 XLSX','选填桌面导出的 .xlsx 绝对路径，与 bom_csv 互斥。每份上限 3 MiB，限一个可见工作表、首行表头，不支持公式。'],
+    placement_csv:['已有贴片表 CSV','选填本机毫米贴片 CSV 的绝对路径，与 placement_xlsx 二选一。单份上限 3 MiB。两项都留空时读取当前 PCB 原生 CSV。'],
+    placement_xlsx:['已有贴片表 XLSX','选填桌面导出的毫米贴片坐标 .xlsx 绝对路径，与 placement_csv 互斥。单份上限 3 MiB，仅一个可见工作表、首行为表头，不能含公式。'],
     status:['按主状态筛选','可选一致、缺失、重复、面冲突、已排除或证据不足。其他问题保留在每一行的原因中。'],
     designator:['精确位号','仅在 items 视图生效。大小写须与板上和表格中的记录一致。'],
     expected_snapshot:['本次对账摘要','续查传入上次 snapshot_id，板源、资料或筛选有变化时从头查询。']

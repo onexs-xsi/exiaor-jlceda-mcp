@@ -38,6 +38,14 @@ impl Tables {
     }
 
     pub fn read(&mut self, bytes: &[u8], placement: bool) -> Result<Value, Problem> {
+        self.read_table(csv::Input::Csv(bytes), placement)
+    }
+
+    pub fn read_rows(&mut self, rows: Vec<Vec<String>>, placement: bool) -> Result<Value, Problem> {
+        self.read_table(csv::Input::Rows(rows), placement)
+    }
+
+    fn read_table(&mut self, input: csv::Input<'_>, placement: bool) -> Result<Value, Problem> {
         // Use corroborated board names as literals before interpreting BOM list punctuation.
         let board_names: BTreeSet<_> = self
             .entries
@@ -47,7 +55,7 @@ impl Tables {
             .collect();
         let mut mentions = 0usize;
         let mut input_rows = 0usize;
-        let check = csv::visit(bytes, placement, |raw, quantity, side| {
+        let check = csv::visit(input, placement, |raw, quantity, side| {
             input_rows += 1;
             if input_rows > 4 * LIMIT {
                 return None;
@@ -247,4 +255,88 @@ fn plain_ref(s: &str) -> bool {
         && !s.contains("..")
         && s.chars()
             .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cells(rows: &[&[&str]]) -> Vec<Vec<String>> {
+        rows.iter()
+            .map(|row| row.iter().map(|s| (*s).to_owned()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn worksheet_and_csv_preserve_the_same_grouped_references_quantities_and_sides() {
+        let mut csv = Tables::default();
+        let mut sheet = Tables::default();
+        let bom = cells(&[
+            &["位号", "数量", "名称"],
+            &["R1,R2", "2", "电阻\n备注"],
+            &["C1", "2", ""],
+        ]);
+        let placement = cells(&[
+            &["Designator", "Mid X", "Mid Y", "Layer"],
+            &["R1", "-1.25", "2", "Top"],
+            &["R2", "0", "3", "底层"],
+            &["C1", "4", "5", ""],
+        ]);
+        for (is_placement, rows, text) in [
+            (
+                false,
+                bom,
+                "位号,数量,名称\n\"R1,R2\",2,\"电阻\n备注\"\nC1,2,",
+            ),
+            (
+                true,
+                placement,
+                "Designator,Mid X,Mid Y,Layer\nR1,-1.25,2,Top\nR2,0,3,底层\nC1,4,5,",
+            ),
+        ] {
+            let mut meta = csv.read(text.as_bytes(), is_placement).unwrap();
+            assert_eq!(meta["encoding"], "utf-8");
+            assert_eq!(meta["delimiter"], "comma");
+            meta["encoding"] = Value::Null;
+            meta["delimiter"] = Value::Null;
+            assert_eq!(sheet.read_rows(rows, is_placement).unwrap(), meta);
+        }
+        assert_eq!(sheet.report(&[]), csv.report(&[]));
+        assert_eq!(sheet.unresolved_bom, 1);
+        assert_eq!(sheet.entries["R2"].sides, [0, 1, 0]);
+        assert_eq!(sheet.entries["C1"].sides, [0, 0, 1]);
+    }
+
+    #[test]
+    fn only_trailing_entirely_empty_worksheet_rows_are_ignored() {
+        let header: &[&str] = &["Designator", "Quantity"];
+        let mut tables = Tables::default();
+        let check = tables
+            .read_rows(cells(&[header, &["R1", "1"], &["", ""], &["", ""]]), false)
+            .unwrap();
+        assert_eq!(check["rows"], 1);
+        assert_eq!(check["unresolved_rows"], 0);
+        let check = tables
+            .read_rows(cells(&[header, &["", ""], &["", "2"], &["", ""]]), false)
+            .unwrap();
+        assert_eq!(check["rows"], 2);
+        assert_eq!(check["unresolved_rows"], 2);
+    }
+
+    #[test]
+    fn worksheet_requires_the_correct_table_kind_width_and_numeric_centres() {
+        let header: &[&str] = &["Designator", "X", "Y", "Footprint"];
+        for (placement, row) in [
+            (false, &["R1", "1", "2", "A"][..]),
+            (true, &["R1", "1", "2"]),
+            (true, &["R1", "NaN", "2", "A"]),
+            (true, &["R1", "1", "2mil", "A"]),
+        ] {
+            assert!(
+                Tables::default()
+                    .read_rows(cells(&[header, row]), placement)
+                    .is_err()
+            );
+        }
+    }
 }

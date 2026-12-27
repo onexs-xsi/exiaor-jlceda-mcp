@@ -341,7 +341,12 @@
     });
   }
 
-  function assemblyCompare(m,v) {
+  const assemblySources=typeof window==='undefined'?require('./read_page.js').assemblySources:window.assemblySources;
+  function assemblyCompare(m,v,args) {
+    if(!assemblySources?.(args,v.source) || args!=null && (args.pcb_id!==v.pcb?.id ||
+        args.project_id!==v.editor?.project_id || args.project!==v.editor?.project ||
+        args.window_id!=null && args.window_id!==v.editor?.window_id ||
+        args.expected_snapshot!=null && args.expected_snapshot!==v.snapshot_id))return null;
     const s=v.summary, by=s?.status_counts;
     const states={matched:'一致',missing:'缺失',duplicate:'重复',side_conflict:'面冲突',excluded:'已排除',unknown:'待核实'};
     const sides={top:'顶面',bottom:'底面'};
@@ -357,10 +362,13 @@
     m.title='装配资料核对';
     m.subject=[v.editor?.project,v.pcb.name,v.pcb.id].filter(text).map(show).join(' · ');
     m.notes.push('统计覆盖整份清单。行内数字依次为板上器件、物料表和贴片表的出现次数。');
-    for(const [k,name] of [['bom','物料表'],['placement','贴片表']]){
-      const origin=v.source?.[k]?.origin;
-      if(origin==='user_selected_csv')m.warnings.push(name+'来自指定的本机 CSV，无法独立确认所属板。');
-      else if(origin!=='native_active_pcb')return null;
+    for(const [key,name] of [['bom','物料表'],['placement','贴片表']]){
+      const meta=v.source[key],native=meta.origin==='native_active_pcb',xlsx=meta.origin==='user_selected_xlsx';
+      m.facts.push([name+'来源',native?'当前 PCB · 原生 CSV':xlsx?'指定 XLSX':'指定 CSV']);
+      if(count(meta.rows))m.facts.push([name+'数据行',show(meta.rows)]);
+      if(!native)m.warnings.push(name+'来自指定的本机 '+(xlsx?'XLSX':'CSV')+'，无法独立确认所属板。');
+      if(digest(meta.sha256))m.notes.push(name+'原文件 SHA-256 · '+meta.sha256.slice(0,12)+'…');
+      if(xlsx)m.notes.push(name+'从单个可见工作表读取，首行作表头。');
     }
     if(s.bom_unresolved_rows||s.placement_unresolved_rows)
       m.warnings.push('无法解析的行 · 物料表 '+show(s.bom_unresolved_rows)+'，贴片表 '+show(s.placement_unresolved_rows));

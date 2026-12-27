@@ -205,6 +205,11 @@
   }
 
   function effect(id, args, before) {
+    if(id==='pcb.assembly_compare'){
+      const choice=side=>args?.[side+'_xlsx']!=null?'本机 XLSX':args?.[side+'_csv']!=null?'本机 CSV':'当前 PCB 原生 CSV';
+      try { assemblyArgs(args??{}); } catch (e) { return e.message; }
+      return '物料表 · '+choice('bom')+'，贴片表 · '+choice('placement')+'。只读核对，不验证制造结果。';
+    }
     if (id==='review.drc_capture') return '重新执行原生检查并写入新的 JSON，包含规则、对象标识和网络证据。'+(args?.pcb_id?'PCB 检查会刷新编辑器缓存。':'只核对活动页源码，检查范围为当前原理图。')+'不主动保存设计。';
     if (id==='file.manifest') return '写入工程目录外的新 JSON 文件，包含已识别文件的相对路径、字节数和摘要。请另行保管清单摘要。';
     if (id === 'pcb.drc') {
@@ -271,6 +276,14 @@
     return note.filter(Boolean).join(' ');
   }
   function errorText(error) {
+    const assemblyErrors={
+      assembly_source:'当前 PCB 或来源已变化，请核对活动板后重新读取。',
+      assembly_table:'请核对原生物料表和毫米贴片表的表头与记录结构。',
+      assembly_input:'每侧只能选一个已有文件，请核对本机绝对路径、扩展名和 3 MiB 上限。',
+      assembly_workbook:'请选用桌面原生 XLSX。限一张可见工作表，不能含公式或外部引用，请核对行列及展开大小。',
+      assembly_snapshot_changed:'板源、文件或筛选已变化。请清除偏移与快照，从头核对。'
+    };
+    if(Object.hasOwn(assemblyErrors,error.code))return error.code+' · '+assemblyErrors[error.code];
     if (error.code==='save_scope_changed') return '活动图纸、标签或源内容已变化，请重新检查保存范围。';
     if (error.code==='page_review_interrupted') return '未能完成逐页核对，请先检查当前标签和选区。本轮核对未请求保存。';
     const treeErrors={
@@ -406,6 +419,32 @@
     next[key] = path;
     if (kind && data.change?.kind === kind) next.change = { kind };
     return next;
+  }
+
+  const assemblyLists={bom:'物料表',placement:'贴片表'};
+  function assemblyChoice(data,side,ext,path) {
+    if (!Object.hasOwn(assemblyLists,side) || !['csv','xlsx'].includes(ext) ||
+        typeof path!=='string' || !path.toLowerCase().endsWith('.'+ext))
+      throw new Error('请选择已有的 .'+ext+' 文件。');
+    const key=side+'_'+ext,other=side+(ext==='csv'?'_xlsx':'_csv');
+    if (path===data[key] && data[other]==null) return data;
+    const next={...data,[key]:path};
+    delete next[other];
+    delete next.expected_snapshot;
+    delete next.offset;
+    return next;
+  }
+  function assemblyArgs(data) {
+    for(const [base,title] of Object.entries(assemblyLists)){
+      if (data[base+'_csv']!=null && data[base+'_xlsx']!=null)
+        throw new Error(title+'只能指定一个 CSV 或 XLSX 文件。将这两项都留空，可读取当前 PCB 的原生 CSV。');
+      for(const ext of ['csv','xlsx']){
+        const path=data[base+'_'+ext];
+        if(path!=null && (typeof path!=='string' || !/^(?:[a-z]:[\\/]|\/(?!\/))/i.test(path) ||
+                          !path.toLowerCase().endsWith('.'+ext)))
+          throw new Error(title+'须使用已有 .'+ext+' 文件的本机绝对路径。');
+      }
+    }
   }
 
   function wiringTarget(id, data) {
@@ -672,7 +711,7 @@
   }
 
   if (typeof window === 'undefined' && typeof module !== 'undefined') {
-    module.exports = { parse, prepare, loadDefinition, fillTarget, fileChoice, wiringTarget, effect, validateArgs, sameValues, previewTarget, resultTarget, drcPage, formValue, setPath };
+    module.exports = { parse, prepare, loadDefinition, fillTarget, fileChoice, assemblyChoice, assemblyArgs, wiringTarget, effect, validateArgs, sameValues, previewTarget, resultTarget, drcPage, formValue, setPath };
     return;
   }
 
@@ -1042,6 +1081,36 @@
             } catch (e) { message.textContent = errorText(e); }
           }, 'tool-link'));
         }
+        if (id==='pcb.assembly_compare') {
+          panel.append(el('p','muted','两份表可分别选择已有文件，或把相应的两项都留空，读取活动 PCB 的原生 CSV。'+
+            '每份上限 3 MiB。XLSX 限桌面导出的单工作表，首行是表头，工作表可见且无公式。最多 8 万数据行、128 列，补空后共 50 万格以内。不会启动 Office。'));
+          const inputs=el('div','tool-row');
+          for (const [side,label] of Object.entries(assemblyLists)) for (const ext of ['csv','xlsx']) {
+            const key=side+'_'+ext;
+            if(typeof ui.pickInput!=='function' || !active.some(f=>f.key===key && f.keys.length===1)) continue;
+            inputs.append(action('选择'+label+' '+ext.toUpperCase(),'file', async()=>{
+              if(busy || !valid())return;
+              try {
+                const before=readArgs();
+                const path=await ui.pickInput(ext);
+                if(!valid() || busy || !path)return;
+                if(!sameValues(before,readArgs()))return ui.notify('参数已改变，请重新选择清单。');
+                const next=assemblyChoice(before,side,ext,path);
+                if(next===before)return;
+                if(before[side+'_csv']!=null || before[side+'_xlsx']!=null ||
+                   before.offset || before.expected_snapshot){
+                  const proceed=await ui.confirm('更换本次读取的'+label,
+                    '将替换这一侧的来源并清除当前偏移与快照，保留另一侧来源和筛选。未修改任何文件。');
+                  if(!proceed || !valid() || busy || !sameValues(before,readArgs()))return;
+                }
+                replace(next,structured);
+                invalidate();updateHint();dirty=true;
+                ui.notify('已带入'+label+'路径。请核对来源，再手动读取。');
+              }catch(e){if(valid())message.textContent=errorText(e);}
+            },'tool-link'));
+          }
+          if(inputs.children.length)panel.append(inputs);
+        }
         if (info.channel === 'file' && typeof ui.pickFile === 'function') {
           for (const k of ['path', 'other_path']) {
             if (!active.some(f => f.keys.length === 1 && f.key === k)) continue;
@@ -1093,7 +1162,7 @@
         const runHint = el('span', 'muted', reviewing?'本步切换标签，不会保存图纸。':writing ? '写入前将展示完整参数并请求确认。' : '仅在点击执行时调用工具。');
         if(group?.expires) expire(run,group.expires);
         function updateHint() {
-          if (!drc && id !== 'pcb.preview') return;
+          if (!drc && !['pcb.preview','pcb.assembly_compare'].includes(id)) return;
           let args;
           try { args = readArgs(false); } catch { runHint.textContent = '请检查参数后执行。'; return; }
           runHint.textContent = effect(id, args) || '仅在点击执行时调用工具。';
@@ -1203,6 +1272,7 @@
           try {
             data = readArgs();
             validateArgs(active, data);
+            if(id==='pcb.assembly_compare')assemblyArgs(data);
             checkOrigin(data);
             if(binding?.pins && (!sameValues(moduleContext(),binding.pins.scope) ||
                ['project','project_id','page_id','window_id'].some(k=>data[k]!==binding.pins.args[k])))
