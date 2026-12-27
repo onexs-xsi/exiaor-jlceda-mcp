@@ -5,12 +5,13 @@
   // derive IDs from captions or treat a projected segment as verified.
   function endpoint(v,row) {
     if(v?.view!=='canvas'||!row||row.shape!=='point'||!v.items.includes(row)||
-        !text(row.id)||!text(row.number)||row.data.length!==2||!row.data.every(Number.isFinite))return null;
+        !text(row.id)||!text(row.number)||!Array.isArray(row.data)||row.data.length!==2||
+        !Number.isFinite(row.data[0])||!Number.isFinite(row.data[1]))return null;
     const owner=row.owner_id;
     if (owner && (!text(owner) || v.items.filter(p=>p.kind==='component'&&p.id===owner).length!==1))return null;
     if (v.items.filter(p=>p.kind===row.kind && p.owner_id===owner && p.id===row.id).length!==1)return null;
     if(v.document.kind==='page' && row.kind==='pin') {
-      if(!owner || row.no_connect!==false || !row.data.every(Number.isSafeInteger) ||
+      if(!owner || row.no_connect!==false || !row.data.every(x=>x>=-2147483648&&x<=2147483647&&Number.isInteger(x*2)) ||
          v.items.filter(p=>p.kind==='pin'&&p.owner_id===owner&&p.number===row.number).length!==1)return null;
       return {component_id:owner,pin_id:row.id,number:row.number};
     }

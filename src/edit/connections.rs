@@ -46,7 +46,8 @@ struct Connection {
     /// For a diagonal pair, explicitly request horizontal first (x) or vertical first (y).
     #[serde(skip_serializing_if = "Option::is_none")]
     first_axis: Option<Axis>,
-    /// Absolute orthogonal bends [x,y] in 10 mil units. Omit for straight segments or first_axis.
+    /// Integer absolute bends [x,y] in 10 mil units. Only measured endpoints and
+    /// first_axis bends may fall on half units. Omit for straight segments or first_axis.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = 14))]
     via: Vec<[i32; 2]>,

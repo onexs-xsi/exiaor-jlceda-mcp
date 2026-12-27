@@ -456,7 +456,7 @@ impl Request {
                 },
                 "pin_route_conflict" => Problem {
                     code: "pin_route_conflict",
-                    message: "Select two unique, free, integer-position pins on distinct parts of one single-page schematic. Check for markers, duplicate pin numbers, existing net names and route obstacles. Use first_axis or absolute bends for a diagonal pair.",
+                    message: "Select two unique, free pins on the whole or half grid (10 mil units) on distinct parts of one single-page schematic. Check for markers, duplicate pin numbers, existing net names and route obstacles. Use first_axis or integer absolute bends for a diagonal pair.",
                 },
                 "pin_mismatch" => Problem {
                     code: "pin_mismatch",

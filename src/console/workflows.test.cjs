@@ -69,6 +69,22 @@ test('a constrained route carries one reviewed step, requires its full evidence 
   assert.equal(route.target('pcb.route',v,a,a,target),null);
 });
 
+test('map accepts exact half-grid schematic pins without embedding projected coordinates in the edit',()=>{
+  const links=require('./map_links.js');
+  const pin={id:'local',kind:'pin',number:'01',owner_id:'U1',no_connect:false,shape:'point',data:[-1.5,0]};
+  const end={...pin,owner_id:'U2',data:[698.5,5.5]};
+  const scene={view:'canvas',editor,document:{kind:'page',id:'page'},
+    items:[{kind:'component',id:'U1'},{kind:'component',id:'U2'},pin,end]};
+  const draft=links.prepare(scene,pin,end,{net:'SIG',axis:'y'});
+  assert.deepEqual(draft.points,[[-1.5,0],[-1.5,5.5],[698.5,5.5]]);
+  assert.deepEqual(draft.next.args.change.edit,{kind:'connect_pins',net:'SIG',first_axis:'y',
+    from:{component_id:'U1',pin_id:'local',number:'01'},to:{component_id:'U2',pin_id:'local',number:'01'}});
+  for(const x of [10.25,2147483647.5,-2147483648.5,NaN,Infinity,null,'10.5',true]){
+    end.data=[x,5.5];
+    assert.equal(links.endpoint(scene,end),null);
+  }
+});
+
 test('map handoff keeps leading zeroes and cannot join ambiguous pins or mismatched pads',()=>{
   const links=require('./map_links.js');
   const parent={kind:'component',id:'P1'};

@@ -305,7 +305,7 @@ pub(super) enum Drawing {
     /// One explicitly named, simple orthogonal path. No contact with existing
     /// wires or network markers. Net names can affect connectivity on other pages.
     AddWire {
-        /// Ordered [x,y] vertices in 10 mil units. Alternate axes at each bend.
+        /// Ordered integer [x,y] vertices in 10 mil units. Alternate axes at each bend.
         #[schemars(length(min = 2, max = 16))]
         points: Vec<Point>,
         /// Exact network name. Read back with the complete segment set.
@@ -317,7 +317,8 @@ pub(super) enum Drawing {
         pins: Vec<Anchor>,
     },
     /// Connect two witnessed ordinary part terminals on one single-page
-    /// schematic. New simple net only. No automatic routing or net merges.
+    /// schematic. Measured endpoints and first_axis bends may be on half units
+    /// (5 mil). New simple net only. No automatic routing or net merges.
     ConnectPins {
         from: Terminal,
         to: Terminal,
@@ -327,7 +328,7 @@ pub(super) enum Drawing {
         /// instead of via. Omit both options for a straight path.
         #[serde(skip_serializing_if = "Option::is_none")]
         first_axis: Option<Axis>,
-        /// Explicit absolute bends [x,y] in 10 mil. Do not repeat the endpoints.
+        /// Integer absolute bends [x,y] in 10 mil. Do not repeat the endpoints.
         /// Supply at most 14 bends. Mutually exclusive with first_axis.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[schemars(length(max = 14))]
@@ -554,7 +555,7 @@ fn exact(text: &str) -> bool {
     !text.is_empty() && text.trim() == text && !text.chars().any(char::is_control)
 }
 
-fn orthogonal(points: &[Point]) -> bool {
+fn orthogonal<T: Copy + Ord>(points: &[[T; 2]]) -> bool {
     // The path has at most 15 segments. Check all nonadjacent pairs, including
     // endpoint touches, without slope arithmetic or coordinate rounding.
     for (i, line) in points.windows(2).enumerate() {
@@ -618,9 +619,20 @@ fn valid_polygon(points: &[Point]) -> bool {
     (3..=64).contains(&points.len()) && points.windows(2).all(|pair| pair[0] != pair[1])
 }
 
+// Only a measured route may contain half units. Keep Drawing::AddWire and all
+// user-supplied bends integer-only, including in the request bound to the plan.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectedWire {
+    kind: String,
+    points: Vec<[f64; 2]>,
+    pins: [Anchor; 2],
+    net: String,
+}
+
 impl Drawing {
-    /// Require a complete ordinary add_wire observation before a host-computed
-    /// route can enter the plan. Pin IDs are placement-local, never library IDs.
+    /// Check the exact observed path before it enters the plan or checklist.
+    /// Pin IDs are placement-local, never library IDs.
     pub(super) fn check_anchors(&self, before: &serde_json::Value) -> bool {
         let Self::ConnectPins {
             from,
@@ -632,17 +644,21 @@ impl Drawing {
         else {
             return true;
         };
-        let Ok(Self::AddWire {
+        let Ok(ProjectedWire {
+            kind,
             points,
             pins,
             net: bound,
-        }) = serde_json::from_value::<Self>(before["wire"].clone())
+        }) = serde_json::from_value(before["wire"].clone())
         else {
             return false;
         };
-        if !(2..=16).contains(&points.len())
-            || !orthogonal(&points)
-            || pins.len() != 2
+        if kind != "add_wire"
+            || !(2..=16).contains(&points.len())
+            || points.iter().flatten().any(|&v| {
+                !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&v)
+                    || (2.0 * v).fract() != 0.0
+            })
             || bound != *net
             || !from.binds(&pins[0])
             || !to.binds(&pins[1])
@@ -660,16 +676,22 @@ impl Drawing {
                 || row["component_id"].as_str() != Some(terminal.component_id.as_str())
                 || row["number"].as_str() != Some(terminal.number.as_str())
                 || row["no_connect"] != false
-                || row["point"] != serde_json::json!(point)
+                || serde_json::from_value::<[f64; 2]>(row["point"].clone()).ok() != Some(point)
             {
                 return false;
             }
         }
-        match first_axis {
-            Some(Axis::X) => points.len() == 3 && points[1] == [end[0], start[1]],
-            Some(Axis::Y) => points.len() == 3 && points[1] == [start[0], end[1]],
-            None => &points[1..points.len() - 1] == via.as_slice(),
-        }
+        // The range and exact half-step checks above guarantee lossless scaling.
+        let doubled: Vec<_> = points.iter().map(|p| p.map(|v| (2.0 * v) as i64)).collect();
+        orthogonal(&doubled)
+            && match first_axis {
+                Some(Axis::X) => points.len() == 3 && points[1] == [end[0], start[1]],
+                Some(Axis::Y) => points.len() == 3 && points[1] == [start[0], end[1]],
+                None => points[1..points.len() - 1]
+                    .iter()
+                    .copied()
+                    .eq(via.iter().map(|p| p.map(f64::from))),
+            }
     }
 
     pub(super) fn group(&self) -> Option<(&str, usize)> {
@@ -1009,6 +1031,36 @@ mod tests {
             *bad.pointer_mut(path).unwrap() = value;
             assert!(!valid(bad));
         }
+    }
+
+    #[test]
+    fn half_grid_is_reserved_for_measured_terminals_and_exact_generated_bends() {
+        let mut call = json!({"kind":"connect_pins","from":{"component_id":"U","number":"1"},
+            "to":{"component_id":"V","number":"2"},"net":"DIN","first_axis":"x"});
+        let edit = serde_json::from_value::<Drawing>(call.clone()).unwrap();
+        let projected = |x: f64| {
+            json!({"wire":{"kind":"add_wire","points":[[-2.5,-0.5],[x,-0.5],[x,7.5]],"net":"DIN","pins":[
+                {"component_id":"U","pin_id":"a"},{"component_id":"V","pin_id":"b"}]},"terminals":[
+                {"component_id":"U","pin_id":"a","number":"1","no_connect":false,"point":[-2.5,-0.5]},
+                {"component_id":"V","pin_id":"b","number":"2","no_connect":false,"point":[x,7.5]}
+            ]})
+        };
+        for x in [698.5, -2147483648.0, 2147483647.0] {
+            assert!(edit.check_anchors(&projected(x)));
+        }
+        for x in [10.25, -2147483648.5, 2147483647.5] {
+            assert!(!edit.check_anchors(&projected(x)));
+        }
+        let mut drift = projected(10.5);
+        drift["terminals"][1]["point"][0] = json!(10);
+        assert!(!edit.check_anchors(&drift));
+        let mut bend = projected(10.5);
+        bend["wire"]["points"][1] = json!([-2.5, 7.5]);
+        assert!(!edit.check_anchors(&bend));
+        assert!(!valid(projected(10.5)["wire"].clone()));
+        call.as_object_mut().unwrap().remove("first_axis");
+        call["via"] = json!([[10.5, -0.5]]);
+        assert!(!valid(call));
     }
 
     #[test]

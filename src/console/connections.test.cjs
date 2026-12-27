@@ -61,6 +61,34 @@ test('the next editable preview binds exact pin spelling, completed IDs, layer s
   assert.equal(target(args,v,args,ctx),null);
 });
 
+test('measured half-grid pins keep exact projected paths while manual bends stay integer-only',async()=>{
+  const ui=pinUi();
+  for(const x of [10.25,2147483647.5,-2147483648.5,NaN,Infinity,null,'10.5',true]){
+    ui.show('A',x);
+    assert.equal(ui.root.children.length,0);
+  }
+  ui.show('A',-1.5);await named(ui.root,'记作起点').fire();
+  ui.show('B',698.5,{y:5.5});await named(ui.root,'接到此脚').fire();
+  assert.equal(ui.calls[0].args.connections[0].first_axis,'x');
+  const {args,v}=observe();
+  v.steps[1]=oneStep(args.connections[1],1,[[20.5,-0.5],[20.5,5.5],[30,5.5]],null);
+  const draft=target(args,v,args,ctx);
+  assert.ok(matches(draft,v.next.args,v.steps[1].before));
+  assert.match(result(args,v).rows[1][2][0],/\(20\.5, 5\.5\)/);
+  v.steps[1].before.wire.points[1][0]=20;
+  assert.equal(target(args,v,args,ctx),null);
+  for(const x of [20.25,2147483647.5,-2147483648.5,null,'20.5']){
+    v.steps[1]=oneStep(args.connections[1],1,[[x,0],[x,5],[30,5]],null);
+    assert.equal(target(args,v,args,ctx),null);
+  }
+  const manual=observe(2);
+  const c=manual.args.connections[2];
+  c.via=[[5.5,10],[5.5,15]];
+  manual.v.next.args.change.edit.via=c.via;
+  manual.v.steps[2]=oneStep(c,2,[[0,10],...c.via,[10,15]],null);
+  assert.equal(target(manual.args,manual.v,manual.args,ctx),null);
+});
+
 test('unknown, stale, substituted and reordered requests cannot authorize a preview handoff',()=>{
   for(const mutate of [
     (q,v)=>q.connections[0].from.number='1',

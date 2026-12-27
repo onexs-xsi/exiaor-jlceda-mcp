@@ -844,7 +844,7 @@ Windows 下拒绝 UNC、设备、备用数据流、路径回退和经过重解�
 - 矩形 `add_rectangle` 传入左上角 `x`、`y` 和正数 `width`、`height`。圆 `add_circle` 传入圆心 `x`、`y` 和正数 `radius`。`add_polygon` 的 `points` 为 3～64 个图形顶点。三点圆弧使用 `add_graphics` 或 `update_graphics` 中的 `shape:"arc"`。可用 `remove_rectangle`、`remove_circle`、`remove_arc`、`remove_polygon` 配合精确 `id` 删除对应类型的图形，绑定图页的矩形除外。
 - 查看结果时，导线用 `schematic.page` 的 `wires`，端口用 `components`，图形用 `graphics`。另用 `schematic.audit` 查看接触，用 `schematic.netlist` 确认原生网络。
 
-按明确器件与脚号连接可选 `connect_pins`。带线移动器件、延长或重走导线、移动网络端口、整网更名、禁连标记、成组图形、批量位号与属性标注的请求示例见[原理图操作](docs/schematic-workflows.md)。成组请求可能只完成一部分。请核对已确认步骤和实际文档。
+按明确器件与脚号连接可选 `connect_pins`。实测引脚与自动直角折点允许 5 mil 半格，手写 `via` 和 `add_wire.points` 仍是 10 mil 整数坐标。带线移动器件、延长或重走导线、移动网络端口、整网更名、禁连标记、成组图形、批量位号与属性标注的请求示例见[原理图操作](docs/schematic-workflows.md)。成组请求可能只完成一部分。请核对已确认步骤和实际文档。
 
 ### 执行、备份和核对结果
 

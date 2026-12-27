@@ -371,8 +371,8 @@
     'change.edit.net':['连接网名','核对整条连接的非空网名。相同名称可能影响其他图页。'],
     'change.edit.from':['起点引脚','提供起点器件 component_id 和字符串脚号 number。'],
     'change.edit.to':['终点引脚','提供终点器件 component_id 和字符串脚号 number。'],
-    'change.edit.first_axis':['先走方向','斜向两点选择先横向 x 或先竖向 y。不能与中间点同时使用。'],
-    'change.edit.via':['中间拐点','以图页绝对坐标给出有序 [x,y] 拐点，单位 10 mil。仅填中间点。']
+    'change.edit.first_axis':['先走方向','斜向两点选择先横向 x 或先竖向 y。实测引脚和自动折点可在 5 mil 半格。不能与中间点同时使用。'],
+    'change.edit.via':['中间拐点','按顺序填入图页上的整数绝对坐标 [x,y]，单位 10 mil。仅填中间点。']
   },'connect_pins');
   add('schematic.preview',{
     'change.edit.id':['主导线标识','单页原理图中连接两个引脚的独立正交导线。'],
@@ -415,7 +415,7 @@
     'change.id':['位号属性标识','读取 PCB 的 designators 视图，取可见位号的属性 id。']
   },'move_designator');
   add('schematic.connections', {
-    connections:['独立接线清单','按顺序填写 1～16 项，每项含 from、to 和唯一新网名 net。两端均要 component_id、实例内 pin_id、原样脚号 number（字符串）。斜向选 first_axis 为 x 或 y，或填最多 14 个绝对折点 via，二者互斥。单位 10 mil。'],
+    connections:['独立接线清单','按顺序填写 1～16 项，每项含 from、to 和唯一新网名 net。两端均要 component_id、实例内 pin_id、原样脚号 number（字符串）。斜向选 first_axis 为 x 或 y，或填最多 14 个整数绝对折点 via，二者互斥。单位 10 mil。实测引脚和自动折点允许半格。'],
     completed_ids:['已核实的导线原语','按序填写从第 0 项开始、连续完成的导线原语 ID 数组。首次填 []。中断后先核对现场和回执，避免把相似导线归为已完成。']
   });
   add('schematic.module', {

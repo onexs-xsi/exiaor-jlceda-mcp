@@ -4,7 +4,9 @@
   const exact=s=>typeof s==='string'&&!!s.trim()&&s===s.trim()&&
     !/[\x00-\x1f\x7f-\x9f]/.test(s)&&s.length<=512&&[...s].reduce((n,c)=>n+(c.codePointAt(0)>0xffff?4:c.codePointAt(0)>0x7ff?3:c.codePointAt(0)>127?2:1),0)<=512;
   const hash=s=>typeof s==='string'&&/^[0-9a-f]{64}$/.test(s);
-  const point=p=>Array.isArray(p)&&p.length===2&&p.every(x=>Number.isInteger(x)&&x>=-2147483648&&x<=2147483647);
+  const pinAxis=x=>Number.isFinite(x)&&x>=-2147483648&&x<=2147483647&&Number.isInteger(x*2);
+  const pinPoint=p=>Array.isArray(p)&&p.length===2&&pinAxis(p[0])&&pinAxis(p[1]);
+  const bend=p=>pinPoint(p)&&p.every(Number.isInteger);
   const keys=(v,list)=>obj(v)&&Object.keys(v).every(k=>list.includes(k));
   const same=(a,b)=>Array.isArray(a)?Array.isArray(b)&&a.length===b.length&&a.every((x,i)=>same(x,b[i])):
     obj(a)?obj(b)&&Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>Object.hasOwn(b,k)&&same(a[k],b[k])):a===b;
@@ -29,7 +31,7 @@
   function path(step,before) {
     if(!obj(before)||!Array.isArray(before.terminals)||before.terminals.length!==2||!obj(before.wire))return null;
     const refs=[step.from,step.to];
-    if(!before.terminals.every((t,i)=>obj(t)&&t.no_connect===false&&point(t.point)&&
+    if(!before.terminals.every((t,i)=>obj(t)&&t.no_connect===false&&pinPoint(t.point)&&
       Object.entries(refs[i]).every(([k,v])=>t[k]===v)))return null;
     const [a,b]=before.terminals.map(t=>t.point);
     if(step.first_axis!=null&&(a[0]===b[0]||a[1]===b[1]))return null;
@@ -63,7 +65,7 @@
       if(!keys(c,['from','to','net','first_axis','via'])||!terminal(c.from)||!terminal(c.to)||
           c.from.component_id===c.to.component_id||typeof c.net!=='string'||!/^[a-zA-Z0-9_.+-]{1,128}$/.test(c.net)||
           nets.has(c.net.toUpperCase())||c.first_axis!=null&&!['x','y'].includes(c.first_axis)||
-          c.via!==undefined&&(!Array.isArray(c.via)||c.via.length>14||!c.via.every(point)||c.first_axis!=null&&c.via.length)||
+          c.via!==undefined&&(!Array.isArray(c.via)||c.via.length>14||!c.via.every(bend)||c.first_axis!=null&&c.via.length)||
           !obj(r)||r.index!==i||r.net!==c.net||r.bound_id!==bound)return null;
       nets.add(c.net.toUpperCase());
       for(const t of [c.from,c.to]){
@@ -183,7 +185,7 @@
     if(!obj(args)||!obj(v)||!obj(context)||context.pcb_id||v.error||v.issue||v.code||v.ok===false||
       !['pins','no_connect'].includes(v.view)||v.view!==args.view||args.include_revision!==true||
       !obj(row)||v.units?.xy!=='10 mil'||v.units.rotation!=='deg'||row.id!==row.pin_id||
-      !terminal(refWithNumber(row))||row.no_connect!==false||!point([row.x,row.y])||
+      !terminal(refWithNumber(row))||row.no_connect!==false||!pinPoint([row.x,row.y])||
       !Array.isArray(v.items)||v.items.filter(r=>r?.component_id===row.component_id&&
         (r.id===row.id || r.number===row.number)).length!==1 || !v.items.includes(row) ||
       args.component_id!==row.component_id || args.id!=null&&args.id!==row.id ||

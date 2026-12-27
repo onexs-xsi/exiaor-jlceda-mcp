@@ -862,6 +862,60 @@ test("connect_pins projects exact placement-local pins and reads back ordinary w
     assert.deepEqual(f.calls,["create","save"]);
     assert.deepEqual(f.wires[0].line,[2,0,10,0]);
 });
+test("half-grid measured endpoints and generated elbows are kept exactly in page units",async()=>{
+    for(const [options,end,via] of [
+        [{},[10.5,-0.5],[]],
+        [{first_axis:"x"},[10.5,3.5],[[10.5,-0.5]]],
+        [{first_axis:"y"},[10.5,3.5],[[2.5,3.5]]]
+    ]){
+        const f=emptyPair(options);
+        Object.assign(f.pins.U[0],{x:2.5,y:-0.5});
+        Object.assign(f.pins.V[0],{x:end[0],y:end[1]});
+        const plan=await f.plan(true);
+        const points=[[2.5,-0.5],...via,end];
+        assert.deepEqual(plan.drawing_before.wire.points,points);
+        assert.equal((await f.apply(plan)).state,"verified");
+        assert.deepEqual(f.wires[0].line,points.slice(1).flatMap((p,i)=>[...points[i],...p]));
+        assert.deepEqual(f.calls,["create","save"]);
+    }
+    for(const x of [-2147483648.5,2147483647.5,10.25]){
+        const f=emptyPair();
+        f.pins.V[0].x=x;
+        assert.equal((await f.inspect()).issue,"pin_route_conflict");
+        assert.deepEqual(f.calls,[]);
+    }
+    const manual=emptyPair({via:[[5.5,0],[5.5,3]]});
+    manual.pins.V[0].y=3;
+    assert.equal((await manual.inspect()).issue,"pin_route_conflict");
+});
+test("half-grid drift in a pin, observed bend or source endpoint cannot authorize a save",async()=>{
+    const make=()=>{
+        const f=emptyPair({first_axis:"x"});
+        Object.assign(f.pins.V[0],{x:10.5,y:3.5});
+        return f;
+    };
+    const stale=make(),old=await stale.plan(true);
+    stale.pins.V[0].x=10;
+    assert.equal((await stale.apply(old)).state,"rejected");
+    assert.deepEqual(stale.calls,[]);
+    for(const fault of [
+        f=>{f.pins.V[0].x=10; f.wires[0].line=[2,0,10,0,10,0,10,3.5];},
+        f=>{f.wires[0].line=[2,0,2,3.5,2,3.5,10.5,3.5];},
+        f=>{f.alterSource=rows=>{rows.find(r=>r.id==="created_4").data.endY=-3;};}
+    ]){
+        const f=make(),p=await f.plan(true);
+        f.onCreate=()=>fault(f);
+        assert.equal((await f.apply(p)).state,"unknown");
+        assert.deepEqual(f.calls,["create"]);
+    }
+    const f=make(),p=await f.plan(true);
+    f.onSave=()=>{f.wires[0].line[7]=3;};
+    const result=await f.apply(p);
+    assert.equal(result.state,"unknown");
+    assert.equal(result.phase,"after_save");
+    assert.equal(result.saved,true);
+    assert.deepEqual(f.calls,["create","save"]);
+});
 test("a diagonal pair requires an explicit first leg or an exact sequence of absolute bends",async()=>{
     // A detour can cross an unused straight chord. Only actual segments count.
     const detour=[[2,2],[10,2],[10,0],[5,0],[5,-3]];

@@ -532,8 +532,8 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::edit::connections::Plan>(
             "schematic.connections",
             Channel::Cli,
-            "Preflight 1 to 16 independent two-pin routes on the single page of an active schematic. Use exact pin IDs, numbers and distinct net names. Paths use 10 mil units. Supply completed_ids in order. Checks conflicts across the whole set and offers at most one revision-bound schematic.preview request. No edits, save, automatic routing or DRC.",
-            "schematic multi manual connections pin pair group paths route validate wire contacts 一次接多根线 批量接线 引脚清单 路径冲突 接线计划 预检原理图 多根导线 整组连线 两脚接线",
+            "Preflight 1 to 16 independent two-pin routes on the single page of an active schematic. Use exact pin IDs, numbers and distinct net names. Coordinates use 10 mil units. Measured pins and automatic bends can use half units. Manual via bends require integers. Supply completed_ids in order. Checks conflicts across the whole set and offers at most one revision-bound schematic.preview request. No edits, save, automatic routing or DRC.",
+            "schematic multi manual connections pin pair group paths route validate wire contacts 一次接多根线 批量接线 半格引脚 half grid 5mil 引脚清单 路径冲突 接线计划 预检原理图 多根导线 整组连线 两脚接线",
             &[
                 "editor",
                 "page",

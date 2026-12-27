@@ -867,6 +867,8 @@ const independentPinWireMarkers=async(scene,records)=>{
 };
 // The caller chooses both part instances, printed numbers and every bend.
 // Project placed getters only. A library pin offset is never a route endpoint.
+// Multiples of 0.5 in the original coordinate range are exactly representable.
+const projectedPinAxis=v=>Number.isFinite(v) && v>=-2147483648 && v<=2147483647 && Number.isInteger(v*2);
 const projectTerminals=(d,scene,created=null,diagnostic={})=>{
     if(scene.markers.length && (scene.independentMarkers!==true || scene.markers.some(m=>m.net.toUpperCase()===d.net.toUpperCase()))){
         diagnostic.marker=true;return null;
@@ -879,7 +881,7 @@ const projectTerminals=(d,scene,created=null,diagnostic={})=>{
         const found=scene.pins.filter(p=>p.component_id===ref.component_id && p.number===ref.number);
         const pin=found[0];
         if(!owner || found.length!==1 || pin.no_connect || ref.pin_id!=null && ref.pin_id!==pin.pin_id ||
-            ![pin.x,pin.y].every(v=>Number.isInteger(v) && v>=-2147483648 && v<=2147483647))
+            ![pin.x,pin.y].every(projectedPinAxis))
             return null;
         const anchor={component_id:owner.id,pin_id:pin.pin_id};
         terminals.push({...anchor,number:pin.number,no_connect:false,point:[pin.x,pin.y],
@@ -890,6 +892,7 @@ const projectTerminals=(d,scene,created=null,diagnostic={})=>{
     }
     const [a,b]=terminals.map(t=>t.point);
     const via=d.via??[];
+    if(via.some(p=>p.length!==2 || !p.every(v=>Number.isInteger(v) && projectedPinAxis(v)))) return null;
     if(d.first_axis && (via.length || a[0]===b[0] || a[1]===b[1])) return null;
     const bends=d.first_axis?[d.first_axis==="x"?[b[0],a[1]]:[a[0],b[1]]]:via;
     const points=[a,...bends,b], segments=drawingPath(points);

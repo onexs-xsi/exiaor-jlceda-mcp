@@ -66,6 +66,22 @@ test("pin-owned flags with a shared local ID block just the affected route",asyn
     assert.deepEqual(await states(),["blocked","pending"]);
     assert.deepEqual(f.calls,[]);
 });
+test("half-grid checklist binds only exact segments and still detects intersections",async()=>{
+    const f=fixture([[0.5,-5.5],[30.5,5.5],[0,20],[30,20]]);
+    const edits=[{...links[0],first_axis:"y"},links[1]];
+    const pending=await f.inspect(edits);
+    assert.deepEqual(pending.steps[0].before.wire.points,[[0.5,-5.5],[0.5,5.5],[30.5,5.5]]);
+    f.wires.push({primitiveId:"w",net:"SIG_A",line:[0.5,-5.5,0.5,5.5,0.5,5.5,30.5,5.5]});
+    assert.deepEqual((await f.inspect(edits,["w"])).steps.map(s=>s.status),["bound","pending"]);
+    f.wires[0].line[6]=30;
+    assert.equal((await f.inspect(edits,["w"])).steps[0].reason,"bound_wire_mismatch");
+    f.wires.length=0;
+    f.pins.A[0].x=0.25;
+    assert.equal((await f.inspect(edits)).steps[0].reason,"pin_or_path_unverified");
+    const cross=fixture([[0.5,5.5],[30,5.5],[15.5,0],[15.5,11]]);
+    assert.deepEqual((await cross.inspect()).steps.map(s=>s.reason),["requested_paths_touch","requested_paths_touch"]);
+    assert.deepEqual([...f.calls,...cross.calls],[]);
+});
 test("perpendicular requested paths cross away from all pins; both steps identify each other",async()=>{
     const f=fixture([[0,4],[30,4],[15,-6],[15,11]]);
     const result=await f.inspect();
