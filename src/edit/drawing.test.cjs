@@ -3,13 +3,14 @@ const assert = require("node:assert/strict");
 const {readFileSync} = require("node:fs");
 const {join} = require("node:path");
 
-const source = ["source_guard","page_evidence","drawing"].map(name=>
+const source = ["source_guard","page_evidence","drawing","connected","artwork"].map(name=>
     readFileSync(join(__dirname,"..","editor",name+".js"),"utf8")).join("\n");
 const bind = new Function("eda","page",source+"\nreturn {inspectDrawing,applyDrawing,verifyDrawing};");
 const matches = async () => true;
 
 function host(){
-    const eda={}, writes=[], pins=[];
+    const eda={}, writes=[], pins=[], extra=[];
+    let changeRows=rows=>rows;
     const collection = (name,shape) => {
         const rows=[];
         const get = async id=>rows.find(r=>r.primitiveId===id);
@@ -37,20 +38,37 @@ function host(){
         return rows;
     };
     const wires=collection("Wire",(line,net)=>({line:line.flat(),net}));
-    const parts=collection("Component",(direction,net,x,y,rotation,mirror)=>
-        ({componentType:"netport",direction,net,x,y,rotation,mirror}));
+    const parts=collection("Component",(direction,net,x,y,rotation,mirror)=>({
+        componentType:"netport",direction,net,x,y,rotation,mirror,component:{uuid:"port-device"},symbol:{uuid:"port-symbol"},
+        getState_PrimitiveId(){return this.primitiveId;}, getState_ComponentType(){return this.componentType;},
+        getState_Net(){return this.net;}, getState_X(){return this.x;}, getState_Y(){return this.y;},
+        getState_Rotation(){return this.rotation;}, getState_Mirror(){return this.mirror;},
+        getState_Component(){return this.component;}, getState_Symbol(){return this.symbol;}
+    }));
     eda.sch_PrimitiveComponent.createNetPort=eda.sch_PrimitiveComponent.create;
+    eda.sch_PrimitiveComponent.getAll=async type=>type?parts.filter(p=>p.componentType===type):parts;
     eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId=async()=>pins;
     const rectangles=collection("Rectangle",(topLeftX,topLeftY,width,height,cornerRadius,rotation)=>
         ({topLeftX,topLeftY,width,height,cornerRadius,rotation,bindSchematicPageUuid:null}));
-    collection("Circle",(centerX,centerY,radius)=>({centerX,centerY,radius}));
-    collection("Polygon",line=>({line}));
+    const circles=collection("Circle",(centerX,centerY,radius)=>({centerX,centerY,radius}));
+    const polygons=collection("Polygon",line=>({line}));
+    const attributes=p=>[["NET",p.net],["Device",p.component.uuid],["Symbol",p.symbol.uuid]].map(([key,value])=>({
+        primitiveId:p.primitiveId+"."+key,parentPrimitiveId:p.primitiveId,key,value
+    }));
+    eda.sch_PrimitiveAttribute={getAll:async id=>attributes(parts.find(p=>p.primitiveId===id))};
     const snapshot=()=>{
         const rows=[];
-        const add=(type,id,data)=>rows.push(JSON.stringify({type,id})+"||"+JSON.stringify(data));
+        const add=(type,id,data)=>rows.push({type,id,data});
         add("CANVAS","canvas",{});
-        for(const p of parts) add("COMPONENT",p.primitiveId,
-            {x:p.x,y:-p.y,rotation:p.rotation,isMirror:p.mirror});
+        for(const p of parts){
+            add("COMPONENT",p.primitiveId,{x:p.x,y:-p.y,rotation:p.rotation,isMirror:p.mirror});
+            if(p.componentType==="netport") for(const a of attributes(p))
+                add("ATTR",a.primitiveId,{parentId:p.primitiveId,key:a.key,value:a.value});
+        }
+        for(const r of rectangles) add("RECT",r.primitiveId,{dotX1:r.topLeftX,dotY1:-r.topLeftY,
+            dotX2:r.topLeftX+r.width,dotY2:-r.topLeftY+r.height,rotation:r.rotation});
+        for(const c of circles) add("CIRCLE",c.primitiveId,{centerX:c.centerX,centerY:-c.centerY,radius:c.radius});
+        for(const p of polygons) add("POLY",p.primitiveId,{dots:p.line.map((v,i)=>i%2?-v:v)});
         for(const w of wires){
             const id=w.primitiveId;
             add("WIRE",id,{dots:[]});
@@ -60,19 +78,22 @@ function host(){
                 add("LINE",id+"."+i,{lineGroup:id,startX:x,startY:-y,endX:u,endY:-v});
             }
         }
-        return '{"type":"DOCHEAD"}||{"docType":"SCH_PAGE","uuid":"s"}|\n'+rows.join("|\n");
+        return '{"type":"DOCHEAD"}||{"docType":"SCH_PAGE","uuid":"s"}|\n'+
+            changeRows([...rows,...extra]).map(({type,id,data,header})=>
+                JSON.stringify({type,id,...header})+"||"+JSON.stringify(data)).join("|\n");
     };
     eda.sys_FileManager={getDocumentSource:async()=>snapshot()};
     const {inspectDrawing:inspect,applyDrawing:apply,verifyDrawing:readback}=bind(eda,{uuid:"s"});
-    const verify=(d,id,before)=>readback(d,id,before,snapshot());
+    const verify=(d,id,before,scene)=>readback(d,id,before,snapshot(),scene);
     const execute=async d=>{
         const {before,issue}=await inspect(d);
         assert.equal(issue,undefined);
-        const {id}=await apply(d,before,matches);
-        assert.equal(await verify(d,id,before),true);
+        const {id,scene}=await apply(d,before,matches);
+        assert.equal(await verify(d,id,before,scene),true);
         return id;
     };
-    return {inspect,apply,verify,execute,writes,wires,pins,parts,rectangles};
+    return {inspect,apply,verify,execute,writes,wires,pins,parts,rectangles,extra,eda,
+        setSource:fn=>{changeRows=fn;}};
 }
 const path={kind:"add_wire",points:[[0,0],[20,0],[20,10]],net:"N",pins:[]};
 const port={kind:"add_net_port",direction:"IN",net:"N",x:0,y:0};
@@ -171,5 +192,53 @@ test("native graphic dimensions are checked and sheet links prevent rectangle de
             h.rectangles[0].bindSchematicPageUuid=null;
         }
         await h.execute(remove);
+    }
+});
+
+test("a scoped port getter cannot delete a conflicting source component or locked child",async()=>{
+    for(const alter of [
+        (h,id)=>h.extra.push({type:"ATTR",id:"part-designator",data:{parentId:id,key:"Designator",value:"U1"}}),
+        (h,id)=>h.setSource(rows=>rows.map(r=>r.id===id?{...r,data:{...r.data,locked:true}}:r)),
+        (h,id)=>h.setSource(rows=>rows.map(r=>r.id===id+".NET"?{...r,data:{...r.data,groupId:"locked-group"}}:r)),
+        (h,id)=>h.setSource(rows=>rows.map(r=>r.id===id+".Device"?{...r,data:{...r.data,value:"wrong-device"}}:r)),
+        (h,id)=>h.extra.push({type:"ATTR",id:"other",data:{parentId:id+".Symbol",key:"nested",value:"data"}}),
+        (h,id)=>{h.parts[0].getState_ComponentType=()=>"part";},
+        h=>{h.eda.sch_PrimitiveComponent.getAll=async type=>type==="netport"?[]:h.parts;},
+        (h,id)=>{h.eda.sch_PrimitiveComponent.getAll=async()=>[{...h.parts[0],componentType:"netflag"}];}
+    ]){
+        const h=host();await h.execute(path);
+        const id=await h.execute(port),d={kind:"remove_net_port",id},count=h.writes.length;
+        const {before}=await h.inspect(d);
+        assert.ok(before);
+        alter(h,id);
+        assert.equal((await h.inspect(d)).issue,"drawing_conflict");
+        assert.equal(await h.apply(d,before,matches),null);
+        assert.equal(h.writes.length,count);
+    }
+});
+
+test("graphic removal refuses a different source type, owned shapes, source page links and changed geometry",async()=>{
+    const h=host(),id=await h.execute({kind:"add_rectangle",x:4,y:6,width:10,height:8});
+    const d={kind:"remove_rectangle",id},{before}=await h.inspect(d);
+    for(const patch of [{type:"CIRCLE"},{data:{lineGroup:"electrical"}},{data:{partId:"unit"}},
+        {data:{bindSchematicPageUuid:"child"}},{data:{dotX2:18}},{data:{isLocked:true}}]){
+        h.setSource(rows=>rows.map(r=>r.id===id?{...r,...patch,data:{...r.data,...patch.data}}:r));
+        assert.equal((await h.inspect(d)).issue,"drawing_conflict");
+        assert.equal(await h.apply(d,before,matches),null);
+    }
+    assert.equal(h.writes.length,1);
+});
+
+test("a missing getter cannot verify deletion when owner, orphan, or unrelated source changes remain",async()=>{
+    for(const failure of ["owner","orphan","unrelated","header"]){
+        const h=host();await h.execute(path);
+        const id=await h.execute(port),d={kind:"remove_net_port",id},{before}=await h.inspect(d);
+        const receipt=await h.apply(d,before,matches);
+        assert.equal(await h.verify(d,id,before,receipt.scene),true);
+        if(failure==="owner")h.extra.push({type:"COMPONENT",id,data:{x:0,y:0,rotation:0,isMirror:false}});
+        if(failure==="orphan")h.extra.push({type:"ATTR",id:id+".NET",data:{parentId:id,key:"NET",value:"N"}});
+        if(failure==="unrelated")h.wires[0].net="another";
+        if(failure==="header")h.setSource(rows=>rows.map(r=>r.type==="CANVAS"?{...r,header:{ticket:54}}:r));
+        assert.equal(await h.verify(d,id,before,receipt.scene),false,failure);
     }
 });

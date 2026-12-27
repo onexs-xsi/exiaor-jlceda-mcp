@@ -56,8 +56,8 @@ const drawingTouches = ([a,b,c,d],[x,y,u,v]) => {
 
 // Parse targeted rows with unambiguous keys and document-local IDs. Keep the
 // unselected records here for comparison, never in the preview or the receipt.
-const drawingRecords=source=>{
-    const {body}=sourceDocument(source,page.uuid,"SCH_PAGE");
+const drawingRecords=(source,keepLines=false)=>{
+    const {meta,head,body}=sourceDocument(source,page.uuid,"SCH_PAGE");
     const list=body.trimEnd().split("\n"), rows=[], byId=new Map();
     for(const [i,raw] of list.entries()){
         const line=raw.trimEnd();
@@ -68,15 +68,85 @@ const drawingRecords=source=>{
         if(typeof type!=="string" || !type.trim() || type==="DOCHEAD") return null;
         const data=sourceHeaderObject(inner.replace(/\|$/,""));
         const record={type,id,data};
+        if(keepLines) record.line=line.replace(/\|$/,"");
         rows.push(record);
         if(typeof id!=="string" || !id.trim()) continue;
         if(byId.has(id)) return null;
         byId.set(id,record);
     }
-    return {rows,byId};
+    for(const field of ["client","version","updateTime"]) delete head[field];
+    return {rows,byId,header:[meta,head]};
 };
 const drawingUnlocked=d=>d && [false,0,null,undefined].includes(d.locked) &&
     [false,0,null,undefined].includes(d.isLocked) && ["",0,null,undefined].includes(d.groupId);
+
+const checkedRemoval=d=>["remove_net_port","remove_circle","remove_polygon","remove_rectangle"].includes(d.kind);
+const removalScope=(records,removed)=>({header:records.header,
+    lines:records.rows.filter(r=>!removed.has(r.id)).map(r=>r.line)});
+const portRemovalChildren=async(id,row,record,records)=>{
+    const d=record.data, api=eda.sch_PrimitiveComponent;
+    const m={id,type:"netport",net:row.net,x:row.x,y:row.y,rotation:row.rotation,mirror:row.mirror};
+    if(record.type!=="COMPONENT" || d.parentId || d.lineGroup || !markerIdentity(row,m) ||
+        !connectionText(m.net) || ![m.x,m.y,m.rotation].every(Number.isFinite) || typeof m.mirror!=="boolean" ||
+        d.x!==m.x || d.y!==-m.y || d.rotation!==m.rotation || d.isMirror!==m.mirror) return null;
+    const [listed,ports]=await Promise.all([api.getAll(undefined,false),api.getAll("netport",false)]);
+    if(!Array.isArray(listed) || !Array.isArray(ports) || ports.some(r=>r?.componentType!=="netport")) return null;
+    const witnesses=[listed,ports].map(rows=>rows.filter(r=>r?.primitiveId===id));
+    if(witnesses.some(rows=>rows.length!==1 || !drawingUnlocked(rows[0]) || rows[0].parentPrimitiveId ||
+        !drawingEqual(drawingFields("remove_net_port",row),drawingFields("remove_net_port",rows[0])))) return null;
+    const allowed=new Set(["Device","Symbol","NET","Global Net Name","Name","Relevance","Description",
+        "3D Model","3D Model Title","3D Model Transform"]);
+    const nullable=new Set(["Description","3D Model","3D Model Title","3D Model Transform"]);
+    const attrs=new Map(),removed=new Set([id]);
+    for(const r of records.rows){
+        if(r.data.parentId!==id) continue;
+        const {key,value}=r.data;
+        if(r.type!=="ATTR" || !connectionText(r.id) || !allowed.has(key) || attrs.has(key) ||
+            !drawingUnlocked(r.data) || r.data.lineGroup || r.data.partId || key==="Relevance" && value!=="[]") return null;
+        attrs.set(key,{id:r.id,key,value});removed.add(r.id);
+    }
+    if(!markerLabels([...attrs.values()].filter(a=>netLabelKey(a.key)),m.net)) return null;
+    for(const [key,value,field] of [["Device",row.getState_Component?.()?.uuid,"component"],
+        ["Symbol",row.getState_Symbol?.()?.uuid,"symbol"]]){
+        if(!connectionText(value) || attrs.get(key)?.value!==value ||
+            witnesses.some(([w])=>w[field]?.uuid!=null && w[field].uuid!==value)) return null;
+    }
+    if(d.partId!=null && d.partId!=="" &&
+        (row.getState_SubPartName?.()!==d.partId || witnesses.some(([w])=>w.subPartName!==d.partId))) return null;
+    const live=await eda.sch_PrimitiveAttribute.getAll(id);
+    if(!Array.isArray(live) || live.length!==attrs.size) return null;
+    for(const a of live){
+        const r=attrs.get(a?.key);
+        if(!r || a.primitiveId!==r.id || a.parentPrimitiveId!==id || !drawingUnlocked(a) ||
+            a.value!==r.value && !(nullable.has(r.key) && r.value===null && a.value==="")) return null;
+        attrs.delete(a.key);
+    }
+    return removed;
+};
+const inspectDrawingRemoval=async d=>{
+    const blocked={issue:"drawing_conflict"};
+    try{
+        const api=drawingApi(d.kind);
+        if(!["get","getAll","delete"].every(key=>typeof api?.[key]==="function"))return {issue:"drawing_unavailable"};
+        const source=await eda.sys_FileManager.getDocumentSource(), records=drawingRecords(source,true);
+        const record=records?.byId.get(d.id),row=await api.get(d.id);
+        if(!record || !drawingUnlocked(record.data) || !drawingUnlocked(row) || row.primitiveId!==d.id || row.parentPrimitiveId ||
+            record.data.lineGroup || record.data.parentId) return blocked;
+        let removed;
+        if(d.kind==="remove_net_port"){
+            if(row.componentType!=="netport") return blocked;
+            removed=await portRemovalChildren(d.id,row,record,records);
+        }else{
+            const shape=d.kind.slice(7),item=artworkRead(shape,row,record,d);
+            if(!item || record.data.bindSchematicPageUuid) return blocked;
+            removed=new Set([d.id]);
+        }
+        if(!removed || records.rows.some(r=>!removed.has(r.id) &&
+            [r.data.parentId,r.data.lineGroup,r.data.partId].some(id=>removed.has(id))) ||
+            !samePageSource(source,await eda.sys_FileManager.getDocumentSource())) return blocked;
+        return {source,before:{id:d.id,fields:drawingFields(d.kind,row)},scene:removalScope(records,removed)};
+    }catch{return blocked;}
+};
 
 // Only a wire independently reconciled with the page source can be excluded
 // from collision checks. A deletion must leave no owner, path or child label.
@@ -132,6 +202,7 @@ const drawingContacts=async(d,segments,parts,evidence)=>{
 };
 
 const inspectDrawing = async d => {
+    if(checkedRemoval(d)) return inspectDrawingRemoval(d);
     if(d.kind==="connect_pins") return inspectPinWire(d);
     if(["add_net_flag","remove_net_flag"].includes(d.kind)) return inspectNetFlag(d);
     if(d.kind==="add_graphics") return inspectNewGraphics(d);
@@ -147,16 +218,7 @@ const inspectDrawing = async d => {
     const unavailable={issue:"drawing_unavailable"};
     const method=adding?(port?"createNetPort":"create"):d.kind==="rename_wire"?"modify":"delete";
     if(typeof api[method]!=="function" || typeof api.getAll!=="function") return unavailable;
-    if(!wire && (!port || !adding)){
-        if(adding) return {before:null};
-        if(typeof api.get!=="function") return unavailable;
-        const item=await api.get(d.id);
-        const fields=drawingFields(d.kind,item);
-        if(item?.primitiveId!==d.id || !fields?.length || fields.some(v=>v===undefined) ||
-            (d.kind==="remove_rectangle" && item.bindSchematicPageUuid!==null))
-            return {issue:"drawing_conflict"};
-        return {before:{id:d.id,fields}};
-    }
+    if(!wire && !port) return adding?{before:null}:unavailable;
     const source=wire?await eda.sys_FileManager.getDocumentSource():undefined;
     const wires=await eda.sch_PrimitiveWire.getAll();
     const partApi=eda.sch_PrimitiveComponent;
@@ -259,7 +321,12 @@ const verifyDrawing = async (d,id,before,source,scene) => {
         return found.length===0 && !!remaining && !remaining.byId.has(id) &&
             Array.isArray(scene) && drawingEqual(newGraphicRows(remaining),scene);
     }
-    if(d.kind.startsWith("remove_")) return found.length===0;
+    if(checkedRemoval(d)){
+        const remaining=drawingRecords(source,true);
+        return found.length===0 && rows.every(r=>connectionText(r?.primitiveId)) && !!scene && !!remaining &&
+            !remaining.byId.has(id) && drawingEqual(scene.header,remaining.header) &&
+            scene.lines.length===remaining.rows.length && scene.lines.every((s,i)=>s===remaining.rows[i].line);
+    }
     if(found.length!==1) return false;
     const row=found[0];
     const fields=drawingFields(d.kind,row);

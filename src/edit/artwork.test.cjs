@@ -202,6 +202,26 @@ test("a standalone arc removal compares native geometry and the remaining page",
     assert.deepEqual(f.calls,["a1"]);
     assert.equal(f.at("t").value,"电源");
 });
+test("a native delete acknowledgment saves only after the exact standalone circle disappears",async()=>{
+    for(const outcome of ["clean","source_still_has_target","other_object_changed"]){
+        const f=art({kind:"remove_circle",id:"c"}),api=f.eda.sch_PrimitiveCircle;
+        // This fixture derives tickets from row positions. Keep every other
+        // ticket unchanged when simulating a successful native deletion.
+        f.rows.push(f.rows.splice(f.rows.findIndex(r=>r.id==="c"),1)[0]);
+        let dispatched=false;
+        api.getAll=async()=>dispatched?[]:[f.shapes.Circle];
+        api.delete=async id=>{
+            dispatched=true;f.calls.push(id);
+            if(outcome!=="source_still_has_target") f.rows.pop();
+            if(outcome!=="clean") f.at("t").value="other edit";
+            return true;
+        };
+        const result=await f.apply(await f.plan(true));
+        assert.equal(result.state,outcome==="clean"?"verified":"unknown",outcome);
+        assert.equal(result.saved,outcome==="clean");
+        assert.deepEqual(f.calls,outcome==="clean"?["c",["save"]]:["c"]);
+    }
+});
 test("typed text replacement uses the native string, preserving both JSON separators and newlines",async()=>{
     const text='单页 || "A" | \n 供电';
     const f=art({kind:"update_graphics",items:[{...graphics.items[0],text}]});
