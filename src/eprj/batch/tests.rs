@@ -157,3 +157,184 @@ fn conflicts_geometry_and_unconfirmed_page_order_never_publish() {
     assert_eq!(apply(&plan).unwrap_err(), STALE);
     assert!(!dir.path().join("新副本").exists());
 }
+
+fn rename(id: &str, old: &str, new: &str) -> Value {
+    json!({"kind":"rename_page","document_id":id,"old_title":old,"new_title":new})
+}
+
+#[test]
+fn two_renames_and_order_share_one_meta_each_while_edits_and_wires_follow_the_uuid() {
+    let (dir, mut req) = fixture();
+    let original = dir.path().join("original");
+    let a = A.replace(r#","future":9.7000"#, "");
+    let index = INDEX.replace(r#","unknown":3.1000"#, "");
+    fs::write(original.join("sch/演示/甲.esch2"), &a).unwrap();
+    fs::write(original.join("sample.eprj3"), format!("\u{feff}{index}")).unwrap();
+    let hash = Snapshot::read(&original).unwrap().sha256;
+    req["expected_source_sha256"] = json!(hash);
+    let changes = req["changes"].as_array_mut().unwrap();
+    changes.insert(0, rename("a", "甲", "A 输入"));
+    changes.push(rename("b", "乙", "Z 输出"));
+    let plan = preview(&req).unwrap();
+    let output = dir.path().join("新副本");
+    assert!(!output.exists());
+    assert_eq!(plan["changes"][0]["old_file"], "sch/演示/甲.esch2");
+    assert_eq!(plan["changes"][0]["new_file"], "sch/演示/A 输入.esch2");
+    let result = apply(&plan).unwrap();
+    assert_eq!(result["output_sha256"], plan["expected_output_sha256"]);
+    assert_eq!(result["changes"], plan["changes"]);
+    assert_eq!(Snapshot::read(&original).unwrap().sha256, hash);
+    let copy = Project::read(&output).unwrap();
+    order::check(&copy, "s", &["b".into(), "a".into()]).unwrap();
+    for (id, old, title, raw, rank) in [
+        ("a", "甲", "A 输入", a.as_str(), 2),
+        ("b", "乙", "Z 输出", B, 1),
+    ] {
+        assert!(!output.join(format!("sch/演示/{old}.esch2")).exists());
+        let file = format!("sch/演示/{title}.esch2");
+        assert!(
+            fs::read_to_string(output.join(&file))
+                .unwrap()
+                .starts_with(raw)
+        );
+        let metas: Vec<_> = copy
+            .log
+            .records
+            .iter()
+            .filter(|r| r.document_id == id && r.header["type"] == "META")
+            .collect();
+        assert_eq!(metas.len(), 2);
+        assert_eq!(metas[1].file, file);
+        assert_eq!(metas[1].data["title"], title);
+        assert_eq!(metas[1].data["zIndex"], rank);
+    }
+    assert!(copy.source.files[0].raw.starts_with('\u{feff}'));
+    assert!(copy.source.files[0].raw.contains("1.2300"));
+    assert!(
+        copy.log
+            .effective()
+            .any(|r| r.document_id == "b" && r.data["value"] == "22k")
+    );
+    assert_eq!(result["connections"][0]["after"]["segments"], 3);
+}
+
+#[tokio::test]
+async fn a_single_generated_page_renames_without_reordering_or_replacing_an_existing_file() {
+    use crate::eprj::create;
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("示例");
+    let first = serde_json::from_value::<create::Request>(json!({
+        "output_dir":src,"schematic":"图","pages":[{"title":"Café"}]
+    }))
+    .unwrap()
+    .run()
+    .await
+    .unwrap();
+    let created = serde_json::from_value::<create::Apply>(json!({
+        "request":first["request"],"plan_id":first["plan_id"]
+    }))
+    .unwrap()
+    .run()
+    .await
+    .unwrap();
+    let id = created["pages"][0]["document_id"].as_str().unwrap();
+    let output = dir.path().join("输出");
+    let mut req = json!({"path":src,"output_dir":output,"changes":[]});
+    for title in [
+        "CAFÉ",
+        "Ｃａｆé",
+        "新e\u{301}",
+        " CON",
+        "LPT¹",
+        "a/b",
+        "a\\b",
+        "../x",
+        "NUL.txt",
+        "页.",
+        "A:stream",
+    ] {
+        req["changes"] = json!([rename(id, "Café", title)]);
+        assert_eq!(preview(&req).unwrap_err().code, "invalid_page_title");
+    }
+    req["changes"] = json!([rename(id, "Café", "新图页")]);
+    let plan = preview(&req).unwrap();
+    let mut stale = plan.clone();
+    stale["request"]["changes"][0]["new_title"] = json!("另一图页");
+    assert_eq!(apply(&stale).unwrap_err(), edit::STALE);
+    assert!(!output.exists());
+    let result = apply(&plan).unwrap();
+    assert_eq!(result["verified"], true);
+    assert!(src.join("sch/图/Café.esch2").exists());
+    assert!(output.join("sch/图/新图页.esch2").exists());
+    let copy = Project::read(&output).unwrap();
+    assert_eq!(copy.log.docs[id].title.as_deref(), Some("新图页"));
+    order::check(
+        &copy,
+        created["schematic_id"].as_str().unwrap(),
+        &[id.into()],
+    )
+    .unwrap();
+    assert_eq!(apply(&plan).unwrap_err(), crate::outputs::EXISTS);
+}
+
+#[test]
+fn unknown_metadata_title_or_path_ambiguity_and_collision_block_the_whole_batch() {
+    let (dir, mut req) = fixture();
+    let root = dir.path().join("original");
+    req.as_object_mut()
+        .unwrap()
+        .remove("expected_source_sha256");
+    for changes in [
+        json!([rename("a", "甲", "新名")]),
+        json!([rename("b", "旧名不符", "新名")]),
+        json!([rename("b", "乙", "甲")]),
+        json!([rename("b", "乙", "新名"), rename("b", "乙", "更新")]),
+    ] {
+        req["changes"] = changes;
+        assert!(preview(&req).is_err());
+    }
+    req["changes"] = json!([rename("b", "乙", "新名")]);
+    preview(&req).unwrap();
+    let sheet = root.join("sch/演示/乙.esch2");
+    for extra in [
+        r#""name":"乙""#,
+        r#""locked":true"#,
+        r#""source":"unknown""#,
+        r#""schematicId":"other""#,
+    ] {
+        fs::write(
+            &sheet,
+            B.replace(r#""title":"乙""#, &format!(r#""title":"乙",{extra}"#)),
+        )
+        .unwrap();
+        assert!(preview(&req).is_err());
+    }
+    fs::write(&sheet, B).unwrap();
+    let entry = root.join("sample.eprj3");
+    for bad in [
+        INDEX.replace(r#""title":"乙""#, r#""title":"乙","file":"old.esch2""#),
+        INDEX.replace(r#""title":"乙""#, r#""title":"别页""#),
+        INDEX.replace(
+            r#""format":"folder""#,
+            r#""format":"folder","config":{"defaultSheet":"乙"}"#,
+        ),
+    ] {
+        fs::write(&entry, bad).unwrap();
+        assert!(preview(&req).is_err());
+    }
+    fs::write(&entry, INDEX.replace(r#","unknown":3.1000"#, "")).unwrap();
+    fs::write(
+        root.join("sch/演示/甲.esch2"),
+        A.replace(r#","future":9.7000"#, ""),
+    )
+    .unwrap();
+    req["changes"] = json!([
+        rename("a", "甲", "Review"),
+        rename("b", "乙", "ＲＥＶＩＥＷ")
+    ]);
+    assert_eq!(preview(&req).unwrap_err().code, "invalid_page_title");
+    req["changes"] = json!([rename("b", "乙", "新名")]);
+    fs::rename(&sheet, root.join("sch/演示/不一致.esch2")).unwrap();
+    assert_eq!(preview(&req).unwrap_err().code, "unsupported_page_rename");
+    assert!(!dir.path().join("新副本").exists());
+}

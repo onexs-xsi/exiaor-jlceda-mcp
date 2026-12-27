@@ -395,6 +395,15 @@
           if(!matching(c.schematic_id,q.schematic_id)||!['old_order','new_order'].every(k=>
             Array.isArray(q[k])&&JSON.stringify(c[k])===JSON.stringify(q[k])))return null;
           rows.push(['图页排序',q.new_order.length+' 页']);
+        }else if(c.kind==='rename_page'){
+          if(!matching(c.document_id,q.document_id)||!text(c.schematic_id)||c.old_title===c.new_title||
+              !['old','new'].every(k=>matching(c[k+'_title'],q[k+'_title'])&&text(c[k+'_file'])&&
+                c[k+'_file'].endsWith('/'+c[k+'_title']+'.esch2')))return null;
+          const folder=c.old_file.split('/');
+          if(folder.length!==3||folder[0]!=='sch'||!text(folder[1])||['.','..'].includes(folder[1])||
+             c.new_file!=='sch/'+folder[1]+'/'+c.new_title+'.esch2'||/[\\/]/.test(c.new_title)||
+             [c.old_file,c.new_file].some(p=>p.includes('\\')))return null;
+          rows.push(['图页改名',q.old_title+' → '+q.new_title],['副本图页',c.new_file]);
         }else{
           if(!matching(c.document_id,q.document_id)||!obj(c.revision))return null;
           if(c.kind==='edit'){

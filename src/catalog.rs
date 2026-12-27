@@ -1041,8 +1041,8 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::eprj::batch::Request>(
             "file.batch_preview",
             Channel::File,
-            "Preview 1–32 distinct revisions across .eprj3 schematic pages in one source snapshot. Combine TEXT or component ATTR changes, named single-span wire operations and one complete page reorder. Coordinates in 10 mil. Report combined endpoint effects and expected output SHA-256. One ten-minute plan. No disk writes or editor.",
-            "file eprj3 batch preview multiple pages changes edit reorder rename wire attributes 批量修订 多页编辑 多项修改 文件批量预览 一次修改多张图页 批量属性 页序调整 批量接线",
+            "Preview 1–32 distinct revisions across .eprj3 schematic pages in one source snapshot. Combine TEXT or component ATTR changes, named single-span wire operations, page renames and one complete page reorder. Coordinates in 10 mil. Report combined endpoint effects and expected output SHA-256. One ten-minute plan. No disk writes or editor.",
+            "file eprj3 batch preview multiple pages changes edit reorder rename wire attributes 批量修订 多页编辑 多项修改 文件批量预览 一次修改多张图页 批量属性 页序调整 批量接线 图页改名 重命名图页 rename_page",
             &[
                 "request",
                 "plan_id",

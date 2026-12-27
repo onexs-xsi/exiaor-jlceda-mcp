@@ -48,6 +48,17 @@ function show(id,data,submitted,expected) {
   assert.equal(findAll(root,n=>["a","button","script","img"].includes(n.localName)).length,0);
   return root;
 }
+test("批量图页改名须核对同目录下原名、新名及图页身份",()=>{
+  const q={kind:'rename_page',document_id:'A',old_title:'输入',new_title:'电源输入'};
+  const s={plan_id,request:{path:'/input',output_dir:'/copy',changes:[q]}};
+  const c={...q,schematic_id:'S',old_file:'sch/Main/输入.esch2',new_file:'sch/Main/电源输入.esch2'};
+  const v={plan_id,output_dir:'/copy',entry:'one.eprj3',applied:true,verified:true,change_count:1,changes:[c],connections:[],
+    source_sha256:digest,output_sha256:'b'.repeat(64),expected_output_sha256:'b'.repeat(64)};
+  show('file.batch_apply',v,s,['图页改名','输入 → 电源输入',c.new_file]);
+  for(const patch of [{new_title:'输入'},{document_id:'B'},{new_file:'sch/Other/电源输入.esch2'},{old_file:'sch/Main/错.esch2'}]){
+    show('file.batch_apply',{...v,changes:[{...c,...patch}]},s);
+  }
+});
 test("批量板级回执逐项核对 PCB 和尺寸，拒绝跨板错位",()=>{
   const entry=document_id=>({document_id,record_id:'a1',change:{kind:'line_width',old_width_mil:8,new_width_mil:10}});
   const s={plan_id,request:{path:'/input',output_dir:'/copy',changes:[entry('A'),entry('B')]}};

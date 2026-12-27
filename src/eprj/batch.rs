@@ -2,6 +2,7 @@
 mod order;
 #[cfg(test)]
 mod tests;
+mod titles;
 
 use super::{
     Action, Outcome, Problem, Project, WORKER,
@@ -56,6 +57,15 @@ enum Change {
         document_id: String,
         change: wiring::Change,
     },
+    /// 同步更新图页索引、有效 META 标题和副本中的 .esch2 文件名，保留原 UUID。
+    RenamePage {
+        /// 原件中的完整 SCH_PAGE 文档 UUID。
+        document_id: String,
+        /// 原图页标题，须与 profile.sheets、META 和文件名完全一致。
+        old_title: String,
+        /// 新标题，另加 .esch2 后缀。须为 NFC 安全文件名，不得与同图原名或其他新名规范化后重名。
+        new_title: String,
+    },
     /// 同一原理图全部图页的现有顺序和期望顺序，均为完整 UUID 数组。每批至多一次。
     ReorderPages {
         schematic_id: String,
@@ -109,7 +119,7 @@ struct Wires {
 struct Staged {
     edits: Vec<Edit>,
     wires: BTreeMap<String, Wires>,
-    order: Option<(String, Vec<String>)>,
+    pages: order::Pages,
     changes: Vec<Value>,
     reserved: BTreeSet<(String, String)>,
 }
@@ -223,11 +233,15 @@ impl Staged {
             return Err(CONFLICT);
         }
         for edit in &self.edits {
-            edit.request.verify(project, &edit.revision, &edit.data)?;
+            // The revision receipt locates the original. A renamed page has
+            // a different file in the copy, but the same document and record IDs.
+            let mut revision = edit.revision.clone();
+            if let Some(file) = self.pages.output_file(&edit.request.document_id) {
+                revision["file"] = json!(file);
+            }
+            edit.request.verify(project, &revision, &edit.data)?;
         }
-        if let Some((schematic, expected)) = &self.order {
-            order::check(project, schematic, expected)?;
-        }
+        self.pages.verify(project)?;
         let mut connections = vec![];
         for (doc, page) in &self.wires {
             let first = &page.patches[0].wire_id;
@@ -298,7 +312,7 @@ impl Plan {
     fn result(&self) -> Value {
         json!({"source_sha256":self.fingerprint,"expected_output_sha256":self.expected,
             "changes":self.staged.changes,"change_count":self.staged.changes.len(),"connections":self.connections,
-            "scope":"仅生成一个新目录。导线页逐页比较整批变更前后引脚和端点组，含位号变化，坐标单位 10 mil。未核实宿主、电气连通或制造条件。"})
+            "scope":"仅生成一个新目录。图页改名同步索引、META 和文件名，不改图面文字或外部引用。导线页逐页比较整批变更前后引脚和端点组，含位号变化，坐标单位 10 mil。未核实宿主、电气连通或制造条件。"})
     }
 }
 
@@ -377,16 +391,26 @@ impl Request {
                         &mut clock,
                     )?;
                 }
+                Change::RenamePage {
+                    document_id,
+                    old_title,
+                    new_title,
+                } => {
+                    staged.changes.push(staged.pages.rename(
+                        &p,
+                        document_id,
+                        old_title,
+                        new_title,
+                    )?);
+                }
                 Change::ReorderPages {
                     schematic_id,
                     old_order,
                     new_order,
                 } => {
-                    if staged.order.is_some() {
-                        return Err(CONFLICT);
-                    }
-                    order::stage(&mut p, schematic_id, old_order, new_order, &mut clock)?;
-                    staged.order = Some((schematic_id.clone(), new_order.clone()));
+                    staged
+                        .pages
+                        .reorder(&p, schematic_id, old_order, new_order)?;
                     staged.changes.push(json!(change));
                 }
             }
@@ -394,6 +418,7 @@ impl Request {
                 return Err(source::LIMIT);
             }
         }
+        staged.pages.stage(&mut p, &mut clock)?;
         p.source.refresh();
         let source_files = p.source;
         drop(p.log);

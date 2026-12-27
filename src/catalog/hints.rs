@@ -459,7 +459,7 @@ impl Capability {
                     *kind == phrase || aliases.split_whitespace().any(|a| a == phrase)
                 })
         {
-            if kind == "reorder_pages" && FILE_BATCH.contains(&self.id) {
+            if matches!(kind, "reorder_pages" | "rename_page") && FILE_BATCH.contains(&self.id) {
                 return Some((allowed, None));
             }
             return Some(focused(kind));
@@ -856,6 +856,8 @@ mod tests {
             "file reorder_pages",
             "文件图页排序",
             ".eprj3 reorder sheets",
+            "file rename_page",
+            "文件图页改名",
         ] {
             assert_eq!(hits(q), FILE_BATCH, "{q}");
             assert!(focused(q).is_empty(), "{q}");
@@ -864,6 +866,11 @@ mod tests {
         assert_eq!(hits("文件板级批量修订预览"), ["file.board_batch_preview"]);
         assert_eq!(hits("写出多板修订副本"), ["file.board_batch_apply"]);
         assert_eq!(hits("文件 图页排序 写入"), ["file.batch_apply"]);
+        assert_eq!(hits("文件重命名图页预览"), ["file.batch_preview"]);
+        assert_eq!(
+            focused("桌面图页改名预览"),
+            [("project.page_preview", "rename_page")]
+        );
         // A caller can also apply a channel filter separately from the text.
         assert!(
             FILE_BATCH
@@ -875,7 +882,8 @@ mod tests {
             focused("桌面图页排序写入"),
             [("project.page_apply", "reorder_pages")]
         );
-        assert!(hits("file rename page").is_empty());
+        assert_eq!(hits("file rename page"), FILE_BATCH);
+        assert!(hits("file add page").is_empty());
         for (q, kind) in [
             ("原理图批量换料预览", "replace_parts"),
             ("桌面多分支接线预览", "branch_wire"),

@@ -639,7 +639,7 @@
   });
   add('file.batch_preview',{
     expected_source_sha256:['预期源摘要','可提供 file.inspect 返回的 project.sha256，预览与执行时均需一致。'],
-    changes:['多页变更清单','按原工程身份逐项填写 1～32 个对象。kind 可为 edit、wiring 或 reorder_pages。不可重复修改同一目标或引用前一步新建的记录。']
+    changes:['多页变更清单','按原工程身份逐项填写 1～32 个对象。kind 可为 edit、wiring、rename_page 或 reorder_pages。改名需指定图页 document_id、old_title 和 new_title。不可重复修改同一目标或引用前一步新建的记录。']
   });
   add('file.preview file.wiring_preview file.board_preview file.batch_preview file.board_batch_preview', {
     output_dir: ['新副本目录', '填写源工程之外尚不存在的绝对目录路径。父目录须已存在，执行时保留原工程。']
