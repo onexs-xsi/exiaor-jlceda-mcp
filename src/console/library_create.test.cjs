@@ -293,3 +293,113 @@ test('a delayed template confirmation cannot overwrite newer edits',async()=>{
   assert.equal(calls,0);
   assert.match(root.textContent,/参数已改变/);
 });
+
+const dual={count:'4',gap:'5.4',pitch:'0.65',width:'1.6',height:'0.3',order:'wrap',ep:'none'};
+test('dual rows number from upper left and quantize each absolute position independently',()=>{
+  const r=api.dualRow(project,dual),pins=r.terminals;
+  assert.equal(r.designator,'U?');
+  assert.deepEqual(pins.map(t=>t.number),['1','2','3','4','5','6','7','8']);
+  assert.deepEqual(pins.map(t=>t.pad_y),[38.386,12.795,-12.795,-38.386,-38.386,-12.795,12.795,38.386]);
+  assert.deepEqual(pins.map(t=>t.pin_y),[30,10,-10,-30,-30,-10,10,30]);
+  assert.deepEqual(pins.map(t=>t.pad_x),[-106.299,-106.299,-106.299,-106.299,106.299,106.299,106.299,106.299]);
+  assert.ok(pins.every(t=>t.pad_width===62.992 && t.pad_height===11.811));
+  const connector=api.dualRow(project,{...dual,count:'3',gap:'2.54',pitch:'1.27',order:'pairs'});
+  assert.equal(connector.designator,'J?');
+  assert.deepEqual(api.geometry(connector).map(t=>[t.number,t.pin_rotation,t.pad_x,t.pad_y]),[
+    ['1',180,-50,50],['2',0,50,50],['3',180,-50,0],['4',0,50,0],['5',180,-50,-50],['6',0,50,-50]]);
+  const large=api.dualRow(project,{...dual,count:'64',pitch:'.5'});
+  assert.equal(large.terminals.length,128);
+  assert.equal(large.terminals[0].pad_y,620.079);
+  assert.equal(large.terminals[63].pad_y,-620.079);
+  assert.equal(large.terminals[64].pad_y,-620.079);
+  assert.equal(large.terminals[127].pad_y,620.079);
+});
+
+test('EP has a separate unassigned symbol terminal and the same exact top pad number through manual edits and preview',()=>{
+  const spec={...dual,ep:'center',epWidth:'2.54',epHeight:'1.27'};
+  const request=api.dualRow(project,spec);
+  assert.deepEqual(request.terminals[8],{number:'EP',name:'EP',side:'right',direction:'undefined',
+    pin_y:-50,pad_x:0,pad_y:0,pad_width:100,pad_height:50});
+  const {root,window}=dom(),table=window.libraryCreate.terminals(request.terminals);
+  root.append(table.label);
+  const name=findAll(root,n=>n.localName==='input'&&n.value==='EP');
+  assert.equal(name.length,2);
+  name[1].value='裸露焊盘';
+  const edited={...request,terminals:JSON.parse(JSON.stringify(table.value()))};
+  const response={...read,request:edited,layout:api.geometry(edited)};
+  const result=api.preview(response,edited);
+  assert.equal(result.rows.length,9);
+  assert.deepEqual(result.rows[8][0],['EP','裸露焊盘']);
+  response.layout[8].pad_x=0.001;
+  assert.equal(api.preview(response,edited),null);
+  assert.equal(api.dualRow(project,{...spec,count:'63'}).terminals.length,127);
+  assert.throws(()=>api.dualRow(project,{...spec,count:'64'}),/128/);
+  assert.throws(()=>api.dualRow(project,{...spec,epWidth:'3.8'}),/接触或重叠/);
+});
+
+test('dual-row layout rejects contact on the saved grid and unsupported or unbounded input',()=>{
+  for(const bad of [{count:'0'},{count:'2.5'},{count:'65'},{gap:'0'},{pitch:'-1'},{height:'.0001'},
+    {width:'256'},{width:'1e0'},{width:'NaN'},{width:'1.1234567'},{pitch:'9999'},
+    {order:'unknown'},{ep:'auto'},{ep:'center',epWidth:'0.5'},{ep:'center',epHeight:''}])
+    assert.throws(()=>api.dualRow(project,{...dual,...bad}),undefined,JSON.stringify(bad));
+  assert.throws(()=>api.dualRow(project,{...dual,height:'.65'}),/接触或重叠/);
+  assert.throws(()=>api.dualRow(project,{...dual,gap:'1.6'}),/接触或重叠/);
+  const exact=api.dualRow(project,{...dual,width:'0.0254',height:'0.025426'});
+  assert.equal(exact.terminals[0].pad_width,1);
+  assert.equal(exact.terminals[0].pad_height,1.001);
+});
+
+test('regeneration keeps the page, custom metadata, exact pin names and electrical types by number',()=>{
+  const current={...project,name:'我的器件',designator:'IC?',supplier_part:'C234',body_width:100,body_height:170,pin_length:34,
+    terminals:[{number:'5',direction:'power',name:'VDD'},{number:'1',direction:'input',name:'CLK'}]};
+  const original=structuredClone(current);
+  const next=api.dualRow(current,{...dual,order:'pairs'});
+  assert.deepEqual(current,original);
+  assert.deepEqual({...next,terminals:current.terminals},{...current,library_id:'project'});
+  assert.equal(next.terminals[0].name,'CLK');
+  assert.equal(next.terminals[4].name,'VDD');
+  assert.equal(next.terminals[4].direction,'power');
+  for(const patch of [{continue_plan_id:plan_id},{library_id:'other'},{body_height:60},
+      {terminals:[{}]},{terminals:[{number:'01'}]},{terminals:[{number:'EP'}]},
+      {terminals:[{number:'1'},{number:'1'}]},{terminals:[{number:'3',extra:true}]}])
+    assert.throws(()=>api.dualRow({...current,...patch},dual));
+});
+
+test('dual-row controls require a visible explicit confirmation against unchanged wizard and form values',async()=>{
+  for(const scenario of ['cancel','manual','pitch','resuming','clash','apply']){
+    const data=scenario==='resuming'?{...project,continue_plan_id:plan_id}:{...project};
+    let asked=0;
+    const {root,commits}=assistant(data,async(title,description)=>{
+      assert.match(title,/双排/);
+      assert.match(description,/左奇右偶.*向下/);
+      assert.match(description,/替换引脚位置/);
+      asked++;
+      if(scenario==='manual')data.name='临时修改';
+      if(scenario==='pitch')pick('同列脚距 · mm').value='1.27';
+      return scenario!=='cancel';
+    });
+    const pick=label=>findAll(root,n=>n.attributes.get('aria-label')===label)[0];
+    const ep=pick('中心散热焊盘');
+    assert.ok(pick('EP 宽 X · mm').disabled);
+    ep.value='center';
+    await ep.fire('change');
+    assert.equal(pick('EP 宽 X · mm').disabled,false);
+    pick('双排编号').value='pairs';
+    pick('每侧脚数').value='3';
+    pick('同列脚距 · mm').value='0.65';
+    pick('焊盘高 Y · mm').value=scenario==='clash'?'0.65':'0.3';
+    await pick('每侧脚数').fire('input');
+    assert.equal(commits.length,0);
+    await named(root,'生成双排参数').fire();
+    assert.equal(asked,['clash','resuming'].includes(scenario)?0:1);
+    assert.equal(commits.length,scenario==='apply'?1:0);
+    if(scenario==='apply'){
+      assert.equal(commits[0].terminals.length,7);
+      assert.equal(commits[0].terminals[6].number,'EP');
+      assert.equal(commits[0].terminals[1].side,'right');
+      assert.equal(findAll(root,n=>n.localName==='svg').length,2);
+      assert.match(root.textContent,/7 对端子/);
+    }
+    if(scenario==='manual')assert.equal(data.name,'临时修改');
+  }
+});
