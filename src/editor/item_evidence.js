@@ -203,8 +203,9 @@ const inspectedItemRemoval=async(c,before,source)=>{
         if(c.kind==="remove_part"){
             if(target.type!=="COMPONENT" || (target.data.partId??"")!==(before.unit??"")) return null;
             let placeholder=false;
-            for(const [key,value] of [["Device",before.device_id],["Symbol",before.symbol_id],
-                ["Unique ID",before.unique_id],["Designator",before.designator]]){
+            const identity=new Map([["Device",before.device_id],["Symbol",before.symbol_id],
+                ["Unique ID",before.unique_id],["Designator",before.designator]]);
+            for(const [key,value] of identity){
                 const fields=[...attrs.values()].filter(a=>a.key===key);
                 // A newly placed 4.1.140 part can have a real, explicitly
                 // empty "Unique ID" attribute. Its page primitive ID is still
@@ -231,8 +232,9 @@ const inspectedItemRemoval=async(c,before,source)=>{
                     if(!placeholder || !inheritedPcbLayer(a,item,records,attrs))return null;
                     continue;
                 }
-                if(source.key!==a.key || a.key==="Unique ID" && before.unique_id==="" && a.value!=="" ||
-                    a.key==="Designator" && placeholder && a.value!==before.designator)return null;
+                // The native attribute must identify the same part, including
+                // its pending label. Other fields can have inherited values.
+                if(source.key!==a.key || identity.has(a.key) && a.value!==identity.get(a.key))return null;
                 seen.add(a.primitiveId);
             }
             if(seen.size!==attrs.size)return null;

@@ -506,6 +506,7 @@
     if (id==='board.import_preview') return globalThis.nativeEco?.preview(v,submitted)??null;
     if (id==='board.eco_preview') return globalThis.boardEco?.preview(v,submitted)??null;
     if (id==='parts.creation_status') return globalThis.libraryRecheck?.summary(v,submitted)??null;
+    if (id==='parts.placement_status') return globalThis.placementCheck?.summary(v,submitted)??null;
     if (id==='parts.place_preview') return globalThis.libraryPlace?.preview(v,submitted)??null;
     if (id==='parts.link_preview') return globalThis.libraryLink?.preview(v,submitted)??null;
     if (id==='board.capture_schematic' || id==='board.compare_netlist') return globalThis.boardCompare?.result(id,v,submitted)??null;

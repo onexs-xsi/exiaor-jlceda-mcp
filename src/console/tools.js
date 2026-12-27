@@ -22,6 +22,7 @@
     'parts.compare':'比较系统库候选器件',
     'parts.create_preview':'预览自建器件','parts.create_apply':'写入工程库自建器件',
     'parts.creation_status':'复查自建器件',
+    'parts.placement_status':'复查放置实例',
     'parts.place_preview':'预览放置自建器件','parts.place_apply':'写入自建器件放置',
     'parts.link_preview':'关联现有符号和封装','parts.link_apply':'写入关联器件',
     'editor.save_scope': '检查保存范围',

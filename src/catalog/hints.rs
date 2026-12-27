@@ -610,6 +610,13 @@ impl Capability {
             | "复查自建器件"
             | "器件关联复查"
             | "project_device_status" => &["parts.creation_status"],
+            "放置复查"
+            | "复查放置实例"
+            | "工程库上图核对"
+            | "复查放置"
+            | "查放置结果"
+            | "已放置器件"
+            | "placement_status" => &["parts.placement_status"],
             "放置自建器件" | "自建器件放置" | "自建器件上图" | "place_custom_device" => {
                 &["parts.place_preview", "parts.place_apply"]
             }
@@ -1044,6 +1051,7 @@ mod tests {
             ("核对符号与封装编号", "parts.binding"),
             ("预览自建器件", "parts.create_preview"),
             ("复查自建器件", "parts.creation_status"),
+            ("复查放置实例", "parts.placement_status"),
             ("预览放置自建器件", "parts.place_preview"),
             ("写入自建器件放置", "parts.place_apply"),
             ("关联现有符号和封装", "parts.link_preview"),

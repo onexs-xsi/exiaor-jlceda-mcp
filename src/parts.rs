@@ -8,6 +8,7 @@ pub(crate) mod library_create;
 pub(crate) mod library_link;
 pub(crate) mod library_place;
 pub(crate) mod library_recheck;
+pub(crate) mod placement_check;
 mod quantity;
 mod select;
 pub use binding::Binding;

@@ -87,6 +87,19 @@ test("newly placed parts can have an explicit blank Unique ID in all four observ
     }
 });
 
+test("a direct identity attribute cannot disagree with the component even for a numbered part",async()=>{
+    for(const index of [0,1,2,3]){
+        for(const value of ["different",null,undefined]){
+            const f=fixture("remove_part"),plan=await f.preview();
+            if(value===undefined)delete f.attributes[index].value;
+            else f.attributes[index].value=value;
+            assert.equal((await f.preview()).issue,"item_source_conflict");
+            assert.equal((await f.apply(plan)).state,"rejected");
+            assert.deepEqual(f.calls,[]);
+        }
+    }
+});
+
 test("unmodified placement reconciles inherited designator and one virtual default PCB layer",async()=>{
     function pending(){
         const f=fixture("remove_part");
@@ -98,6 +111,14 @@ test("unmodified placement reconciles inherited designator and one virtual defau
             x:null,y:0,rotation:null,valueVisible:null,keyVisible:null});
         return f;
     }
+    const inherited=pending();
+    inherited.part.designator=inherited.attributes[3].value="J?";
+    inherited.part.footprint={uuid:"fp"};
+    inherited.rows.push({head:{type:"ATTR",id:"fp-attr",ticket:inherited.rows.length+1},
+        data:{parentId:"u",key:"Footprint",value:null}});
+    inherited.attributes.push({primitiveId:"fp-attr",parentPrimitiveId:"u",key:"Footprint",value:"fp"});
+    assert.equal((await inherited.apply(await inherited.preview())).state,"verified");
+    assert.deepEqual(inherited.calls,["delete","save"]);
     for(const outcome of ["ok","stillPresent","orphan"]){
         const f=pending(),plan=await f.preview();
         assert.equal(plan.before.designator,"R?");
@@ -107,6 +128,9 @@ test("unmodified placement reconciles inherited designator and one virtual defau
         assert.deepEqual(f.calls,outcome==="ok"?["delete","save"]:["delete"]);
     }
     for(const alter of [
+        f=>{f.attributes[0].value="another-device";},
+        f=>{f.attributes[1].value="another-symbol";},
+        f=>{delete f.attributes[3].value;},
         f=>{f.attributes[3].value="C?";},
         f=>{f.part.designator=f.attributes[3].value="R10";},
         f=>{delete f.rows.find(r=>r.head.id==="attr3").data.value;},

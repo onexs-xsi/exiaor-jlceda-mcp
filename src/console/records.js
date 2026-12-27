@@ -415,6 +415,15 @@
         ui.go('tools',{id:'operation.recheck',args:{project,project_id,window_id,document_id,plan_id:reply.plan_id}});
       });
       details.append(check);
+      if(intent.operation==='place_project_device' && typeof reply.result?.primitive_id==='string' && reply.result.primitive_id.trim()){
+        const inspect=button('复查放置实例','rec-text-btn','search',()=>{
+          const now=currentChoice(inspect,reply,snapshot);
+          if(!now||now.page_id!==intent.page_id||now.window_id!==intent.window_id)return;
+          const {project,project_id,window_id,page_id}=now;
+          ui.go('tools',{id:'parts.placement_status',args:{project,project_id,window_id,page_id,plan_id:reply.plan_id}});
+        });
+        details.append(inspect,note('只检查原回执登记的实例和引脚，不会再放置一次。'));
+      }
       if(['create_project_device','link_project_device'].includes(intent.operation)){
         const inspect=button('复查自建器件','rec-text-btn','search',()=>{
           const now=currentChoice(inspect,reply,snapshot);
