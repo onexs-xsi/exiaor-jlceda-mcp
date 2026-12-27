@@ -3,10 +3,11 @@ const assert = require("node:assert/strict");
 const {readFileSync} = require("node:fs");
 const {join} = require("node:path");
 const {webcrypto} = require("node:crypto");
+const {inflateSync} = require("node:zlib");
 const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
-const script = ["pcb_guard","source_guard","pcb_assembly"].map(name =>
+const script = ["pcb_guard","source_guard","../export/transfer","pcb_assembly"].map(name =>
     readFileSync(join(__dirname,"../editor",name+".js"),"utf8")).join("\n");
-const execute = new AsyncFunction("eda","req","uuid","globalThis",script);
+const execute = new AsyncFunction("eda","req","uuid","globalThis","CompressionStream",script);
 
 function fixture() {
     let tab="tab", sourceCount=0, getCount=0;
@@ -17,7 +18,9 @@ function fixture() {
         getState_Designator:()=>ref,getState_Layer:()=>side,getState_AddIntoBom:()=>include
     });
     const state={rows:[["COMPONENT","p",{layerId:1}],["ATTR","a",{parentId:"p",key:"Designator",value:"R1"}]],
-        objects:[component("p","R1")],afterBom:()=>{},onRead:()=>{},onList:()=>{}};
+        objects:[component("p","R1")],afterBom:()=>{},onRead:()=>{},onList:()=>{},
+        bom:new Blob(["Designator,Qty\nR1,1"]),placement:new Blob(["Designator,X,Y\nR1,0,0"]),
+        compression:CompressionStream};
     const source=()=>{
         state.onRead(++sourceCount);
         return [[{type:"DOCHEAD"},{docType:"PCB",uuid:"board",updateTime:sourceCount}],
@@ -30,13 +33,13 @@ function fixture() {
         sys_FileManager:{getDocumentSource:async()=>source()},
         pcb_PrimitiveComponent:{getAll:async()=>{state.onList(++getCount);return state.objects;}},
         pcb_ManufactureData:{
-            getBomFile:async(...args)=>{events.push(args);state.afterBom();return new Blob(["Designator,Qty\nR1,1"]);},
-            getPickAndPlaceFile:async(...args)=>{events.push(args);return new Blob(["Designator,X,Y\nR1,0,0"]);}
+            getBomFile:async(...args)=>{events.push(args);state.afterBom();return state.bom;},
+            getPickAndPlaceFile:async(...args)=>{events.push(args);return state.placement;}
         }
     };
     return {state,events,component,switchTab:()=>{tab="other";},
         run:(extra={})=>execute(eda,{input:{pcb_id:"board",max_bytes:1024,native_bom:true,native_placement:true,...extra}},
-            "project",{crypto:webcrypto})};
+            "project",{crypto:webcrypto},state.compression)};
 }
 
 test("same active board, independent component evidence, and original native in-memory tables",async()=>{
@@ -46,6 +49,40 @@ test("same active board, independent component evidence, and original native in-
     assert.match(r.revision,/^[0-9a-f]{64}$/);
     assert.equal(Buffer.from(r.bom,"base64").toString(),"Designator,Qty\nR1,1");
     assert.deepEqual(f.events,[["materials","csv"],["placement","csv","mm"]]);
+});
+
+test("large native tables round-trip together without file metadata or a second board identity",async()=>{
+    const f=fixture(), max_bytes=3*1024*1024;
+    f.state.rows[1][2].value="电阻1";
+    f.state.objects=[f.component("p","电阻1")];
+    const small=await f.run({native_bom:false,native_placement:false});
+    const {pcb,...expected}=small;
+    for (const [key,header] of [["bom","Designator,Qty\n电阻1,1"],["placement","Designator,X,Y\n电阻1,1,2"]]) {
+        const data=Buffer.alloc(max_bytes,32);
+        data.write(header);
+        f.state[key]=Object.assign(new Blob([data]),{path:"synthetic-only/hidden.csv"});
+        expected[key]=data.toString("base64");
+    }
+    const reply=await f.run({max_bytes});
+    assert.deepEqual(Object.keys(reply).sort(),["bundle","pcb"]);
+    assert.deepEqual(reply.pcb,pcb);
+    assert.deepEqual(Object.keys(reply.bundle).sort(),["encoded","size","transfer"]);
+    const {encoded,size,transfer}=reply.bundle;
+    assert.equal(transfer.method,"zlib_base64");
+    assert.ok(Number.isInteger(transfer.crc32));
+    const bytes=inflateSync(Buffer.from(encoded,"base64"));
+    assert.equal(bytes.length,size);
+    assert.ok(size>8*1024*1024);
+    assert.deepEqual(JSON.parse(bytes.toString("utf8")),expected);
+});
+
+test("compression unavailable never falls back to sending the oversized tables",async()=>{
+    const f=fixture(), max_bytes=2*1024*1024;
+    f.state.bom=f.state.placement=new Blob([Buffer.alloc(max_bytes)]);
+    f.state.compression=undefined;
+    const reply=await f.run({max_bytes});
+    assert.deepEqual(Object.keys(reply).sort(),["issue","pcb"]);
+    assert.equal(reply.issue,"transfer_unavailable");
 });
 
 test("getter omissions, label collisions, and layer disagreements are explicit",async()=>{

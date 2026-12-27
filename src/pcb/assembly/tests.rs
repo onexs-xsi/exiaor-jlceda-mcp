@@ -1,5 +1,31 @@
 use super::*;
 
+#[test]
+fn combined_observation_preserves_outer_board_and_rejects_conflicting_evidence() {
+    let observation_json = json!({
+        "tab":"t","revision":"a".repeat(64),"parts":[],
+        "bom":"YWFh".repeat(700_000),"placement":"YmJi".repeat(700_000)
+    });
+    let bytes = serde_json::to_vec(&observation_json).unwrap();
+    let encoded = STANDARD.encode(miniz_oxide::deflate::compress_to_vec_zlib(&bytes, 1));
+    let mut envelope = json!({
+        "pcb":{"id":"b"},
+        "bundle":{"encoded":encoded,"size":bytes.len(),
+            "transfer":{"method":"zlib_base64","crc32":crate::export::transfer::crc32(&bytes)}}
+    });
+    let mut restored = observation(envelope.clone()).unwrap();
+    assert_eq!(
+        restored.as_object_mut().unwrap().remove("pcb").unwrap()["id"],
+        "b"
+    );
+    assert_eq!(restored, observation_json);
+    envelope["parts"] = json!([]);
+    assert!(observation(envelope.clone()).is_err());
+    envelope.as_object_mut().unwrap().remove("parts");
+    envelope["bundle"]["size"] = json!(bytes.len() - 1);
+    assert!(observation(envelope).is_err());
+}
+
 fn observed(id: &str, name: Option<&str>, side: &str, bom: bool) -> Observed {
     Observed {
         id: id.into(),

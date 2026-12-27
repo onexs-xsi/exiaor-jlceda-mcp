@@ -581,6 +581,12 @@ impl Capability {
             | "跨页查找引脚"
             | "跨页查找网络" => &["schematic.index"],
             "pcb_assembly_compare"
+            | "核对已有excel"
+            | "装配表格核对"
+            | "bom贴片excel核对"
+            | "核对bom和贴片excel"
+            | "核对bom和贴片xlsx"
+            | "compare_bom_cpl_xlsx"
             | "compare_bom_cpl"
             | "核对pcb、bom和贴片表"
             | "pcb装配核对"
@@ -954,6 +960,8 @@ mod tests {
             ("核对符号与封装编号", "parts.binding"),
             ("跨页查找器件、引脚和网络", "schematic.index"),
             ("核对 PCB、BOM 和贴片表", "pcb.assembly_compare"),
+            ("核对 BOM 和贴片 Excel", "pcb.assembly_compare"),
+            ("compare bom cpl xlsx", "pcb.assembly_compare"),
             ("对齐、等距或矩阵摆件", "pcb.arrange"),
             ("焊盘间避障布线", "pcb.route_pads"),
             ("多网络布线", "pcb.route_group"),

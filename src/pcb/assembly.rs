@@ -50,6 +50,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../editor/source_guard.js"),
     "\n",
+    include_str!("../export/transfer.js"),
+    "\n",
     include_str!("../editor/pcb_assembly.js")
 );
 
@@ -187,6 +189,35 @@ fn table_bytes(
         .ok_or(INVALID_REPLY)
 }
 
+// A large response is a single compressed observation. The active PCB is
+// attached by readPcb only after its final identity check and cannot be
+// supplied or replaced by the inner JSON.
+fn observation(mut reply: Value) -> Result<Value, Problem> {
+    if reply.get("bundle").is_none() {
+        return Ok(reply);
+    }
+    let invalid = Problem {
+        code: "assembly_transfer",
+        message: "The compressed inventory and native tables could not be verified as one observation. No comparison was produced.",
+    };
+    if reply.as_object().is_none_or(|o| o.len() != 2)
+        || !reply["pcb"].is_object()
+        || reply["bundle"]["transfer"]["method"] != "zlib_base64"
+    {
+        return Err(invalid);
+    }
+    let (bytes, _) = crate::export::transfer::decode(&mut reply["bundle"], 16 * 1024 * 1024)
+        .map_err(|_| invalid)?;
+    let mut result: Value = serde_json::from_slice(&bytes).map_err(|_| invalid)?;
+    let keys = ["tab", "parts", "bom", "placement", "revision"];
+    let body = result.as_object_mut().ok_or(invalid)?;
+    if body.len() != keys.len() || !keys.iter().all(|key| body.contains_key(*key)) {
+        return Err(invalid);
+    }
+    body.insert("pcb".to_owned(), reply["pcb"].take());
+    Ok(result)
+}
+
 impl Action for Inspect {
     async fn run(self) -> Outcome {
         self.page.check()?;
@@ -227,6 +258,14 @@ impl Action for Inspect {
                 Some("no_active_pcb" | "pcb_changed") => editor::CHANGED,
                 Some("assembly_source") => SOURCE,
                 Some("assembly_table") => TABLE,
+                Some("transfer_too_large") => Problem {
+                    code: "assembly_too_large",
+                    message: "The combined inventory and native tables exceed the desktop reply limit after compression. Select an existing native BOM or placement table for this board and retry.",
+                },
+                Some("transfer_unavailable") => Problem {
+                    code: "assembly_transfer",
+                    message: "The desktop could not compress this combined observation. Retry with an existing native table for this board.",
+                },
                 Some("assembly_inventory" | "assembly_observation") => Problem {
                     code: "assembly_inventory",
                     message: "The desktop could not supply a bounded, stable component inventory and board source.",
@@ -234,6 +273,7 @@ impl Action for Inspect {
                 _ => INVALID_REPLY,
             });
         }
+        let raw = observation(raw)?;
         let rev = raw["revision"]
             .as_str()
             .filter(|s| hash(s))

@@ -102,7 +102,19 @@ return readPcb(async () => {
         for (const k of ["client","updateTime","version"]) delete head[k];
         const bytes = new TextEncoder().encode(JSON.stringify([meta,head])+"\n"+body);
         const digest = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256",bytes));
-        return {tab:first.tabId,parts,bom,placement,revision:[...digest].map(b=>b.toString(16).padStart(2,"0")).join("")};
+        const result = {tab:first.tabId,parts,bom,placement,
+            revision:[...digest].map(b=>b.toString(16).padStart(2,"0")).join("")};
+        // Measure the combined payload before readPcb attaches the outer board identity.
+        const payload = new TextEncoder().encode(JSON.stringify(result));
+        if (payload.length <= 5 * 1024 * 1024) return result;
+        if (payload.length > 16 * 1024 * 1024) return {issue:"transfer_too_large"};
+        try {
+            const packed = await compressExport(null,payload,payload.length);
+            if (packed.issue) return {issue:packed.issue};
+            return {bundle:{size:payload.length,encoded:packed.encoded,transfer:packed.transfer}};
+        } catch {
+            return {issue:"transfer_unavailable"};
+        }
     } catch (e) {
         return {issue:e?.message === "target" ? "pcb_changed" : "assembly_observation"};
     }
