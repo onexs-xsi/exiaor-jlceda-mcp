@@ -2,10 +2,10 @@ const {test} = require("node:test");
 const assert = require("node:assert/strict");
 const {readFileSync} = require("node:fs");
 const {join} = require("node:path");
-const {deflateRawSync,deflateSync,crc32}=require("node:zlib");
+const {deflateRawSync,deflateSync,inflateSync,crc32}=require("node:zlib");
 const read = name => readFileSync(join(__dirname,"..","editor",name),"utf8");
 const Async = Object.getPrototypeOf(async () => {}).constructor;
-const run = new Async("eda","req","uuid",["pcb_guard.js","source_guard.js","../export/workbook.js","pcb_export.js"].map(read).join("\n"));
+const run = new Async("eda","req","uuid","CompressionStream",["pcb_guard.js","source_guard.js","../export/workbook.js","pcb_export.js"].map(read).join("\n"));
 const rawSource='{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"board","version":1}|\n{"type":"CANVAS"}||{}|\n';
 const gerber=Buffer.from("G04 sample*\n%FSLAX45Y45*%\n%MOMM*%\nM02*\n");
 function zip(payload=gerber,method=8,name="layer.gtl",size=payload.length) {
@@ -61,7 +61,8 @@ function fixture(format, overrides = {}) {
         pcb_ManufactureData:{getBomFile:file("bom"),getPickAndPlaceFile:file("placement"),getGerberFile:file("gerber"),get3DFile:file("step")}
     };
     const input = {pcb_id:"board",format,max_bytes:1024,...overrides.input};
-    return {calls,contents,invoke:() => run(eda,{input},"project")};
+    const compressor=Object.hasOwn(overrides,"compressor")?overrides.compressor:globalThis.CompressionStream;
+    return {calls,contents,invoke:() => run(eda,{input},"project",compressor)};
 }
 test("the requested native export only returns bytes from the selected PCB tab", async () => {
     const options = [
@@ -102,6 +103,59 @@ test("STEP uses native assembly bytes without generated substitutes and refuses 
     const switched=fixture("assembly_step",{makeBlob:doc=>{doc.tabId="other";return native();}});
     assert.equal((await switched.invoke()).issue,"pcb_changed");
     assert.equal((await fixture("assembly_step",{makeBlob:()=>undefined}).invoke()).issue,"no_file");
+});
+test("large exports use one native file in bounded chunks; zlib preserves every byte and the original CRC",async()=>{
+    const limit=32*1024*1024,threshold=5*1024*1024;
+    const raw=Buffer.alloc(threshold+1);
+    for(let i=0;i<raw.length;i++)raw[i]=i%251;
+    for(const format of ["assembly_step","bom_csv"]){
+        const original=new Blob([raw]);
+        let end=0;
+        const file={size:raw.length,slice(start,stop){
+            assert.equal(start,end);
+            assert.ok(stop>start && stop-start<=256*1024);
+            end=stop;
+            return original.slice(start,stop);
+        }};
+        const host=fixture(format,{input:{max_bytes:limit},makeBlob:()=>file});
+        const result=await host.invoke();
+        assert.equal(host.calls.length,1);
+        assert.equal(end,raw.length);
+        assert.equal(result.size,raw.length);
+        assert.deepEqual(result.transfer,{method:"zlib_base64",crc32:crc32(raw)});
+        assert.deepEqual(inflateSync(Buffer.from(result.encoded,"base64")),raw);
+    }
+    const small=fixture("assembly_step",{input:{max_bytes:limit},compressor:undefined,
+        makeBlob:()=>new Blob([raw.subarray(0,threshold)])});
+    const r=await small.invoke();
+    assert.ok(!Object.hasOwn(r,"transfer"));
+    assert.deepEqual(Buffer.from(r.encoded,"base64"),raw.subarray(0,threshold));
+    let reads=0;
+    const changed=fixture("assembly_step",{input:{max_bytes:limit},makeBlob:()=>new Blob([raw]),
+        source:()=>++reads>=3?rawSource.replace("CANVAS","LINE"):rawSource});
+    const discarded=await changed.invoke();
+    assert.equal(discarded.issue,"export_revision_changed");
+    assert.equal(discarded.encoded,undefined);
+    assert.equal(discarded.transfer,undefined);
+});
+
+test("compressed transfer rejects unavailable codecs, failing streams, and packed bytes over the cap",async()=>{
+    const limit=32*1024*1024,maxPacked=6*1024*1024-65536;
+    const raw=Buffer.alloc(6*1024*1024);
+    let x=123456789;
+    for(let i=0;i<raw.length;i++){x^=x<<13;x^=x>>>17;x^=x<<5;raw[i]=x>>>24;}
+    assert.ok(deflateSync(raw).length>maxPacked);
+    const file=new Blob([raw]),input={max_bytes:limit};
+    const check=async(options,issue)=>{
+        const r=await fixture("assembly_step",{input,makeBlob:()=>file,...options}).invoke();
+        assert.equal(r.issue,issue);assert.equal(r.encoded,undefined);assert.equal(r.transfer,undefined);
+    };
+    await check({},"transfer_too_large");
+    await check({compressor:undefined},"transfer_unavailable");
+    await check({compressor:class { constructor(){throw Error("unavailable");} }},"transfer_unavailable");
+    await check({compressor:class { constructor(){return new TransformStream({transform(){throw Error("stream broke");}});} }},"transfer_unavailable");
+    await check({makeBlob:()=>({size:limit+1})},"too_large");
+    await check({makeBlob:()=>({size:raw.length,slice:()=>new Blob([])})},"transfer_unavailable");
 });
 test("placement and Gerber capture two independent finite canvas offsets in mil without inferring manufacturing origin",async()=>{
     for(const format of ["pick_place_csv","pick_place_xlsx","gerber_zip"]){

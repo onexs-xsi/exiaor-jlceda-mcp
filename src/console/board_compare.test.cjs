@@ -22,6 +22,21 @@ test('变更清单保留前导零、网络声明和筛选外的统计，续查�
   assert.deepEqual(m.facts.at(-1),['全部 · 证据不足',1]);
   assert.deepEqual(boundReadPage(id,a,v),{...a,offset:1,expected_snapshot:digest});
 });
+test('跨库引用保留完整端子统计，不把范围声明说成漏件',()=>{
+  const t={number_groups:3,paired_terminals:3,net_agree:2,net_differ:0,unverified:1,both_empty:1,
+    unknown_number_observations:0,incomplete_inventories:0};
+  const change_scope={...scope,paired_components:1,unpaired_schematic_components:0,unpaired_pcb_components:0,subset_only:true,
+    terminal_evidence:t,schematic_subset:true,schematic_omitted:0,pads_part_table_present:true,opaque_pads_part_entries:0};
+  const r={category:'unknown',kind:'component',status:'footprint_namespace_differs',schematic_designator:'U1',
+    evidence:{same_designator:true,terminal_evidence:t}};
+  const reply={...v,items:[r],change_scope,unfiltered_category_counts:{unknown:2}};
+  const request={...a,change_category:'unknown'};
+  const m=result(id,reply,request);
+  assert.match(m.rows[0][4].join(' '),/一致 2.*待核实 1/);
+  assert.match(m.notes.join(' '),/采集范围/);
+  assert.equal(result(id,{...reply,change_scope:{...change_scope,terminal_evidence:{...t,net_agree:3}}},request),null);
+});
+
 test('变更清单不接纳可执行标记或跨类别行',()=>{
   assert.equal(result(id,{...v,change_scope:{...scope,executable:true}},a),null);
   assert.equal(result(id,v,{...a,change_category:'unknown'}),null);

@@ -339,6 +339,17 @@
     } else if(v.primitive_id!==a.moves[step.workflow.index].id)return null;
     return a;
   }
+  const outlineReasons={
+    outline_missing:'第 11 层未见板框，请先确认板框图元',
+    outline_unsupported:'板框使用了当前尚未支持的图元或路径',
+    outline_structure_unverified:'无法核实板框为单一闭合轮廓',
+    outline_source_mismatch:'板源与编辑器报告的板框不一致',
+    outline_read_failed:'未能完整读取板框'
+  };
+  function planReason(row){
+    return row.reason==='single_outline_unverified'&&Object.hasOwn(outlineReasons,row.detail)?
+      outlineReasons[row.detail]:planReasons[row.reason];
+  }
   const planStates={planning_unverified:'资料不足',no_candidate:'未找到通道',search_limit:'已达搜索上限'};
   const planReasons={inventory_or_layer_unverified:'铜层或图元清单未核实',single_outline_unverified:'无法核对单一板框',
     endpoint_not_corroborated:'焊盘端点未核实',unsupported_coordinate_grid:'坐标超出支持的精度',
@@ -408,7 +419,7 @@
       }else{
         if(!Object.hasOwn(planStates,r.state)||!Object.hasOwn(planReasons,r.reason)||r.route!==null||r.draft!==null||
            r.planning!=null&&(r.planning.state!==r.state||r.planning.reason!==r.reason||r.planning.drc_run!==false))return null;
-        status=[planStates[r.state],planReasons[r.reason]];
+        status=[planStates[r.state],planReason(r)];
       }
       rows.push([[String(i+1)+' · '+show(p.net),p.layer+' 层 · '+p.width_mil+' mil'],
         [show(p.start_pad.pad_id),show(p.end_pad.pad_id)],[prior.length+' 条 · '+r.prior_segments+' 段'],status]);
@@ -445,7 +456,7 @@
         if(!Object.hasOwn(labels,v.state)||!Object.hasOwn(why,plan.reason)||v.route!==null||v.next!==null||v.draft!==null)return null;
         return {m:{title:'焊盘避障 · '+labels[v.state],range:'同层 '+a.layer+' · '+show(a.net),
           subject:show(a.project),facts:[['障碍范围',plan.obstacles],['已查状态',plan.states_examined]],
-          headers:[],rows:[],warnings:[why[plan.reason]],notes:['本次没有写入。未运行原生 DRC。']},handoff:null};
+          headers:[],rows:[],warnings:[planReason(plan)],notes:['本次没有写入。未运行原生 DRC。']},handoff:null};
       }
       if(plan.reason!=null||!plan.rounds||!plan.states_examined)return null;
     }

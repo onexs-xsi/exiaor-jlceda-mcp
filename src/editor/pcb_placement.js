@@ -38,30 +38,55 @@ const pcbPlacementRegionCheck=(box,zones)=>{
     }
     return {count:zones.length,result:intersections?"violated":"outside_all",minimum_gap_mil:minimum,intersections};
 };
-const pcbSingleOutline = async (source,decode,matches)=>{
+const pcbSingleOutline = async (source,decode,matches,diagnostic=null)=>{
+    const reject=detail=>{
+        if(diagnostic) diagnostic.detail=detail;
+        return null;
+    };
     try {
-        let row=null;
-        if (!pcbVisitRecords(source,r=>{
+        let row=null,issue=null;
+        const complete=pcbVisitRecords(source,r=>{
             const d=r.body();
             if (d?.layerId!==11) return true;
             if (r.header.type==="LAYER"||r.header.type==="ACTIVE_LAYER") return true;
-            if (r.header.type!=="POLY" || row || d.polyType!=="NORMAL" || (d.netName!==null && d.netName!=="") ||
-                d.parentId || d.parentComponentId) return false;
+            // Metadata alone does not establish an edge. A second record, even
+            // of identical geometry, is not a verified single contour.
+            if (r.header.type!=="POLY" || d.polyType!=="NORMAL"){
+                issue="outline_unsupported";
+                return false;
+            }
+            if (row || (d.netName!==null && d.netName!=="") || d.parentId || d.parentComponentId){
+                issue="outline_structure_unverified";
+                return false;
+            }
             const shape=decode(d.path);
-            if (!shape || !pcbRouteNamed(r.header.id) || !Number.isFinite(d.width) || d.width<0) return false;
+            if (!shape || !pcbRouteNamed(r.header.id) || !Number.isFinite(d.width) || d.width<0){
+                issue=diagnostic?.detail??"outline_structure_unverified";
+                return false;
+            }
             row={id:r.header.id,...shape,width:d.width};return true;
-        },true) || !row || !await sameTab()) return null;
+        },true);
+        if(!complete) return reject(issue??"outline_read_failed");
+        if(!row && !diagnostic)return null;
+        if(!await sameTab())return reject("outline_read_failed");
         const [lines,arcs,polys]=await Promise.all([eda.pcb_PrimitiveLine.getAll(undefined,11),
             eda.pcb_PrimitiveArc.getAll(undefined,11),eda.pcb_PrimitivePolyline.getAll()]);
-        if (![lines,arcs,polys].every(Array.isArray)) return null;
-        if ([...lines,...arcs].some(p=>p.getState_Layer()===11)) return null;
-        const target=polys.filter(p=>p.getState_Layer()===11);
-        if (target.length!==1 || !await sameTab()) return null;
+        if (![lines,arcs,polys].every(Array.isArray)) return reject("outline_read_failed");
+        const onEdge=p=>{
+            const layer=p.getState_Layer();
+            if(!row && !Number.isInteger(layer))throw Error();
+            return layer===11;
+        };
+        if ([...lines,...arcs].some(onEdge)) return reject("outline_source_mismatch");
+        const target=polys.filter(onEdge);
+        if(!await sameTab())return reject("outline_read_failed");
+        if(!row && !target.length) return reject("outline_missing");
+        if (!row || target.length!==1) return reject("outline_source_mismatch");
         const p=target[0];
         return p.getState_PrimitiveId()===row.id && p.getState_PrimitiveType()==="Polyline" &&
             (p.getState_Net()??"")==="" && p.getState_LineWidth()===row.width &&
-            await matches(p,p.getState_Polygon().getSource(),row)?row:null;
-    } catch {return null;}
+            await matches(p,p.getState_Polygon().getSource(),row)?row:reject("outline_source_mismatch");
+    } catch {return reject("outline_read_failed");}
 };
 const pcbPlacementOutline=source=>pcbSingleOutline(source,path=>{
     const rect=pcbExplicitRect(path);return rect?{rect}:null;

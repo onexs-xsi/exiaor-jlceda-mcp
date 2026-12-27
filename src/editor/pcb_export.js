@@ -1,13 +1,13 @@
 return readPcb(async () => {
     const observeOrigin=["pick_place_csv","pick_place_xlsx","gerber_zip"].includes(q.format);
-    const snapshot=async()=>{
+    const snapshot=async(readOrigin=observeOrigin)=>{
         if (!(await sameTab())) return {issue:"pcb_changed"};
         const raw=await eda.sys_FileManager.getDocumentSource();
         if (typeof raw!=="string" || !raw) return null;
         try{
             const guard=guardSource(raw,pcb.uuid,"PCB");
             let origin=null;
-            if(observeOrigin){
+            if(readOrigin){
                 if(!await sameTab())return {issue:"pcb_changed"};
                 try{
                     const value=await eda.pcb_Document?.getCanvasOrigin?.();
@@ -22,7 +22,7 @@ return readPcb(async () => {
     const before=await snapshot();
     if (!before || before.issue || !(await sameTab())) return {issue:"pcb_changed"};
     const started=new Date().toISOString();
-    let blob,bytes,content=null;
+    let blob,bytes,size,content=null;
     switch (q.format) {
     case "viewport_png":
         blob = await eda.dmt_EditorControl.getCurrentRenderedAreaImage(first.tabId);
@@ -54,29 +54,43 @@ return readPcb(async () => {
     if(!bytes){
         if (!blob || !Number.isSafeInteger(blob.size) || blob.size < 1) return {issue:"no_file"};
         if (blob.size > q.max_bytes) return {issue:"too_large"};
-        bytes = new Uint8Array(await blob.arrayBuffer());
-        if (blob.size !== bytes.length) return {issue:"invalid_file"};
+        size=blob.size;
+        if(size<=5*1024*1024 || ["viewport_png","pick_place_xlsx","gerber_zip"].includes(q.format)){
+            bytes=new Uint8Array(await blob.arrayBuffer());
+            if(size!==bytes.length)return {issue:"invalid_file"};
+        }
     }
+    size??=bytes.length;
+    if(q.format==="gerber_zip" || q.format==="viewport_png" || q.format==="pick_place_xlsx"){
+        try {
+            content=q.format==="pick_place_xlsx"?await inspectBomWorkbook(bytes):await inspectExportBytes(bytes,q.format);
+        }catch{return {issue:"invalid_file"};}
+        if(!content)return {issue:"invalid_file"};
+        if(content.issue)return {issue:content.issue};
+    }
+    let packed=null;
+    if(size>5*1024*1024){
+        const ready=await snapshot(false);
+        if(!ready || ready.issue || !await sameTab())return {issue:"pcb_changed"};
+        if(ready.guard!==before.guard || ready.body!==before.body)return {issue:"export_revision_changed"};
+        packed=await compressExport(blob,bytes,size);
+        if(packed.issue)return packed;
+        bytes=null;
+    }
+    blob=null;
     const after=await snapshot();
     if(after?.issue)return {issue:after.issue};
     if(after && observeOrigin && (before.origin?.offset_x_mil!==after.origin?.offset_x_mil ||
         before.origin?.offset_y_mil!==after.origin?.offset_y_mil))return {issue:"pcb_origin_changed"};
-    if (!after || after.guard!==before.guard || after.body!==before.body) return {issue:"export_revision_changed"};
+    if (!after || after.guard!==before.guard || after.body!==before.body)return {issue:"export_revision_changed"};
     const stability={body_equal:true,canonical_header_equal:true,body_utf16_units:before.body.length,
         started_at:started,finished_at:new Date().toISOString(),scope:"active PCB document; excludes volatile client, version and updateTime header fields"};
     if(q.format==="pads_netlist_asc")stability.active_tab_id=first.tabId;
     if(observeOrigin)stability.canvas_origin=after.origin;
-    if (q.format==="gerber_zip" || q.format==="viewport_png" || q.format==="pick_place_xlsx") {
-        try {
-            content=q.format==="pick_place_xlsx"?await inspectBomWorkbook(bytes):await inspectExportBytes(bytes,q.format);
-        } catch {return {issue:"invalid_file"};}
-        if (!content) return {issue:"invalid_file"};
-        if (content.issue) return {issue:content.issue};
-    }
-    let binary = "";
-    for (let i = 0; i < bytes.length; i += 8192)
-        binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-    return {size:bytes.length,source_stability:stability,content,encoded:btoa(binary)};
+    if(packed)return {size,encoded:packed.encoded,transfer:packed.transfer,source_stability:stability,content};
+    let binary="";
+    for(let i=0;i<bytes.length;i+=8192) binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
+    return {size,source_stability:stability,content,encoded:btoa(binary)};
 });
 
 // Write the first returned string verbatim. Only the second comparison uses
@@ -115,6 +129,64 @@ async function capturePadsExport(maxBytes,sameTab){
 }
 
 // Bounded, read-only platform decoders. No extraction to disk.
+async function compressExport(blob,bytes,size){
+    const maxPacked=6*1024*1024-65536,block=256*1024,tooLarge=new Error();
+    let reader,writer,feeding,draining;
+    try{
+        const stream=new CompressionStream("deflate");
+        reader=stream.readable.getReader();
+        writer=stream.writable.getWriter();
+        const packed=new Uint8Array(maxPacked),table=exportCrcTable();
+        let length=0,crc=0xffffffff;
+        // Drain concurrently: write() and close() may wait for readable-side capacity.
+        draining=(async()=>{
+            for(;;){
+                const {value,done}=await reader.read();
+                if(done)return;
+                if(!ArrayBuffer.isView(value) || value.BYTES_PER_ELEMENT!==1)throw new Error();
+                if(value.byteLength>maxPacked-length)throw tooLarge;
+                packed.set(value,length);
+                length+=value.byteLength;
+            }
+        })();
+        feeding=(async()=>{
+            for(let i=0;i<size;i+=block){
+                const end=Math.min(size,i+block);
+                const part=bytes?bytes.subarray(i,end):new Uint8Array(await blob.slice(i,end).arrayBuffer());
+                if(part.length!==end-i)throw new Error();
+                crc=exportCrcUpdate(crc,part,table);
+                await writer.write(part);
+            }
+            await writer.close();
+        })();
+        await Promise.all([feeding,draining]);
+        if(!length)throw new Error();
+        // Intermediate base64 segments end on complete three-byte groups.
+        let encoded="";
+        for(let i=0;i<length;i+=6144)
+            encoded+=btoa(String.fromCharCode(...packed.subarray(i,Math.min(i+6144,length))));
+        return {encoded,transfer:{method:"zlib_base64",crc32:(~crc)>>>0}};
+    }catch(error){
+        await Promise.allSettled([reader?.cancel(),writer?.abort(),feeding,draining]);
+        return {issue:error===tooLarge?"transfer_too_large":"transfer_unavailable"};
+    }finally{
+        reader?.releaseLock();
+        writer?.releaseLock();
+    }
+}
+
+function exportCrcTable(){
+    return Uint32Array.from({length:256},(_,i)=>{
+        let p=i;
+        for(let bit=0;bit<8;bit++)p=(p>>>1)^((p&1)?0xedb88320:0);
+        return p;
+    });
+}
+function exportCrcUpdate(crc,bytes,table){
+    for(const b of bytes)crc=(crc>>>8)^table[(crc^b)&255];
+    return crc;
+}
+
 async function inspectExportBytes(bytes,format) {
     const maxEntry=32*1024*1024,maxDecoded=128*1024*1024;
     const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
@@ -168,9 +240,7 @@ async function inspectExportBytes(bytes,format) {
     const count=u16(end+10);let cursor=u32(end+16),expanded=0;
     if (!count||count>4096) return null;
     const decoder=new TextDecoder("utf-8"),entries=[];
-    const table=Uint32Array.from({length:256},(_,i)=>{
-        let p=i;for(let bit=0;bit<8;bit++) p=(p>>>1)^((p&1)?0xedb88320:0);return p;
-    });
+    const table=exportCrcTable();
     for (let index=0;index<count;index++) {
         if (u32(cursor)!==0x02014b50) return null;
         const method=u16(cursor+10),checksum=u32(cursor+16),packed=u32(cursor+20),size=u32(cursor+24);
@@ -186,8 +256,7 @@ async function inspectExportBytes(bytes,format) {
         const input=bytes.subarray(start,start+packed);
         const raw=method===0?input:method===8?await decode([input],"deflate-raw",size,maxEntry):null;
         if (!raw || raw.length!==size) return null;
-        let crc=0xffffffff;
-        for (const b of raw) crc=(crc>>>8)^table[(crc^b)&255];
+        const crc=exportCrcUpdate(0xffffffff,raw,table);
         if (((~crc)>>>0)!==checksum) return null;
         const base={local_offset:local,crc32:checksum,uncompressed_bytes:size};
         let kind=match ? (/^(?:drl|xln)$/i.test(match[1])?"drill":"gerber") : null;

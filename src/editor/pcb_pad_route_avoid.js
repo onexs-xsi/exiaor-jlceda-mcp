@@ -23,8 +23,9 @@ return readPcb(async()=>{
             };
             start=anchor(q.start_pad);end=anchor(q.end_pad);
             if(start && end){
-                const outline=await pcbRouteOutline(before,inv);
+                const diagnostic={},outline=await pcbRouteOutline(before,inv,diagnostic);
                 value=pcbPadSearch(q,inv,outline,start.at,end.at);
+                if(!outline)value.planning.detail=diagnostic.detail;
             }else value=unavailable("endpoint_not_corroborated");
         }
         const after=await read();

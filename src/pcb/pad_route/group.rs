@@ -205,7 +205,10 @@ fn validate_status(row: &Value) -> Result<(), Problem> {
     let planning = row.get("planning").ok_or(INVALID_REPLY)?;
     if !planning.is_null() {
         avoid::validate(planning)?;
-        if row["state"] != planning["state"] || row.get("reason") != planning.get("reason") {
+        if !row["detail"].is_null()
+            || row["state"] != planning["state"]
+            || row.get("reason") != planning.get("reason")
+        {
             return Err(INVALID_REPLY);
         }
         return Ok(());
@@ -222,6 +225,11 @@ fn validate_status(row: &Value) -> Result<(), Problem> {
                 | "endpoint_not_corroborated"
                 | "segment_check_unverified"
         )
+        || reason == "single_outline_unverified" && !avoid::outline_detail(row)
+        || !matches!(
+            reason,
+            "single_outline_unverified" | "endpoint_not_corroborated"
+        ) && !row["detail"].is_null()
         || reason == "endpoint_not_corroborated"
             && (!matches!(row["endpoint"].as_str(), Some("start_pad" | "end_pad"))
                 || !matches!(

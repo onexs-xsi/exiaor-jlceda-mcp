@@ -89,4 +89,33 @@ test("the complete native script binds both assembled pad IDs, one closed outlin
     eda.sys_FileManager.getDocumentSource=async()=>baseSource()+(++reads===2?'\n{"type":"CANVAS"}||{}|':'');
     r=await observe({input:q},"project",eda);
     assert.equal(r.issue,"pcb_changed");assert.equal(r.points,undefined);
+
+    // LAYER metadata alone does not supply an edge. A missing native getter
+    // must be distinguished from the absence of geometric records.
+    const [edge]=records.splice(-1);
+    record("LAYER","11",{layerId:11});
+    const poly=eda.pcb_PrimitivePolyline,readPoly=poly.getAll;
+    eda.sys_FileManager.getDocumentSource=async()=>baseSource();
+    const rejected=async detail=>{
+        const reply=await observe({input:q},"project",eda);
+        assert.equal(reply.planning?.reason,"single_outline_unverified");
+        assert.equal(reply.planning.detail,detail);
+        assert.equal(reply.planning.states_examined,0);
+        assert.equal(reply.points,null);
+    };
+    await rejected("outline_source_mismatch");
+    poly.getAll=async()=>[];
+    await rejected("outline_missing");
+    summaries.push({type:"Polyline",primitiveId:"other",layerId:11,
+        bbox:{left:0,right:120,top:80,bottom:0}});
+    await rejected("outline_source_mismatch");
+    summaries.pop();
+    poly.getAll=async()=>{throw Error("native failure");};
+    await rejected("outline_read_failed");
+    poly.getAll=readPoly;
+    records.push(edge,edge);
+    await rejected("outline_structure_unverified");
+    records.pop();
+    records[records.length-1]=edge.replace('"L",120,0','"ARC",90,120,0');
+    await rejected("outline_unsupported");
 });

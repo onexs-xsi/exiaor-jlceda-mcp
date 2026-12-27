@@ -1,6 +1,6 @@
 // Sequential same-layer reservations. The native inventory is read once and
 // never mutated; the synthetic strokes live only for this invocation.
-const pcbGroupDraft=(batch,inventory,known,outline)=>{
+const pcbGroupDraft=(batch,inventory,known,outline,diagnostic)=>{
     const reserved=[];
     return batch.pairs.map((pair,index)=>{
         const {net,layer,width_mil}=pair;
@@ -15,7 +15,7 @@ const pcbGroupDraft=(batch,inventory,known,outline)=>{
         if(!known.has(net)) return skip("net_not_unique_or_missing");
         if(!inventory || inventory.foreign_inventory_incomplete) return skip("inventory_unverified");
         if(!inventory.signal(layer)) return skip("signal_layer_unverified");
-        if(!outline) return skip("single_outline_unverified");
+        if(!outline) return skip("single_outline_unverified",null,diagnostic.detail);
         if(inventory.obs.length+previous.length>30000) return skip("combined_obstacle_budget");
         const inv={...inventory,obs:inventory.obs.concat(previous)};
         const endpoints={};
@@ -75,9 +75,10 @@ return readPcb(async()=>{
             }
             return known.size>0;
         },{},true);
+        const diagnostic={};
         const outline=inventory && !inventory.foreign_inventory_incomplete ?
-            await pcbRouteOutline(before,inventory):null;
-        const items=pcbGroupDraft(q,inventory,known,outline);
+            await pcbRouteOutline(before,inventory,diagnostic):null;
+        const items=pcbGroupDraft(q,inventory,known,outline,diagnostic);
         const after=await read();
         if(!sameNativeSource(before,after,pcb.uuid,"PCB"))return {issue:"pcb_changed"};
         return {tab:first.tabId,source:after,items};

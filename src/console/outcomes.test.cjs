@@ -360,7 +360,18 @@ test('装配 STEP 回执只证明有可解析的实体，不断言模型覆盖�
     component_coverage_verified:false,model_transforms_verified:false};
   const v={editor:{...editor,window_id:digest},pcb:{id:'b'},format:s.format,output:s.output,bytes:1024,sha256:digest,
     readback_verified:true,saved:false,source_stability:{canonical_header_equal:true,body_equal:true,body_utf16_units:20},format_check:c};
-  show('pcb.export',v,s,['装配 STEP','实体记录数712','模型覆盖','机械 CAD']);
+  const transfer={method:'zlib_base64',payload_bytes:4676470,blob_crc32_verified:true};
+  const big={...v,bytes:25*1024*1024,transfer};
+  show('pcb.export',big,s,['装配 STEP','实体记录数712','模型覆盖','机械 CAD','4676470 字节','CRC32 一致']);
+  for(const t of [undefined,null,{...transfer,method:'inline_base64'},{...transfer,payload_bytes:6225921},{...transfer,blob_crc32_verified:false}]){
+    show('pcb.export',{...big,transfer:t},s);
+  }
+  show('pcb.export',{...v,transfer:{method:'inline_base64',payload_bytes:v.bytes,blob_crc32_verified:false}},s,['装配 STEP']);
+  show('pcb.export',{...big,bytes:32*1024*1024+1},s);
+  show('pcb.export',{code:'transfer_too_large',message:'limit'},s,['文件未发布','手动导出']);
+  show('pcb.export',{code:'transfer_mismatch',message:'checksum'},s,['文件未发布','校验和']);
+  show('pcb.export',{code:'too_large',message:'limit'},s,['装配 STEP 未发布','32 MiB']);
+  show('pcb.export',{code:'step_entity_limit',message:'limit'},s,['50 万']);
   for(const patch of [{entity_records:0},{component_coverage_verified:true},{entity_references_resolved:false},{mode_requested:'Other'}])
     show('pcb.export',{...v,format_check:{...c,...patch}},s);
   show('pcb.export',{...v,saved:true},s);

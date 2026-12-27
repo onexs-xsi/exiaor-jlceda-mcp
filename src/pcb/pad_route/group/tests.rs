@@ -133,3 +133,15 @@ fn unresolved_rows_offer_no_route_and_cannot_appear_as_reservations() {
     assert!(report["items"][0]["draft"].is_null());
     assert_eq!(report["items"][1]["route"]["id"], "pcb.route");
 }
+
+#[test]
+fn outline_failure_details_are_restricted_to_observation_codes() {
+    let mut row = json!({"state":"planning_unverified","reason":"single_outline_unverified",
+        "planning":null,"endpoint":null,"detail":"outline_missing"});
+    validate_status(&row).unwrap();
+    row["detail"] = json!("unrecognized");
+    assert!(validate_status(&row).is_err());
+    row["reason"] = json!("inventory_unverified");
+    row["detail"] = json!("outline_missing");
+    assert!(validate_status(&row).is_err());
+}

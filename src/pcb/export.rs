@@ -2,11 +2,13 @@
 pub(super) mod csv;
 mod pads;
 mod step;
+mod transfer;
 use std::{
     collections::{BTreeMap, HashSet},
     path::PathBuf,
 };
 
+#[cfg(test)]
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
@@ -31,6 +33,11 @@ const SCRIPT: &str = concat!(
     include_str!("../editor/pcb_export.js")
 );
 const MAX_BYTES: usize = 10 * 1024 * 1024;
+const MAX_STEP_BYTES: usize = 32 * 1024 * 1024;
+const UNEXPECTED_FORMAT: Problem = Problem {
+    code: "unexpected_format",
+    message: "The native bytes did not match the requested file format. No output was published.",
+};
 
 #[derive(Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -85,35 +92,35 @@ impl Format {
             Self::PadsNetlistAsc => "asc",
         }
     }
-    fn validate(&self, bytes: &[u8], content: &Value) -> Option<Value> {
+    fn validate(&self, bytes: &[u8], content: &Value) -> Result<Value, Problem> {
         match self {
             Self::ViewportPng => {
-                let mut r = png_size(bytes)?;
+                let mut r = png_size(bytes).ok_or(UNEXPECTED_FORMAT)?;
                 if content["kind"] != "png_scanlines"
                     || content["filter_codes_verified"] != true
-                    || content["inflated_bytes"].as_u64()? == 0
+                    || content["inflated_bytes"].as_u64().unwrap_or_default() == 0
                 {
-                    return None;
+                    return Err(UNEXPECTED_FORMAT);
                 }
                 r["scanline_filters_verified"] = json!(true);
                 r["inflated_bytes"] = content["inflated_bytes"].clone();
                 r["rendered_geometry_compared"] = json!(false);
-                Some(r)
+                Ok(r)
             }
-            Self::BomCsv => bom_csv(bytes),
-            Self::PickPlaceCsv => csv::validate(bytes, true),
+            Self::BomCsv => bom_csv(bytes).ok_or(UNEXPECTED_FORMAT),
+            Self::PickPlaceCsv => csv::validate(bytes, true).ok_or(UNEXPECTED_FORMAT),
             Self::PickPlaceXlsx => {
-                let mut check = crate::export::workbook(bytes, content)?;
+                let mut check = crate::export::workbook(bytes, content).ok_or(UNEXPECTED_FORMAT)?;
                 check["workbook_sheet_links_checked"] = json!(true);
                 check["coordinate_unit_requested"] = json!("mm");
                 check["coordinate_units_evidence"] = json!("api_request_only");
                 check["coordinate_cells_checked"] = json!(false);
                 check["coordinate_origin_checked"] = json!(false);
-                Some(check)
+                Ok(check)
             }
-            Self::GerberZip => gerber_zip(bytes, content),
+            Self::GerberZip => gerber_zip(bytes, content).ok_or(UNEXPECTED_FORMAT),
             Self::AssemblyStep => step::validate(bytes),
-            Self::PadsNetlistAsc => pads::validate(bytes, content),
+            Self::PadsNetlistAsc => pads::validate(bytes, content).ok_or(UNEXPECTED_FORMAT),
         }
     }
 }
@@ -154,14 +161,24 @@ impl Action for Export {
             project: self.project,
             project_id: Some(self.project_id),
         };
-        let (info, data) = editor::query(
-            &target,
-            SCRIPT,
-            json!({"pcb_id":self.pcb_id,"format":self.format,"max_bytes":MAX_BYTES}),
-        )
-        .await?;
+        let is_step = matches!(self.format, Format::AssemblyStep);
+        let max_bytes = if is_step { MAX_STEP_BYTES } else { MAX_BYTES };
+        let input = json!({"pcb_id":self.pcb_id,"format":self.format,"max_bytes":max_bytes});
+        let (info, mut data) = if is_step {
+            editor::query_assembly_step(&target, SCRIPT, input).await?
+        } else {
+            editor::query(&target, SCRIPT, input).await?
+        };
         if let Some(issue) = data["issue"].as_str() {
             return Err(match issue {
+                "transfer_too_large" => Problem {
+                    code: "transfer_too_large",
+                    message: "The compressed export still exceeds the desktop CLI reply budget. No file was published.",
+                },
+                "transfer_unavailable" => Problem {
+                    code: "transfer_unavailable",
+                    message: "The desktop could not compress this large export. No file was published.",
+                },
                 "no_active_pcb" => Problem {
                     code: "no_active_pcb",
                     message: "The selected project needs an active PCB editing tab.",
@@ -177,6 +194,10 @@ impl Action for Export {
                 "no_file" => Problem {
                     code: "no_file",
                     message: "The desktop did not produce a nonempty file.",
+                },
+                "too_large" if is_step => Problem {
+                    code: "too_large",
+                    message: "The native STEP export exceeds 32 MiB. No file was published.",
                 },
                 "too_large" => Problem {
                     code: "too_large",
@@ -243,16 +264,8 @@ impl Action for Export {
         if !self.format.valid_origin(&data["source_stability"]) {
             return Err(INVALID_REPLY);
         }
-        let bytes = STANDARD
-            .decode(data["encoded"].as_str().ok_or(INVALID_REPLY)?)
-            .map_err(|_| INVALID_REPLY)?;
-        if bytes.is_empty() || bytes.len() > MAX_BYTES || data["size"] != bytes.len() {
-            return Err(INVALID_REPLY);
-        }
-        let format_check = self.format.validate(&bytes,&data["content"]).ok_or(Problem {
-            code:"unexpected_format",
-            message:"The native bytes did not match the requested file format. No output was published.",
-        })?;
+        let (bytes, transfer) = transfer::decode(&mut data, max_bytes)?;
+        let format_check = self.format.validate(&bytes, &data["content"])?;
         let is_pads = matches!(self.format, Format::PadsNetlistAsc);
         if is_pads
             && data["source_stability"]["active_tab_id"]
@@ -266,12 +279,13 @@ impl Action for Export {
         }
         let hash = outputs::publish(&resolved, &bytes)?;
         let mut receipt = json!({"editor":info,"pcb":data["pcb"],"format":self.format,"output":self.output,
-            "bytes":bytes.len(),"sha256":hash,"readback_verified":true,"source_stability":data["source_stability"],"format_check":format_check});
+            "bytes":bytes.len(),"sha256":hash,"readback_verified":true,"source_stability":data["source_stability"],
+            "transfer":transfer,"format_check":format_check});
         if is_pads {
             receipt["saved"] = json!(false);
             receipt["captured_at_unix_ms"] = receipt["format_check"]["captured_at_unix_ms"].clone();
         }
-        if matches!(self.format, Format::AssemblyStep) {
+        if is_step {
             receipt["saved"] = json!(false);
         }
         Ok(receipt)

@@ -2,6 +2,7 @@
 //! Entity parameters are checked as exchange syntax, without interpreting a CAD schema.
 use std::collections::HashSet;
 
+use super::{Problem, UNEXPECTED_FORMAT};
 use serde_json::{Value, json};
 
 const MAX_IDS: usize = 500_000;
@@ -9,6 +10,7 @@ const MAX_DEPTH: usize = 64;
 
 struct Reader<'a> {
     rest: &'a [u8],
+    id_limit: usize,
     declared: HashSet<u64>,
     referenced: HashSet<u64>,
 }
@@ -174,7 +176,7 @@ impl<'a> Reader<'a> {
                 b'#' => {
                     let id = self.id()?;
                     self.referenced.insert(id);
-                    (self.referenced.len() <= MAX_IDS).then_some(())?;
+                    (self.referenced.len() <= self.id_limit).then_some(())?;
                 }
                 b'$' | b'*' => self.advance(1),
                 b'\'' => {
@@ -213,7 +215,7 @@ impl<'a> Reader<'a> {
 
     fn entity(&mut self) -> Option<()> {
         let id = self.id()?;
-        (self.declared.len() < MAX_IDS && self.declared.insert(id)).then_some(())?;
+        (self.declared.insert(id) && self.declared.len() <= self.id_limit).then_some(())?;
         self.expect(b"=")?;
         self.skip()?;
         let complex = self.eat(b"(");
@@ -227,35 +229,53 @@ impl<'a> Reader<'a> {
         }
         self.expect(b";")
     }
+
+    fn document(&mut self) -> Option<()> {
+        self.header()?;
+        self.skip()?;
+        while self.rest.starts_with(b"#") {
+            self.entity()?;
+            self.skip()?;
+        }
+        self.expect(b"ENDSEC")?;
+        self.expect(b";")?;
+        self.expect(b"END-ISO-10303-21")?;
+        self.expect(b";")?;
+        self.skip()?;
+        (self.rest.is_empty()
+            && !self.declared.is_empty()
+            && self.referenced.is_subset(&self.declared))
+        .then_some(())
+    }
 }
 
-pub(super) fn validate(bytes: &[u8]) -> Option<Value> {
+pub(super) fn validate(bytes: &[u8]) -> Result<Value, Problem> {
+    validate_with_limit(bytes, MAX_IDS)
+}
+
+fn validate_with_limit(bytes: &[u8], id_limit: usize) -> Result<Value, Problem> {
     if bytes
         .iter()
         .any(|b| (*b < 32 && !b.is_ascii_whitespace()) || *b == 127)
     {
-        return None;
+        return Err(UNEXPECTED_FORMAT);
     }
     let mut r = Reader {
         rest: bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes),
+        id_limit,
         declared: HashSet::new(),
         referenced: HashSet::new(),
     };
-    r.header()?;
-    r.skip()?;
-    while r.rest.starts_with(b"#") {
-        r.entity()?;
-        r.skip()?;
+    if r.document().is_none() {
+        if r.declared.len() > id_limit || r.referenced.len() > id_limit {
+            return Err(Problem {
+                code: "step_entity_limit",
+                message: "The native STEP exceeds 500000 distinct entity definitions or referenced IDs. No file was published.",
+            });
+        }
+        return Err(UNEXPECTED_FORMAT);
     }
-    r.expect(b"ENDSEC")?;
-    r.expect(b";")?;
-    r.expect(b"END-ISO-10303-21")?;
-    r.expect(b";")?;
-    r.skip()?;
-    if !r.rest.is_empty() || r.declared.is_empty() || !r.referenced.is_subset(&r.declared) {
-        return None;
-    }
-    Some(
+    Ok(
         json!({"kind":"step_part21","mode_requested":"Outfit","elements_requested":["Component Model"],
         "auto_generate_models_requested":false,"header_sections_checked":true,"entity_records":r.declared.len(),
         "entity_references_resolved":true,"component_coverage_verified":false,"model_transforms_verified":false}),
@@ -294,7 +314,7 @@ mod tests {
             "#1=T();garbage;",
         ] {
             assert!(
-                validate(format!("{HEADER}{rows}{END}").as_bytes()).is_none(),
+                validate(format!("{HEADER}{rows}{END}").as_bytes()).is_err(),
                 "{rows}"
             );
         }
@@ -306,7 +326,26 @@ mod tests {
             sample.replace("END-ISO-10303-21;", ""),
             format!("{sample}trailing"),
         ] {
-            assert!(validate(malformed.as_bytes()).is_none());
+            assert!(validate(malformed.as_bytes()).is_err());
         }
+    }
+
+    #[test]
+    fn counts_distinct_definitions_and_references_separately() {
+        let check = |s: &str| validate_with_limit(format!("{HEADER}{s}{END}").as_bytes(), 2);
+        assert!(check("#1=T(#2,#2,#2);#2=T(#1);").is_ok());
+        assert_eq!(
+            check("#1=T();#2=T();#3=T();").unwrap_err().code,
+            "step_entity_limit"
+        );
+        assert_eq!(
+            check("#1=T(#1,#2,#3);").unwrap_err().code,
+            "step_entity_limit"
+        );
+        assert_eq!(
+            check("#1=T();#2=T();#1=T();").unwrap_err().code,
+            "unexpected_format"
+        );
+        assert_eq!(check("#1=T(#9);").unwrap_err().code, "unexpected_format");
     }
 }

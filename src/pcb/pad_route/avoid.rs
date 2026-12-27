@@ -28,6 +28,20 @@ pub(super) const SCRIPT: &str = concat!(
     include_str!("../../editor/pcb_pad_route_avoid.js")
 );
 
+// Only return a host diagnostic from this closed set, never an exception or record payload.
+pub(super) fn outline_detail(row: &Value) -> bool {
+    matches!(
+        row["detail"].as_str(),
+        Some(
+            "outline_missing"
+                | "outline_unsupported"
+                | "outline_structure_unverified"
+                | "outline_source_mismatch"
+                | "outline_read_failed"
+        )
+    )
+}
+
 pub(super) fn validate(plan: &Value) -> Result<(), Problem> {
     let state = plan["state"].as_str().ok_or(INVALID_REPLY)?;
     let reason = plan.get("reason").ok_or(INVALID_REPLY)?;
@@ -62,7 +76,13 @@ pub(super) fn validate(plan: &Value) -> Result<(), Problem> {
         ),
         _ => false,
     };
+    let detail_ok = if reason == "single_outline_unverified" {
+        outline_detail(plan)
+    } else {
+        plan["detail"].is_null()
+    };
     if !reason_ok
+        || !detail_ok
         || plan["method"] != "bounded_orthogonal_envelopes"
         || plan["drc_run"] != false
         || plan["round_limit"] != 3
@@ -143,6 +163,10 @@ mod tests {
         assert!(validate(&p).is_err());
         p["state"] = json!("planning_unverified");
         p["reason"] = json!("single_outline_unverified");
+        assert!(validate(&p).is_err());
+        p["detail"] = json!("unexpected_reply");
+        assert!(validate(&p).is_err());
+        p["detail"] = json!("outline_missing");
         validate(&p).unwrap();
         p["drc_run"] = json!(true);
         assert!(validate(&p).is_err());

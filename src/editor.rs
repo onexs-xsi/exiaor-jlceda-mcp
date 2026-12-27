@@ -185,6 +185,24 @@ pub(crate) struct InvocationFailure {
     pub(crate) stage: TransportStage,
 }
 
+// Session commands and ordinary operations always use the original transport limits.
+const DEFAULT_REPLY_BYTES: u64 = 16 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+struct InvokeBudget {
+    cli_timeout_ms: &'static str,
+    total_seconds: u64,
+}
+
+const DEFAULT_BUDGET: InvokeBudget = InvokeBudget {
+    cli_timeout_ms: "20000",
+    total_seconds: 30,
+};
+const ASSEMBLY_STEP_BUDGET: InvokeBudget = InvokeBudget {
+    cli_timeout_ms: "60000",
+    total_seconds: 80,
+};
+
 async fn run(
     exe: &Path,
     args: &[&str],
@@ -210,10 +228,12 @@ async fn run(
         code
     });
     // Neither CLI logs nor unrelated window metadata belong in tool errors.
-    // Allows a 10 MiB native export plus base64 and the CLI envelope.
-    const MAX_REPLY: u64 = 16 * 1024 * 1024;
     let mut data = Vec::new();
-    let mut output = child.stdout.take().ok_or(CLI_FAILED)?.take(MAX_REPLY + 1);
+    let mut output = child
+        .stdout
+        .take()
+        .ok_or(CLI_FAILED)?
+        .take(DEFAULT_REPLY_BYTES + 1);
     // Send the request through the private pipe and drain output concurrently.
     // Closing stdin signals EOF even when the client keeps the process alive.
     let send = async {
@@ -231,7 +251,7 @@ async fn run(
             .read_to_end(&mut data)
             .await
             .map_err(|_| CLI_FAILED)?;
-        if count > MAX_REPLY as usize {
+        if count > DEFAULT_REPLY_BYTES as usize {
             return Err(INVALID_REPLY);
         }
         Ok(())
@@ -304,6 +324,20 @@ pub async fn invoke_bound(
         .map_err(|failure| failure.problem)
 }
 
+/// Model loading and native STEP generation can take longer than ordinary queries.
+pub(crate) async fn query_assembly_step(
+    target: &Target,
+    script: &'static str,
+    input: Value,
+) -> Result<(Info, Value), Problem> {
+    if input["format"] != "assembly_step" {
+        return Err(INVALID_REPLY);
+    }
+    invoke_with_budget(target, script, input, None, ASSEMBLY_STEP_BUDGET)
+        .await
+        .map_err(|failure| failure.problem)
+}
+
 // The stage lives outside the timed future so a timeout during the final
 // session check retains evidence of a reply but never the untrusted data.
 pub(crate) async fn invoke_evidenced(
@@ -312,8 +346,18 @@ pub(crate) async fn invoke_evidenced(
     input: Value,
     binding: Option<&Info>,
 ) -> Result<(Info, Value), InvocationFailure> {
+    invoke_with_budget(target, script, input, binding, DEFAULT_BUDGET).await
+}
+
+async fn invoke_with_budget(
+    target: &Target,
+    script: &'static str,
+    input: Value,
+    binding: Option<&Info>,
+    budget: InvokeBudget,
+) -> Result<(Info, Value), InvocationFailure> {
     let mut stage = TransportStage::NotAttempted;
-    let outcome = timeout(Duration::from_secs(30), async {
+    let outcome = timeout(Duration::from_secs(budget.total_seconds), async {
         windows::valid(target)?;
         let exe = executable()?;
         let sessions = run(&exe, &["session","list"], None).await?;
@@ -331,7 +375,7 @@ pub(crate) async fn invoke_evidenced(
                 "--session",
                 &before.id,
                 "--timeout",
-                "20000",
+                budget.cli_timeout_ms,
                 "--code-file",
                 "-",
             ],
@@ -362,6 +406,15 @@ mod tests {
     use super::*;
 
     const PROJECT: &str = "示例 | Power";
+
+    #[test]
+    fn step_extends_only_the_native_and_total_wait() {
+        assert_eq!(DEFAULT_REPLY_BYTES, 16 * 1024 * 1024);
+        assert_eq!(DEFAULT_BUDGET.cli_timeout_ms, "20000");
+        assert_eq!(DEFAULT_BUDGET.total_seconds, 30);
+        assert_eq!(ASSEMBLY_STEP_BUDGET.cli_timeout_ms, "60000");
+        assert_eq!(ASSEMBLY_STEP_BUDGET.total_seconds, 80);
+    }
 
     #[test]
     fn revision_handoff_only_returns_the_owning_documents_digest() {

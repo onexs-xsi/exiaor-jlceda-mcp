@@ -68,23 +68,51 @@ pub fn publish(path: &Path, bytes: &[u8]) -> Result<String, Problem> {
             WRITE_FAILED
         }
     })?;
-    let original = sha256(bytes);
     if !local::regular_file(path, bytes.len() as u64) {
         return Err(VERIFY_FAILED);
     }
-    let mut actual = Vec::with_capacity(bytes.len());
-    fs::File::open(path)
-        .and_then(|f| f.take(bytes.len() as u64 + 1).read_to_end(&mut actual))
-        .map_err(|_| VERIFY_FAILED)?;
-    if actual.len() != bytes.len() || sha256(&actual) != original {
+    let file = fs::File::open(path).map_err(|_| VERIFY_FAILED)?;
+    verify_readback(file, bytes)?;
+    Ok(sha256(bytes))
+}
+
+fn verify_readback(mut file: impl Read, expected: &[u8]) -> Result<(), Problem> {
+    let mut buf = [0; 32 * 1024];
+    for chunk in expected.chunks(buf.len()) {
+        let actual = &mut buf[..chunk.len()];
+        file.read_exact(actual).map_err(|_| VERIFY_FAILED)?;
+        if actual != chunk {
+            return Err(VERIFY_FAILED);
+        }
+    }
+    if file.read(&mut buf[..1]).map_err(|_| VERIFY_FAILED)? != 0 {
         return Err(VERIFY_FAILED);
     }
-    Ok(original)
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn chunked_readback_requires_exact_content_and_eof() {
+        let expected = vec![13; 65_537];
+        assert!(verify_readback(expected.as_slice(), &expected).is_ok());
+        assert_eq!(
+            verify_readback(&expected[..65_536], &expected),
+            Err(VERIFY_FAILED)
+        );
+        assert_eq!(
+            verify_readback(expected.as_slice(), &expected[..65_536]),
+            Err(VERIFY_FAILED)
+        );
+        let mut changed = expected.clone();
+        changed[32_768] ^= 1;
+        assert_eq!(
+            verify_readback(changed.as_slice(), &expected),
+            Err(VERIFY_FAILED)
+        );
+    }
     #[test]
     fn published_file_matches_input_and_cannot_be_replaced() {
         let dir = tempfile::tempdir().unwrap();

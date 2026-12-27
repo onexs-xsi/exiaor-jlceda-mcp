@@ -17,6 +17,24 @@
 
 清单的方向是“当前 PCB 记录 → 较早捕获的原理图记录”。每行分别列出 `pcb_value`、`schematic_value` 与 `evidence`。去掉 `change_category` 可以一起查看候选、歧义和未知，也可按精确位号 `designator` 或网名 `net` 查看；网名筛选主要用于端子行。非首页保留原查询并传入 `offset: next_offset`、`expected_snapshot: snapshot_id`。顶层 `unfiltered_category_counts` 与 `unfiltered_status_counts` 始终是全清单统计。
 
+## 先看覆盖范围
+
+`change_scope` 统计两次观察的全部结果，不随位号、网名、类别或分页变化。多原理图工程只收录与已加载父图中的器件按位号和 UID 唯一核对的网表条目，此时 `schematic_subset` 为真。`schematic_omitted` 是未能归入该范围的网表条目数，可能包含其他原理图的器件。另看 `pads_part_table_present`（PCB 有无 PADS 器件表）与 `opaque_pads_part_entries`（表中未识别条目数）。
+
+当 `part_scope_incomplete` 行的 `evidence.subset_only` 为真，该行仅提醒原理图捕获范围有限。此时未排除网表条目，PCB 器件表存在且无未识别条目。即使范围内所有器件都已配对，也不能据此认定已覆盖工程全部器件。筛选隐藏此行时仍可看 `change_scope.subset_only`。其他缺失、歧义与冲突需分别检查。
+
+`paired_components` 是按网表明确 UID 唯一配对的器件数。`unpaired_schematic_components` 和 `unpaired_pcb_components` 分别统计两侧已收录但未配对的器件，包含身份冲突。只对配对器件统计 `terminal_evidence`。跨库行也在 `evidence.terminal_evidence` 提供该对器件的单独统计，`evidence.same_designator` 为两侧位号是否相同，缺任一位号时为 `null`。网络一致不能证实跨库封装相同。
+
+| 端子统计 | 口径 |
+|---|---|
+| `number_groups` | 按器件和精确编号分组，取原理图、实物焊盘与 PADS 声明中出现的编号并集。 |
+| `paired_terminals` | 同号恰有一针和一个实例焊盘的组数。仍需核对网络证据。 |
+| `net_agree`、`net_differ`、`unverified` | 三者之和为 `number_groups`。依次为网名一致、满足下表改网候选条件、证据缺失或矛盾。单侧编号及重号也计入未证实。 |
+| `both_empty` | 一致组中两侧明确给出空网名的数量。源映射亦须一致，允许没有 PADS 端子声明。不能由此推断铜线断开。 |
+| `unknown_number_observations`、`incomplete_inventories` | 无可用编号的观察条数（不含明确的无编号安装孔）和端子清单不完整的配对器件数。缺少清单时零个编号组不代表核对通过。 |
+
+## 逐项核对
+
 | 候选 | 证据与解读 |
 |---|---|
 | `component_add_candidate` | 原理图网表有明确 UID 和位号，当前板的完整器件 UID 观察未见它。仍需人工核对该器件是否应转 PCB。 |

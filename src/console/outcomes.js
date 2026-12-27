@@ -685,6 +685,17 @@
     if (!matching(v.format,s.format) || !Object.hasOwn(formatNames,v.format) ||
         !localPath(s.output) || !sameOutput(v.output,s.output) || !hash(v.sha256) || !count(v.bytes) || v.bytes===0) return null;
     const rows=[['输出文件',v.output],['格式',formatNames[v.format]],['文件字节数',v.bytes]];
+    if(id==='pcb.export'){
+      const t=v.transfer, large=v.bytes>5*1024*1024;
+      if(v.bytes>(v.format==='assembly_step'?32:10)*1024*1024)return null;
+      if(large||t!==undefined){
+        if(!obj(t)||!count(t.payload_bytes)||!t.payload_bytes||t.blob_crc32_verified!==large)return null;
+        if(large){
+          if(t.method!=='zlib_base64'||t.payload_bytes>6225920)return null;
+          rows.push(['传输校验','无损压缩至 '+t.payload_bytes+' 字节，原文长度和 CRC32 一致']);
+        }else if(t.method!=='inline_base64'||t.payload_bytes!==v.bytes)return null;
+      }
+    }
     if (v.format==='pads_netlist_asc') return id==='pcb.export'?padsExport(v,s,rows):null;
     let note='', tone='good';
     if (id==='file.export') {
@@ -723,7 +734,7 @@
           rows.push(['制造原点','未核实。请对照实际导出资料。']);
         }
         if (v.format==='assembly_step') {
-          if (!/\.step$/i.test(v.output) || v.bytes>10*1024*1024 || !hash(v.editor.window_id) ||
+          if (!/\.step$/i.test(v.output) || v.bytes>32*1024*1024 || !hash(v.editor.window_id) ||
               v.saved!==false || v.error || v.issue || v.ok===false || v.state!=null) return null;
           rows.push(['导出前后','活动 PCB 源正文及规范化文件头一致']);
           note='实体记录数不能用于统计器件。请在机械 CAD 中另查模型覆盖、装配位置、轴向和碰撞。';
@@ -771,6 +782,20 @@
     const rows=[['返回代码',e.code]];
     if (native || file) rows.push(['请求计划',s.plan_id]);
     if (file || exporting) rows.push(['请求输出位置',output]);
+    if(id==='pcb.export' && ['transfer_too_large','transfer_unavailable','transfer_mismatch'].includes(e.code)){
+      if(s.window_id!=null&&!hash(s.window_id)||['editor','pcb','format','output','saved','format_check','transfer'].some(k=>Object.hasOwn(e,k)))return null;
+      const why={transfer_too_large:'压缩后仍超过桌面 CLI 的回包限额。可在 EDA 中手动导出。',
+        transfer_unavailable:'桌面无法压缩这份导出物。可在 EDA 中手动导出。',
+        transfer_mismatch:'无法验证压缩数据、原文长度或校验和。请先核对桌面状态。'};
+      return answer('PCB 导出文件未发布',rows,why[e.code],'warn');
+    }
+    if(id==='pcb.export' && s.format==='assembly_step' && ['too_large','step_entity_limit','unexpected_format'].includes(e.code)){
+      if(!/\.step$/i.test(output)||s.window_id!=null&&!hash(s.window_id)||
+         ['editor','pcb','format','output','saved','format_check'].some(k=>Object.hasOwn(e,k)))return null;
+      const notes={too_large:'装配 STEP 原文超过 32 MiB。',step_entity_limit:'实体定义或被引用的不同编号超过 50 万个。',
+        unexpected_format:'未能核实 STEP 文件结构和实体引用。'};
+      return answer('装配 STEP 未发布',rows,notes[e.code],'warn');
+    }
     if (id==='pcb.export' && s.format==='pick_place_xlsx') {
       if (s.window_id!=null && !hash(s.window_id) || e.code.startsWith('gerber_') ||
           ['editor','pcb','format','output','saved','format_check'].some(k=>Object.hasOwn(e,k))) return null;

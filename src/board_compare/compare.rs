@@ -200,7 +200,11 @@ pub(super) fn render(
             "identity_conflict"
         } else if let [idx] = ub {
             let other = &b.parts[*idx];
-            if !rb.is_empty() && rb != ub
+            // rb covers the schematic reference only. PADS uses the PCB's
+            // current reference, which may be shared after a rename.
+            if lookup(&bi.refs, &other.designator).len() > 1 {
+                "identity_ambiguous"
+            } else if !rb.is_empty() && rb != ub
                 || lookup(&si.refs, &other.designator)
                     .first()
                     .is_some_and(|j| *j != i)

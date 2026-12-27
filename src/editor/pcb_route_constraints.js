@@ -39,10 +39,27 @@ const pcbRouteOutlineShape=raw=>{
     }
     return {vertices,grid,rect:pcbExplicitRect(p)};
 };
-const pcbRouteOutline=async(source,inventory)=>{
-    const row=await pcbSingleOutline(source,pcbRouteOutlineShape,(p,path,r)=>
-        pcbPolygonMatches(path,r.vertices) || !!r.rect&&pcbReadRect(p,"outline_polyline",path,r.rect));
-    if(!row || inventory.outline_items.some(s=>s.id!==row.id || s.type!=="Polyline" || s.owner)) return null;
+const pcbRouteOutline=async(source,inventory,diagnostic=null)=>{
+    const decode=path=>{
+        const shape=pcbRouteOutlineShape(path);
+        if(!shape && diagnostic && Array.isArray(path)){
+            const tokens=path.length===1 && Array.isArray(path[0])?path[0]:path;
+            if(tokens.some(t=>Array.isArray(t) || typeof t==="string" && t!=="L"))
+                diagnostic.detail="outline_unsupported";
+        }
+        return shape;
+    };
+    const row=await pcbSingleOutline(source,decode,(p,path,r)=>
+        pcbPolygonMatches(path,r.vertices) || !!r.rect&&pcbReadRect(p,"outline_polyline",path,r.rect),diagnostic);
+    if(!row) {
+        if(diagnostic?.detail==="outline_missing" && inventory.outline_items.length)
+            diagnostic.detail="outline_source_mismatch";
+        return null;
+    }
+    if(inventory.outline_items.some(s=>s.id!==row.id || s.type!=="Polyline" || s.owner)){
+        if(diagnostic)diagnostic.detail="outline_source_mismatch";
+        return null;
+    }
     return row;
 };
 const pcbRouteInside=(p,grid)=>{

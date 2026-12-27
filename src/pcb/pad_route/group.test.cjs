@@ -11,7 +11,7 @@ const horizontal=(a=22,b=98,layer=1,width=2)=>pair("N",{x:a,y:40},{x:b,y:40},lay
 const vertical=(layer=1)=>pair("M",{x:60,y:10},{x:60,y:70},layer);
 const byPair=({a,b,...fields})=>fields;
 
-async function observeGroup(pairs,{names=pairs.map(p=>p.net),unstable=false,modify=()=>{},gap=3}={}){
+async function observeGroup(pairs,{names=pairs.map(p=>p.net),unstable=false,noEdge=false,modify=()=>{},gap=3}={}){
     const groups=[],pins=[],summaries=[],records=[];
     const record=(type,id,data)=>records.push(JSON.stringify({type,id})+"||"+JSON.stringify(data)+"|");
     const getters=fields=>Object.fromEntries(Object.entries(fields).map(([k,v])=>["getState_"+k,()=>v]));
@@ -28,7 +28,8 @@ async function observeGroup(pairs,{names=pairs.map(p=>p.net),unstable=false,modi
             bbox:{left:at.x-2,right:at.x+2,top:at.y+2,bottom:at.y-2}});
     }
     const path=[0,0,"L",120,0,120,80,0,80,0,0];
-    record("POLY","edge",{layerId:11,polyType:"NORMAL",netName:"",width:1,path});
+    if(noEdge)record("LAYER","11",{layerId:11});
+    else record("POLY","edge",{layerId:11,polyType:"NORMAL",netName:"",width:1,path});
     const list=items=>({getAll:async()=>items});
     const doc={documentType:3,uuid:"board",parentProjectUuid:"project",tabId:"tab"};
     const baseSource=()=>['{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"board"}|',...records].join("\n");
@@ -136,6 +137,22 @@ test("incomplete inventory, unverified outline or unsupported gap grid gives no 
         for(const item of result.items) {
             assert.equal(item.reason,reason);
             assert.equal(item.points,null);
+        }
+    }
+});
+
+test("no native board edge, contradictory getters and read failures are distinct for all pairs",async()=>{
+    for(const [detail,modify] of [
+        ["outline_missing",(_,e)=>{e.pcb_PrimitivePolyline.getAll=async()=>[];}],
+        ["outline_source_mismatch",()=>{}],
+        ["outline_read_failed",(_,e)=>{e.pcb_PrimitivePolyline.getAll=async()=>{throw Error("internal");};}]
+    ]){
+        const {items}=await observeGroup([horizontal(),vertical()],{noEdge:true,modify});
+        for(const row of items){
+            assert.equal(row.reason,"single_outline_unverified");
+            assert.equal(row.detail,detail);
+            assert.equal(row.points,null);
+            assert.deepEqual(row.prior_indices,[]);
         }
     }
 });

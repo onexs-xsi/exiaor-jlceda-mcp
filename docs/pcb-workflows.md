@@ -208,7 +208,13 @@ $destination = Join-Path (Get-Location).ProviderPath 'assembly-001.step'
     ConvertTo-Json -Compress | exiaor-jlceda-mcp write pcb.export --stdin
 ```
 
-工具在导出前后核对同一活动标签和板源，将宿主原始字节写入新文件后回读 SHA-256。`saved=false` 表示没有调用 PCB 保存。支持 10 MiB 以内、单一 DATA 段、自包含的 STEP Part 21 交换文件。核对标准头、非空实体记录、文件内实体引用和结束标记；截断、重复实体号或悬空引用会阻止发布。`format_check.entity_records` 是文件实体记录数。器件覆盖、三维变换、高度和干涉仍需在机械 CAD 中对照实际装配要求复核。
+工具在一次原生调用中取得同一份 STEP 文件，核对导出前后的活动标签和板源，再独占发布到新路径，逐块回读比对全部字节并返回 SHA-256。`saved=false` 表示没有调用 PCB 保存。STEP 原文上限为 32 MiB，其他 PCB 导出格式上限为 10 MiB。
+
+原文不超过 5 MiB 时，回执 `transfer.method` 为 `inline_base64`。更大的文件由桌面在内存中无损压缩，方法为 `zlib_base64`。两种方式都只生成一次导出物，`transfer.payload_bytes` 记录编码前的传输字节数，`bytes` 和 `sha256` 对应落盘的原始文件。压缩传输时，Rust 还会检查单一数据流、长度、zlib 校验和与原始 CRC32，`blob_crc32_verified=true` 表示原文 CRC32 一致。桌面无需写中间文件。
+
+压缩体最多 6,225,920 字节，连同 Base64 编码、格式证据及其他字段仍须符合桌面 CLI 的 8 MiB 返回上限。已压缩的 ZIP 或图像可能仍然太大。`transfer_too_large` 表示压缩体过大，`transfer_unavailable` 表示未能压缩，`transfer_mismatch` 表示传输校验失败。三者均不会发布新文件。若整条 CLI 回包失败，先核查目标路径和返回状态。需要更大文件时可在桌面使用原生导出。
+
+支持单一 DATA 段、自包含的 STEP Part 21 文件。工具核对标准头、非空实体记录、文件内实体引用和结束标记。截断、重复实体号或悬空引用会阻止发布。原文过大返回 `too_large`；实体定义数或引用的不同实体号各自超过 500,000 时返回 `step_entity_limit`。成功回执中的 `format_check.entity_records` 是文件实体记录数。器件覆盖、三维变换、高度和干涉仍需在机械 CAD 中对照实际装配要求复核。
 
 ## 导出当前 PCB 的原生 PADS 网表
 

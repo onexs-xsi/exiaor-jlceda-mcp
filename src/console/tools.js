@@ -217,7 +217,7 @@
     if (id === 'pcb.export' && args?.format === 'pick_place_xlsx')
       return '将当前 PCB 的原生贴片坐标写入新的 .xlsx 文件并读回，不保存 PCB。毫米仅为请求单位。工作簿结构检查不核实实际单位、坐标值、原点或器件是否齐全。';
     if (id === 'pcb.export' && args?.format === 'assembly_step')
-      return '将向当前 PCB 请求装配 STEP，编辑器可能加载关联库模型。只写入新的 .step 文件，不生成按高度估算的模型。仅核对文件结构和实体引用。请在机械 CAD 中检查器件覆盖、装配位置和碰撞。';
+      return '将向当前 PCB 请求装配 STEP，编辑器可能加载关联库模型。只写入新的 .step 文件，原文上限 32 MiB，不生成按高度估算的模型。仅核对文件结构和实体引用。请在机械 CAD 中检查器件覆盖、装配位置和碰撞。';
     if (id === 'pcb.export' && args?.format === 'gerber_zip') {
       return '请求毫米制 Gerber 图形及金属化、非金属化钻孔资料。导出成功也可能没有识别到钻孔文件。';
     }

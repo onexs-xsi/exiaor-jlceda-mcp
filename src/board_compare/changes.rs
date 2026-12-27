@@ -134,7 +134,38 @@ fn sampled(ps: &[&Pin]) -> Value {
     json!({"count":ps.len(),"null_or_unknown_nets":ps.iter().filter(|p|net(p).is_none()).count(),
         "nets":nets.iter().take(4).collect::<Vec<_>>(),"other_net_names":nets.len().saturating_sub(4)})
 }
-fn terminals(out: &mut Report, id: &Subject, s: &Part, b: &Part, opaque_pads: bool) {
+// Count the same decisions that produce the change rows, including agreements
+// that do not produce a row. A number group is local to a single paired UID.
+#[derive(Default, serde::Serialize)]
+struct TerminalEvidence {
+    number_groups: usize,
+    paired_terminals: usize,
+    net_agree: usize,
+    net_differ: usize,
+    unverified: usize,
+    both_empty: usize,
+    unknown_number_observations: usize,
+    incomplete_inventories: usize,
+}
+impl TerminalEvidence {
+    fn add(&mut self, part: &Self) {
+        self.number_groups += part.number_groups;
+        self.paired_terminals += part.paired_terminals;
+        self.net_agree += part.net_agree;
+        self.net_differ += part.net_differ;
+        self.unverified += part.unverified;
+        self.both_empty += part.both_empty;
+        self.unknown_number_observations += part.unknown_number_observations;
+        self.incomplete_inventories += part.incomplete_inventories;
+    }
+}
+fn terminals(
+    out: &mut Report,
+    id: &Subject,
+    s: &Part,
+    b: &Part,
+    opaque_pads: bool,
+) -> TerminalEvidence {
     let mut numbers: BTreeMap<&str, [Vec<&Pin>; 3]> = BTreeMap::new();
     let mut unknown = [0usize; 3];
     let mut unknown_filter = false;
@@ -154,12 +185,21 @@ fn terminals(out: &mut Report, id: &Subject, s: &Part, b: &Part, opaque_pads: bo
     }
     let incomplete =
         !s.pins_known || !b.pins_known || unknown.iter().any(|n| *n != 0) || opaque_pads;
+    let mut summary = TerminalEvidence {
+        number_groups: numbers.len(),
+        unknown_number_observations: unknown.iter().sum(),
+        incomplete_inventories: usize::from(incomplete),
+        ..TerminalEvidence::default()
+    };
     if incomplete {
         out.row(id,"terminal","unknown","pin_inventory_incomplete",None,unknown_filter,||
             (Value::Null,Value::Null,json!({"schematic_inventory":s.pins_known,"pcb_inventory":b.pins_known,
                 "unnumbered_or_unknown":{"schematic":unknown[0],"physical":unknown[1],"pads":unknown[2]},"unassigned_declaration_evidence":opaque_pads})));
     }
     for (n, [sch, pads, decl]) in numbers {
+        if sch.len() == 1 && pads.len() == 1 {
+            summary.paired_terminals += 1;
+        }
         let hits = out.q.net.as_deref().is_some_and(|v| {
             sch.iter().chain(&pads).chain(&decl).any(|p| {
                 net(p) == Some(v)
@@ -168,6 +208,7 @@ fn terminals(out: &mut Report, id: &Subject, s: &Part, b: &Part, opaque_pads: bo
         });
         let first = |pins: &[&Pin]| pins.first().and_then(|p| net(p)).map(str::to_owned);
         let (expected, physical, declared) = (first(&sch), first(&pads), first(&decl));
+        let both_empty = physical.as_deref() == Some("") && expected == physical;
         let assignment = match pads.as_slice() {
             [p] => p.source_assignment.as_ref(),
             _ => None,
@@ -198,19 +239,24 @@ fn terminals(out: &mut Report, id: &Subject, s: &Part, b: &Part, opaque_pads: bo
             ("ambiguous", "pcb_net_evidence_conflict")
         } else if source != Some(AssignmentStatus::Agrees) {
             ("unknown", "pcb_pad_assignment_unverified")
-        } else if physical.as_deref() == Some("") && expected == physical && decl.is_empty() {
-            continue;
-        } else if decl.is_empty() || declared.is_none() {
+        } else if declared.is_none() && (!decl.is_empty() || !both_empty) {
             ("unknown", "pcb_declaration_unverified")
         } else if expected == physical {
+            summary.net_agree += 1;
+            summary.both_empty += usize::from(both_empty);
             continue;
         } else {
+            summary.net_differ += 1;
             ("candidate", "pin_net_change_candidate")
         };
+        if cat != "candidate" {
+            summary.unverified += 1;
+        }
         out.row(id,"terminal",cat,status,Some(n),hits,||(json!(expected),json!(physical),json!({
             "schematic_pins":sampled(&sch),"placed_pads":sampled(&pads),"pcb_declarations":sampled(&decl),
             "pad_assignment":assignment,"matched_by":"unique_id_and_exact_pin_number"})));
     }
+    summary
 }
 
 pub(super) fn render(s: &Observation, b: &Observation, q: &Compare) -> Value {
@@ -251,11 +297,15 @@ pub(super) fn render(s: &Observation, b: &Observation, q: &Compare) -> Value {
         .collect();
     let empty = Owners::default();
     let scope = Subject::from(&empty, q.designator.as_deref());
+    let subset_only =
+        subset && s.omitted == 0 && b.opaque_part_entries == 0 && b.pads_part_table == Some(true);
     if subset || b.opaque_part_entries > 0 || b.pads_part_table != Some(true) {
         out.row(&scope,"coverage","unknown","part_scope_incomplete",None,false,||(Value::Null,Value::Null,json!({
             "schematic_subset":subset,"schematic_omitted":s.omitted,"opaque_pads_part_entries":b.opaque_part_entries,
-            "pads_part_table_present":b.pads_part_table})));
+            "pads_part_table_present":b.pads_part_table,"subset_only":subset_only})));
     }
+    let mut paired_components = 0usize;
+    let mut terminal_evidence = TerminalEvidence::default();
     for g in groups(s, b) {
         let id = Subject::from(&g, q.designator.as_deref());
         let collision = g.sch.len() > 1
@@ -296,6 +346,7 @@ pub(super) fn render(s: &Observation, b: &Observation, q: &Compare) -> Value {
             continue;
         }
         let (a, z) = (a.unwrap(), z.unwrap());
+        paired_components += 1;
         if id.sch_ref.is_none() || id.pcb_ref.is_none() || id.sch_ref != id.pcb_ref {
             let (cat, status) = if id.sch_ref.is_some()
                 && id.pcb_ref.is_some()
@@ -317,6 +368,7 @@ pub(super) fn render(s: &Observation, b: &Observation, q: &Compare) -> Value {
                     && b.project_reference_verified == Some(true)
                     && a.library_id == b.library_id
             });
+        let mut namespace_slot = None;
         if !owners_proven || a.footprint != z.footprint {
             let (cat, status) = match (&a.footprint, &z.footprint) {
                 (Some(_), Some(_)) if owners_proven => {
@@ -328,6 +380,7 @@ pub(super) fn render(s: &Observation, b: &Observation, q: &Compare) -> Value {
                 (Some(_), Some(_)) => ("unknown", "footprint_owner_unverified"),
                 _ => ("unknown", "footprint_unobserved"),
             };
+            let slot = out.items.len();
             out.row(&id, "component", cat, status, None, false, || {
                 (
                     json!(a.footprint),
@@ -336,14 +389,24 @@ pub(super) fn render(s: &Observation, b: &Observation, q: &Compare) -> Value {
                 "matched_by":"unique_id","geometry_compared":false}),
                 )
             });
+            if status == "footprint_namespace_differs" && out.items.len() > slot {
+                namespace_slot = Some(slot);
+            }
         }
-        terminals(
+        let evidence = terminals(
             &mut out,
             &id,
             a,
             z,
             global_opaque || id.pcb_ref.is_none_or(|r| uncertain_refs.contains(r)),
         );
+        terminal_evidence.add(&evidence);
+        // Preserve row order and pagination; enrich only a visible namespace row.
+        if let Some(slot) = namespace_slot {
+            let row = &mut out.items[slot]["evidence"];
+            row["same_designator"] = json!(id.sch_ref.zip(id.pcb_ref).map(|(x, y)| x == y));
+            row["terminal_evidence"] = json!(evidence);
+        }
     }
     for d in &b.detached {
         if matches!(d.reason.as_str(), "empty_signal" | "unnumbered_board_hole") {
@@ -389,5 +452,9 @@ pub(super) fn render(s: &Observation, b: &Observation, q: &Compare) -> Value {
     json!({"total":out.total,"offset":q.paging.offset,"next_offset":(end<out.total).then_some(end),
         "items":out.items,"unfiltered_status_counts":out.counts,"unfiltered_category_counts":out.categories,
         "change_scope":{"direction":"schematic_to_pcb","applied":false,"saved":false,"executable":false,
+            "schematic_subset":subset,"schematic_omitted":s.omitted,"pads_part_table_present":b.pads_part_table,
+            "opaque_pads_part_entries":b.opaque_part_entries,"subset_only":subset_only,
+            "paired_components":paired_components,"unpaired_schematic_components":s.parts.len()-paired_components,
+            "unpaired_pcb_components":b.parts.len()-paired_components,"terminal_evidence":terminal_evidence,
             "footprint_geometry_compared":false,"unnumbered_mounting_holes_excluded":holes,"routed_copper_compared":false}})
 }

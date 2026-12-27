@@ -681,7 +681,7 @@ $target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
 
 用 [装配清单对账](docs/pcb-assembly.md) 的 `pcb.assembly_compare` 逐位号比较当前板、物料表和贴片表。默认在内存中读取原生 CSV，也能单独指定一张或两张本机 CSV。按 `status` 查缺项、重号、面别冲突、明确排除或证据不足的记录。外部表格的来源、坐标原点与角度仍需另行核对。
 
-用 `eda_write` 调用 `pcb.export`。从 `project.documents` 取工程和已激活 PCB 的 ID。目标必须是现有本地目录里的新文件，扩展名与格式匹配。每次导出一个文件，上限 10 MiB。
+用 `eda_write` 调用 `pcb.export`。从 `project.documents` 取工程和已激活 PCB 的 ID。目标必须是现有本地目录里的新文件，扩展名与格式匹配。每次导出一个文件。装配 STEP 原文上限 32 MiB，其余 PCB 格式为 10 MiB。超过 5 MiB 时在桌面端无损压缩传输，压缩后的数据和格式信息仍须符合 CLI 的回包上限。磁盘文件保留原始内容和扩展名。
 
 ```json
 {"id":"pcb.export","args":{"project":"示例电源板","project_id":"<工程 ID>","pcb_id":"<当前 PCB ID>","format":"gerber_zip","output":"<新文件的绝对路径，扩展名为 .zip>"}}
@@ -694,7 +694,7 @@ $target = Join-Path $env:TEMP ('Wire-' + [guid]::NewGuid().ToString('N'))
 | `pick_place_csv` | 以 mm 请求贴片坐标。回执中的 `format_check.placement_summary` 汇总位号、板面、SMD 标记、旋转和三组坐标的单位证据。器件覆盖和原点需另行核对。 |
 | `pick_place_xlsx` | 以 mm 请求的原生贴片坐标工作簿。检查包内成员和工作表链接，按原字节保存。另行核对位号覆盖、面、旋转、实际单位和 Gerber 原点。 |
 | `pads_netlist_asc` | 按同一活动标签与板源连续读两次 PADS 声明。比对通过后把第一次的完整正文写入新 `.asc` 文件。实际编码 UTF-8，头内如有 CP936 声明会单独报告。 |
-| `assembly_step` | 指定新 `.step` 文件，按装配体请求器件模型，关闭按高度生成替代模型。宿主可能加载关联模型。只有原本以 STEP 导入的模型可随板导出。检查 Part 21 文件结构和实体引用，器件覆盖、位置和碰撞需在机械 CAD 中另行核对。 |
+| `assembly_step` | 指定新 `.step` 文件，按装配体请求器件模型（最多 32 MiB，实体定义和不同引用编号各最多 50 万个），关闭按高度生成替代模型。宿主可能加载关联模型。只有原本以 STEP 导入的模型可随板导出。检查 Part 21 文件结构和实体引用，器件覆盖、位置和碰撞需在机械 CAD 中另行核对。 |
 | `gerber_zip` | 请求毫米制光绘和金属化、非金属化钻孔资料。光绘 X/Y 各为 4 位整数、5 位小数。核对压缩包结构、各成员长度、CRC 和已识别制造文件的结束标记。 |
 
 `gerber_zip` 要求每个已识别的光绘文件声明 mm 和 `X45Y45`，每个已识别的钻孔文件声明 mm。声明冲突、缺失、不支持或与请求不符时不写出文件。`format_check` 单列光绘坐标格式、钻孔单位及辅助文件数量。可能没有识别到钻孔文件，不能据此断言钻孔资料齐全或不需要打孔。未验证钻孔坐标格式、金属化分类与覆盖率。

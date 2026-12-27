@@ -46,6 +46,12 @@
       ...value.examples.slice(0,4).map(x=>x?.designator??x?.unique_id??'标识未知'));
     return lines(null);
   }
+  function validTerminals(t) {
+    return ['number_groups','paired_terminals','net_agree','net_differ','unverified','both_empty',
+      'unknown_number_observations','incomplete_inventories'].every(k=>count(t?.[k])) &&
+      t.net_agree+t.net_differ+t.unverified===t.number_groups && t.both_empty<=t.net_agree &&
+      t.net_agree+t.net_differ<=t.paired_terminals && t.paired_terminals<=t.number_groups;
+  }
   function changeList(m,v,a) {
     const c=v.unfiltered_category_counts, scope=v.change_scope;
     if (!c || typeof c!=='object' || Array.isArray(c) || !Object.entries(c).every(([k,n])=>Object.hasOwn(categories,k) && count(n)) ||
@@ -56,6 +62,20 @@
     m.range='当前筛选 '+v.total+' 项';
     for(const [k,name] of Object.entries(categories))m.facts.push(['全部 · '+name,c[k]??0]);
     m.notes.push('仅供复核，未执行或保存变更。请核对装配意图和封装几何。安装孔单列排除 '+scope.unnumbered_mounting_holes_excluded+' 个。');
+    if(scope.terminal_evidence!=null){
+      const t=scope.terminal_evidence;
+      if(!validTerminals(t)||!['paired_components','unpaired_schematic_components','unpaired_pcb_components',
+          'schematic_omitted','opaque_pads_part_entries'].every(k=>count(scope[k])) ||
+          typeof scope.subset_only!=='boolean'||scope.subset_only&&(!scope.schematic_subset||scope.schematic_omitted||
+              !scope.pads_part_table_present||scope.opaque_pads_part_entries))return null;
+      m.facts.push(['器件配对',scope.paired_components],['编号组',t.number_groups],
+        ['网名一致',t.net_agree],['网名不同',t.net_differ],['端子待核实',t.unverified]);
+      m.notes.push('未配对的器件 · 原理图 '+scope.unpaired_schematic_components+' 个，PCB '+scope.unpaired_pcb_components+
+        ' 个。两侧明确空网 '+t.both_empty+' 组已计入一致数。未核实实际走线。');
+      if(scope.subset_only)m.notes.push('采集范围限当前父图。范围提示本身不代表漏件。');
+      if(t.unknown_number_observations||t.incomplete_inventories)m.warnings.push('有 '+t.unknown_number_observations+
+        ' 项编号未知，'+t.incomplete_inventories+' 份端子清单不完整。');
+    }
     const cross=v.unfiltered_status_counts?.footprint_namespace_differs;
     if(count(cross) && cross)m.notes.push('全部记录中有 '+cross+' 项封装报告的库标识不同。尚不能据此判断需要换封装。');
     m.headers=['位号 / 端子','分类与依据','原理图','PCB','网络声明 / 板源'];
@@ -65,12 +85,17 @@
           (r.category==='candidate')!==r.status.endsWith('_candidate')) return null;
       const declaration=r.evidence?.pcb_declarations;
       const nets=Array.isArray(declaration?.nets)?declaration.nets.slice(0,4).map(n=>n||'明确无网名'):[];
+      if (r.status==='footprint_namespace_differs' && scope.terminal_evidence){
+        const t=r.evidence?.terminal_evidence;
+        if(!validTerminals(t)||t.number_groups>scope.terminal_evidence.number_groups)return null;
+        nets.push('网名一致 '+t.net_agree+' · 不同 '+t.net_differ,'待核实 '+t.unverified+' · 含双空网 '+t.both_empty);
+      }
       const assignment=r.evidence?.pad_assignment;
       if(assignment)nets.push('板源 · '+(assignment.net==null?'未取得':assignment.net||'明确无网名'));
       if(r.status==='part_scope_incomplete'){
         const e=r.evidence;
         if(!e)return null;
-        m.rows.push([lines('范围提示'),lines(categories[r.category],changes[r.status]),
+        m.rows.push([lines('范围提示'),lines(categories[r.category],e.subset_only?'仅限当前父图':changes[r.status]),
           lines(e.schematic_subset?'仅核对父图子集':'父图观察','未纳入 '+e.schematic_omitted+' 项'),
           lines(e.pads_part_table_present?'有器件表':'未确认器件表','不明条目 '+e.opaque_pads_part_entries),lines(null)]);
         continue;
