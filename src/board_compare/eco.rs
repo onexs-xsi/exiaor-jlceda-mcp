@@ -399,7 +399,7 @@ impl EcoPreview {
             state.manifest,
             expires
         ]);
-        format!("{expires}-{}", sha256(binding.to_string().as_bytes()))
+        crate::desktop::plan(expires, sha256(binding.to_string().as_bytes()))
     }
 }
 

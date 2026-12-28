@@ -26,7 +26,7 @@ pub use recheck::Recheck;
 pub(crate) mod board_observations;
 #[path = "board_compare/review_cache.rs"]
 pub(crate) mod board_reviews;
-mod storage;
+pub(crate) mod storage;
 pub use records::History;
 use records::status;
 use storage::{check, directory};
@@ -125,6 +125,7 @@ pub struct Lease {
     _lock: File,
     path: PathBuf,
     started: Cell<bool>,
+    pending: Cell<Option<PathBuf>>,
 }
 
 impl Lease {
@@ -143,6 +144,7 @@ impl Lease {
             _lock: file,
             path,
             started: Cell::new(false),
+            pending: Cell::new(None),
         })
     }
 
@@ -177,6 +179,12 @@ impl Lease {
             &self.path.join("intent.json"),
             record.to_string().as_bytes(),
         )?;
+        let id = self
+            .path
+            .file_name()
+            .and_then(|id| id.to_str())
+            .ok_or(IO_ERROR)?;
+        self.pending.set(crate::desktop::pending_edit(id)?);
         self.started.set(true);
         Ok(())
     }
@@ -190,6 +198,11 @@ impl Lease {
             receipt.to_string().as_bytes(),
         )
         .map_err(|_| UNKNOWN)?;
+        if !crate::mcp::unverified_write(receipt)
+            && let Some(path) = self.pending.take()
+        {
+            let _ = fs::remove_file(path);
+        }
         Ok(())
     }
 }

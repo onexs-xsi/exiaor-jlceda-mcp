@@ -1,6 +1,206 @@
 use super::*;
 
 #[tokio::test]
+async fn plugin_session_is_exclusive_and_requires_approval() {
+    use std::{
+        io::{Read, Write},
+        net::TcpStream,
+        process::Command,
+        time::Duration,
+    };
+    fn post(port: u16, path: &str, body: Value) -> String {
+        let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+        let data = body.to_string();
+        write!(socket,"POST /{path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: text/plain;charset=UTF-8\r\nContent-Length: {}\r\n\r\n{data}",data.len()).unwrap();
+        let mut response = String::new();
+        socket.read_to_string(&mut response).unwrap();
+        response
+    }
+    async fn call(
+        server: &Server,
+        s: &mut Support,
+        op: &str,
+        args: Value,
+        confirmed: bool,
+    ) -> Value {
+        let raw = json!({"seq":1,"op":op,"args":args,"confirmed":confirmed}).to_string();
+        dispatch_prepared(server, s, Prepared::parse(&raw).unwrap()).await
+    }
+    let server = Server::default();
+    let mut app = Support::default();
+    const CHILD: &str = "JLCEDA_TEST_READER";
+    let read = json!({"id":"plugin.search","args":{"query":"SDA"}});
+    // An independent reader process exercises the Windows section, not a
+    // Rust static or a reference to the owner's data.
+    if let Ok(id) = std::env::var(CHILD) {
+        let result = call(&server, &mut app, "read", read, false).await;
+        assert_eq!(result["data"]["snapshot_id"], id);
+        assert_eq!(result["data"]["items"][0]["designator"], "U7");
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join(crate::NAME).join("desktop");
+    let session = async {
+        let version = json!({"generation":1});
+        let switch = json!({"mode":"plugin","generation":0});
+        let back = json!({"mode":"cli","generation":1});
+        let overview = json!({"id":"plugin.overview","args":{}});
+        let find = json!({"query":"plugin","channel":"plugin"});
+        assert_eq!(
+            call(&server, &mut app, "desktop_switch", switch.clone(), false).await["error"]["code"],
+            "confirmation_required"
+        );
+        assert_eq!(
+            call(&server, &mut app, "desktop_switch", switch, true).await["data"]["mode"],
+            "plugin"
+        );
+        assert_eq!(
+            call(
+                &server,
+                &mut app,
+                "write",
+                json!({"id":"schematic.apply"}),
+                true
+            )
+            .await["error"]["code"],
+            "plugin_read_only"
+        );
+        assert_eq!(
+            call(
+                &server,
+                &mut app,
+                "schema",
+                json!({"id":"editor.info"}),
+                false
+            )
+            .await["error"]["code"],
+            "plugin_read_only"
+        );
+        assert_eq!(
+            call(
+                &server,
+                &mut app,
+                "schema",
+                json!({"id":"file.inspect"}),
+                false
+            )
+            .await["ok"],
+            true
+        );
+        assert_eq!(
+            call(&server, &mut app, "hello", json!({}), false).await["data"]["cli_available"],
+            false
+        );
+        assert_eq!(crate::diagnostics::probe()["cli"], "inactive");
+        let report = crate::support::preview("probe").unwrap();
+        assert!(!report.to_string().contains("plugin"));
+        let started = call(&server, &mut app, "plugin_pair", version.clone(), true).await;
+        let (port, code) = started["data"]["code"]
+            .as_str()
+            .unwrap()
+            .split_once('-')
+            .unwrap();
+        let port = port.parse().unwrap();
+        let mut another = Support::default();
+        assert_eq!(
+            call(&server, &mut another, "plugin_pair", version.clone(), true).await["error"]["code"],
+            "desktop_busy"
+        );
+        assert_eq!(
+            call(&server, &mut another, "desktop_switch", back.clone(), true).await["error"]["code"],
+            "desktop_busy"
+        );
+        assert!(post(port, "pair", json!({"prefix":"wrong"})).contains("400 Bad Request"));
+        assert!(post(port, "pair", json!({"prefix":&code[..16]})).contains(&code[16..]));
+        let mut body = json!({"code":code,"snapshot":{"protocol":1,"project":{"id":"demo","name":"Local sample"},
+            "document":{"id":"board","name":"Main","kind":"pcb"},
+            "components":[{"id":"object-7","designator":"U7","footprint":"","pins":[{"number":"1","net":"SDA"}]}]}});
+        body["command"] = json!("edit");
+        assert!(post(port, "snapshot", body.clone()).contains("400 Bad Request"));
+        body.as_object_mut().unwrap().remove("command");
+        assert!(post(port, "snapshot", body).contains("200 OK"));
+        let state = call(&server, &mut app, "desktop_status", json!({}), false).await;
+        assert_eq!(state["data"]["phase"], "pending");
+        assert!(state["data"].get("code").is_none());
+        let id = state["data"]["snapshot_id"].as_str().unwrap();
+        assert_eq!(
+            call(&server, &mut another, "find", find.clone(), false).await["data"]["total"],
+            0
+        );
+        assert_eq!(
+            call(&server, &mut another, "read", overview.clone(), false).await["error"]["code"],
+            "snapshot_unavailable"
+        );
+        assert_eq!(
+            call(
+                &server,
+                &mut app,
+                "plugin_allow",
+                json!({"snapshot_id":"wrong"}),
+                true
+            )
+            .await["ok"],
+            false
+        );
+        assert_eq!(
+            call(
+                &server,
+                &mut app,
+                "plugin_allow",
+                json!({"snapshot_id":id}),
+                true
+            )
+            .await["data"]["phase"],
+            "ready"
+        );
+        assert_eq!(
+            call(&server, &mut another, "find", find, false).await["data"]["total"],
+            3
+        );
+        let assess = call(
+            &server,
+            &mut another,
+            "read",
+            json!({"id":"plugin.assess","args":{"snapshot_id":id}}),
+            false,
+        )
+        .await;
+        assert_eq!(assess["data"]["items"][0]["issue"], "empty_footprint");
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "console::bridge::tests::plugin_session_is_exclusive_and_requires_approval",
+            ])
+            .env(CHILD, id)
+            .env("LOCALAPPDATA", temp.path())
+            .output()
+            .unwrap();
+        let result = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && result.contains("1 passed"),
+            "{result}"
+        );
+        assert_eq!(
+            call(&server, &mut app, "plugin_disconnect", version, true).await["data"]["phase"],
+            "idle"
+        );
+        assert_eq!(
+            call(&server, &mut another, "read", overview, false).await["ok"],
+            false
+        );
+        assert!(!dir.join("snapshot.json").exists());
+        assert_eq!(
+            call(&server, &mut app, "desktop_switch", back, true).await["data"]["mode"],
+            "cli"
+        );
+    };
+    crate::desktop::TEST_DIR.scope(dir.clone(), session).await;
+}
+
+#[tokio::test]
 async fn package_verification_is_read_only_and_revokes_any_pending_stage() {
     let server = Server::default();
     let args = json!({"manifest":"private","sha256":"b".repeat(64)});

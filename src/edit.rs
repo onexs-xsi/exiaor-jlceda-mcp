@@ -645,7 +645,7 @@ impl Request {
             snapshot.save_evidence["summary"]["scope_id"],
             expires
         ]);
-        format!("{expires}-{}", sha256(payload.to_string().as_bytes()))
+        crate::desktop::plan(expires, sha256(payload.to_string().as_bytes()))
     }
 }
 

@@ -8,6 +8,7 @@ mod console;
 #[cfg(all(test, not(all(windows, feature = "desktop"))))]
 #[path = "console/queue.rs"]
 mod console_queue;
+mod desktop;
 mod diagnostics;
 mod edit;
 mod editor;
@@ -20,6 +21,8 @@ mod outputs;
 mod paging;
 mod parts;
 mod pcb;
+mod plugin;
+mod plugin_review;
 mod project;
 mod report;
 mod review;

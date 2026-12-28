@@ -197,7 +197,7 @@ impl ReviewedPages {
                 .to_string()
                 .as_bytes(),
         );
-        format!("{expires}-{hash}")
+        crate::desktop::plan(expires, hash)
     }
 
     fn check(&self, plan_id: &str, expires: u64) -> Result<&ReviewPages, Problem> {

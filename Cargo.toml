@@ -33,4 +33,4 @@ desktop = [
 [target.'cfg(windows)'.dependencies]
 tao = { optional = true, version = "0.38", default-features = false, features = ["rwh_06"] }
 wry = { optional = true, version = "0.58", default-features = false }
-windows-sys = { version = "0.61", features = ["Win32_Networking_WinHttp", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinHttp", "Win32_Storage_FileSystem", "Win32_System_Memory", "Win32_Security"] }

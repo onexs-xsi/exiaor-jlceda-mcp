@@ -69,10 +69,13 @@ var edaEsbuildExportName = (() => {
     return text(ref?.name);
   }
 
-  async function terminals(part, pcb) {
+  async function terminals(part, pcb, id) {
     // The schematic pin API supplies numbers. Do not infer a net from a name.
     const pads = pcb ? part.getState_Pads?.() : undefined;
-    const pins = Array.isArray(pads) ? pads : await part.getAllPins?.();
+    let pins;
+    if (Array.isArray(pads)) pins = pads;
+    else if (typeof part.getAllPins === 'function') pins = await part.getAllPins();
+    else if (!pcb) pins = await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId?.(id);
     if (!Array.isArray(pins)) return undefined;
     requireThat(pins.length <= 100000, tooLarge);
     const result = [];
@@ -88,15 +91,16 @@ var edaEsbuildExportName = (() => {
   }
 
   async function component(part, pcb) {
+    const id = required(part.getState_PrimitiveId());
     const props = part.getState_OtherProperty?.();
     const value = props?.Value ?? props?.value ?? props?.['值'];
     return {
-      id: required(part.getState_PrimitiveId()),
+      id,
       designator: text(part.getState_Designator?.()),
       name: text(part.getState_Name?.()),
       value: Number.isFinite(value) ? String(value) : text(value),
       footprint: footprintName(part.getState_Footprint?.()),
-      pins: await terminals(part, pcb)
+      pins: await terminals(part, pcb, id)
     };
   }
 
@@ -192,7 +196,7 @@ var edaEsbuildExportName = (() => {
     const serial = ++generation;
     try {
       const env = eda.sys_Environment;
-      requireThat(env.isClient() && env.isJLCEDAProEdition() && /^v?3\./i.test(env.getEditorCurrentVersion(true)),
+      requireThat(env.isClient() && env.isJLCEDAProEdition() && /^v?3\./i.test(env.getEditorCurrentVersion()),
         '请在嘉立创 EDA 专业版 V3 桌面客户端使用此扩展。');
       let entered = false;
       eda.sys_Dialog.showInputDialog(

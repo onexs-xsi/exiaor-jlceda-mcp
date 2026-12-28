@@ -31,6 +31,7 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
 struct Recent {
     id: &'static str,
     kind: Option<&'static str>,
+    generation: Option<u64>,
 }
 
 #[derive(Default)]
@@ -153,11 +154,22 @@ impl Server {
         if !(1..=25).contains(&search.limit) {
             return failure("invalid_limit", "limit must be between 1 and 25.");
         }
+        // Discovery never opens EDA or starts the plugin. A missing or
+        // corrupted preference must not conceal independent file operations.
+        let selected = crate::desktop::selection().ok();
+        let generation = selected.map(|s| s.generation);
+        let plugin = selected.is_some_and(|s| {
+            s.mode == crate::desktop::Mode::Plugin && crate::plugin::available(s.generation)
+        });
         let (candidates, revision): (Vec<_>, _) = if search.recent {
             let recent = self.recent.lock().unwrap();
             // Compute the tag and copy the IDs under the same lock. Filters,
             // paging and user input are never part of the connection state.
-            let tag = format!("{:016x}", self.recent_key.hash_one(recent.as_slice()));
+            let tag = format!(
+                "{:016x}",
+                self.recent_key
+                    .hash_one((recent.as_slice(), generation, plugin))
+            );
             if search
                 .recent_revision
                 .as_deref()
@@ -170,6 +182,7 @@ impl Server {
             }
             let entries = recent
                 .iter()
+                .filter(|entry| entry.generation.is_none() || entry.generation == generation)
                 .filter_map(|entry| lookup(entry.id).map(|cap| (cap, entry.kind)))
                 .collect();
             (entries, Some(tag))
@@ -180,7 +193,11 @@ impl Server {
         let matched: Vec<_> = candidates
             .into_iter()
             .filter(|(cap, _)| {
-                search.channel.is_none_or(|c| c == cap.channel)
+                (match cap.channel {
+                    Channel::Cli => selected.is_some_and(|s| s.allows(Channel::Cli)),
+                    Channel::Plugin => plugin,
+                    _ => true,
+                }) && search.channel.is_none_or(|c| c == cap.channel)
                     && search.access.is_none_or(|a| a == cap.access)
                     && exact.map_or_else(|| cap.matches(&query), |one| one.id == cap.id)
             })
@@ -225,6 +242,20 @@ impl Server {
         let Some(cap) = lookup(&lookup_request.id) else {
             return unknown_id();
         };
+        if matches!(cap.channel, Channel::Cli | Channel::Plugin) {
+            let active = match crate::desktop::acquire(cap.channel) {
+                Ok(guard) => guard,
+                Err(e) => return failure(e.code, e.message),
+            };
+            if cap.channel == Channel::Plugin
+                && !crate::plugin::available(active.selected.generation)
+            {
+                return failure(
+                    "snapshot_unavailable",
+                    "Authorize a drawing snapshot in the desktop console first.",
+                );
+            }
+        }
         let mut info = json!({
             "id": cap.id, "description": cap.summary, "returns": cap.returns,
             "tool":cap.access.tool(), "channel":cap.channel
@@ -327,6 +358,20 @@ impl Server {
         let Some(cap) = lookup(&read.id) else {
             return unknown_id();
         };
+        let guard = if matches!(cap.channel, Channel::Cli | Channel::Plugin) {
+            if cap.channel == Channel::Plugin && access == Access::Write {
+                return failure(
+                    "plugin_read_only",
+                    "Plugin snapshots only support eda_read.",
+                );
+            }
+            match crate::desktop::acquire(cap.channel) {
+                Ok(guard) => Some(guard),
+                Err(e) => return failure(e.code, e.message),
+            }
+        } else {
+            None
+        };
         if access != cap.access {
             let message = match cap.access {
                 Access::Read => "Not dispatched. This ID requires eda_read (terminal: read).",
@@ -338,7 +383,14 @@ impl Server {
         }
         let args = Value::Object(read.args);
         let kind = operation(cap, &args);
-        let result = match (cap.execute)(args).await {
+        let task = (cap.execute)(args);
+        let result = match if let Some(g) = guard.as_ref() {
+            crate::desktop::GENERATION
+                .scope(g.selected.generation, task)
+                .await
+        } else {
+            task.await
+        } {
             Ok(value) => value,
             Err(err) => return failure(err.code, err.message),
         };
@@ -372,7 +424,19 @@ impl Server {
         }
         let mut recent = self.recent.lock().unwrap();
         recent.retain(|entry| entry.id != cap.id);
-        recent.insert(0, Recent { id: cap.id, kind });
+        let generation = if matches!(cap.channel, Channel::Cli | Channel::Plugin) {
+            crate::desktop::selection().ok().map(|s| s.generation)
+        } else {
+            None
+        };
+        recent.insert(
+            0,
+            Recent {
+                id: cap.id,
+                kind,
+                generation,
+            },
+        );
         response
     }
 }

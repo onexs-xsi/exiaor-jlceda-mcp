@@ -232,7 +232,7 @@ impl Preview {
                 .unwrap()
                 .push(json!([c.scope, c.proof, c.record_hash]));
         }
-        format!("{expires}-{}", digest(&binding))
+        crate::desktop::plan(expires, digest(&binding))
     }
 }
 

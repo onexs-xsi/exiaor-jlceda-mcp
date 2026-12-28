@@ -138,7 +138,12 @@ fn classify(file: &str, line: u32) -> (Module, u16) {
         "catalog.rs" | "catalog/hints.rs" | "schema.rs" | "schema/constraints.rs" | "paging.rs" => {
             Catalog
         }
-        "editor.rs"
+        "desktop.rs"
+        | "plugin.rs"
+        | "plugin_review.rs"
+        | "plugin/intake.rs"
+        | "plugin/mapping.rs"
+        | "editor.rs"
         | "editor/windows.rs"
         | "editor/save.rs"
         | "editor/save/group.rs"
@@ -346,6 +351,11 @@ pub(crate) fn install(scene: Scene) {
 /// Manual, in-process inspection only. Neither a live session nor the
 /// contents of a folder project are prerequisites for this snapshot.
 pub(crate) fn probe() -> Value {
+    let Ok(_guard) = crate::desktop::acquire(Channel::Cli) else {
+        let mut result = snapshot(None, storage::root().as_deref());
+        result["cli"] = json!("inactive");
+        return result;
+    };
     snapshot(
         crate::editor::candidate().as_deref(),
         storage::root().as_deref(),
@@ -381,7 +391,7 @@ fn snapshot(candidate: Option<&Path>, root: Option<&Path>) -> Value {
         "panic":if cfg!(panic="abort") {"abort"} else {"unwind"},
         "storage":storage::status(root),"cli":if cli {"available"} else {"unavailable"},
         "cli_file_version":cli_file_version,
-        "capabilities":{"local":count(Channel::Local),"cli":count(Channel::Cli),"file":count(Channel::File)}
+        "capabilities":{"local":count(Channel::Local),"cli":count(Channel::Cli),"file":count(Channel::File),"plugin":count(Channel::Plugin)}
     })
 }
 

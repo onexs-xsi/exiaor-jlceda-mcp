@@ -25,7 +25,8 @@ function harness(pcb = false) {
   };
   const eda = {
     sys_Environment: {
-      isClient: () => true, isJLCEDAProEdition: () => true, getEditorCurrentVersion: () => x.version
+      isClient: () => true, isJLCEDAProEdition: () => true,
+      getEditorCurrentVersion: (...args) => { assert.equal(args.length, 0); return x.version; }
     },
     sys_Dialog: {
       showInputDialog: (...args) => { x.input = args.at(-1); },
@@ -57,6 +58,7 @@ function harness(pcb = false) {
       getAll: (...args) => { x.reads++; x.args = args; return x.rows; }
     }
   };
+  x.schematic = eda.sch_PrimitiveComponent;
   const context = vm.createContext({eda, Blob});
   script.runInContext(context);
   x.entry = context.edaEsbuildExportName;
@@ -111,6 +113,18 @@ test('V3 schematic is page-scoped, strips private fields, preserves absent and b
     ]
   }});
   assert.match(x.notices[0], /已提交/);
+});
+
+test('schematic pins can be provided by primitive ID without an instance getter', async () => {
+  const x = harness();
+  delete x.rows[0].getAllPins;
+  x.schematic.getAllPinsByPrimitiveId = async id => {
+    assert.equal(id, 'part');
+    return [{getState_PinNumber: () => 'A1'}];
+  };
+  await x.open();
+  await x.confirm(true);
+  assert.deepEqual(x.posts[1].body.snapshot.components[0].pins, [{number:'A1'}]);
 });
 
 test('PCB uses the actual pad number and net and never opens other documents', async () => {

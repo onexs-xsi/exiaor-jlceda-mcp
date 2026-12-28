@@ -153,6 +153,7 @@ impl Action for Windows {
         if self.project.trim().is_empty() {
             return Err(INVALID_TARGET);
         }
+        let _desktop = crate::desktop::acquire(crate::catalog::Channel::Cli)?;
         let exe = executable()?;
         let sessions = timeout(
             Duration::from_secs(15),

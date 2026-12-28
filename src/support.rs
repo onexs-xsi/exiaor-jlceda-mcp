@@ -48,6 +48,19 @@ fn payload(kind: &str, id: &str, data: &Value) -> Value {
     json!({"schema":1, "report_id":id, "kind":kind, "consent":"once", "data":data})
 }
 
+// Keep the diagnostic wire format stable. The mode, pairing state and
+// snapshot capability counts belong to the local console only.
+fn report_probe() -> Value {
+    let mut value = diagnostics::probe();
+    if value["cli"] == "inactive" {
+        value["cli"] = json!("unavailable");
+    }
+    if let Some(channels) = value["capabilities"].as_object_mut() {
+        channels.remove("plugin");
+    }
+    value
+}
+
 pub(crate) fn preview(target: &str) -> Result<Value, Problem> {
     let mut nonce = [0u8; 16];
     getrandom::fill(&mut nonce).map_err(|_| Problem {
@@ -56,7 +69,7 @@ pub(crate) fn preview(target: &str) -> Result<Value, Problem> {
     })?;
     let id = format!("{:032x}", u128::from_be_bytes(nonce));
     let body = if target == "probe" {
-        payload("probe", &id, &diagnostics::probe())
+        payload("probe", &id, &report_probe())
     } else {
         let index = panic_index(target)?;
         let history = diagnostics::history();
@@ -111,7 +124,7 @@ fn checked(target: &str, id: &str, expected: &str) -> Result<Vec<u8>, Problem> {
         return Err(INVALID);
     }
     if target == "probe" {
-        return matching_bytes("probe", id, expected, &[diagnostics::probe()]);
+        return matching_bytes("probe", id, expected, &[report_probe()]);
     }
     // panic-N selects a row at preview time. New events can move that row
     // before a manual retry. Only a still-readable, unexpired record that

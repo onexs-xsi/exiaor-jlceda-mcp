@@ -20,7 +20,7 @@ fn redirected(metadata: &Metadata) -> bool {
 }
 
 /// Missing is distinct from an inaccessible or redirected location.
-pub(super) fn check(path: &Path, directory: bool) -> Result<bool, Problem> {
+pub(crate) fn check(path: &Path, directory: bool) -> Result<bool, Problem> {
     // Validate the spelling before even querying metadata on a network path.
     if !crate::outputs::local::valid_path(path) {
         return Err(IO_ERROR);
@@ -55,7 +55,7 @@ pub(super) fn builder() -> fs::DirBuilder {
     fs::DirBuilder::new()
 }
 
-pub(super) fn directory(path: &Path) -> Result<(), Problem> {
+pub(crate) fn directory(path: &Path) -> Result<(), Problem> {
     if check(path, true)? {
         return Ok(());
     }
@@ -66,7 +66,7 @@ pub(super) fn directory(path: &Path) -> Result<(), Problem> {
     check(path, true)?.then_some(()).ok_or(IO_ERROR)
 }
 
-pub(super) fn private_file(options: &mut OpenOptions) {
+pub(crate) fn private_file(options: &mut OpenOptions) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -82,7 +82,7 @@ pub(super) fn private_file(options: &mut OpenOptions) {
     let _ = options;
 }
 
-pub(super) fn regular(file: &File) -> Result<(), Problem> {
+pub(crate) fn regular(file: &File) -> Result<(), Problem> {
     let metadata = file.metadata().map_err(|_| IO_ERROR)?;
     if !metadata.is_file() || redirected(&metadata) {
         return Err(IO_ERROR);
@@ -97,7 +97,7 @@ pub(super) fn regular(file: &File) -> Result<(), Problem> {
     Ok(())
 }
 
-pub(super) fn read(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, Problem> {
+pub(crate) fn read(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, Problem> {
     if !check(path, false)? {
         return Ok(None);
     }

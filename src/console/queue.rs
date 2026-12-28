@@ -40,6 +40,8 @@ pub(super) fn correlation(raw: &str) -> u64 {
 pub(super) struct Prepared {
     pub(super) seq: u64,
     pub(super) envelope: Value,
+    // Keep the selected mode stable from admission through dispatch.
+    _desktop: Option<crate::desktop::Guard>,
 }
 
 impl Prepared {
@@ -69,7 +71,11 @@ impl Prepared {
                 "Use a positive safe integer seq, a supported op and an args object.",
             )
         })?;
-        Ok(Self { seq, envelope })
+        Ok(Self {
+            seq,
+            envelope,
+            _desktop: None,
+        })
     }
 }
 
@@ -91,7 +97,8 @@ impl Class {
         let packet = &request.envelope;
         match packet["op"].as_str() {
             Some(
-                "write" | "support_clear" | "support_send" | "update_stage" | "update_download",
+                "write" | "support_clear" | "support_send" | "update_stage" | "update_download"
+                | "desktop_switch" | "plugin_pair" | "plugin_allow" | "plugin_disconnect",
             ) => Self::Write,
             Some("find" | "schema") => Self::Independent,
             Some("read") => {
@@ -164,7 +171,7 @@ impl Queue {
     }
 
     pub(super) fn submit(&mut self, raw: &str) -> Result<u64, Value> {
-        let request = Prepared::parse(raw).map_err(|mut failure| {
+        let mut request = Prepared::parse(raw).map_err(|mut failure| {
             if failure["seq"].as_u64().is_some_and(|id| self.contains(id)) {
                 failure["seq"] = json!(0);
             }
@@ -176,6 +183,17 @@ impl Queue {
                 "duplicate_seq",
                 "This sequence already has an outstanding request.",
             ));
+        }
+        if matches!(request.envelope["op"].as_str(), Some("read" | "write"))
+            && let Some(cap) = request.envelope["args"]["id"]
+                .as_str()
+                .and_then(catalog::lookup)
+            && matches!(cap.channel, Channel::Cli | Channel::Plugin)
+        {
+            request._desktop = Some(
+                crate::desktop::acquire(cap.channel)
+                    .map_err(|e| unsent(request.seq, e.code, e.message))?,
+            );
         }
         let class = Class::of(&request);
         let occupied = self.waiting.len()

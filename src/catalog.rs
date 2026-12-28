@@ -30,6 +30,8 @@ pub enum Channel {
     Local,
     /// User-opened JLCEDA Pro window via the official CLI.
     Cli,
+    /// Current authorized V3 drawing snapshot. Read-only, never a live editor.
+    Plugin,
     /// A selected local .eprj3 folder project. Independent of the editor.
     File,
 }
@@ -126,6 +128,59 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
             "Read the MCP server name, version, declared source revision (12 hex characters or unknown) and whether the Windows console is built in. Does not check WebView2 or contact EDA.",
             "server service mcp local version name revision build commit desktop console 服务 本机 版本 服务版本 构建 源码提交 中控台",
             &["name", "version", "revision", "desktop"],
+        ),
+        entry::<crate::plugin_review::Overview>(
+            "plugin.overview",
+            Channel::Plugin,
+            "Describe the user-authorized V3 plugin snapshot of one schematic page or PCB, including source IDs, capture time (Unix seconds), component and pin counts and available fields. No live refresh or editing.",
+            "plugin 插件 只读 桌面 V3 工程 图纸 当前工程 工程概况 原理图 PCB 页 信息 快照 统计 overview project document snapshot summary info components",
+            &[
+                "snapshot_id",
+                "captured_at",
+                "scope",
+                "project",
+                "document",
+                "coverage",
+                "limitations",
+            ],
+        ),
+        entry::<crate::plugin_review::Search>(
+            "plugin.search",
+            Channel::Plugin,
+            "Search one authorized V3 drawing snapshot by object ID, designator, name, value, footprint, pin number or available PCB pad net. Schematic pin names do not imply nets. Results reflect capture time, not live selection. Pass snapshot_id on subsequent pages.",
+            "plugin 插件 只读 桌面 V3 原理图 PCB 检索 搜索 查询 查找 器件 元件 电阻 位号 封装 网络 焊盘 引脚 型号 参数 属性 图纸 快照 连接 net designator pin pad component footprint find",
+            &[
+                "snapshot_id",
+                "captured_at",
+                "scope",
+                "project",
+                "document",
+                "coverage",
+                "limitations",
+                "items",
+                "offset",
+                "total",
+                "next_offset",
+            ],
+        ),
+        entry::<crate::plugin_review::Assess>(
+            "plugin.assess",
+            Channel::Plugin,
+            "Assess one authorized V3 snapshot for empty, unavailable or repeated designators and missing footprint information. Returns evidence for review, not DRC or an assembly verdict. Does not repair or edit. Pass snapshot_id on subsequent pages.",
+            "plugin 插件 只读 桌面 V3 评估 检查 分析 审核 审查 质量 风险 完整性 缺失 空值 重复 封装 位号 图纸 快照 原理图 PCB 评审 复核 review check missing duplicate footprint designator",
+            &[
+                "snapshot_id",
+                "captured_at",
+                "scope",
+                "project",
+                "document",
+                "coverage",
+                "limitations",
+                "items",
+                "offset",
+                "total",
+                "next_offset",
+            ],
         ),
         entry::<editor::Windows>(
             "editor.windows",
@@ -2371,6 +2426,28 @@ pub fn lookup(id: &str) -> Option<&'static Capability> {
 
 impl Capability {
     pub fn matches(&self, query: &str) -> bool {
+        if self.channel == Channel::Plugin {
+            // Accept complete phrases such as 检索器件 or 封装完整性评估.
+            // A stray noun in an edit request must not select a snapshot tool.
+            let words = self.keywords.to_ascii_lowercase();
+            return query.split_whitespace().all(|term| {
+                if term == self.id {
+                    return true;
+                }
+                let mut rest = term;
+                while !rest.is_empty() {
+                    let Some(word) = words
+                        .split_whitespace()
+                        .filter(|word| rest.starts_with(word))
+                        .max_by_key(|w| w.len())
+                    else {
+                        return false;
+                    };
+                    rest = &rest[word.len()..];
+                }
+                true
+            });
+        }
         if let Some(hit) = self.specific_match(query) {
             return hit;
         }

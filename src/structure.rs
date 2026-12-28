@@ -242,7 +242,7 @@ impl Preview {
             s.inventory_sha256,
             expires
         ]);
-        format!("{expires}-{}", sha256(bound.to_string().as_bytes()))
+        crate::desktop::plan(expires, sha256(bound.to_string().as_bytes()))
     }
 }
 

@@ -35,7 +35,11 @@ struct Message {
 
 fn hello() -> Value {
     let executable = std::env::current_exe().ok();
-    let cli = editor::candidate().filter(|p| diagnostics::local_cli_candidate(p));
+    let guard = crate::desktop::acquire(crate::catalog::Channel::Cli).ok();
+    let cli = guard
+        .as_ref()
+        .and_then(|_| editor::candidate())
+        .filter(|p| diagnostics::local_cli_candidate(p));
     json!({
         "name":NAME, "version":VERSION, "revision":crate::build_info::source_revision(),
         "platform":std::env::consts::OS,
@@ -55,6 +59,7 @@ fn parameters<T: DeserializeOwned>(args: Value) -> Result<Parameters<T>, Problem
 // or a persistent consent flag in the tool server or in the recent list.
 #[derive(Default)]
 pub(super) struct Support {
+    desktop: crate::plugin::Console,
     preview: Option<(String, String, String)>,
     // Bind the intended operation before doing any network or disk work.
     update_plan: Option<(&'static str, String)>,
@@ -149,6 +154,13 @@ async fn invoke(
     } = serde_json::from_value(envelope).map_err(|_| INVALID)?;
     let args = Value::Object(args);
     Ok(match op.as_str() {
+        "desktop_status" | "desktop_switch" | "plugin_pair" | "plugin_allow"
+        | "plugin_disconnect" => {
+            if op != "desktop_status" && !confirmed {
+                return Err(UNCONFIRMED);
+            }
+            CallToolResult::structured(local.desktop.request(&op, args, confirmed)?)
+        }
         "update_status" if !confirmed && args == json!({}) => {
             CallToolResult::structured(crate::update::status()?)
         }

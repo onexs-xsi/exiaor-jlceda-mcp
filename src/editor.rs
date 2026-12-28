@@ -358,6 +358,7 @@ async fn invoke_with_budget(
 ) -> Result<(Info, Value), InvocationFailure> {
     let mut stage = TransportStage::NotAttempted;
     let outcome = timeout(Duration::from_secs(budget.total_seconds), async {
+        let _desktop = crate::desktop::acquire(crate::catalog::Channel::Cli)?;
         windows::valid(target)?;
         let exe = executable()?;
         let sessions = run(&exe, &["session","list"], None).await?;

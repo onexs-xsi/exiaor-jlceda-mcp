@@ -250,7 +250,7 @@ impl Preview {
             s.mapping,
             expires
         ]));
-        format!("{expires}-{token}")
+        crate::desktop::plan(expires, token)
     }
 }
 

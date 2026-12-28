@@ -340,7 +340,7 @@ impl Preview {
             s.pins,
             expires
         ]);
-        format!("{expires}-{}", digest(&key))
+        crate::desktop::plan(expires, digest(&key))
     }
 }
 

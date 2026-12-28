@@ -187,7 +187,7 @@ impl NativePreview {
             c.sch_revision,
             expires
         ]);
-        format!("{expires}-{}", sha256(binding.to_string().as_bytes()))
+        crate::desktop::plan(expires, sha256(binding.to_string().as_bytes()))
     }
 }
 impl Checked {

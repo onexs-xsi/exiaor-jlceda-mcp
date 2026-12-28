@@ -261,7 +261,7 @@ impl SaveScope {
                 .to_string()
                 .as_bytes(),
         );
-        format!("{expires}-{digest}")
+        crate::desktop::plan(expires, digest)
     }
     fn usable(&self, s: &SaveSnapshot) -> bool {
         s.summary["isolated"] == true
