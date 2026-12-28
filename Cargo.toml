@@ -1,6 +1,6 @@
 [package]
 name = "exiaor-jlceda-mcp"
-version = "0.1.12"
+version = "0.1.13"
 edition = "2024"
 description = "Local MCP server and command-line interface for JLCEDA Pro"
 homepage = "https://exiaor.onexs.xyz/"
