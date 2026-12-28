@@ -69,7 +69,7 @@
   $('#yes').onclick=()=>dialog.close('yes');
   const pending=new Map();
   const tasks=window.createConsoleTasks({go,copyText,glyph,title:window.toolTitle});
-  window.receiveTask=({seq,state})=>tasks.progress(seq,state);
+  window.receiveTask=({seq,state})=>{if(pending.get(seq)?.task)tasks.progress(seq,state);};
   let seq=0, fileAnswer=null;
   const error=(code,message)=>Object.assign(new Error(message),{code});
   const unsent=(code,message)=>Object.assign(error(code,message),{notSent:true});
@@ -88,12 +88,14 @@
       const id=++seq, request=JSON.stringify({seq:id,op,args,confirmed});
       const problem=sizeError(op,request);
       if (problem) return reject(unsent('message_too_large',problem));
-      pending.set(id,{resolve,reject,op,withRaw});
-      tasks.start(id,op,args);
+      // Console-only reports and their payloads never enter the task ledger.
+      const task=op==='read' || op==='write';
+      pending.set(id,{resolve,reject,op,withRaw,task});
+      if(task) tasks.start(id,op,args);
       try { window.ipc.postMessage(request); }
       catch {
         pending.delete(id);
-        tasks.finish({seq:id,ok:false,error:{not_sent:true,code:'bridge_unavailable'}});
+        if(task) tasks.finish({seq:id,ok:false,error:{not_sent:true,code:'bridge_unavailable'}});
         reject(unsent('bridge_unavailable','本机请求发送失败。'));
       }
     });
@@ -102,7 +104,7 @@
     const cb=pending.get(msg.seq);
     if (!cb) return;
     pending.delete(msg.seq);
-    tasks.finish(msg);
+    if(cb.task) tasks.finish(msg);
     if (!msg.ok) {
       const {code,message}=msg.error;
       if (msg.error.not_sent===true) {
@@ -193,7 +195,7 @@
     }
   }
   function setFile(path,result){ selectedPath=path; selectedFile=result; }
-  let screen='home';
+  let screen='home', disposeSupport;
   const nav=[
     ['home','工作概览','home','工作区'],['project','桌面工程','computer'],['map','图面查看','diagram'],['files','文件工程','folder'],
     ['tools','工具目录','tools','工具与记录'],['records','操作记录','clock'],
@@ -231,6 +233,9 @@
     if (!entry||dialog.open) return;
     if ([...pending.values()].some(p=>['write','support_clear','support_send','update_stage','update_download',
         'desktop_switch','plugin_pair','plugin_allow','plugin_cancel','plugin_disconnect'].includes(p.op))) {window.consoleBusy();return;}
+    if(screen==='support' && id==='support') return;
+    disposeSupport?.();
+    disposeSupport=undefined;
     ++requestId;
     screen=id;
     $('nav [aria-current]')?.removeAttribute('aria-current');
@@ -243,7 +248,8 @@
     const render={home,setup,desktop:desktop.renderSettings,project:cli()?window.renderProject:desktop.renderReview,
                   map:window.renderMap,files:window.renderFiles,
                   tools:window.renderTools,records:window.renderRecords,support:window.renderSupport}[id];
-    render(page,ui,initial);
+    const dispose=render(page,ui,initial);
+    if(id==='support')disposeSupport=dispose;
   }
   const ui={call,preflight,icon,notify,confirm,go,pickFile,pickInput,pickOutput,copyText,context,connect,disconnect,
     syncDirectory,invalidateDirectory,setFile,desktop:desktop.state,documents:()=>Array.isArray(documents?.items)?documents:null};

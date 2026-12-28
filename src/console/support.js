@@ -8,6 +8,9 @@
   const messages={
     invalid_diagnostic_request:'本机核对失败。请粘贴完整的重试信息，最多 512 字节。本次未发送报告。',
     diagnostic_changed:'记录或环境已变化，或记录已过期。本机核对未通过，本次未发送报告。请刷新并重新预览。',
+    invalid_defect:'请核对必填项、字符、客户端版本和关联回执号。未发送报告。',
+    defect_sensitive:'发现可能含有隐私的内容，请用占位符替代密钥、配对码或路径，再重新预览。',
+    defect_too_large:'缺陷数据超过 1500 字节。中文通常每字 3 字节，请缩短描述，留出版本信息的空间。',
     receipt_unavailable:'未能生成报告编号。未发送任何内容。',
     receipt_conflict:'编号与接收端已有报告冲突，请重新预览。',
     report_rejected:'接收端拒绝了这份报告，请核对系统时间和程序版本。',
@@ -45,7 +48,44 @@
     ['available','unavailable','inactive'].includes(v.cli) && ['available','absent','unavailable'].includes(v.storage) &&
     ['cli','file','local'].every(k=>integer(v.capabilities?.[k]?.read)&&integer(v.capabilities[k].write));
 
-  // Only the three ASCII strings emitted by offerRecovery may cross the bridge.
+  const channels={general:'通用 / 不确定',cli:'桌面 CLI',plugin:'只读插件',file:'文件工程'};
+  const limits={title:80,actual:480,steps:480,expected:240};
+  const fields={title:'缺陷标题',actual:'实际现象',steps:'复现步骤',expected:'预期结果',
+    channel:'使用渠道',module:'涉及模块',client_version:'EDA 版本',related:'关联回执号'};
+  const chars=text=>[...text].length;
+  const bytes=data=>{
+    let size=0;
+    for (const ch of JSON.stringify(data)) {
+      const cp=ch.codePointAt(0);
+      size+=cp<128?1:cp<2048?2:cp<65536?3:4;
+    }
+    return size;
+  };
+  const normalize=text=>text.replace(/\r\n/g,'\n').replace(/^\p{White_Space}+|\p{White_Space}+$/gu,'');
+  function defectError(draft) {
+    for(const key of Object.keys(fields)){
+      const text=draft[key];
+      if((key==='title'||key==='actual')&&!text) return [key,'请填写'+fields[key]+'。'];
+      if(limits[key]&&chars(text)>limits[key])return [key,fields[key]+'最多 '+limits[key]+' 个字符。'];
+      if(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/u.test(text))
+        return [key,fields[key]+'包含不可见控制字符，请移除后再预览。'];
+    }
+    const version=draft.client_version;
+    if(version && (!/^[0-9]+(?:\.[0-9]+){2,3}$/.test(version) ||
+        version.split('.').some(v=>Number(v)>65535||String(Number(v))!==v)))
+      return ['client_version','请填写三至四段数字版本（如 4.1.140）或留空。'];
+    if(draft.related && !/^[0-9a-f]{32}$/.test(draft.related))
+      return ['related','关联回执号应为 32 位小写十六进制字符或留空。'];
+    if(bytes(draft)>1500) return [null,messages.defect_too_large];
+    return null;
+  }
+  const sameDraft=(a,b)=>Object.keys(fields).every(k=>a[k]===b[k]);
+  function validDefect(data,draft) {
+    return !!data && !!draft && Object.keys(data).length===12 && sameDraft(data,draft) &&
+      ['version','revision','os','arch'].every(k=>typeof data[k]==='string'&&data[k]) &&
+      (data.revision==='unknown'||/^[0-9a-f]{12}$/.test(data.revision)) && bytes(data)<=1500;
+  }
+  // Recovery keys contain only the three ASCII strings from offerRecovery.
   // Round-trip the compact form to reject duplicate keys. The native verifier
   // receives the original text and independently checks it against local data.
   function retryInfo(raw){
@@ -68,6 +108,7 @@
       body.consent!=='once') return false;
     if(retry && (retry.report_id!==v.report_id || retry.sha256!==v.sha256)) return false;
     if(target==='probe') return body.kind==='probe' && snapshot(data);
+    if(target==='defect')return !retry && body.kind==='defect' && validDefect(data,event);
     // A resumed index is historical. Never use the current row at that index.
     if(retry) return body.kind==='panic' && record(data);
     // panic-N indexes can shift when another process creates or expires an event.
@@ -107,8 +148,58 @@
     input.setAttribute('aria-describedby',inputError.id);
     const verify=button('本机核对',resume,'btn primary');
     controls.append(verify,button('取消恢复',cancelResume));
-    restore.append(summary,el('p','tip','仅粘贴此页复制的重试信息，最多 512 字节。只在本机核对，不保存输入。发送前仍须阅读并确认。'),input,inputError,controls);
-    left.append(environment,restore,history);
+    restore.append(summary,el('p','tip','只恢复环境或异常报告。粘贴原重试信息，最多 512 字节。发送前仍须阅读并确认。'),input,inputError,controls);
+    const defect=el('section','panel support-defect');
+    const more=el('details','support-more'), extra=el('div','support-inputs');
+    const inputs={}, counters={};
+    const feedback=el('p','support-field-error');
+    feedback.id='defect-feedback';
+    feedback.setAttribute('role','alert');
+    const review=button('预览缺陷报告',reviewDefect,'btn primary');
+    const reset=button('清空表单',resetDefect,'text-button');
+    function control(key,options,placeholder,rows) {
+      const label=el('label','support-field'), line=el('span');
+      const node=el(options?'select':rows?'textarea':'input',options?'select':'input');
+      inputs[key]=node;
+      const required=key==='title'||key==='actual';
+      line.append(el('span','',fields[key]+(required?' · 必填':'')));
+      if(limits[key]){
+        counters[key]=el('small','muted','0 / '+limits[key]);
+        line.append(counters[key]);
+      }
+      if(options) {
+        for(const [id,name] of Object.entries(options)){
+          const option=el('option','',name);
+          option.value=id;node.append(option);
+        }
+        node.value=key==='module'?'other':'general';
+      } else {
+        if (rows) node.rows=rows;
+        node.placeholder=placeholder;
+        node.spellcheck=false;
+        node.setAttribute('autocomplete','off');
+      }
+      node.setAttribute('aria-label',fields[key]);
+      node.setAttribute('aria-describedby',feedback.id);
+      if(required)node.setAttribute('aria-required','true');
+      node.addEventListener(options?'change':'input',editDefect);
+      label.append(line,node);
+      return label;
+    }
+    const picks=el('div','support-picks');
+    picks.append(control('channel',channels),control('module',modules));
+    extra.append(control('steps',null,'按顺序描述操作，使用占位符替代工程信息',2),
+      control('expected',null,'你希望看到什么结果',2),
+      control('client_version',null,'如 4.1.140，未知可留空'),
+      control('related',null,'已收到的环境或异常报告编号'));
+    more.append(el('summary','label','补充步骤、预期与关联回执'),extra);
+    const draftButtons=el('div','actions');
+    draftButtons.append(review,reset);
+    defect.append(el('h2','','反馈程序缺陷'),
+      el('p','tip','无需安装 Git 或 EDA。请勿填写密码、密钥、配对码、私有路径或工程数据。'),
+      picks,control('title',null,'一句话说明问题'),control('actual',null,'描述看到的现象，避免粘贴原始日志',3),
+      more,feedback,draftButtons,el('p','tip','草稿只保留在本页，离开即清除。完整数据含版本信息，最多 1500 字节。'));
+    left.append(defect,environment,restore,history);
     layout.append(left,detail);
     root.append(heading,layout);
     let generation=0,locked=false,records=[],chosen=null,restoring=false;
@@ -121,7 +212,73 @@
       if(description) detail.append(el('p','tip',description));
       if(focus) h.focus();
     }
+    let activeDefect=false;
+    const readDraft=()=>Object.fromEntries(Object.entries(inputs).map(([key,node])=>[key,normalize(node.value)]));
+    function discard(){
+      if (!activeDefect) return;
+      activeDefect=false;
+      review.disabled=false;
+      // No draft or receipt body is written to storage. If the worker has
+      // already gone away, its per-window preview has also been released.
+      ui.call('support_discard',{}).catch(()=>{});
+    }
+    function setFeedback(message='',key=null) {
+      feedback.textContent=message;
+      for(const [name,node] of Object.entries(inputs)){
+        node.setAttribute('aria-invalid',String(name===key));
+        if (limits[name]) counters[name].textContent=chars(normalize(node.value))+' / '+limits[name];
+      }
+      if(key){
+        if(!['title','actual'].includes(key)) more.open=true;
+        inputs[key].focus();
+      }
+    }
+    function editDefect(){
+      if(!root.isConnected)return;
+      setFeedback();
+      if(activeDefect) {
+        start('内容已更改');
+        detail.append(el('p','tip','原预览已失效。请重新预览这份缺陷报告，核对后再确认发送。'));
+      }
+    }
+    function clearDraft(){
+      for(const [name,node] of Object.entries(inputs))node.value=name==='channel'?'general':name==='module'?'other':'';
+      more.open=false;
+      setFeedback();
+    }
+    function resetDefect(){
+      if(locked)return;
+      if(activeDefect){start('已清空表单');intro();}
+      clearDraft();
+      inputs.title.focus();
+    }
+    function reviewDefect(){
+      if(locked || activeDefect)return;
+      const draft=readDraft(), problem=defectError(draft);
+      if(problem){setFeedback(problem[1],problem[0]);return;}
+      setFeedback();
+      return preview('defect',draft);
+    }
+    function relate(id){
+      if(locked)return;
+      inputs.related.value=id;
+      more.open=true;
+      setFeedback();
+      inputs.title.focus();
+      defect.scrollIntoView({block:'nearest'});
+    }
+    function followUp(target,id){
+      const box=el('div','support-followup');
+      if(target!=='defect') {
+        box.append(button('将回执号填入缺陷报告',()=>relate(id),'text-button'));
+      }
+      const url='https://exiaor.onexs.xyz/#defect', text=el('code','',url);
+      box.append(el('p','tip','如需补充截图，请先遮挡隐私，再到官网「问题反馈」单独提交。将回执号放入正文，附件不超过 5 MB。'),
+        text,button('复制反馈地址',()=>ui.copyText(url,text,'反馈地址'),'text-button'));
+      return box;
+    }
     function start(label,selected=null,restoreMode=false){
+      discard();
       restoring=restoreMode;
       verify.disabled=false;
       inputError.textContent='';
@@ -165,13 +322,13 @@
       return preview(key.target,null,null,key,raw);
     }
     function intro(){
-      show('报告预览','选择环境报告，或查看本机记录并选择其中一条。两种报告分别预览，互不附带。');
+      show('报告预览','填写缺陷标题和实际现象后即可预览。环境探针和异常记录分别发送，已有回执可填入缺陷表单。');
       const steps=el('ol','support-steps');
       for(const text of ['先阅读完整 JSON 和接收地址。','每次发送单独确认，取消后不会发送。','收到确认后复制回执号，便于后续沟通。']){
         steps.append(el('li','',text));
       }
       detail.append(steps,el('p','support-note',
-        '报告不包含工程名、文件路径、图纸、命令参数、异常文字或调用栈。'+privacy));
+        '缺陷报告包含你填写的文字和程序版本、提交标识、系统及架构。请检查内容并移除隐私。'+privacy));
     }
     function pair(label,value,mono=false){
       const row=el('div','info-line');
@@ -248,20 +405,26 @@
       if(locked) return;
       const n=start(retry?'正在本机核对原报告…':'正在生成本机预览…',row,!!retry);
       if(retry) verify.disabled=true;
+      const manual=target==='defect';
+      if(manual){activeDefect=true;review.disabled=true;}
       try{
-        const v=retry?await ui.call('support_resume',{receipt:raw}):await ui.call('support_preview',{target});
+        const v=manual?await ui.call('support_defect',event):
+          retry?await ui.call('support_resume',{receipt:raw}):await ui.call('support_preview',{target});
         if(!current(n) || (retry && !restore.open)) return;
-        if(!validPreview(v,target,event,retry)){
-          const reason='本机核对未通过，请重新查看环境或刷新本机异常记录。未发送报告。';
+        if(!validPreview(v,target,event,retry) || (manual && !sameDraft(readDraft(),event))){
+          if(manual) discard();
+          const reason=manual?'请核对输入并重新生成缺陷预览。未发送报告。':'本机核对未通过，请重新查看环境或刷新本机异常记录。未发送报告。';
           return retry?resumeError(reason):show('预览无法核对',reason,true);
         }
         if(retry){restoring=false;restore.open=false;}
-        const label=target==='probe'?'环境报告':retry?'异常报告（已按编号与摘要核对）':'第 '+target.slice(6)+' 条异常报告';
-        const scope=target!=='probe'?'序号以预览时为准。即使列表顺序变化，也只发送本机仍保留、未过期且内容与本次预览完全一致的记录。':
+        const label=manual?'缺陷报告':target==='probe'?'环境报告':retry?'异常报告（已按编号与摘要核对）':'第 '+target.slice(6)+' 条异常报告';
+        const scope=manual?'本次仅提交下方文字和构建信息。请确认已去除隐私，关联回执不会附带原报告。':
+          target!=='probe'?'序号以预览时为准。即使列表顺序变化，也只发送本机仍保留、未过期且内容与本次预览完全一致的记录。':
           '发送前重新检查本机环境，若报告内容变化，须重新预览。';
         show(label+'预览','下方为完整报告内容。SHA-256 对应发送时的紧凑 JSON。',true);
         pair('接收地址',v.destination,true);
         pair('SHA-256',v.sha256,true);
+        if(manual)pair('缺陷数据',bytes(v.payload.data)+' / 1500 字节');
         const body=JSON.stringify(v.payload,null,2),code=el('pre','support-json',body);
         code.tabIndex=0;code.setAttribute('aria-label','完整报告 JSON');
         const state=el('p','support-state',retry?'已在本机核对原预览，本次未重发。上次报告可能已经送达。':'仅本机预览，尚未发送。');
@@ -285,12 +448,14 @@
             '离开前可复制重试信息。返回后展开「恢复上次预览」粘贴并在本机核对，或在终端手动重试。不要分享或与其他报告混用。'),text,copyKey);
         }
         async function submit(){
-          if(locked || !current(n) || send.disabled || restore.open) return;
+          if(locked || !current(n) || send.disabled || send.hidden || restore.open) return;
+          if(manual && !sameDraft(readDraft(),event))return editDefect();
           lock(true);
           try{
             const approved=await ui.confirm('确认发送这份报告？',
               label+'\n'+v.destination+'\n'+scope+'\n'+privacy+'\n只授权本次发送，不自动重试。\n\n'+body);
             if(!current(n)) return;
+            if(manual && !sameDraft(readDraft(),event))return editDefect();
             if(!approved){
               if(retry){
                 start('已取消重发');
@@ -306,28 +471,36 @@
             caption.textContent='回执号';
             copy.textContent='复制回执号';
             send.hidden=true;state.className='support-state accepted';state.textContent='接收端已确认收到。请保留回执号。';
+            detail.append(followUp(target,v.report_id));
           }catch(e){
             if(!current(n)) return;
             state.className='support-state failed';
-            state.textContent=(messages[e.code] || (e.notSent?'本次未发出。':'无法确认接收结果，请保留编号。'))+' 不会自动重试。';
+            state.textContent=(Object.hasOwn(messages,e.code)?messages[e.code]:
+              e.notSent?'本次未发出。':'无法确认接收结果，请保留编号。')+' 不会自动重试。';
             const temporary=['report_unconfirmed','report_throttled','receiver_unavailable'].includes(e.code);
             const canRetry=e.notSent || temporary;
             send.hidden=!canRetry;
             if(canRetry){
               state.textContent+=' 如需重试，请在此重新确认。沿用同一编号和内容，接收端可避免重复入库。';
               send.disabled=false;send.textContent='重新确认并发送';
-              if(temporary) offerRecovery();
-            }else recovery.replaceChildren();
+              if(manual) state.textContent+=' 请留在此页，编辑内容或切换报告将使本次重试失效。';
+              else if(temporary) offerRecovery();
+            }else {
+              if(manual)discard();
+              recovery.replaceChildren();
+            }
           }finally{lock(false);}
         }
       }catch(e){
         if(current(n)){
           const reason=Object.hasOwn(messages,e?.code)?messages[e.code]:'本机核对未通过，本次未发送报告。';
+          if(manual){discard();setFeedback(reason);}
           if(retry) resumeError(reason);
           else show('未能生成预览',reason,true);
         }
       }finally{if(retry&&current(n)) verify.disabled=false;}
     }
     intro();
+    return ()=>{++generation;discard();clearDraft();input.value='';detail.replaceChildren();};
   };
 })();

@@ -11,6 +11,18 @@
 .support-layout .actions { flex-wrap:wrap; justify-content:flex-start; margin-top:16px; gap:12px; }
 .support-layout .actions:empty { display:none; }
 .support-layout .support-remove { color:var(--danger); }
+.support-field { display:grid; gap:5px; margin-top:12px; min-width:0; }
+.support-field>span { display:flex; align-items:baseline; justify-content:space-between; gap:4px; font-size:.86rem; font-weight:600; }
+.support-field>span small { font-size:.78rem; font-weight:400; }
+.support-field .input,.support-field .select { width:100%; padding:7px 9px; font-size:.9rem; }
+.support-field .input[aria-invalid=true] { border-color:var(--danger); }
+.support-field textarea { resize:vertical; min-height:4rem; }
+.support-picks { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+.support-more { margin-top:14px; }
+.support-more summary { color:var(--accent-dark); cursor:pointer; }
+.support-defect .actions { margin-top:14px; }
+.support-followup { margin-top:15px; border-top:1px solid var(--line); padding-top:14px; }
+.support-followup code { display:inline-block; font-size:.84rem; margin:8px 10px 0 0; user-select:all; }
 .support-resume summary { cursor:pointer; color:var(--accent-dark); font-size:.96rem; }
 .support-resume summary::marker { color:var(--accent); }
 .support-resume .support-retry-input {
@@ -18,8 +30,8 @@
   font-size:.8rem; line-height:1.55; overflow-wrap:anywhere;
 }
 .support-retry-input[aria-invalid=true] { border-color:var(--danger); }
-.support-retry-error { color:var(--danger); font-size:.87rem; line-height:1.6; }
-.support-retry-error:not(:empty) { margin-top:8px; }
+.support-retry-error,.support-field-error { color:var(--danger); font-size:.87rem; line-height:1.6; }
+.support-retry-error:not(:empty),.support-field-error:not(:empty) { margin-top:8px; }
 .support-event {
   width:100%; display:flex; gap:10px; align-items:center; justify-content:space-between;
   text-align:left; border:1px solid var(--line); border-radius:9px; padding:11px 13px; margin-top:10px;

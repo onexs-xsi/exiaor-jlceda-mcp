@@ -17,7 +17,7 @@
 |---|---|
 | 查看新版本、下载到新目录，或复核已有升级包 | [GitHub 在线升级](docs/github-update.md) · [离线核验与交接](docs/offline-update.md) |
 | 从固定源码构建或连接已有程序，预览、应用和还原客户端配置 | [AI 辅助部署](docs/ai-setup.md) |
-| 查看技术环境和 Rust 异常，选择是否提交单份报告 | [诊断与反馈](docs/diagnostics.md) |
+| 在测试电脑提交缺陷、关联环境或异常回执、补交脱敏截图 | [诊断与反馈](docs/diagnostics.md) |
 | 在 V3 逐张采集图纸，检索器件和图元，汇总器件与网络，对照原理图和 PCB | [可选只读插件的构建与配对](extension/README.md) |
 | 核实同名窗口、切换图纸、查询选区、查看原生画布、保存与重开 | [桌面窗口与图面](docs/desktop.md) |
 | 在同一终端进程中顺序查找、调用和检查结果 | [连续请求和大结果写出](docs/terminal-batch.md) |

@@ -1,6 +1,48 @@
-# 诊断与崩溃上报
+# 缺陷反馈、诊断与崩溃上报
 
-从中控台的「诊断与反馈」进入，或使用以下终端命令。无需打开 EDA 或指定工程。程序不会在启动、连接、退出或发生异常时上传诊断数据。MCP 的四个入口均不提供上报或清空命令。
+从中控台的「诊断与反馈」进入，或使用以下终端命令。测试电脑只需运行支持这些功能的程序，不需要 Git、Rust、EDA 或工程文件。程序不会在启动、连接、退出或发生异常时上传诊断数据。MCP 的四个入口均不提供上报或清空命令。
+
+## 在测试电脑提交缺陷
+
+带「反馈程序缺陷」的构建支持下面的流程。已发布的 v0.1.13 没有该表单。程序无法启动或没有这个入口时，可直接用[官网问题反馈](https://exiaor.onexs.xyz/#defect)。
+
+1. 选择使用渠道与涉及模块。填写标题和实际现象，尽量补上复现步骤、预期结果和 EDA 版本。若已提交环境探针或异常记录，可把 32 位回执号填入关联回执。每张缺陷单独跟踪。
+2. 点「预览缺陷报告」。正文包含你填写的内容，自动附加程序版本、构建提交标记、操作系统和架构。不会自动读取工程、剪贴板、日志、配对信息或其他报告。请将账号、路径、工程标识和密钥换成占位符。常见敏感文本会被拒绝，仍需自己逐项核对。
+3. 查看完整 JSON、接收地址与编号，再单独确认发送。仅 Windows 可发送到 `https://exiaor.onexs.xyz/api/v1/jlceda/reports`。站点能看到来源 IP。缺陷报告仅管理员可读，按 90 个 UTC 自然日保留。
+4. 收到确认后复制回执号。临时失败时留在原页面，检查后再用同一份预览重试。不要重复建单。正文只在内存中保留，编辑会使旧预览失效，离开页面后不能通过编号恢复正文。
+5. 需要截图时去[官网](https://exiaor.onexs.xyz/#defect)，在反馈正文中注明回执号，粘贴已遮挡隐私的图片或手动添加附件（单条留言合计最多 5 MB）。官网留言由站长单独接收，和诊断报告的保留、回执机制分开。
+
+### 终端提交缺陷
+
+以下示例使用 PowerShell 7 和 UTF-8。先运行本机预览。八个字段都需传入字符串，未填写的可选项用空字符串。
+
+```powershell
+$exe = (Resolve-Path -LiteralPath '.\exiaor-jlceda-mcp.exe').Path
+$form = @{
+    channel = 'cli'
+    module = 'editor'
+    title = '列表没有显示当前窗口'
+    steps = "打开桌面工程页`n点击刷新"
+    expected = '显示当前可见窗口'
+    actual = '列表为空'
+    client_version = '4.1.140'
+    related = ''
+} | ConvertTo-Json -Compress
+$p = $form | & $exe diagnostics preview defect --stdin | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or !$p.payload) { throw '预览失败' }
+$p | ConvertTo-Json -Depth 8
+```
+
+确认上述内容和接收方，愿意发送时才执行下面的命令。保持表单和程序构建不变。程序重新生成内容核对 SHA-256，接收端只对编号及内容均相同的报告去重，不自动重试。
+
+```powershell
+$form | & $exe diagnostics send defect --stdin --report-id $p.report_id --confirm-sha256 $p.sha256
+```
+
+- `channel` 可填 `cli`、`plugin`、`file`、`general`。渠道表示问题发生场景，由提交人选择。
+- `module` 可填 `main`、`terminal`、`mcp`、`console`、`catalog`、`editor`、`schematic`、`pcb`、`project`、`parts`、`file`、`state`、`diagnostics`、`other`。
+- 标题最多 80 字符，步骤及实际现象各 480，预期 240。EDA 版本可填三或四段数字，关联回执号为 32 位小写十六进制。输入上限 8 KiB，含构建信息的紧凑 `data` 上限 1500 个 UTF-8 字节，完整请求上限 2 KiB。超限需缩短描述。
+- 以下「恢复上次预览」只适用于环境探针与单条异常。终端重试缺陷需要保留原表单、编号和摘要。
 
 ## 在本机排查
 
@@ -23,7 +65,7 @@ $exe = (Resolve-Path -LiteralPath '.\exiaor-jlceda-mcp.exe').Path
 
 系统时钟回调后，时间晚于当前 UTC 小时的记录会暂时隐藏，状态显示 `partial`。这些记录不会因回调而自动删除，也不能发送。核对系统时间后重新查看。遇到不可读、损坏或非本程序记录的文件，状态可能为 `partial` 或 `unavailable`。程序不会替你清除这些文件。
 
-## 预览并决定是否发送
+## 单独预览并发送环境或异常报告
 
 先选本次的环境探针 `probe` 或 `history` 中从 1 开始数的单条 `panic-1` 至 `panic-8`。以下命令只生成完整预览，不联网。
 

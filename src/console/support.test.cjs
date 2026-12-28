@@ -24,9 +24,10 @@ const ack = {status:"accepted", report_id, destination};
 function page(...results) {
   const dom = createDom(source, "support.js");
   const calls = [], prompts = [], answers = [], copied = [];
-  dom.window.renderSupport(dom.root, {
+  const dispose=dom.window.renderSupport(dom.root, {
     async call(op, args={}, confirmed=false) {
       calls.push(structuredClone({op,args,confirmed}));
+      if(op==="support_discard") return {};
       const reply = results.shift();
       if (reply instanceof Error) throw reply;
       return reply;
@@ -34,7 +35,7 @@ function page(...results) {
     async confirm(title,message) {prompts.push({title,message});return answers.shift();},
     copyText(text) {copied.push(text);}
   });
-  return {...dom,calls,prompts,answers,copied,click:label=>named(dom.root,label).fire()};
+  return {...dom,dispose,calls,prompts,answers,copied,click:label=>named(dom.root,label).fire()};
 }
 
 test("候选文件版本与窗口核对分开，仅接受 Windows 数字版本", async () => {
@@ -306,4 +307,118 @@ test("输入变化、收起、取消、切换目标和离开页面均废弃未�
     assert.doesNotMatch(p.root.textContent,/abc123def456|本次未重发/);
     if(action==="probe") assert.match(p.root.textContent,/没有生成报告/);
   }
+});
+
+const draft={title:'查看面板时提示异常',actual:'操作失败',steps:'',expected:'',channel:'general',
+  module:'other',client_version:'',related:''};
+const defect=(form=draft)=>{
+  const v=preview('defect',{...form,version:'1.2.3',revision:'unknown',arch:'x86_64',os:'windows'});
+  v.payload.kind='defect';
+  return v;
+};
+const inputOf=(p,label)=>{
+  const found=findAll(p.root,n=>n.attributes.get('aria-label')===label);
+  assert.equal(found.length,1,label);
+  return found[0];
+};
+async function edit(p,label,value){
+  const input=inputOf(p,label);
+  input.value=value;
+  await input.fire(input.localName==='select'?'change':'input');
+}
+async function describe(p,form=draft){
+  await edit(p,'缺陷标题',form.title);
+  await edit(p,'实际现象',form.actual);
+}
+
+test('缺陷报告无需探针，按原文确认，断网后手动重试只提交同一编号和摘要', async()=>{
+  const failure=Object.assign(Error('private error'),{code:'report_unconfirmed'});
+  const p=page(defect(),failure,ack);
+  await describe(p);
+  assert.equal(p.calls.length,0);
+  await p.click('预览缺陷报告');
+  assert.deepEqual(p.calls,[{op:'support_defect',args:draft,confirmed:false}]);
+  assert.deepEqual(JSON.parse(cls(p.root,'support-json').textContent),defect().payload);
+  p.answers.push(false,true,true);
+  await p.click('发送这份报告');
+  assert.equal(p.calls.length,1);
+  assert.ok(p.prompts[0].message.includes(JSON.stringify(defect().payload,null,2)));
+  await p.click('发送这份报告');
+  assert.doesNotMatch(p.root.textContent,/复制重试信息|private error/);
+  assert.match(p.root.textContent,/留在此页/);
+  assert.equal(inputOf(p,'实际现象').value,draft.actual);
+  await p.click('重新确认并发送');
+  assert.deepEqual(p.calls[1],{op:'support_send',args:{report_id,sha256},confirmed:true});
+  assert.deepEqual(p.calls[1],p.calls[2]);
+  assert.deepEqual(p.copied,[]);
+  await p.click('复制回执号');
+  await p.click('复制反馈地址');
+  assert.deepEqual(p.copied,[report_id,'https://exiaor.onexs.xyz/#defect']);
+  assert.match(p.root.textContent,/遮挡隐私/);
+});
+
+test('缺陷输入有变即释放内存预览，迟到的预览和已打开的确认都不能发送',async()=>{
+  const wait=deferred(),answer=deferred(),p=page(wait.promise,defect());
+  await describe(p);
+  const pending=p.click('预览缺陷报告');
+  await edit(p,'涉及模块','console');
+  wait.resolve(defect());
+  await pending;
+  noSend(p);
+  assert.equal(p.calls[1].op,'support_discard');
+  await edit(p,'涉及模块','other');
+  await p.click('预览缺陷报告');
+  p.answers.push(answer.promise);
+  const sending=p.click('发送这份报告');
+  inputOf(p,'缺陷标题').value='新内容';
+  answer.resolve(true);
+  await sending;
+  noSend(p);
+  assert.deepEqual(p.calls.map(c=>c.op),['support_defect','support_discard','support_defect','support_discard']);
+});
+
+test('缺陷文本按码点和 UTF-8 约束，版本和关联编号可留空，不显示错误原文',async()=>{
+  const valid={...draft,title:'⚙'.repeat(79)+'😀',client_version:'3.2.0.0'};
+  const p=page(defect(valid));
+  await p.click('预览缺陷报告');
+  assert.match(cls(p.root,'support-field-error').textContent,/标题/);
+  await describe(p,valid);
+  for(const [label,value,reset] of [['缺陷标题',valid.title+'x',valid.title],
+      ['EDA 版本','4.01.12',valid.client_version],['关联回执号','123',''],
+      ['实际现象','中'.repeat(480),draft.actual],['复现步骤','\u202e','']]){
+    await edit(p,label,value);
+    await p.click('预览缺陷报告');
+    assert.ok(cls(p.root,'support-field-error').textContent);
+    assert.equal(p.calls.length,0);
+    await edit(p,label,reset);
+  }
+  await p.click('预览缺陷报告');
+  assert.equal(p.calls.length,1);
+  assert.deepEqual(p.calls[0].args,valid);
+  p.dispose();
+  assert.equal(inputOf(p,'实际现象').value,'');
+  assert.equal(p.calls[1].op,'support_discard');
+  noSend(p);
+  for(const reply of [defect({...draft,title:'private error'}),
+      Object.assign(Error('private error'),{code:'defect_sensitive'})]){
+    const invalid=page(reply);
+    await describe(invalid);await invalid.click('预览缺陷报告');
+    noSend(invalid);
+    assert.doesNotMatch(invalid.root.textContent,/private error/);
+    assert.equal(inputOf(invalid,'实际现象').value,draft.actual);
+  }
+});
+
+test('已确认的探针回执可手动关联，缺陷预览不附带探针内容',async()=>{
+  const form={...draft,channel:'plugin',related:report_id,steps:'打开面板\n检索',expected:'显示资料'};
+  const p=page(preview(),ack,defect(form));
+  p.answers.push(true);
+  await describe(p);
+  await p.click('预览环境报告');await p.click('发送这份报告');
+  assert.equal(inputOf(p,'关联回执号').value,'');
+  await p.click('将回执号填入缺陷报告');
+  await edit(p,'使用渠道','plugin');await edit(p,'复现步骤','  打开面板\r\n检索  ');await edit(p,'预期结果','显示资料');
+  await p.click('预览缺陷报告');
+  assert.deepEqual(p.calls[2],{op:'support_defect',args:form,confirmed:false});
+  assert.deepEqual(JSON.parse(cls(p.root,'support-json').textContent),defect(form).payload);
 });
