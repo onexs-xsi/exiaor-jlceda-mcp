@@ -8,7 +8,7 @@ async fn package_verification_is_read_only_and_revokes_any_pending_stage() {
     extra["dest"] = json!("folder");
     for (args, confirmed, code) in [(args, true, INVALID.code), (extra, false, BAD_ARGS.code)] {
         let mut local = Support {
-            update_plan: Some("a".repeat(64)),
+            update_plan: Some(("update_stage", "a".repeat(64))),
             ..Support::default()
         };
         let request = json!({"op":"update_verify","args":args,"confirmed":confirmed});
@@ -16,6 +16,53 @@ async fn package_verification_is_read_only_and_revokes_any_pending_stage() {
         assert_eq!(result.unwrap_err().code, code);
         assert!(local.update_plan.is_none());
     }
+}
+
+#[tokio::test]
+async fn online_update_is_explicit_and_never_accepts_custom_sources_or_missing_plans() {
+    let server = Server::default();
+    let digest = "e".repeat(64);
+    let request = json!({"sha256":digest,"dest":"unused"});
+    let approval = json!({"request":request,"plan_id":digest});
+    for (op, confirmed, args, code) in [
+        ("update_download", false, approval.clone(), UNCONFIRMED.code),
+        ("update_download", true, approval, "update_changed"),
+        ("update_check", true, json!({}), BAD_ARGS.code),
+        (
+            "update_check",
+            false,
+            json!({"url":"https://example.invalid"}),
+            BAD_ARGS.code,
+        ),
+        ("update_prepare", true, request, INVALID.code),
+        (
+            "update_prepare",
+            false,
+            json!({"dest":"unused","sha256":digest,"url":"ignored"}),
+            BAD_ARGS.code,
+        ),
+    ] {
+        let msg = json!({"seq":1,"op":op,"args":args,"confirmed":confirmed});
+        let reply = dispatch(&server, &msg.to_string()).await;
+        assert_eq!(reply["error"]["code"], code);
+    }
+}
+
+#[tokio::test]
+async fn an_offline_preview_cannot_authorize_an_online_download() {
+    let server = Server::default();
+    let plan = "a".repeat(64);
+    let mut local = Support {
+        update_plan: Some(("update_stage", plan.clone())),
+        ..Support::default()
+    };
+    let msg = json!({"op":"update_download","confirmed":true,
+        "args":{"request":{"dest":"unused","sha256":plan},"plan_id":plan}});
+    assert_eq!(
+        invoke(&server, &mut local, msg).await.unwrap_err().code,
+        "update_changed"
+    );
+    assert!(local.update_plan.is_none());
 }
 
 #[tokio::test]

@@ -17,6 +17,7 @@ async function open(approve,pendingStage,patch={}){
   const info={name:'exiaor-jlceda-mcp',version:'1.0.0',desktop:true,revision:'unknown'};
   const call=async(op,args,confirmed)=>{
     calls.push({op,args,confirmed});
+    if(['update_check','update_prepare','update_download'].includes(op))return patch.online(op,args);
     if(op==='update_status')return {...info,sha256:'b'.repeat(64)};
     if(op==='read')return {...info,...patch.server};
     const packageArgs=op==='update_stage'?args.request:args;
@@ -39,11 +40,12 @@ async function open(approve,pendingStage,patch={}){
     return {...preview,staged:true,verified_files:4,staged_manifest:packageArgs.dest+'\\update.json',...patch.stage};
   };
   let identity=null;
-  window.renderUpdate(root,()=>identity,{element,button,call,confirm:async()=>approve,notify:(...m)=>messages.push(m)});
+  window.renderUpdate(root,()=>identity,{element,button,call,confirm:async(...args)=>
+    typeof approve==='function'?approve(...args):approve,notify:(...m)=>messages.push(m)});
   assert.equal(calls.length,0);
   // The setup page can open before the initial hello completes.
-  identity=info;
-  const fields=findAll(root,n=>n.localName==='input');
+  identity={name:info.name,version:info.version,revision:info.revision};
+  const fields=findAll(root,n=>n.localName==='input' && n.id!=='update-download-dest');
   [fields[0].value,fields[1].value,fields[2].value]=['update.json','A'.repeat(64),'next'];
   const stage=named(root,'暂存到新目录');
   assert.ok(stage.disabled);
@@ -171,5 +173,110 @@ test('local identity check only covers the current console process',async()=>{
     assert.deepEqual(Object.keys(p.calls[1].args.args),[]);
     assert.match(p.root.textContent,Object.keys(server).length?/无法核实中控台进程/:/当前中控台 server\.info.*1\.0\.0/);
     assert.match(p.root.textContent,/每个外部客户端.*server\.info/);
+  }
+});
+
+const dest=require('node:path').win32.join('Z:', '示例 包', '新版本'),sha256='a'.repeat(64),plan_id='e'.repeat(64);
+function release(op,state='newer'){
+  const file=c=>({bytes:2048,sha256:c.repeat(64)});
+  const current={name:'exiaor-jlceda-mcp',version:'1.0.0',revision:'unknown',target:'x86_64-pc-windows-msvc',
+    desktop:true,staging_supported:true,...file('b')};
+  const version=state==='newer'?'1.1.0':state==='local_newer'?'0.9.9':'1.0.0';
+  const repository='https://github.com/onexs-xsi/exiaor-jlceda-mcp';
+  const candidate={schema:1,repository,name:current.name,version,revision:'1'.repeat(40),
+    target:current.target,desktop:true,program:file(state==='same_build'?'b':'d'),inventory:file('c'),notices:file('f')};
+  const check=op==='update_check',staged=op==='update_download';
+  return {current,candidate,state,operation:check?'check_release':'download_update',tag:'v'+version,
+    release_url:repository+'/releases/tag/v'+version,manifest_sha256:sha256,network_used:true,staged,
+    activated:false,candidate_executed:false,client_changed:false,...(check?{}:{destination:dest,plan_id}),
+    ...(staged?{verified:true,verified_files:4,staged_manifest:dest+'\\update.json'}:{})};
+}
+async function online(approve,mock=op=>release(op)){
+  const p=await open(approve,null,{online:mock,fresh:true});
+  const find=named(p.root,'检查 GitHub 更新'),prepare=named(p.root,'预览下载');
+  const download=named(p.root,'下载到新目录'),handoff=named(p.root,'带入离线复核');
+  const [input]=findAll(p.root,n=>n.id==='update-download-dest');
+  assert.ok(input.parentNode.hidden);
+  await find.fire();
+  assert.equal(p.calls.length,1);
+  assert.deepEqual({...p.calls[0].args},{});
+  return {...p,find,prepare,input,download,handoff};
+}
+
+test('GitHub check is manual and only a strictly newer package reveals the download form',async()=>{
+  for(const [state,label] of [['local_newer',/不提供降级/],['same_version',/摘要不同/],['same_build',/无需下载/]]){
+    const p=await online(true,op=>release(op,state));
+    assert.match(p.root.textContent,label);
+    assert.ok(p.input.parentNode.hidden && p.download.disabled);
+  }
+  for(const patch of [{state:'same_build'},{release_url:'PRIVATE'},{network_used:false},{staged:true}]){
+    const p=await online(true,op=>({...release(op),...patch}));
+    assert.ok(p.input.parentNode.hidden);
+    assert.doesNotMatch(p.root.textContent,/PRIVATE|有更高版本/);
+  }
+  const p=await online(true,()=>{throw {code:'update_unpublished',message:'PRIVATE'};});
+  assert.match(p.root.textContent,/暂无可用的正式发布包/);
+  assert.doesNotMatch(p.root.textContent,/PRIVATE/);
+});
+
+test('download uses one reviewed plan and only hands the verified new manifest to a manual offline read',async()=>{
+  let consent=false;
+  const seen=[];
+  const p=await online((title,text)=>{seen.push([title,text]);return consent;});
+  assert.ok(!p.input.parentNode.hidden);
+  p.input.value='relative';
+  await p.prepare.fire();
+  assert.equal(p.calls.length,1);
+  p.input.value=dest;
+  await p.prepare.fire();
+  assert.deepEqual({...p.calls[1].args},{dest,sha256});
+  await p.download.fire();
+  assert.equal(p.calls.length,2);
+  for(const field of [dest,sha256,'1'.repeat(40),'d'.repeat(64),'v1.1.0'])assert.ok(seen[0][1].includes(field));
+  consent=true;
+  await p.download.fire();
+  assert.deepEqual(p.calls.map(c=>c.op),['update_check','update_prepare','update_download']);
+  assert.deepEqual(p.calls.map(c=>c.confirmed===true),[false,false,true]);
+  assert.deepEqual(JSON.parse(JSON.stringify(p.calls[2].args)),{request:{dest,sha256},plan_id});
+  assert.ok(p.download.disabled && !p.handoff.parentNode.hidden);
+  assert.match(p.root.textContent,/已下载并读回四个文件/);
+  await p.handoff.fire();
+  assert.equal(p.calls.length,3);
+  assert.deepEqual(p.fields.map(f=>f.value),[dest+'\\update.json',sha256,'']);
+  await named(p.root,'只读复核整包').fire();
+  assert.equal(p.calls.at(-1).op,'update_verify');
+  assert.match(p.root.textContent,/只读复核通过/);
+});
+
+test('changing the destination during confirmation or switching verification modes revokes approval',async()=>{
+  const gate=deferred(),p=await online(()=>gate.promise);
+  p.input.value=dest;
+  await p.prepare.fire();
+  const done=p.download.fire();
+  await settle();
+  p.input.value=dest+'2';
+  gate.resolve(true);
+  await done;
+  assert.equal(p.calls.length,2);
+  assert.ok(p.download.disabled);
+  p.input.value=dest;
+  await p.prepare.fire();
+  await named(p.root,'预览升级').fire();
+  assert.ok(p.download.disabled && !p.stage.disabled);
+  await p.find.fire();
+  assert.ok(p.stage.disabled && p.download.disabled);
+});
+
+test('changed package or incomplete receipts do not enable an offline handoff',async()=>{
+  for(const [phase,patch] of [['update_prepare',{manifest_sha256:'b'.repeat(64)}],
+    ['update_prepare',{candidate:{...release('update_check').candidate,revision:'a'.repeat(40)}}],
+    ['update_download',{plan_id:'b'.repeat(64)}],['update_download',{verified_files:3}],
+    ['update_download',{staged_manifest:'PRIVATE'}],['update_download',{client_changed:true}]]){
+    const p=await online(true,op=>op===phase?{...release(op),...patch}:release(op));
+    p.input.value=dest;
+    await p.prepare.fire();
+    if(phase==='update_download')await p.download.fire();
+    assert.ok(p.download.disabled && p.handoff.parentNode.hidden);
+    assert.doesNotMatch(p.root.textContent,/PRIVATE|已下载并读回/);
   }
 });

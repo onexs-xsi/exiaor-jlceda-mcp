@@ -56,13 +56,14 @@ fn parameters<T: DeserializeOwned>(args: Value) -> Result<Parameters<T>, Problem
 #[derive(Default)]
 pub(super) struct Support {
     preview: Option<(String, String, String)>,
-    update_plan: Option<String>,
+    // Bind the intended operation before doing any network or disk work.
+    update_plan: Option<(&'static str, String)>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Stage {
-    request: crate::update::Request,
+    request: Value,
     plan_id: String,
 }
 
@@ -160,25 +161,58 @@ async fn invoke(
                 serde_json::from_value(args).map_err(|_| BAD_ARGS)?;
             CallToolResult::structured(request.check()?)
         }
-        "update_inspect" if !confirmed => {
+        "update_check" => {
             local.update_plan = None;
-            let request: crate::update::Request =
-                serde_json::from_value(args).map_err(|_| BAD_ARGS)?;
-            let result = request.check(None)?;
-            local.update_plan = result["plan_id"].as_str().map(String::from);
+            if confirmed || args != json!({}) {
+                return Err(BAD_ARGS);
+            }
+            CallToolResult::structured(crate::update::online_check()?)
+        }
+        "update_inspect" | "update_prepare" => {
+            local.update_plan = None;
+            if confirmed {
+                return Err(INVALID);
+            }
+            let result = if op == "update_prepare" {
+                serde_json::from_value::<crate::update::Download>(args)
+                    .map_err(|_| BAD_ARGS)?
+                    .check(None)?
+            } else {
+                serde_json::from_value::<crate::update::Request>(args)
+                    .map_err(|_| BAD_ARGS)?
+                    .check(None)?
+            };
+            let next = if op == "update_prepare" {
+                "update_download"
+            } else {
+                "update_stage"
+            };
+            local.update_plan = result["plan_id"].as_str().map(|id| (next, id.into()));
             CallToolResult::structured(result)
         }
-        "update_stage" if !confirmed => return Err(UNCONFIRMED),
-        "update_stage" => {
+        "update_stage" | "update_download" if !confirmed => return Err(UNCONFIRMED),
+        "update_stage" | "update_download" => {
             let previous = local.update_plan.take();
             let Stage { request, plan_id } = serde_json::from_value(args).map_err(|_| BAD_ARGS)?;
-            if previous.as_deref() != Some(&plan_id) {
+            if previous.as_ref().map(|(action, id)| (*action, id)) != Some((op.as_str(), &plan_id))
+            {
                 return Err(Problem {
                     code: "update_changed",
                     message: "Review this package in the current console before staging.",
                 });
             }
-            CallToolResult::structured(request.check(Some(&plan_id))?)
+            // Both sources bind the request, operation and reviewed bytes
+            // into the plan. No download or publication accepts a stale plan.
+            let result = if op == "update_download" {
+                serde_json::from_value::<crate::update::Download>(request)
+                    .map_err(|_| BAD_ARGS)?
+                    .check(Some(&plan_id))?
+            } else {
+                serde_json::from_value::<crate::update::Request>(request)
+                    .map_err(|_| BAD_ARGS)?
+                    .check(Some(&plan_id))?
+            };
+            CallToolResult::structured(result)
         }
         "support_probe" | "support_history" | "support_preview" | "support_resume"
         | "support_clear" | "support_send" => {

@@ -201,7 +201,7 @@
   function go(id,initial={}) {
     const entry=nav.find(x=>x[0]===id);
     if (!entry||dialog.open) return;
-    if ([...pending.values()].some(p=>['write','support_clear','support_send','update_stage'].includes(p.op))) {window.consoleBusy();return;}
+    if ([...pending.values()].some(p=>['write','support_clear','support_send','update_stage','update_download'].includes(p.op))) {window.consoleBusy();return;}
     ++requestId;
     screen=id;
     $('nav [aria-current]')?.removeAttribute('aria-current');
