@@ -1,5 +1,5 @@
-//! The trusted digest covers the complete local manifest. Only fixed member
-//! names are accepted. No member name, path or URL is resolved from package data.
+//! A manifest with a pinned digest. Local and online sources supply bytes
+//! only for fixed names. Never resolve a path or URL from a package.
 use std::{fs, io::Read, path::Path};
 
 use serde::{Deserialize, Serialize};
@@ -15,10 +15,11 @@ use crate::{
 };
 
 pub(super) const MAX_PROGRAM: u64 = 256 * 1024 * 1024;
+pub(super) const MAX_MANIFEST: u64 = 16 * 1024;
 pub(super) const MANIFEST: &str = "update.json";
-const EXE: &str = "exiaor-jlceda-mcp.exe";
-const NOTICES: &str = "THIRD-PARTY-NOTICES.txt";
-const INVENTORY: &str = "THIRD-PARTY-COMPONENTS.json";
+pub(super) const EXE: &str = "exiaor-jlceda-mcp.exe";
+pub(super) const NOTICES: &str = "THIRD-PARTY-NOTICES.txt";
+pub(super) const INVENTORY: &str = "THIRD-PARTY-COMPONENTS.json";
 const INPUT: Problem = Problem {
     code: "invalid_update_file",
     message: "Use bounded, regular local files in a plain directory. Keep all package members together. Verify requires exactly the four package files.",
@@ -31,11 +32,11 @@ pub(super) const INCOMPATIBLE: Problem = Problem {
     code: "incompatible_update",
     message: "This package must be a Windows x64 MSVC build with the same desktop feature as this program.",
 };
-const MISMATCH: Problem = Problem {
+pub(super) const MISMATCH: Problem = Problem {
     code: "update_digest_mismatch",
     message: "A size or SHA-256 differs. Check the manifest digest against an independent trusted source.",
 };
-const VERSION_ORDER: Problem = Problem {
+pub(super) const VERSION_ORDER: Problem = Problem {
     code: "update_not_newer",
     message: "Only a strictly higher numeric release version with a different executable can be staged.",
 };
@@ -69,7 +70,7 @@ pub(super) fn hex(s: &str, len: usize) -> bool {
             .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
 
-fn version(s: &str) -> Result<[u32; 3], Problem> {
+pub(super) fn version(s: &str) -> Result<[u32; 3], Problem> {
     let mut parts = s.split('.');
     let mut v = [0; 3];
     for value in &mut v {
@@ -115,11 +116,14 @@ struct FileEntry {
 }
 
 impl FileEntry {
-    fn load(&self, path: &Path, limit: u64) -> Result<Vec<u8>, Problem> {
+    fn check(&self, limit: u64) -> Result<(), Problem> {
         if !hex(&self.sha256, 64) || !(1..=limit).contains(&self.bytes) {
             return Err(INVALID);
         }
-        let data = read(path, limit)?;
+        Ok(())
+    }
+
+    fn verify(&self, data: Vec<u8>) -> Result<Vec<u8>, Problem> {
         if self.bytes != data.len() as u64 || self.sha256 != outputs::sha256(&data) {
             return Err(MISMATCH);
         }
@@ -142,17 +146,20 @@ struct Manifest {
     notices: FileEntry,
 }
 
-pub(super) struct Package {
+const MAX_NOTICES: u64 = 16 * 1024 * 1024;
+const MAX_INVENTORY: u64 = 8 * 1024 * 1024;
+
+/// Keep the exact digest-checked bytes alongside the decoded declaration.
+pub(super) struct Declaration {
     manifest: Manifest,
-    files: [(&'static str, Vec<u8>); 4],
+    raw: Vec<u8>,
 }
 
-impl Package {
-    pub(super) fn load(path: &Path, trusted: &str, current: &Value) -> Result<Self, Problem> {
-        if path.file_name() != Some(MANIFEST.as_ref()) || !hex(trusted, 64) {
+impl Declaration {
+    pub(super) fn parse(raw: Vec<u8>, trusted: &str, current: &Value) -> Result<Self, Problem> {
+        if raw.is_empty() || raw.len() as u64 > MAX_MANIFEST || !hex(trusted, 64) {
             return Err(INVALID);
         }
-        let raw = read(path, 16 * 1024)?;
         if outputs::sha256(&raw) != trusted {
             return Err(MISMATCH);
         }
@@ -169,15 +176,45 @@ impl Package {
         if manifest.target != TARGET || current["desktop"] != manifest.desktop {
             return Err(INCOMPATIBLE);
         }
-        if version(&manifest.version)? <= version(VERSION)?
-            || current["sha256"] == manifest.program.sha256
+        version(&manifest.version)?;
+        manifest.inventory.check(MAX_INVENTORY)?;
+        manifest.notices.check(MAX_NOTICES)?;
+        manifest.program.check(MAX_PROGRAM)?;
+        Ok(Self { manifest, raw })
+    }
+
+    pub(super) fn summary(&self) -> Value {
+        json!(&self.manifest)
+    }
+
+    pub(super) fn members(&self) -> [(&'static str, u64, &str); 3] {
+        let m = &self.manifest;
+        [
+            (EXE, m.program.bytes, &m.program.sha256),
+            (INVENTORY, m.inventory.bytes, &m.inventory.sha256),
+            (NOTICES, m.notices.bytes, &m.notices.sha256),
+        ]
+    }
+
+    pub(super) fn require_newer(&self, current: &Value) -> Result<(), Problem> {
+        if version(&self.manifest.version)? <= version(VERSION)?
+            || current["sha256"] == self.manifest.program.sha256
         {
             return Err(VERSION_ORDER);
         }
-        let base = path.parent().ok_or(INPUT)?;
+        Ok(())
+    }
+
+    pub(super) fn fetch(
+        self,
+        current: &Value,
+        mut fetch: impl FnMut(&str, u64) -> Result<Vec<u8>, Problem>,
+    ) -> Result<Package, Problem> {
+        self.require_newer(current)?;
+        let Self { manifest, raw } = self;
         let inventory = manifest
             .inventory
-            .load(&base.join(INVENTORY), 8 * 1024 * 1024)?;
+            .verify(fetch(INVENTORY, MAX_INVENTORY)?)?;
         let report = json_input::parse(&inventory).ok_or(INVALID)?;
         let app = &report["application"];
         if report["format_version"] != 1
@@ -191,9 +228,7 @@ impl Package {
         {
             return Err(INVALID);
         }
-        let notices = manifest
-            .notices
-            .load(&base.join(NOTICES), 16 * 1024 * 1024)?;
+        let notices = manifest.notices.verify(fetch(NOTICES, MAX_NOTICES)?)?;
         let notice = std::str::from_utf8(&notices).map_err(|_| INVALID)?;
         if !notice
             .lines()
@@ -202,11 +237,11 @@ impl Package {
         {
             return Err(INVALID);
         }
-        let program = manifest.program.load(&base.join(EXE), MAX_PROGRAM)?;
+        let program = manifest.program.verify(fetch(EXE, MAX_PROGRAM)?)?;
         if !executable(&program) {
             return Err(INCOMPATIBLE);
         }
-        Ok(Self {
+        Ok(Package {
             manifest,
             files: [
                 (NOTICES, notices),
@@ -216,7 +251,22 @@ impl Package {
             ],
         })
     }
+}
 
+pub(super) struct Package {
+    manifest: Manifest,
+    files: [(&'static str, Vec<u8>); 4],
+}
+
+impl Package {
+    pub(super) fn load(path: &Path, trusted: &str, current: &Value) -> Result<Self, Problem> {
+        if path.file_name() != Some(MANIFEST.as_ref()) || !hex(trusted, 64) {
+            return Err(INVALID);
+        }
+        let base = path.parent().ok_or(INPUT)?;
+        Declaration::parse(read(path, MAX_MANIFEST)?, trusted, current)?
+            .fetch(current, |name, limit| read(&base.join(name), limit))
+    }
     pub(super) fn summary(&self) -> Value {
         json!(&self.manifest)
     }

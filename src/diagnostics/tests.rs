@@ -84,6 +84,7 @@ fn feature_entry_modules_have_reviewed_diagnostic_groups() {
     // Use only build-time text in tests, never discover paths while reporting.
     for (dir, declarations) in [
         ("src", include_str!("../main.rs")),
+        ("src/update", include_str!("../update.rs")),
         ("src/edit", include_str!("../edit.rs")),
         ("src/parts", include_str!("../parts.rs")),
         (

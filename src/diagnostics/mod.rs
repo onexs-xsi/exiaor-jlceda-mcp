@@ -124,7 +124,8 @@ fn classify(file: &str, line: u32) -> (Module, u16) {
     use Module::*;
     let file = file.replace('\\', "/");
     let module = match file.strip_prefix("src/").unwrap_or_default() {
-        "main.rs" | "build_info.rs" | "update.rs" | "update/bundle.rs" => Main,
+        "main.rs" | "build_info.rs" | "update.rs" | "update/bundle.rs" | "update/online.rs"
+        | "update/github.rs" => Main,
         "terminal.rs"
         | "terminals.rs"
         | "terminal/batch.rs"

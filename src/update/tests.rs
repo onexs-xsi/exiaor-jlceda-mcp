@@ -1,18 +1,18 @@
 use super::*;
 use crate::outputs::sha256;
 
-struct Fixture {
-    root: tempfile::TempDir,
-    data: Value,
+pub(super) struct Fixture {
+    pub(super) root: tempfile::TempDir,
+    pub(super) data: Value,
 }
 
-fn current() -> Value {
+pub(super) fn current() -> Value {
     json!({"version":VERSION,"desktop":true,"sha256":"7".repeat(64),"revision":"unknown"})
 }
 
 impl Fixture {
     // A fabricated header and empty sections. This fixture is never executed.
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let mut pe = vec![0; 512];
         pe[..2].copy_from_slice(b"MZ");
@@ -34,7 +34,7 @@ impl Fixture {
             "notices":member("THIRD-PARTY-NOTICES.txt",notice.as_bytes())});
         Self { root, data }
     }
-    fn request(&self) -> Request {
+    pub(super) fn request(&self) -> Request {
         let manifest = self.root.path().join("update.json");
         let raw = self.data.to_string();
         fs::write(&manifest, &raw).unwrap();

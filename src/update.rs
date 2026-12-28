@@ -1,6 +1,9 @@
-//! Offline package inspection and side-by-side staging. Never start the
-//! candidate, modify a client or replace the executable running this command.
+//! Explicit online checks and offline package inspection. Neither path
+//! executes a candidate, edits a client or replaces a running program.
 mod bundle;
+mod github;
+mod online;
+pub(crate) use online::{Download, check as online_check};
 #[cfg(test)]
 mod tests;
 
@@ -29,7 +32,7 @@ const SUPPORTED: bool = cfg!(all(
 ));
 const USAGE: Problem = Problem {
     code: "invalid_arguments",
-    message: "Use update status, inspect, stage or verify. See --help for the required paths and hashes.",
+    message: "Use update status, check, prepare, download, inspect, stage or verify. See --help for arguments.",
 };
 const STALE: Problem = Problem {
     code: "update_changed",
@@ -42,8 +45,18 @@ const PARTIAL: Problem = Problem {
 
 pub(crate) fn help() {
     println!("
-Offline update preparation (no network, installation, client edits or launches):
+Local program identity (no network):
   {NAME} update status
+
+GitHub release updates (explicit network access, Windows x64 desktop):
+  {NAME} update check
+  {NAME} update prepare --sha256 <manifest digest> --dest <new directory>
+  {NAME} update download --sha256 <manifest digest> --dest <new directory> --expect-plan <plan_id>
+Check and prepare read the latest release, tag and manifest of this repository.
+Download rechecks the plan and saves exactly four verified files in a new
+directory. No credentials, editor data or local paths are sent to GitHub.
+
+Offline update preparation (no network, client edits or launches):
   {NAME} update inspect --manifest <absolute update.json> --sha256 <trusted manifest digest> --dest <new directory>
   {NAME} update stage --manifest <absolute update.json> --sha256 <trusted manifest digest> --dest <new directory> --expect-plan <plan_id>
   {NAME} update verify --manifest <absolute staged update.json> --sha256 <trusted manifest digest>
@@ -138,41 +151,63 @@ impl Request {
         if id != digest {
             return Err(STALE);
         }
-        if !local_path(destination)
-            || !local_path(&dest)
-            || local::destination(destination)? != dest
-        {
-            return Err(STALE);
-        }
-        // Do not clean up on failure. Another writer could own a competing file.
-        fs::create_dir(&dest).map_err(|err| {
-            if err.kind() == io::ErrorKind::AlreadyExists {
-                outputs::EXISTS
-            } else {
-                outputs::INVALID_PATH
-            }
-        })?;
-        package.publish(&dest).map_err(|_| PARTIAL)?;
-        // Reopen by the path returned to the user. Never report a successful
-        // stage if that path stopped naming the reserved directory.
-        let manifest = destination.join(bundle::MANIFEST);
-        if !local_path(&manifest)
-            || local::checked_leaf(&manifest).map_err(|_| PARTIAL)? != dest.join(bundle::MANIFEST)
-        {
-            return Err(PARTIAL);
-        }
-        let (_, count) =
-            bundle::Package::verify(&manifest, &self.sha256, &current).map_err(|_| PARTIAL)?;
-        review["staged"] = json!(true);
-        review["verified_files"] = json!(count);
-        review["staged_manifest"] = json!(manifest);
-        Ok(review)
+        stage(package, review, &dest, destination, &self.sha256, &current)
     }
+}
+
+// Only this shared path may reserve a directory, publish an executable or
+// report a successful stage. The same disk audit applies to either source.
+fn stage(
+    package: bundle::Package,
+    mut review: Value,
+    dest: &Path,
+    destination: &Path,
+    digest: &str,
+    current: &Value,
+) -> Outcome {
+    if !local_path(destination) || !local_path(dest) || local::destination(destination)? != dest {
+        return Err(STALE);
+    }
+    // Do not clean up on failure. Another writer could own a competing file.
+    fs::create_dir(dest).map_err(|err| {
+        if err.kind() == io::ErrorKind::AlreadyExists {
+            outputs::EXISTS
+        } else {
+            outputs::INVALID_PATH
+        }
+    })?;
+    package.publish(dest).map_err(|_| PARTIAL)?;
+    // Reopen by the path returned to the user. Never report a successful
+    // stage if that path stopped naming the reserved directory.
+    let manifest = destination.join(bundle::MANIFEST);
+    if !local_path(&manifest)
+        || local::checked_leaf(&manifest).map_err(|_| PARTIAL)? != dest.join(bundle::MANIFEST)
+    {
+        return Err(PARTIAL);
+    }
+    let (_, count) = bundle::Package::verify(&manifest, digest, current).map_err(|_| PARTIAL)?;
+    review["staged"] = json!(true);
+    review["verified_files"] = json!(count);
+    review["staged_manifest"] = json!(manifest);
+    Ok(review)
 }
 
 fn execute(options: &[&str]) -> Outcome {
     match options {
         ["status"] => status(),
+        ["check"] => online_check(),
+        [op, "--sha256", sha256, "--dest", dest, rest @ ..] if bundle::hex(sha256, 64) => {
+            let expected = match (*op, rest) {
+                ("prepare", []) => None,
+                ("download", ["--expect-plan", id]) if bundle::hex(id, 64) => Some(*id),
+                _ => return Err(USAGE),
+            };
+            Download {
+                sha256: (*sha256).into(),
+                dest: (*dest).into(),
+            }
+            .check(expected)
+        }
         ["verify", "--manifest", manifest, "--sha256", sha256] => Verify {
             manifest: (*manifest).into(),
             sha256: (*sha256).into(),
