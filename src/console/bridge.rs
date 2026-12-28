@@ -154,7 +154,7 @@ async fn invoke(
     } = serde_json::from_value(envelope).map_err(|_| INVALID)?;
     let args = Value::Object(args);
     Ok(match op.as_str() {
-        "desktop_status" | "desktop_switch" | "plugin_pair" | "plugin_allow"
+        "desktop_status" | "desktop_switch" | "plugin_pair" | "plugin_allow" | "plugin_cancel"
         | "plugin_disconnect" => {
             if op != "desktop_status" && !confirmed {
                 return Err(UNCONFIRMED);

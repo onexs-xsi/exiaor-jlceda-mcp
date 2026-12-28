@@ -39,6 +39,8 @@ async fn plugin_session_is_exclusive_and_requires_approval() {
         let result = call(&server, &mut app, "read", read, false).await;
         assert_eq!(result["data"]["snapshot_id"], id);
         assert_eq!(result["data"]["items"][0]["designator"], "U7");
+        assert_eq!(result["data"]["documents"].as_array().unwrap().len(), 2);
+        assert_eq!(result["data"]["total"], 2);
         return;
     }
     let temp = tempfile::tempdir().unwrap();
@@ -158,7 +160,7 @@ async fn plugin_session_is_exclusive_and_requires_approval() {
         );
         assert_eq!(
             call(&server, &mut another, "find", find, false).await["data"]["total"],
-            3
+            6
         );
         let assess = call(
             &server,
@@ -169,6 +171,105 @@ async fn plugin_session_is_exclusive_and_requires_approval() {
         )
         .await;
         assert_eq!(assess["data"]["items"][0]["issue"], "empty_footprint");
+        // A second admission is explicit. Until it is approved, even a reader
+        // with access to the current set sees only the original board.
+        let pair_more = json!({"generation":1,"append_to":id});
+        let started = call(&server, &mut app, "plugin_pair", pair_more.clone(), true).await;
+        assert_eq!(started["data"]["phase"], "pairing");
+        assert_eq!(started["data"]["approved_id"], id);
+        let stop = call(&server, &mut app, "plugin_cancel", version.clone(), true).await;
+        assert_eq!(stop["data"]["snapshot_id"], id);
+        for (project, document) in [
+            ("unrelated", "sheet"),
+            ("demo", "board"),
+            ("demo", "discard"),
+            ("demo", "sheet"),
+        ] {
+            let started = call(&server, &mut app, "plugin_pair", pair_more.clone(), true).await;
+            let (port, code) = started["data"]["code"]
+                .as_str()
+                .unwrap()
+                .split_once('-')
+                .unwrap();
+            let port = port.parse().unwrap();
+            assert!(post(port, "pair", json!({"prefix":&code[..16]})).contains(&code[16..]));
+            let next = json!({"code":code,"snapshot":{"protocol":1,
+                "project":{"id":project,"name":"Local sample"},
+                "document":{"id":document,"name":"Sheet","kind":"schematic"},
+                "components":[{"id":"u","designator":"U7","footprint":"QFP"}],
+                "component_check":"stable","objects":[{"id":"w","kind":"wire","net":"SDA"}],
+                "unavailable":["netport"]}});
+            assert!(post(port, "snapshot", next).contains("200 OK"));
+            let state = call(&server, &mut app, "desktop_status", json!({}), false).await;
+            assert_eq!(state["data"]["documents"].as_array().unwrap().len(), 1);
+            assert_eq!(state["data"]["approved_id"], id);
+            let prior = call(&server, &mut another, "read", overview.clone(), false).await;
+            assert_eq!(prior["data"]["snapshot_id"], id);
+            assert_eq!(prior["data"]["document"]["id"], "board");
+            if project != "demo" || document == "board" {
+                assert_eq!(state["data"]["phase"], "ready");
+                assert!(state["data"]["problem"].is_string());
+                continue;
+            }
+            assert_eq!(state["data"]["phase"], "pending");
+            assert_eq!(state["data"]["object_count"], 1);
+            if document == "discard" {
+                let kept = call(&server, &mut app, "plugin_cancel", version.clone(), true).await;
+                assert_eq!(kept["data"]["snapshot_id"], id);
+                continue;
+            }
+            let approved = call(
+                &server,
+                &mut app,
+                "plugin_allow",
+                json!({"snapshot_id":state["data"]["snapshot_id"]}),
+                true,
+            )
+            .await;
+            assert_eq!(approved["data"]["phase"], "ready");
+            assert_eq!(approved["data"]["documents"].as_array().unwrap().len(), 2);
+            assert_ne!(approved["data"]["snapshot_id"], id);
+        }
+        let stale = call(
+            &server,
+            &mut another,
+            "read",
+            json!({"id":"plugin.search","args":{"query":"SDA","snapshot_id":id,"offset":1}}),
+            false,
+        )
+        .await;
+        assert_eq!(stale["error"]["code"], "stale_snapshot");
+        assert_eq!(
+            call(&server, &mut app, "plugin_pair", pair_more, true).await["ok"],
+            false
+        );
+        let grant = call(&server, &mut another, "read", overview.clone(), false).await;
+        let id = grant["data"]["snapshot_id"].as_str().unwrap();
+        for (action, args, total) in [
+            ("plugin.bom", json!({"query":"U7"}), 2),
+            (
+                "plugin.nets",
+                json!({"query":"sda","document_id":"sheet"}),
+                1,
+            ),
+            (
+                "plugin.search",
+                json!({"query":"SDA","field":"net","exact":true}),
+                2,
+            ),
+            ("plugin.compare", json!({"pcb_id":"board"}), 1),
+        ] {
+            let r = call(
+                &server,
+                &mut another,
+                "read",
+                json!({"id":action,"args":args}),
+                false,
+            )
+            .await;
+            assert_eq!(r["data"]["snapshot_id"], id, "{action}: {r}");
+            assert_eq!(r["data"]["total"], total, "{action}: {r}");
+        }
         let child = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",

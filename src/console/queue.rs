@@ -98,7 +98,8 @@ impl Class {
         match packet["op"].as_str() {
             Some(
                 "write" | "support_clear" | "support_send" | "update_stage" | "update_download"
-                | "desktop_switch" | "plugin_pair" | "plugin_allow" | "plugin_disconnect",
+                | "desktop_switch" | "plugin_pair" | "plugin_allow" | "plugin_cancel"
+                | "plugin_disconnect",
             ) => Self::Write,
             Some("find" | "schema") => Self::Independent,
             Some("read") => {

@@ -173,7 +173,10 @@ impl ReceiverTask {
                             response(
                                 &mut socket,
                                 "200 OK",
-                                &format!(r#"{{"proof":"{}"}}"#, &secret[16..]),
+                                &format!(
+                                    r#"{{"proof":"{}","expires_at":{expires_at}}}"#,
+                                    &secret[16..]
+                                ),
                             );
                             continue;
                         }

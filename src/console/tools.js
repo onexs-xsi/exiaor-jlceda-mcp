@@ -11,7 +11,8 @@
 
   // 文字只用于展示。执行入口、参数结构和操作类型以服务返回为准。
   const titles = {
-    'plugin.overview':'只读快照概况','plugin.search':'检索快照器件与引脚','plugin.assess':'评估快照字段完整性',
+    'plugin.overview':'只读快照概况','plugin.search':'检索快照器件与图元','plugin.assess':'评估快照字段完整性',
+    'plugin.bom':'按图汇总快照器件','plugin.nets':'按图汇总网络名称','plugin.compare':'跨图核对位号与封装',
     'pcb.route_bundle':'总线路径试排',
     'pcb.route_pair':'核对双线长度与间距', 'pcb.route_group':'多网络路径试排', 'pcb.route_pads':'按焊盘生成走线草稿', 'pcb.route':'核对手动布线路径', 'pcb.placement':'核对摆件清单',
     'pcb.arrange':'对齐、等距或矩阵摆件',
@@ -150,6 +151,7 @@
     project: '工程名称', project_id: '工程标识', page_id: '图页标识', pcb_id: 'PCB 标识',
     schematic_id: '原理图标识', path: '工程路径', other_path: '比较工程路径',
     document_id: '文档标识', snapshot_id:'快照标识', record_id: '记录标识', record_type: '记录类型',
+    field:'检索字段', exact:'完整匹配', include_matches:'包含匹配项',
     view: '视图', offset: '跳过条数', limit: '返回条数', query: '关键词', kind: '类型',
     request: '预览请求', plan_id: '计划标识', save: '同时保存文档', output: '输出文件',
     output_dir: '新输出目录', change: '变更内容', edit: '编辑内容', format: '格式',

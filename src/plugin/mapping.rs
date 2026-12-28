@@ -1,6 +1,6 @@
 //! Windows page-file backed snapshot. No project data is serialized to a
 //! project directory, port, registry key, or persistent state file.
-use super::{Problem, Snapshot, UNAVAILABLE};
+use super::{Page, Problem, UNAVAILABLE};
 #[cfg(feature = "desktop")]
 use crate::desktop::{self, IO};
 use crate::state::storage;
@@ -32,7 +32,7 @@ fn name(s: &str) -> Result<Vec<u16>, Problem> {
         .collect())
 }
 
-const MAX: usize = 4 * 1024 * 1024;
+pub(super) const MAX: usize = 16 * 1024 * 1024;
 const RECORD: &str = "snapshot.json";
 
 #[cfg(feature = "desktop")]
@@ -41,7 +41,7 @@ pub(super) fn publish(
     generation: u64,
     at: u64,
     id: &str,
-    data: &Snapshot,
+    data: &[&Page],
 ) -> Result<OwnedHandle, Problem> {
     let bytes = serde_json::to_vec(data).map_err(|_| IO)?;
     if bytes.is_empty() || bytes.len() > MAX {
@@ -118,7 +118,7 @@ pub(super) fn available(dir: &Path, generation: u64) -> bool {
     }
 }
 
-pub(super) fn read(dir: &Path, generation: u64) -> Result<(Snapshot, u64, String), Problem> {
+pub(super) fn read(dir: &Path, generation: u64) -> Result<(Vec<Page>, u64, String), Problem> {
     let d = descriptor(dir, generation)?;
     let wide = name(&d.name)?;
     let mut bytes = vec![0u8; d.length];
@@ -140,9 +140,19 @@ pub(super) fn read(dir: &Path, generation: u64) -> Result<(Snapshot, u64, String
     if crate::outputs::sha256(&bytes) != d.sha256 {
         return Err(UNAVAILABLE);
     }
-    let snapshot: Snapshot = serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE)?;
-    snapshot.validate()?;
-    Ok((snapshot, d.captured_at, d.id))
+    let pages: Vec<Page> = serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE)?;
+    if pages
+        .last()
+        .is_none_or(|page| page.captured_at != d.captured_at)
+        || descriptor(dir, generation)?.id != d.id
+    {
+        return Err(UNAVAILABLE);
+    }
+    for (i, page) in pages.iter().enumerate() {
+        page.data.validate()?;
+        super::check_append(&pages[..i], &page.data)?;
+    }
+    Ok((pages, d.captured_at, d.id))
 }
 
 #[cfg(feature = "desktop")]
