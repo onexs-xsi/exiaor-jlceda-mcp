@@ -1,20 +1,24 @@
 //! A local preview is the only input to an explicit one-shot submission.
-//! No client-supplied JSON, destination, headers or file can be forwarded.
+//! Manual forms are validated locally. No caller-supplied report envelope,
+//! destination, headers or file can be forwarded.
+mod defect;
 #[cfg(windows)]
 mod windows;
 
 use std::{io::Read, process::ExitCode};
 
 use crate::outputs::sha256 as digest;
+pub(crate) use defect::Defect;
 use serde_json::{Value, json};
 
 use crate::{NAME, catalog::Problem, diagnostics};
 
 const DESTINATION: &str = "https://exiaor.onexs.xyz/api/v1/jlceda/reports";
 const RECEIPT_LIMIT: usize = 512;
+const BODY_LIMIT: usize = 2048;
 const INVALID: Problem = Problem {
     code: "invalid_diagnostic_request",
-    message: "Use probe or a listed panic-1 through panic-8. Sending requires the report ID and full SHA-256 of that preview.",
+    message: "Use probe, a listed panic-1 through panic-8, or defect --stdin. Sending requires the report ID and full SHA-256 of that preview.",
 };
 const CHANGED: Problem = Problem {
     code: "diagnostic_changed",
@@ -61,13 +65,17 @@ fn report_probe() -> Value {
     value
 }
 
-pub(crate) fn preview(target: &str) -> Result<Value, Problem> {
+fn fresh_id() -> Result<String, Problem> {
     let mut nonce = [0u8; 16];
     getrandom::fill(&mut nonce).map_err(|_| Problem {
         code: "receipt_unavailable",
         message: "Could not create a fresh report ID. Nothing was sent.",
     })?;
-    let id = format!("{:032x}", u128::from_be_bytes(nonce));
+    Ok(format!("{:032x}", u128::from_be_bytes(nonce)))
+}
+
+pub(crate) fn preview(target: &str) -> Result<Value, Problem> {
+    let id = fresh_id()?;
     let body = if target == "probe" {
         payload("probe", &id, &report_probe())
     } else {
@@ -147,7 +155,7 @@ fn matching_bytes(
 ) -> Result<Vec<u8>, Problem> {
     for data in observations {
         let bytes = payload(kind, id, data).to_string().into_bytes();
-        if bytes.len() <= 2048 && digest(&bytes) == expected {
+        if bytes.len() <= BODY_LIMIT && digest(&bytes) == expected {
             return Ok(bytes);
         }
     }
@@ -181,14 +189,17 @@ fn acknowledgement(status: u32, id: &str) -> Result<Value, Problem> {
 }
 
 pub(crate) fn send(target: &str, id: &str, expected: &str) -> Result<Value, Problem> {
-    let bytes = checked(target, id, expected)?;
+    submit(id, checked(target, id, expected)?)
+}
+
+fn submit(id: &str, bytes: Vec<u8>) -> Result<Value, Problem> {
     #[cfg(windows)]
     {
         acknowledgement(windows::post(&bytes).ok_or(TRANSPORT)?, id)
     }
     #[cfg(not(windows))]
     {
-        let _ = bytes;
+        let _ = (id, bytes);
         Err(Problem {
             code: "report_unsupported",
             message: "Sending requires Windows. Local diagnostics are still available.",
@@ -202,7 +213,17 @@ pub(crate) fn run(args: &[&str]) -> ExitCode {
         ["history"] => Ok(diagnostics::history()),
         ["clear", "--confirm"] => Ok(diagnostics::clear()),
         ["preview", target] => preview(target),
+        ["preview", "defect", "--stdin"] => Defect::stdin().and_then(|draft| draft.preview()),
         ["resume", "--stdin"] => resume_stdin(),
+        [
+            "send",
+            "defect",
+            "--stdin",
+            "--report-id",
+            id,
+            "--confirm-sha256",
+            expected,
+        ] => Defect::stdin().and_then(|draft| draft.send(id, expected)),
         [
             "send",
             target,
@@ -240,13 +261,23 @@ pub(crate) fn help() {
         "
   {NAME} diagnostics probe | history | clear --confirm
   {NAME} diagnostics preview <probe|panic-N>
+  {NAME} diagnostics preview defect --stdin
   {NAME} diagnostics resume --stdin
   {NAME} diagnostics send <probe|panic-N> --report-id <id> --confirm-sha256 <sha256>
+  {NAME} diagnostics send defect --stdin --report-id <id> --confirm-sha256 <sha256>
 
 diagnostics  Local technical snapshot or up to 8 Rust panics from the last 14 days.
-             Resume locally with JSON containing only target, report_id and sha256.
+             Resume probe or panic locally with JSON containing only target, report_id and sha256.
              N is 1-based in history. Only send contacts {DESTINATION}.
-             Review its JSON first. One report, Windows only, 90-day retention."
+             Review its JSON first. One report, Windows only, 90-day retention.
+defect       Provide the same JSON form on stdin for preview and send. No draft is saved.
+             Supply all eight fields as strings.
+             channel (cli/plugin/file/general), module, title (1-80), steps (0-480),
+             expected (0-240), actual (1-480), client_version (3-4 numeric parts
+             or empty), related (report ID or empty).
+             Choose module from main, terminal, mcp, console, catalog, editor, schematic, pcb,
+             project, parts, file, state, diagnostics, other. Omit private information.
+             The report data including build metadata must fit in 1500 UTF-8 bytes."
     );
 }
 

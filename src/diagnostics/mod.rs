@@ -293,6 +293,7 @@ fn classify(file: &str, line: u32) -> (Module, u16) {
         | "diagnostics/storage.rs"
         | "diagnostics/windows.rs"
         | "support.rs"
+        | "support/defect.rs"
         | "support/windows.rs" => Diagnostics,
         _ => return (Other, 0),
     };

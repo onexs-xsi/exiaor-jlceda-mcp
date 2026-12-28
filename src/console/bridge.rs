@@ -60,9 +60,18 @@ fn parameters<T: DeserializeOwned>(args: Value) -> Result<Parameters<T>, Problem
 #[derive(Default)]
 pub(super) struct Support {
     desktop: crate::plugin::Console,
-    preview: Option<(String, String, String)>,
+    preview: Option<Selection>,
     // Bind the intended operation before doing any network or disk work.
     update_plan: Option<(&'static str, String)>,
+}
+
+// A manual draft exists only while its exact approval is still selectable.
+// Neither the transport nor the approval IPC accepts replacement report data.
+struct Selection {
+    target: String,
+    id: String,
+    sha: String,
+    draft: Option<support::Defect>,
 }
 
 #[derive(Deserialize)]
@@ -73,10 +82,26 @@ struct Stage {
 }
 
 impl Support {
+    fn finish_report(
+        &mut self,
+        selected: Selection,
+        result: Result<Value, Problem>,
+    ) -> Result<Value, Problem> {
+        if result.as_ref().is_err_and(|e| {
+            matches!(
+                e.code,
+                "report_unconfirmed" | "report_throttled" | "receiver_unavailable"
+            )
+        }) {
+            self.preview = Some(selected);
+        }
+        result
+    }
+
     fn request(&mut self, op: &str, args: Value, confirmed: bool) -> Result<Value, Problem> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
-        struct Select {
+        struct Target {
             target: String,
         }
         #[derive(Deserialize)]
@@ -102,40 +127,47 @@ impl Support {
             "support_probe" if args == json!({}) => Ok(diagnostics::probe()),
             "support_history" if args == json!({}) => Ok(diagnostics::history()),
             "support_clear" if args == json!({}) => Ok(diagnostics::clear()),
-            "support_preview" | "support_resume" => {
-                let result = if op == "support_resume" {
+            "support_discard" if args == json!({}) => Ok(json!({"status":"discarded"})),
+            "support_preview" | "support_resume" | "support_defect" => {
+                let mut draft = None;
+                let result = if op == "support_defect" {
+                    let form = support::Defect::new(args)?;
+                    let report = form.preview()?;
+                    draft = Some(form);
+                    report
+                } else if op == "support_resume" {
                     let Resume { receipt } = serde_json::from_value(args).map_err(|_| BAD_ARGS)?;
                     support::resume(receipt.as_bytes())?
                 } else {
-                    let Select { target } = serde_json::from_value(args).map_err(|_| BAD_ARGS)?;
+                    let Target { target } = serde_json::from_value(args).map_err(|_| BAD_ARGS)?;
                     support::preview(&target)?
                 };
                 let target = result["target"].as_str().ok_or(INVALID)?;
                 let id = result["report_id"].as_str().ok_or(INVALID)?;
                 let sha = result["sha256"].as_str().ok_or(INVALID)?;
-                self.preview = Some((target.to_owned(), id.to_owned(), sha.to_owned()));
+                self.preview = Some(Selection {
+                    target: target.to_owned(),
+                    id: id.to_owned(),
+                    sha: sha.to_owned(),
+                    draft,
+                });
                 Ok(result)
             }
             "support_send" => {
                 let approval: Approval = serde_json::from_value(args).map_err(|_| BAD_ARGS)?;
-                let (target, id, sha) = previous
-                    .filter(|(_, id, sha)| *id == approval.report_id && *sha == approval.sha256)
+                let selected = previous
+                    .filter(|s| s.id == approval.report_id && s.sha == approval.sha256)
                     .ok_or(Problem {
                         code: "diagnostic_changed",
                         message: "Review the current report again. Nothing was sent.",
                     })?;
                 // The native sender reconstructs the report and checks the
                 // digest again. A retry still requires a fresh confirmation.
-                let result = support::send(&target, &id, &sha);
-                if result.as_ref().is_err_and(|e| {
-                    matches!(
-                        e.code,
-                        "report_unconfirmed" | "report_throttled" | "receiver_unavailable"
-                    )
-                }) {
-                    self.preview = Some((target, id, sha));
-                }
-                result
+                let result = match &selected.draft {
+                    Some(draft) => draft.send(&selected.id, &selected.sha),
+                    None => support::send(&selected.target, &selected.id, &selected.sha),
+                };
+                self.finish_report(selected, result)
             }
             _ => Err(BAD_ARGS),
         }
@@ -227,7 +259,7 @@ async fn invoke(
             CallToolResult::structured(result)
         }
         "support_probe" | "support_history" | "support_preview" | "support_resume"
-        | "support_clear" | "support_send" => {
+        | "support_defect" | "support_discard" | "support_clear" | "support_send" => {
             CallToolResult::structured(local.request(&op, args, confirmed)?)
         }
         "hello" | "connection" if args != json!({}) => return Err(BAD_ARGS),

@@ -411,10 +411,10 @@ async fn support_is_not_a_tool_and_accepts_no_transport_or_report_payload() {
         }
     }
     let stale = json!({"report_id":"a".repeat(32),"sha256":"b".repeat(64)});
-    let mut local = Support {
-        preview: Some(("probe".into(), "a".repeat(32), "c".repeat(64))),
-        ..Support::default()
-    };
+    let mut local = Support::default();
+    local
+        .request("support_preview", json!({"target":"probe"}), false)
+        .unwrap();
     assert_eq!(
         local.request("support_send", stale, true).unwrap_err().code,
         "diagnostic_changed"
@@ -423,6 +423,7 @@ async fn support_is_not_a_tool_and_accepts_no_transport_or_report_payload() {
     for op in [
         "support_preview",
         "support_resume",
+        "support_discard",
         "support_history",
         "support_probe",
     ] {
@@ -432,6 +433,99 @@ async fn support_is_not_a_tool_and_accepts_no_transport_or_report_payload() {
             Err(BAD_ARGS)
         );
     }
+}
+
+#[tokio::test]
+async fn defect_preview_is_console_only_and_never_accepts_send_overrides() {
+    let server = Server::default();
+    let args = json!({
+        "title":"启动", "actual":"没有窗口", "expected":"", "steps":"",
+        "channel":"general","module":"main","client_version":"","related":""
+    });
+    for op in ["read", "write"] {
+        let raw =
+            json!({"seq":1,"op":op,"args":{"id":"support_defect","args":args},"confirmed":true});
+        assert_eq!(
+            dispatch(&server, &raw.to_string()).await["error"]["code"],
+            "unknown_capability"
+        );
+    }
+    let mut local = Support::default();
+    assert_eq!(
+        local.request("support_defect", args.clone(), true),
+        Err(INVALID)
+    );
+    let p = local
+        .request("support_defect", args.clone(), false)
+        .unwrap();
+    let approval = json!({"report_id":p["report_id"],"sha256":p["sha256"]});
+    assert_eq!(
+        local.request("support_send", approval.clone(), false),
+        Err(UNCONFIRMED)
+    );
+    let mut replaced = approval.clone();
+    replaced["actual"] = json!("replacement");
+    assert_eq!(local.request("support_send", replaced, true), Err(BAD_ARGS));
+    assert!(local.preview.is_none());
+    local
+        .request("support_defect", args.clone(), false)
+        .unwrap();
+    assert_eq!(
+        local
+            .request("support_send", approval, true)
+            .unwrap_err()
+            .code,
+        "diagnostic_changed"
+    );
+    local
+        .request("support_defect", args.clone(), false)
+        .unwrap();
+    local.request("support_discard", json!({}), false).unwrap();
+    assert!(local.preview.is_none());
+    local
+        .request("support_defect", args.clone(), false)
+        .unwrap();
+    assert_eq!(
+        local
+            .request("support_defect", json!({}), false)
+            .unwrap_err()
+            .code,
+        "invalid_defect"
+    );
+    assert!(local.preview.is_none());
+}
+
+#[test]
+fn only_temporary_failures_preserve_the_exact_manual_draft_for_confirmation() {
+    let mut local = Support::default();
+    let p = local
+        .request(
+            "support_defect",
+            json!({
+                "title":"Title","actual":"No output","expected":"","steps":"",
+                "channel":"file","module":"file","client_version":"","related":""
+            }),
+            false,
+        )
+        .unwrap();
+    for code in [
+        "report_unconfirmed",
+        "report_throttled",
+        "receiver_unavailable",
+        "report_rejected",
+    ] {
+        let selected = local.preview.take().unwrap();
+        assert_eq!(selected.target, "defect");
+        assert_eq!(selected.id, p["report_id"]);
+        assert_eq!(selected.sha, p["sha256"]);
+        assert!(selected.draft.is_some());
+        let error = Problem {
+            code,
+            message: "test",
+        };
+        assert_eq!(local.finish_report(selected, Err(error)), Err(error));
+    }
+    assert!(local.preview.is_none());
 }
 
 #[test]
@@ -449,7 +543,11 @@ fn reviewing_a_pasted_key_selects_the_original_preview_without_sending() {
     );
     assert!(local.preview.is_none());
     assert_eq!(local.request("support_resume", args, false).unwrap(), p);
-    assert_eq!(local.preview.as_ref(), Some(&selected));
+    let resumed = local.preview.as_ref().unwrap();
+    assert_eq!(resumed.target, selected.target);
+    assert_eq!(resumed.id, selected.id);
+    assert_eq!(resumed.sha, selected.sha);
+    assert!(resumed.draft.is_none());
     assert_eq!(
         local.request("support_send", json!({}), false),
         Err(UNCONFIRMED)
