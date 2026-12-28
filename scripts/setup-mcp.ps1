@@ -11,6 +11,8 @@ param(
     [Parameter(ParameterSetName='Inspect')]
     [Parameter(ParameterSetName='Setup')] [string]$ServiceName = 'exiaor-jlceda-mcp',
     [Parameter(ParameterSetName='Setup')] [string]$Sha256,
+    [Parameter(ParameterSetName='Setup')] [string]$UpgradeFrom,
+    [Parameter(ParameterSetName='Setup')] [string]$FromSha256,
     [Parameter(ParameterSetName='Inspect')]
     [Parameter(ParameterSetName='Setup')] [string]$Python,
     [Parameter(ParameterSetName='Setup')] [string]$ExpectedConfig,
@@ -36,9 +38,26 @@ $ErrorActionPreference = 'Stop'
 # The service key belongs to the client. The product identity never changes.
 $server = 'exiaor-jlceda-mcp'
 $bindPlan = $PSBoundParameters.ContainsKey('ExpectedPlan')
+$upgrading = $PSBoundParameters.ContainsKey('UpgradeFrom') -or $PSBoundParameters.ContainsKey('FromSha256')
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 $failure = '无法完成本机部署，请核对路径、权限和输入。'
 $recovery = $null
+
+# Native callers parse one UTF-8 JSON line even if the console's current
+# code page cannot represent a path. Leave interactive output unchanged.
+function Write-SetupJson($Record, [switch]$Diagnostic) {
+    $line = $Record | ConvertTo-Json -Depth 6 -Compress
+    if ($Diagnostic) {
+        if (![Console]::IsErrorRedirected) { [Console]::Error.WriteLine($line); return }
+        $stream = [Console]::OpenStandardError()
+    } else {
+        if (![Console]::IsOutputRedirected) { Write-Output $line; return }
+        $stream = [Console]::OpenStandardOutput()
+    }
+    $bytes = $utf8.GetBytes($line + [Environment]::NewLine)
+    $stream.Write($bytes,0,$bytes.Length)
+    $stream.Flush()
+}
 
 function Stop-Setup([string]$Reason) {
     $script:failure = $Reason
@@ -132,7 +151,7 @@ function Invoke-LocalProbe([string]$Program,[string[]]$Arguments,[string]$Data='
     } finally { $proc.Dispose() }
 }
 
-function Test-Stdio([string]$Program) {
+function Get-ProgramVersion([string]$Program) {
     # Compatibility checks only. Trust is established separately before execution.
     $identity = Invoke-LocalProbe $Program @('--version')
     if (!$identity.StartsWith("$server ",[StringComparison]::Ordinal)) {
@@ -144,6 +163,11 @@ function Test-Stdio([string]$Program) {
         ![semver]::TryParse($version,[ref]$parsed)) {
         Stop-Setup '--version 未返回有效版本号。'
     }
+    return $version
+}
+
+function Test-Stdio([string]$Program) {
+    $version = Get-ProgramVersion $Program
     try {
         $reply = (Invoke-LocalProbe $Program @('check')) | ConvertFrom-Json -AsHashtable
         $revision = 'unknown'
@@ -460,7 +484,9 @@ function Publish-Config([string]$Path,[string]$Folder,[string]$Archive,
 function Restore-Config {
     $path = Get-LocalPath $ConfigPath
     $parts = $Restore.Split('.')
-    if ($Restore -cnotmatch '^v1\.[0-9a-f]{32}\.[0-9a-f]{64}\.(absent|[0-9a-f]{64})\.[0-9a-f]{64}\z' -or
+    $setupRecord = $Restore -cmatch '^v1\.[0-9a-f]{32}\.[0-9a-f]{64}\.(absent|[0-9a-f]{64})\.[0-9a-f]{64}\z'
+    $upgradeRecord = $Restore -cmatch '^v2\.[0-9a-f]{32}(?:\.[0-9a-f]{64}){4}\z'
+    if ((!$setupRecord -and !$upgradeRecord) -or
         [IO.Path]::GetExtension($path) -notin '.json','.toml' -or
         $parts[2] -cne (Get-ByteHash $utf8.GetBytes($path))) {
         Stop-Setup '还原标识无效或与配置路径不符。'
@@ -472,9 +498,25 @@ function Restore-Config {
         (Read-Config $path).hash -cne $parts[4]) {
         Stop-Setup '当前文件或备份与部署记录不符，未还原。'
     }
-    if ($Apply) { Publish-Config $path $folder 'after' $parts[4] $saved.hash $saved.bytes }
-    return [ordered]@{operation='restore';config_path=$path;before_sha256=$parts[4]
+    $result = [ordered]@{operation='restore';config_path=$path;before_sha256=$parts[4]
         after_sha256=$saved.hash;applied=[bool]$Apply;backup=$folder}
+    $handle = $null
+    try {
+        if ($upgradeRecord) {
+            # Never activate a path whose former program has changed or disappeared.
+            $receipt = Read-Config ([IO.Path]::Combine($folder,'previous.json'))
+            if ($receipt.hash -cne $parts[5]) { Stop-Setup '升级记录与原程序凭据不符，未还原。' }
+            $previous = $utf8.GetString($receipt.bytes) | ConvertFrom-Json -AsHashtable
+            $exe = Get-LocalPath $previous.program
+            $handle = [IO.File]::Open($exe,'Open','Read','Read')
+            $hash = (Get-FileHash -InputStream $handle -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($hash -cne $previous.sha256) { Stop-Setup '原程序已变更，未还原客户端配置。' }
+            $result.previous_executable = $exe
+            $result.previous_sha256 = $hash
+        }
+        if ($Apply) { Publish-Config $path $folder 'after' $parts[4] $saved.hash $saved.bytes }
+        return $result
+    } finally { if ($null -ne $handle) { $handle.Dispose() } }
 }
 
 function Get-ClientPath {
@@ -636,7 +678,78 @@ function Get-ClientCheck([string]$Program) {
     return $result
 }
 
-function Set-ClientConfig([string]$Program,[string]$Hash) {
+# Preserve existing permissions, environment, aliases and caller formatting.
+# Resolve only the two explicitly selected programs, never a path from config.
+function Assert-UpgradeEntry([string]$Text,[string]$Program) {
+    $report = @{issues=@();blocked_tools=@()}
+    if ($Client -eq 'Codex') { Test-CodexService $Text $Program $report }
+    else { Test-JsonService $Text $Program $report }
+    foreach ($issue in $report.issues) {
+        if ($issue -notin 'disabled_setting','allowlist_restricted','denylist_restricted') {
+            Stop-Setup '所选服务未唯一指向指定程序和 serve 参数，或不是有效的 stdio 服务。未覆盖配置。'
+        }
+    }
+}
+
+function Find-OnlyFragment([string]$Text,[string]$Fragment) {
+    $index = $Text.IndexOf($Fragment,[StringComparison]::Ordinal)
+    if (!$Fragment -or $index -lt 0 -or $index -ne $Text.LastIndexOf($Fragment,[StringComparison]::Ordinal)) {
+        Stop-Setup '无法唯一定位配置中的目标字段，未修改。'
+    }
+    return $index
+}
+
+function Get-UpgradeText([string]$Text,[string]$PreviousProgram,[string]$Program) {
+    Assert-UpgradeEntry $Text $PreviousProgram
+    if ($Client -eq 'Codex') {
+        # Edit exactly one single-line command under the named explicit table.
+        # Validate the selected service semantically both before and after.
+        $key = [regex]::Escape($ServiceName)
+        $header = '(?m)^[ \t]*\[[ \t]*mcp_servers[ \t]*\.[ \t]*(?:{0}|"{0}"|''{0}'')[ \t]*\][ \t]*(?:#[^\r\n]*)?\r?$' -f $key
+        $tables = [regex]::Matches($Text,$header)
+        if ($tables.Count -ne 1) { Stop-Setup '升级需要唯一的 Codex 服务表，未修改。' }
+        $start = $tables[0].Index + $tables[0].Length
+        $rest = $Text.Substring($start)
+        $end = [regex]::Match($rest,'(?m)^[ \t]*\[')
+        if ($end.Success) { $rest = $rest.Substring(0,$end.Index) }
+        $field = '(?m)^[ \t]*command[ \t]*=[ \t]*(?<value>"(?:[^"\\\r\n]|\\[^\r\n])*"|''[^''\r\n]*'')[ \t]*(?:#[^\r\n]*)?\r?$'
+        $hits = [regex]::Matches($rest,$field)
+        if ($hits.Count -ne 1) { Stop-Setup 'Codex 升级只支持服务表内独立一行的 command 字符串。' }
+        $value = $hits[0].Groups['value']
+        $offset = $start + $value.Index
+        $length = $value.Length
+        $next = '"' + $Program.Replace('\','\\') + '"'
+    } else {
+        $group = if ($Client -eq 'VSCode') { 'servers' } else { 'mcpServers' }
+        $doc = Open-JsonConfig $Text $group
+        try {
+            $root = $doc.RootElement
+            if (@($root.EnumerateObject() | Where-Object { $_.Name -in 'servers','mcpServers' }).Count -ne 1) {
+                Stop-Setup '配置包含多个服务集合，未切换。'
+            }
+            $servers = $root.GetProperty($group)
+            $service = @($servers.EnumerateObject() | Where-Object { $_.Name -ceq $ServiceName })[0]
+            $member = @($service.Value.EnumerateObject() | Where-Object { $_.Name -ceq 'command' })[0]
+            $raw = $member.Value.GetRawText()
+            $offset = Find-OnlyFragment $Text $service.ToString()
+            $offset += Find-OnlyFragment $service.ToString() $member.ToString()
+            $offset += $member.ToString().Length - $raw.Length
+            $length = $raw.Length
+            if (![string]::Equals($Text.Substring($offset,$length),$raw,[StringComparison]::Ordinal)) {
+                Stop-Setup '无法定位原命令字符串，未切换。'
+            }
+            $next = ConvertTo-Json -InputObject $Program -Compress
+        } finally { $doc.Dispose() }
+    }
+    $revised = $Text.Remove($offset,$length).Insert($offset,$next)
+    Assert-UpgradeEntry $revised $Program
+    return $revised
+}
+
+function Set-ClientConfig([string]$Program,[string]$Hash,[string]$PreviousProgram,[string]$PreviousHash) {
+    if ($upgrading -and (!$ConfigPath -or !$Sha256 -or $AllowAdditionalService -or ($Apply -and !$bindPlan))) {
+        Stop-Setup '升级只切换已存在的服务。请指定配置、新旧程序及两份可信摘要，应用时须绑定预览计划。'
+    }
     if ($Apply -and ![string]::Equals($ServiceName,$server) -and !$bindPlan) {
         Stop-Setup '写入自定义服务名还须指定该名称预览返回的 -ExpectedPlan。'
     }
@@ -667,14 +780,22 @@ function Set-ClientConfig([string]$Program,[string]$Hash) {
         check=$null;snippet=$snippet;config_path=$path;before_sha256=$before.hash
         after_sha256=$null;plan_id=$null;change='snippet';applied=$false}
     if ($path) {
-        if ($before.hash -eq 'absent') { $next = $snippet; $result.change = 'create' }
+        if ($upgrading) {
+            if ($before.hash -eq 'absent') { Stop-Setup '升级需要已有配置及服务定义，未新建文件。' }
+            $next = Get-UpgradeText ($utf8.GetString($before.bytes)) $PreviousProgram $Program
+            $result.operation = 'upgrade'
+            $result.change = 'switch'
+            $result.previous_executable = $PreviousProgram
+            $result.previous_sha256 = $PreviousHash
+        }
+        elseif ($before.hash -eq 'absent') { $next = $snippet; $result.change = 'create' }
         else {
             $text = $utf8.GetString($before.bytes)
             $next = if ($Client -eq 'Codex') { Merge-TomlConfig $text $snippet ([ref]$aliasCount) }
                     else { Merge-JsonConfig $text $group $Program ([ref]$aliasCount) }
             $result.change = 'merge'
         }
-        if ($Client -ne 'Codex' -and ![string]::Equals((Merge-JsonConfig $next $group $Program),$next)) {
+        if (!$upgrading -and $Client -ne 'Codex' -and ![string]::Equals((Merge-JsonConfig $next $group $Program),$next)) {
             Stop-Setup '新配置未能读回预期的服务定义。'
         }
         $bytes = $utf8.GetBytes($next)
@@ -694,6 +815,7 @@ function Set-ClientConfig([string]$Program,[string]$Hash) {
         $plan = @('mcp-setup-v2',$Client.ToLowerInvariant(),$ServiceName,$path,$Program,$Hash,
                   $before.hash,$result.after_sha256) -join [char]10
         if ($AllowAdditionalService) { $plan = @($plan, 'allow-additional-service') -join [char]10 }
+        if ($upgrading) { $plan = @('upgrade-v1', $plan, $PreviousProgram, $PreviousHash) -join [char]10 }
         $result.plan_id = Get-ByteHash $utf8.GetBytes($plan)
     }
     if ($AllowAdditionalService -and (!$aliasCount -or ($Apply -and !$bindPlan))) {
@@ -702,11 +824,23 @@ function Set-ClientConfig([string]$Program,[string]$Hash) {
     if ($bindPlan -and ($ExpectedPlan -cnotmatch '^[0-9a-f]{64}\z' -or $ExpectedPlan -cne $result.plan_id)) {
         Stop-Setup '预览标识与程序、客户端、服务名、配置路径或内容不一致，未修改配置。'
     }
+    # Only the replacement needs a new server probe. Some existing programs
+    # can report a version but have no standalone check command.
+    if ($upgrading) { $result.previous_check = @{version=Get-ProgramVersion $PreviousProgram;stdio_checked=$false} }
     if ($Sha256) { $result.check = Test-Stdio $Program }
+    if ($upgrading -and (([semver]$result.check.version -le [semver]$result.previous_check.version) -or
+        $result.change -cne 'switch')) {
+        Stop-Setup '只允许切换到更高版本。核实旧程序与新版来源，回退请用原升级回执。'
+    }
     if ($Apply -and $result.change -ne 'unchanged') {
         $folder = New-PrivateDirectory ([IO.Path]::GetDirectoryName($path))
         $nonce = [IO.Path]::GetFileName($folder).Substring('.mcp-setup-'.Length)
         $token = @('v1',$nonce,(Get-ByteHash $utf8.GetBytes($path)),$before.hash,$result.after_sha256) -join '.'
+        if ($upgrading) {
+            $receipt = $utf8.GetBytes((@{program=$PreviousProgram;sha256=$PreviousHash} | ConvertTo-Json -Compress))
+            Write-NewBytes ([IO.Path]::Combine($folder,'previous.json')) $receipt
+            $token = 'v2' + $token.Substring(2) + '.' + (Get-ByteHash $receipt)
+        }
         Write-NewBytes ([IO.Path]::Combine($folder,'undo.txt')) ($utf8.GetBytes($token))
         Publish-Config $path $folder 'before' $before.hash $result.after_sha256 $bytes
         $result.applied = $true
@@ -740,15 +874,29 @@ try {
             $handle = [IO.File]::Open($exe,'Open','Read','Read')
             try {
                 $hash = (Get-FileHash -InputStream $handle -Algorithm SHA256).Hash.ToLowerInvariant()
-                Set-ClientConfig $exe $hash
+                if ($upgrading) {
+                    if (!$UpgradeFrom -or $FromSha256 -notmatch '^[a-f0-9]{64}\z') {
+                        Stop-Setup '升级须同时提供 -UpgradeFrom 和 -FromSha256，使用独立核实的原程序与摘要。'
+                    }
+                    $previous = Get-LocalPath $UpgradeFrom
+                    if ([IO.Path]::GetExtension($previous) -ne '.exe' -or $previous -eq $exe -or $FromSha256 -eq $hash) {
+                        Stop-Setup '请保留原程序，选择不同目录的新版可执行文件。'
+                    }
+                    $prior = [IO.File]::Open($previous,'Open','Read','Read')
+                    try {
+                        $oldHash = (Get-FileHash -InputStream $prior -Algorithm SHA256).Hash.ToLowerInvariant()
+                        if ($oldHash -ne $FromSha256) { Stop-Setup '原程序摘要不符，未运行程序或修改配置。' }
+                        Set-ClientConfig $exe $hash $previous $oldHash
+                    } finally { $prior.Dispose() }
+                } else { Set-ClientConfig $exe $hash }
             } finally { $handle.Dispose() }
         }
     }
-    $answer | ConvertTo-Json -Depth 6 -Compress
+    Write-SetupJson $answer
     if ($PSCmdlet.ParameterSetName -eq 'Inspect' -and $answer.status -ne 'match') { exit 3 }
     exit 0
 } catch {
     if ($recovery) { $failure += ' 请在配置文件同级目录查看 backup_name 指定的文件夹。' }
-    [Console]::Error.WriteLine((@{error=$failure;backup_name=$recovery;line=$_.InvocationInfo.ScriptLineNumber} | ConvertTo-Json -Compress))
+    Write-SetupJson @{error=$failure;backup_name=$recovery;line=$_.InvocationInfo.ScriptLineNumber} -Diagnostic
     exit 1
 }

@@ -2,9 +2,9 @@
 
 已有桌面程序时，可在「客户端接入」中切换通用 JSON、Codex 和 VS Code。使用「复制配置片段」把当前程序的绝对路径填到可信客户端，或展开说明后选择「复制给 AI 的部署说明」。后者只提供客户端类型和公开步骤，不含本机路径、凭据或原配置。服务已配好却连不上时，展开「连不上服务？」并选「复制只读诊断命令」。命令采用当前客户端和服务配置键，保留本机使用。三项都只复制文本。也可查阅[官网部署说明](https://exiaor.onexs.xyz/ai-setup.md)。
 
-在 Windows 上用 PowerShell 7.2 或更新版本，从已核实来源的仓库根目录运行 [setup-mcp.ps1](../scripts/setup-mcp.ps1)。不需要管理员权限、已启动的 EDA 或已发布的安装包。脚本不安装依赖，不猜测客户端路径，不改工具授权。请先查看本地脚本，不要把远程响应直接交给解释器执行。
+在 Windows 上使用 PowerShell 7.2 或更新版本。完整便携 ZIP 解压后，进入同时含有 exe 与 `scripts` 的顶级目录，即可运行 [scripts/setup-mcp.ps1](../scripts/setup-mcp.ps1) 接入客户端或切换已有服务。源码用户从已核实的仓库根目录使用同一命令。只有源码仓库提供构建所需的源码与锁文件，便携包用户可跳过构建预检和构建步骤。客户端接入无需管理员权限或已启动的 EDA。先检查本地脚本，保留客户端原有的信任和工具授权。
 
-若用户另外要求检查[离线升级](offline-update.md)，先核对当前客户端实际调用的程序和绝对路径。用这份可信的当前程序依次执行 `update status`、`update inspect`。当前程序不支持该命令时停止，不运行候选程序代查。暂存需要明确确认和独立核实来源的清单摘要。暂存完成后保留原程序与客户端配置。
+需要取得新版本时，先按 [GitHub 更新](github-update.md) 或[离线暂存](offline-update.md)核对材料。从旧程序下载、暂存、复核的新目录中只有四个更新文件。切换时使用另行核实的便携包或源码仓库内的脚本。已配置过该服务的用户可直接进入下文「升级已有服务」，保留原服务名和旧程序。
 
 运行 MCP、构建 CLI、配置通用 JSON 和 VS Code 均不需要 Python。新建 Codex 配置也可直接完成。检查或自动合并带有其他设置的 Codex 文件需要额外的本机 TOML 解析器。
 
@@ -114,7 +114,7 @@ $result.snippet
 
 预览时查看 `alias_count` 和 `alias_warning`。脚本只在指定配置的服务集合中对照本地程序路径和唯一参数 `serve`，忽略 Windows 路径的大小写及斜杠方向。只返回数量和提示，不显示别名、环境变量或其他服务配置。没有指定配置文件时，`alias_count` 为 `null`。脚本不会展开变量、查找其他客户端的配置或执行这些别名。数量为零也不能排除使用了包装器或其他路径的服务。
 
-发现其他名称已使用同一程序时，优先沿用原服务，停在预览即可。脚本不接管旧服务。即使不同别名各有独立的环境设置，也会给出提示。只有用户明确要求再增加一项时，才在原窗口执行下面这段重新预览。请重新核对返回的配置及标识。
+发现其他名称已使用同一程序时，优先沿用原服务，停在预览即可。已有别名需要更换程序时，可用第 4 节的升级流程明确指明该名称。即使不同别名各有独立的环境设置，也会给出提示。只有用户明确要求再增加一项时，才在原窗口执行下面这段重新预览。请重新核对返回的配置及标识。
 
 ```powershell
 if ($preview.alias_count -lt 1 -or $preview.change -ne 'merge') { throw '没有待确认的额外服务' }
@@ -130,7 +130,7 @@ $preview
 
 用户明确指定配置文件后，可单独运行 `-CheckConfig`。这里只需上面的脚本位置、预期程序绝对路径、客户端类型和配置路径，可以跳过部署预览。脚本只检查指定文件里的目标服务和预期程序是否存在，不搜索其他位置、不执行配置中的命令、不改配置。自定义名称须按原大小写传入。Codex 文件仅有空白、整行注释或中控台、脚本生成的原样目标片段时可省去 Python。
 
-中控台会按当前选择生成一段独立命令。在经核实的仓库根目录用 PowerShell 7.2+ 运行，按提示在本机提供预期程序和目标文件的完整路径。即使是 AI 帮助完成的接入，也请先核对实际使用的服务配置键和生效范围。中控台不会扫描现有设置或自动运行脚本。
+中控台会按当前选择生成一段独立命令。在含有 `scripts/setup-mcp.ps1` 的便携包顶级目录或经核实的仓库根目录，用 PowerShell 7.2+ 运行，按提示在本机提供预期程序和目标文件的完整路径。即使是 AI 帮助完成的接入，也请先核对实际使用的服务配置键和生效范围。中控台不会扫描现有设置或自动运行脚本。
 
 ```powershell
 $review = @('-CheckConfig', '-Client', $client, '-Executable', $exe, '-ConfigPath', $config)
@@ -176,20 +176,65 @@ $receipt
 
 写入或还原在替换阶段失败时，请先停止操作。若错误信息包含 `backup_name`，请在配置文件的同级目录找到这个文件夹，保留原件、暂存文件和本机回执。该字段只给出目录名，不能说明替换是否生效。
 
-## 4. 按同一份回执还原
+## 4. 升级已有服务
+
+适用于某个现有服务已按精确名称配置、`command` 指向指定旧 exe、参数为 `["serve"]` 的情形。切换只改这一项的 `command`，保留服务名、参数、环境设置、工具策略和其他服务。通用 `Json` 要求严格 JSON；只有 `VSCode` 模式支持 JSONC 注释与末尾逗号。`Codex` 要求可安全定位的单行 `command` 字段。含其他设置的复杂 Codex 文件请额外提供受信任的 Python 3.11+。
+
+先关闭会自动写回该配置的客户端，保留旧 exe 和[更新前备份](offline-update.md#更新前备份)。分别从可信构建记录或已核实的发布材料取得**旧 exe 和新 exe 各自的 SHA-256**。`update.json` 的摘要用于更新包核对，此处两个摘要都对应可执行文件。下面的脚本预览与应用操作会再次核对字节，并运行两份程序的 `--version`。只有新程序会运行 `check` 核实 stdio 握手与四个入口。执行前应先取得运行两份程序的授权。下载和离线暂存阶段不会运行候选。
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$setup = (Resolve-Path -LiteralPath '.\scripts\setup-mcp.ps1').Path
+$client = Read-Host 'Json、VSCode 或 Codex'
+$config = Read-Host '该客户端已有配置的绝对路径'
+$oldExe = Read-Host '该服务当前使用的旧 exe 绝对路径'
+$oldHash = (Read-Host '已独立核实的旧 exe SHA-256').Trim().ToLowerInvariant()
+$newExe = Read-Host '已核实且准备长期保留的新 exe 绝对路径'
+$newHash = (Read-Host '已独立核实的新 exe SHA-256').Trim().ToLowerInvariant()
+$switchArgs = @('-Client', $client, '-ConfigPath', $config, '-Executable', $newExe,
+    '-Sha256', $newHash, '-UpgradeFrom', $oldExe, '-FromSha256', $oldHash)
+# 服务使用非默认别名时，指定它在原配置中的准确名称。
+# $switchArgs += @('-ServiceName', 'eda-review')
+# 已有复杂 Codex 配置时，指定可信的本机解释器。
+# $switchArgs += @('-Python', (Read-Host '可信 Python 3.11+ 的 python.exe 绝对路径'))
+$json = pwsh -NoLogo -NoProfile -NonInteractive -File $setup @switchArgs
+if ($LASTEXITCODE -ne 0) { throw '切换预览失败，请核对原服务、文件格式与两份程序' }
+$switch = $json | ConvertFrom-Json
+if ($switch.operation -cne 'upgrade' -or $switch.change -cne 'switch' -or $switch.applied -ne $false -or
+    $switch.previous_sha256 -cne $oldHash -or $switch.sha256 -cne $newHash -or $switch.plan_id -cnotmatch '^[a-f0-9]{64}$') {
+    throw '未取得与原程序一致的切换预览'
+}
+$switch | Select-Object service,config_path,previous_executable,executable,previous_sha256,sha256,before_sha256,after_sha256,plan_id
+[pscustomobject]@{ OldVersion = $switch.previous_check.version; NewVersion = $switch.check.version }
+```
+
+核对客户端与服务名、两条程序路径、两个自报版本和两个程序摘要。升级要求新程序自报版本高于旧版本。配置的 `before_sha256`、`after_sha256` 分别对应原文件和预期新文件。确认此次升级后，在同一窗口用**完全相同的参数**提交原配置摘要和计划号。
+
+```powershell
+$json = pwsh -NoLogo -NoProfile -NonInteractive -File $setup @switchArgs -ExpectedConfig $switch.before_sha256 -ExpectedPlan $switch.plan_id -Apply
+if ($LASTEXITCODE -ne 0) { throw '切换未获确认，请检查当前配置和备份' }
+$receipt = $json | ConvertFrom-Json
+if ($receipt.applied -ne $true -or !$receipt.restore_token) { throw '请保留现场并核对本机回执' }
+$receipt | Select-Object operation,applied,config_path,before_sha256,after_sha256,backup
+```
+
+将完整回执（含 `restore_token`）留在受保护的本地位置。旧程序缺失、程序摘要或原配置变化时应重新核对，勿重复应用旧计划。配置切换成功后，由用户重启或重载该客户端，在原服务内读取 `server.info`，比对新版本与构建标记；脚本不重启客户端，不提升权限。需要回到旧程序时使用本次回执还原，不将旧版本作为新的升级目标。
+
+## 5. 按同一份回执还原
 
 关闭客户端，在同一路径先核对还原预览。若先前是新增文件，还原将其移至备份目录。若先前是合并，还原会恢复合并前的字节并归档当前文件。配置或备份已改变时拒绝还原，以免丢失后续修改。
 
 ```powershell
 $undo = @('-ConfigPath', $receipt.config_path, '-Restore', $receipt.restore_token)
-pwsh -NoProfile -File $setup @undo
+pwsh -NoLogo -NoProfile -NonInteractive -File $setup @undo
 if ($LASTEXITCODE -ne 0) { throw '请人工核对目标和备份' }
 ```
 
 本地回执不在当前会话时，可从原备份目录的 `undo.txt` 读取还原标识，并指定原配置路径。仅在用户确认预览后执行还原。
 
 ```powershell
-pwsh -NoProfile -File $setup @undo -Apply
+pwsh -NoLogo -NoProfile -NonInteractive -File $setup @undo -Apply
+if ($LASTEXITCODE -ne 0) { throw '还原未完成，请核对旧程序、配置和原备份' }
 ```
 
-更换程序路径时，先保留原程序及其回执。确认可以还原后撤销原接入，再按新路径重新预览。若同名服务由其他方式配置，脚本不会接管或覆盖它。
+对于升级回执，还原目标是升级前同一份配置和原程序路径。旧程序丢失或其摘要与升级记录不符、配置或备份发生变化时，请停止还原并核对本机记录。还原成功后重载客户端，在原服务运行 `server.info`，比对旧版本和提交，再继续工作。需要手工回退时，可用升级前的本地备份比对该服务，将 `command` 指回已核实的原路径；保留其他服务在此期间的变更。
