@@ -119,12 +119,14 @@ fn markup() -> String {
         include_str!("console/setup.js"),
         include_str!("console/update.js"),
         include_str!("console/tasks.js"),
+        include_str!("console/desktop_mode.js"),
         include_str!("console/app.js"),
     ]
     .join("\n;\n")
     .replace("\r\n", "\n");
     let css = [
         include_str!("console/app.css"),
+        include_str!("console/desktop_mode.css"),
         include_str!("console/tasks.css"),
         include_str!("console/tools.css"),
         include_str!("console/library_create.css"),

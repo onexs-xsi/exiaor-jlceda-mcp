@@ -27,6 +27,29 @@ node --test extension/reader.test.cjs
 - 缺失字段与空文本分开保留。封装名称不可用但有 UUID 时，用 `uuid:` 前缀注明引用。缺失引脚编号时不提交该器件不完整的引脚列表。
 - 每次最多 10,000 个器件、100,000 个引脚或焊盘，请求体上限 4 MiB。超限会停止提交。采集前后检查工程、文档和标签身份，无法检测同一页内的所有并发改动。
 
+## 检索与评估
+
+只在中控台收到快照并获准读取后，工具搜索才显示这三个只读能力。可直接通过终端或 MCP 的 `eda_read` 调用。以下命令在程序目录下的 PowerShell 中运行。
+
+```powershell
+$exe = '.\exiaor-jlceda-mcp.exe'
+$page = '{}' | & $exe read plugin.overview --stdin | ConvertFrom-Json
+@{snapshot_id=$page.snapshot_id;query='R7'} | ConvertTo-Json -Compress | & $exe read plugin.search --stdin
+@{snapshot_id=$page.snapshot_id} | ConvertTo-Json -Compress | & $exe read plugin.assess --stdin
+```
+
+- `plugin.overview` 显示接收时间、来源标识、图纸类型、器件和引脚数量、字段覆盖情况。仅表示接收时的单张图纸，不能作为整个工程的实时状态。
+- `plugin.search` 按位号、图元 ID、名称、规格、封装、引脚号和可用的 PCB 网络名检索。按完整位号或图元 ID 可展开已读取的引脚。原理图未采集网络名时，不据此判断引脚悬空。
+- `plugin.assess` 列出空位号、重复位号、空封装以及无法判断的字段。重复位号可能来自同一器件的多个分部。检查结果只供复核，不等于电气规则或生产检查结论。
+
+检索和评估可以传 `offset` 和 `limit`。有 `next_offset` 时，用它作为下次的 `offset`，并传同一份 `snapshot_id`，检索词保持不变。断开、重新采集或关闭持有快照的中控台之后，请重新核对来源。
+
+## 模式与权限
+
+同一 Windows 用户下，支持桌面连接设置的中控台、终端与 MCP 服务共用一个选择，切换操作只能从中控台发起。切换前请结束在途任务，有未核实的 CLI 写入时先核对原工程与操作记录。切回 CLI 需要重新确认目标和预览。选择会保留，插件接收服务和授权不会随重启自动恢复。独立文件工程的功能不受影响。
+
+仅在生成配对码后监听本机随机端口，配对码五分钟有效。接收一份快照后停止监听。授权内容通过 Windows 当前登录会话的内存映射共享。请只在信任本机同一用户下各客户端时授权。不要将配对码粘贴到聊天或工具参数中。
+
 ## 接口与实测边界
 
 扩展按[官方菜单与清单规范](https://prodocs.lceda.cn/cn/api/guide/extension-json.html)声明 V3 引擎范围。使用[输入对话框](https://prodocs.lceda.cn/cn/api/reference/pro-api.sys_dialog.showinputdialog.html)和[外部请求接口](https://prodocs.lceda.cn/cn/api/reference/pro-api.sys_clienturl.request.html)，只请求 `127.0.0.1` 上配对码指定的端口。先向 `/pair` 验证接收方，再向 `/snapshot` 发送一次快照。

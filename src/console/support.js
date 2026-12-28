@@ -42,7 +42,7 @@
       parts.every(part=>/^[0-9]{1,5}$/.test(part)&&Number(part)<=65535&&String(Number(part))===part);
   };
   const snapshot=v=>v?.schema===2 && fileVersion(v) && typeof v.version==='string' &&
-    ['available','unavailable'].includes(v.cli) && ['available','absent','unavailable'].includes(v.storage) &&
+    ['available','unavailable','inactive'].includes(v.cli) && ['available','absent','unavailable'].includes(v.storage) &&
     ['cli','file','local'].every(k=>integer(v.capabilities?.[k]?.read)&&integer(v.capabilities[k].write));
 
   // Only the three ASCII strings emitted by offerRecovery may cross the bridge.
@@ -187,13 +187,16 @@
         show('本机环境','这次查看没有生成报告。预览环境报告时会重新读取。',true);
         pair('程序版本','v'+v.version+' · '+(v.revision==='unknown'?'提交未知':v.revision),true);
         pair('平台',[v.os,v.arch,v.target_env,v.pointer_bits+' 位'].join(' · '));
-        pair('桌面 CLI 程序',v.cli==='available'?'发现候选文件':'未确认可用文件');
+        pair('桌面 CLI 程序',v.cli==='inactive'?'已停用，未探测':v.cli==='available'?'发现候选文件':'未确认可用文件');
         if(v.cli==='available')pair('候选文件版本',v.cli_file_version??'未读到数字版本');
         pair('异常记录目录',{available:'可访问',absent:'尚未创建',unavailable:'无法访问'}[v.storage]);
         for(const [k,name] of [['local','本机工具'],['cli','桌面工具'],['file','文件工具']]){
           const item=v.capabilities[k]; pair(name,'读取 '+item.read+' · 写入 '+item.write);
         }
-        detail.append(el('p','tip','候选文件的版本可能与已打开的 EDA 窗口不同。用 editor.info 核对目标窗口的实际版本。'));
+        const plugin=v.capabilities.plugin;
+        if(integer(plugin?.read)&&integer(plugin?.write))pair('只读插件工具','读取 '+plugin.read+' · 写入 '+plugin.write);
+        detail.append(el('p','tip','工具数量表示程序内置能力，当前可用范围取决于桌面模式和授权。'));
+        if(v.cli!=='inactive')detail.append(el('p','tip','候选文件的版本可能与已打开的 EDA 窗口不同。用 editor.info 核对目标窗口的实际版本。'));
       }catch{if(current(n)) show('无法检查环境','本次未发送报告。',true);}
     }
     async function loadHistory(){

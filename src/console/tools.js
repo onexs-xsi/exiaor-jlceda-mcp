@@ -11,6 +11,7 @@
 
   // 文字只用于展示。执行入口、参数结构和操作类型以服务返回为准。
   const titles = {
+    'plugin.overview':'只读快照概况','plugin.search':'检索快照器件与引脚','plugin.assess':'评估快照字段完整性',
     'pcb.route_bundle':'总线路径试排',
     'pcb.route_pair':'核对双线长度与间距', 'pcb.route_group':'多网络路径试排', 'pcb.route_pads':'按焊盘生成走线草稿', 'pcb.route':'核对手动布线路径', 'pcb.placement':'核对摆件清单',
     'pcb.arrange':'对齐、等距或矩阵摆件',
@@ -74,7 +75,7 @@
     'file.export': '导出物料或连接证据', 'file.compare_library': '比较内嵌器件',
     'file.board_preview': '预览 PCB 局部修订', 'file.board_apply': '写出 PCB 修订副本'
   };
-  const channels = { cli: '桌面 EDA', file: '文件工程', local: '本机服务' };
+  const channels = { cli: '桌面 CLI', plugin:'只读插件', file: '文件工程', local: '本机服务' };
   const destinations = {
     'parts.create_preview':'parts.create_apply',
     'board.import_preview':'board.import_apply',
@@ -148,7 +149,7 @@
     page_ids: '图页顺序', filters: '筛选条件', ids: '图元标识列表', zoom: '缩放至选中内容',
     project: '工程名称', project_id: '工程标识', page_id: '图页标识', pcb_id: 'PCB 标识',
     schematic_id: '原理图标识', path: '工程路径', other_path: '比较工程路径',
-    document_id: '文档标识', record_id: '记录标识', record_type: '记录类型',
+    document_id: '文档标识', snapshot_id:'快照标识', record_id: '记录标识', record_type: '记录类型',
     view: '视图', offset: '跳过条数', limit: '返回条数', query: '关键词', kind: '类型',
     request: '预览请求', plan_id: '计划标识', save: '同时保存文档', output: '输出文件',
     output_dir: '新输出目录', change: '变更内容', edit: '编辑内容', format: '格式',
@@ -526,7 +527,8 @@
     const args = object(seed) ? parse(pretty(seed)) : {};
     if (['schematic.page','pcb.inspect'].includes(id) && !Object.hasOwn(args,'include_revision') &&
         active.some(f=>f.keys.length===1&&f.key==='include_revision')) args.include_revision=true;
-    const scopes = { cli: ['project', 'project_id', 'window_id','board_id', 'page_id', 'schematic_id', 'pcb_id','document_id','tab_id'], local: ['project_id'], file: ['path'] };
+    const scopes = { cli: ['project', 'project_id', 'window_id','board_id', 'page_id', 'schematic_id', 'pcb_id','document_id','tab_id'], plugin:['snapshot_id'], local: ['project_id'], file: ['path'] };
+    if (info.channel==='plugin' && writing) throw new Error('插件仅能读取快照，无法执行写入。');
     const contextKeys = scopes[info.channel].filter(k => active.some(f => f.keys.length === 1 && f.key === k));
     fillTarget(args, contextKeys, target);
     const planned = writing && object(args.request) && typeof args.plan_id === 'string';
@@ -849,9 +851,13 @@
       const search = el('input', 'input');
       search.type = 'search';
       search.value = query;
-      search.placeholder = '搜索工具、操作或标识，例如「添加导线」';
+      delete host.dataset.channel;
+      const desktop=ui.desktop ? ui.desktop().mode : 'cli';
+      search.placeholder = desktop==='plugin'?'搜索工具、操作或标识，例如「快照」':'搜索工具、操作或标识，例如「添加导线」';
       search.setAttribute('aria-label', '搜索工具');
-      const scope = select('渠道', [['', '全部渠道'], ...Object.entries(channels)], channel);
+      const choices=Object.entries(channels).filter(([k])=>k===desktop || k==='local' || k==='file');
+      if (!choices.some(([k])=>k===channel)) channel='';
+      const scope = select('渠道', [['', '全部渠道'], ...choices], channel);
       const mode = select('读写权限', [['', '全部权限'], ['read', '仅读取'], ['write', '仅写入']], access);
       const filters = el('form', 'tool-filters',
         el('div', 'tool-query', icon('search'), search), scope, mode, el('button', 'btn primary', '搜索'));
@@ -995,6 +1001,9 @@
       try {
         const { full, info } = await loadDefinition(ui, id, kind, base);
         if (!valid()) return;
+        host.dataset.channel=info.channel;
+        if (ui.desktop && ['cli','plugin'].includes(info.channel) && info.channel!==ui.desktop().mode)
+          throw new Error('桌面模式已改变，请重新选择工具。');
         const { writing, kinds, active, args, contextKeys, planned } = prepare(id, kind, full, info, seed, ui.context());
         const step = binding?.step, flow=binding?.flow, group=binding?.pages;
         const routeSource=binding?.routeSource;

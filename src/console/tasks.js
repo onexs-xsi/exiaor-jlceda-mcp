@@ -46,7 +46,9 @@
         row.phase=row.op==='write' && (msg.exact_json!=null || r?.verified===false ||
           ['unknown','rejected','save_failed','partial'].includes(r?.state) || r?.ok===false || r?.error ||
           row.plan && r?.plan_id!==row.plan)?'review':'returned';
-        if (row.id!=='editor.viewport') {
+        // Snapshot output must disappear on disconnect. Keep no second copy
+        // in the task history or in an expanded task dialog.
+        if (row.id!=='editor.viewport' && !row.id.startsWith('plugin.')) {
           const raw=typeof msg.exact_json==='string'?msg.exact_json:JSON.stringify(r);
           if(row.op==='read' && Array.isArray(r?.items) && Number.isSafeInteger(r.total) && r.total>=r.items.length)
             row.observations='本次 '+r.items.length+' 项，共 '+r.total+' 项';
@@ -62,7 +64,11 @@
       while(done.length>cap)drop(done.pop().seq);
       return true;
     }
-    return {start,progress,finish,
+    function invalidateDesktop() {
+      for(const row of done) if(!row.id.startsWith('file.'))drop(row.seq);
+      return true;
+    }
+    return {start,progress,finish,invalidateDesktop,
       list:()=>[...active.values(),...done].map(r=>({...r,hasResult:results.has(r.seq)})),
       result:seq=>results.get(seq)?.raw??null,
       display:seq=>{
@@ -180,6 +186,7 @@
       try { if(store[method](...args))refresh(); }
       catch { toggle.title='进度显示不可用，请查看工具原始结果。'; }
     };
-    return {start:track('start'),progress:track('progress'),finish:track('finish')};
+    return {start:track('start'),progress:track('progress'),finish:track('finish'),
+      invalidateDesktop:track('invalidateDesktop')};
   };
 })();

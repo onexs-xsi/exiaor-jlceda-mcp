@@ -1,0 +1,36 @@
+.desktop-modes,.review-counts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; margin-bottom:18px; }
+.desktop-option { display:flex; flex-direction:column; gap:12px; }
+.desktop-option .block-heading { margin:0; }
+.desktop-heading,.desktop-active { display:flex; align-items:center; gap:9px; }
+.desktop-option.selected { background:#f5fbf8; border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent); }
+.desktop-option h2 .glyph,.desktop-active { color:var(--accent); }
+.desktop-active { min-height:37px; font-size:.9rem; }
+.desktop-option .tip { flex:1; }
+.page-desktop .actions,.review-output .actions { justify-content:flex-start; flex-wrap:wrap; margin-top:15px; }
+.desktop-option .actions { margin:0; }
+.page-desktop .tip+.tip,.review-output .tip { margin-top:9px; }
+.desktop-code { padding:9px 13px; color:var(--accent-dark); background:var(--tint); overflow-wrap:anywhere; user-select:all; border-radius:8px; }
+.review-meta { padding-block:16px; }
+.review-meta summary { cursor:pointer; overflow-wrap:anywhere; font-weight:600; }
+.review-tabs,.review-search { display:flex; align-items:center; gap:10px; margin:18px 0; }
+.review-tabs { flex-wrap:wrap; }
+.review-tabs .btn[aria-pressed=true],.review-tabs .btn[aria-pressed=true]:hover:not(:disabled) { color:var(--accent-dark); background:var(--tint); border-color:var(--accent); }
+.review-counts { grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
+.review-counts>div { padding:15px; background:var(--canvas); border-radius:10px; }
+.review-counts span,.review-item span { font-size:.85rem; }
+.review-counts b { display:block; font-size:1.55rem; margin-top:4px; }
+.review-output .panel+.panel { margin-top:15px; }
+.review-search { margin-bottom:8px; }
+.review-search input { flex:1; }
+.review-item { padding:13px 0; border-top:1px solid var(--line); overflow-wrap:anywhere; }
+.review-item:first-of-type { margin-top:12px; }
+.review-item>div { display:flex; flex-wrap:wrap; align-items:center; gap:9px; }
+.review-item p { margin-top:5px; font-size:.92rem; }
+.review-item .tag { margin-left:auto; }
+.review-item .review-flag { background:#fff0d8; color:#8c5105; }
+.review-host>.tip { margin-bottom:16px; }
+.hero p { overflow-wrap:anywhere; }
+@media(max-width:850px){
+  .desktop-modes { grid-template-columns:1fr; }
+  .review-counts { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}

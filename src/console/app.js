@@ -9,6 +9,7 @@
     tools:'M4 6h4m4 0h8M4 12h10m4 0h2M4 18h2m4 0h10M8 4v4h4V4zM14 10v4h4v-4zM6 16v4h4v-4z',
     search:'M20 20l-5-5M17 10A7 7 0 1 1 3 10a7 7 0 1 1 14 0',
     clock:'M12 6v6l3.5 2M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0',
+    mode:'M4 7h16l-4-4m4 14H4l4 4',
     file:'M6 3h8l5 5v13H5V3zM14 3v6h5M8 13h8M8 17h5',
     folder:'M2 6a2 2 0 0 1 2-2h6l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2zM2 10h20',
     computer:'M3 4h18v13H3zM12 17v3M8 20h8',
@@ -145,7 +146,8 @@
     board_id:documents?.active_board_id||(documents?.active?.kind==='pcb'?documents.active.parent_id:
       documents?.items?.find(x=>x?.kind==='schematic' && x.id===documents.active?.parent_id)?.parent_id||''),
     schematic_id:documents?.active?.kind==='page'?documents.active.parent_id:'',
-    pcb_id:documents?.active?.kind==='pcb'?documents.active.id:'', path:selectedPath
+    pcb_id:documents?.active?.kind==='pcb'?documents.active.id:'', path:selectedPath,
+    snapshot_id:desktop.state().phase==='ready'?desktop.state().snapshot_id:''
   });
   function disconnect(){ ++requestId; documents=null;window.ecoWorkflow?.reset(); }
   async function connect(project,projectId,windowId) {
@@ -194,14 +196,41 @@
   let screen='home';
   const nav=[
     ['home','工作概览','home','工作区'],['project','桌面工程','computer'],['map','图面查看','diagram'],['files','文件工程','folder'],
-    ['tools','工具目录','tools','工具与记录'],['records','操作记录','clock'],['setup','客户端接入','plug','设置'],
+    ['tools','工具目录','tools','工具与记录'],['records','操作记录','clock'],
+    ['desktop','桌面连接','mode','设置'],['setup','客户端接入','plug'],
     ['support','诊断与反馈','activity']
   ];
   const workspace=$('#content');
+  const cli=()=>desktop.state().mode==='cli';
+  const desktop=window.createDesktopMode({call,confirm,notify,go,copyText,element,button,glyph,line,titlebar,panel,
+    changed(previous,next) {
+      // A different console can switch modes or release its snapshot. Never
+      // reuse a document selection, edit preview or snapshot result across it.
+      if (next.mode==='cli' && previous.mode==='cli' && previous.generation===next.generation && screen!=='desktop') return;
+      if (previous.generation!==next.generation || previous.mode!==next.mode) {
+        disconnect();
+        tasks.invalidateDesktop();
+        if(info) {
+          info={...info,cli_path:null,cli_available:false};
+          call('hello').then(data=>{info=data;status();if(screen==='setup')showDetails();}).catch(()=>{});
+        }
+      }
+      $('nav [data-view="map"]').hidden=!cli();
+      if (!workspace.firstElementChild) return;
+      status();
+      if (screen==='setup') showDetails();
+      if (['files','setup','support'].includes(screen) ||
+          (screen==='tools' && $('.toolspace[data-channel="file"]'))) return;
+      if (dialog.open) dialog.close('no');
+      go(screen);
+    }
+  });
   function go(id,initial={}) {
+    if (id==='map' && !cli()) id='project';
     const entry=nav.find(x=>x[0]===id);
     if (!entry||dialog.open) return;
-    if ([...pending.values()].some(p=>['write','support_clear','support_send','update_stage','update_download'].includes(p.op))) {window.consoleBusy();return;}
+    if ([...pending.values()].some(p=>['write','support_clear','support_send','update_stage','update_download',
+        'desktop_switch','plugin_pair','plugin_allow','plugin_disconnect'].includes(p.op))) {window.consoleBusy();return;}
     ++requestId;
     screen=id;
     $('nav [aria-current]')?.removeAttribute('aria-current');
@@ -211,11 +240,13 @@
     workspace.replaceChildren(page);
     $('#surface').scrollTop=0;
     workspace.focus({preventScroll:true});
-    const render={home,setup,project:window.renderProject,map:window.renderMap,files:window.renderFiles,
+    const render={home,setup,desktop:desktop.renderSettings,project:cli()?window.renderProject:desktop.renderReview,
+                  map:window.renderMap,files:window.renderFiles,
                   tools:window.renderTools,records:window.renderRecords,support:window.renderSupport}[id];
     render(page,ui,initial);
   }
-  const ui={call,preflight,icon,notify,confirm,go,pickFile,pickInput,pickOutput,copyText,context,connect,disconnect,syncDirectory,invalidateDirectory,setFile,documents:()=>Array.isArray(documents?.items)?documents:null};
+  const ui={call,preflight,icon,notify,confirm,go,pickFile,pickInput,pickOutput,copyText,context,connect,disconnect,
+    syncDirectory,invalidateDirectory,setFile,desktop:desktop.state,documents:()=>Array.isArray(documents?.items)?documents:null};
   function mount() {
     for (const [id,title,name,group] of nav) {
       if (group) $('nav').append(element('div','nav-group',group));
@@ -252,7 +283,8 @@
   function panel(caption,action) {
     const section=element('section','panel home-block');
     const bar=element('div','block-heading');
-    bar.append(element('h2','',caption));
+    const heading=element('h2');
+    heading.append(caption);bar.append(heading);
     if (action) bar.append(action);
     section.append(bar);
     return section;
@@ -282,7 +314,8 @@
         line('构建提交',info?.revision==='unknown'?'未声明':info?.revision||'—','mono'),
         line('传输方式',info?.transport||'—','mono'),
         line('MCP 协议',probe?.protocol||'—','mono'),
-        line('桌面客户端',documents?'V'+documents.editor.editor_version:!info?'—':info.cli_available?'已找到程序':'未找到程序',info?.cli_available?'good':''),
+        cli()?line('桌面 CLI',documents?'V'+documents.editor.editor_version:!info?'—':info.cli_available?'已找到程序':'未找到程序',info?.cli_available?'good':''):
+          line('桌面连接',(desktop.state().mode?'只读插件 · ':'')+desktop.label()),
         line('文件渠道','独立可用','good'));
     if (failure) p.append(element('p','tip',failure));
     const action=button(probing?'正在检查连接':'重新自检',check,'refresh','btn wide');
@@ -356,6 +389,7 @@
     const el=element('section','hero');
     el.append(boardArt());
     const badge=element('div','status-line');
+    if (!cli()) { desktop.hero(el,badge);parent.append(el);return; }
     badge.append(glyph('chip'),document.createTextNode(documents?
       ('桌面 EDA · '+(documents.editor.mode==='ONLINE'?'在线工程':documents.editor.mode==='OFFLINE'?'离线工程':documents.editor.mode)):'桌面 EDA'));
     el.append(badge);
@@ -435,7 +469,15 @@
     hero(main);
     const quick=panel('常用操作',button('工具目录',()=>go('tools'),'tools','text-button'));
     const entries=element('div','quick-grid');
-    const shortcuts=[
+    const ready=desktop.state().phase==='ready';
+    const shortcuts=!cli()?[
+      ['plug','桌面连接','配对与读取授权','',()=>go('desktop')],
+      ...(ready?[
+        ['search','器件检索','查位号、引脚与网络','blue',()=>go('project',{tab:'search'})],
+        ['activity','完整性评估','位号与封装字段','purple',()=>go('project',{tab:'assess'})]
+      ]:[]),
+      ['folder','文件工程','独立处理 .eprj3','amber',()=>go('files')]
+    ]:[
       ['chip','器件搜索','按料号与规格查找','',()=>go('tools',{id:'parts.search'})],
       ['diagram','原理图','元件、引脚和网络','blue',()=>go('tools',{id:'schematic.page'})],
       ['board','PCB 检查','板层、走线与间距','purple',()=>go('tools',{id:'pcb.audit'})],
@@ -497,7 +539,8 @@
       for (const id of probe.entries) block.append(element('span','tag',id));
     }
     block.append(element('p','tip','自检确认本机程序可以启动，不表示其他客户端已接入。'));
-    if (info?.cli_path) block.append(element('p','tip','桌面 CLI · '+info.cli_path));
+    if (!cli()) block.append(element('p','tip','桌面连接 · '+desktop.label()+'。当前不检查 CLI。'));
+    else if (info?.cli_path) block.append(element('p','tip','桌面 CLI · '+info.cli_path));
     else block.append(element('p','tip','非默认安装目录可设置进程环境变量 EXIAOR_JLCEDA_CLI，指向可信的客户端可执行文件。'));
     if (stamp) block.append(element('p','tip','最近自检 · '+stamp));
     const previous=box.querySelector('[data-self-check]');
@@ -523,5 +566,21 @@
     const box=element('div','setup');box.dataset.setup='';
     root.append(box);showDetails();
   }
-  mount();go('home');check();
+  // Poll only local state, never the editor. Avoid joining the worker queue
+  // while it is busy with a tool, a confirmation, or shutdown.
+  async function syncMode(){
+    if (!document.hidden && !pending.size && !dialog.open && !$('#shell').inert) await desktop.refresh();
+  }
+  mount();
+  $('nav [data-view="map"]').hidden=true;
+  desktop.refresh().then(()=>{
+    if (!workspace.firstElementChild) go('home');
+    check();
+    window.addEventListener('focus',syncMode);
+    const watch=async()=>{
+      await syncMode();
+      setTimeout(watch,desktop.state().phase==='pairing'?1200:4500);
+    };
+    setTimeout(watch,1200);
+  });
 })();
