@@ -1,15 +1,21 @@
 # exiaor-jlceda-mcp
 
-[官网](https://exiaor.onexs.xyz/) · [使用指南](https://exiaor.onexs.xyz/wiki/) · [给 AI 的部署说明](https://exiaor.onexs.xyz/ai-setup.md)
+[下载 Windows x64 便携包](https://github.com/onexs-xsi/exiaor-jlceda-mcp/releases/latest) · [快速上手](QUICKSTART.zh-CN.md) · [官网](https://exiaor.onexs.xyz/) · [使用指南](https://exiaor.onexs.xyz/wiki/) · [给 AI 的部署说明](https://exiaor.onexs.xyz/ai-setup.md)
 
 通过 Windows 中控台、MCP 客户端或终端，使用嘉立创 EDA 专业版自带的 CLI 核对工程、检查原理图、导出资料和执行预览过的变更。在没有桌面 EDA 的环境中，也可以独立创建、读取和修改 `.eprj3` 目录工程。
 
-首次使用源码时，可按[固定提交构建与接入](docs/ai-setup.md)生成终端和 MCP 程序。需要 Windows 中控台时，在构建命令中加 `-WithDesktop`。已有便携包可按[快速上手](QUICKSTART.zh-CN.md)完成连接自检、创建单页示例并核对文件指纹。请以实际构建支持的命令为准。
+**首次使用预览版**，建议先用「文件工程 → 构建示例」试一遍预览、确认和回读。使用自己的工程前请保留备份。
+
+1. 在 [GitHub 最新发布页](https://github.com/onexs-xsi/exiaor-jlceda-mcp/releases/latest)的 **Assets** 中下载 `exiaor-jlceda-mcp-<数字版本>-windows-x64.zip` 和同一版本的 `SHA256SUMS.txt`。选择带 `windows-x64` 的便携包，GitHub 自动生成的源码包不含可执行程序。
+2. 按[快速上手](QUICKSTART.zh-CN.md#1-解压并自检)核对 ZIP 的 SHA-256。确认一致后完整解压到新的本机目录，双击 `exiaor-jlceda-mcp.exe`，在「客户端接入」查看本机自检。运行便携包无需 Rust 或 Python。
+
+若发布页暂无可用包，可按[固定提交构建与接入](docs/ai-setup.md)从源码构建。使用该脚本构建 Windows 中控台时加 `-WithDesktop`。
 
 ### 按任务查用法
 
 | 想完成的任务 | 入口 |
 |---|---|
+| 查看新版本、下载到新目录，或复核已有升级包 | [GitHub 在线升级](docs/github-update.md) · [离线核验与交接](docs/offline-update.md) |
 | 从固定源码构建或连接已有程序，预览、应用和还原客户端配置 | [AI 辅助部署](docs/ai-setup.md) |
 | 查看技术环境和 Rust 异常，选择是否提交单份报告 | [诊断与反馈](docs/diagnostics.md) |
 | 核实同名窗口、切换图纸、查询选区、查看原生画布、保存与重开 | [桌面窗口与图面](docs/desktop.md) |
@@ -38,7 +44,7 @@
 | 工具目录 | 搜索工具，按需查看参数，用表单或 JSON 编辑。读取结果和预览计划只在点击执行后生成 |
 | 操作记录 | 按工程查询保存在本机的变更记录，核对指定操作的状态或取消仍可取消的计划 |
 | 顶部「任务」 | 查看本窗口排队和处理中的工具调用、各阶段耗时与近期返回结果。可清除已结束的记录，不会重发请求 |
-| 客户端接入 | 复制当前可执行文件的 stdio 配置，并检查本机程序能否启动一个独立的 MCP 会话 |
+| 客户端接入 | 复制 stdio 配置、运行本机自检、核对版本、手动检查更新和暂存升级包 |
 
 在「桌面工程」中选择「保存与导出」并执行读取，可以查看当前文档的保存范围。选择图纸、物料或网表格式，核对可能受影响的标签，再点「填写导出表单」。在表单中选择新的输出文件，最后核对参数并确认写出。文件工程可在工具目录直接使用 `file.export`，只读取选择的工程目录。
 
@@ -66,20 +72,31 @@ cargo test --locked
 
 ### Windows x64 分发材料
 
-发布 Windows x64 MSVC 构建时，请保留本次构建的依赖声明。运行程序无需 Python。生成随附清单的维护脚本使用 Python 3.11 及以上版本的标准库。请保留 Cargo 的本地依赖源文件，先下载锁定版本，再生成单次构建的记录。
+打包者需要已核实的源码提交、Windows x64 MSVC 工具链和 Python 3.11 及以上版本。保留 Cargo 本地依赖源文件，在独立的 PowerShell 7 窗口中从仓库根目录运行以下命令。任一步失败就停止。
 
 ```powershell
+$env:EXIAOR_SOURCE_REVISION = Read-Host '已核实的完整源码提交（40 位小写十六进制）'
+$work = (New-Item -ItemType Directory -Path "target\package-$([guid]::NewGuid().ToString('N'))" -ErrorAction Stop).FullName
 cargo fetch --locked --target x86_64-pc-windows-msvc
-cargo build --release --frozen --target x86_64-pc-windows-msvc --message-format=json > target/build.ndjson
-python -B packaging/notices.py target/build.ndjson target/distribution
+if ($LASTEXITCODE) { throw '依赖准备失败' }
+cargo build --release --frozen --target x86_64-pc-windows-msvc --message-format=json > "$work\build.ndjson"
+if ($LASTEXITCODE) { throw '构建失败' }
+python -B packaging/notices.py "$work\build.ndjson" "$work\notices"
+if ($LASTEXITCODE) { throw '生成依赖声明失败' }
 python -B packaging/test_notices.py
 ```
 
-将 `THIRD-PARTY-NOTICES.txt` 和 `THIRD-PARTY-COMPONENTS.json` 随同该次构建的程序分发。生成器按构建记录和锁文件核对依赖，包含构建脚本和过程宏。现有同名文件不会被覆盖。原始构建记录含有本机路径，仅供本机核对。
+`$work\notices` 包含本次构建的 `THIRD-PARTY-NOTICES.txt` 和 `THIRD-PARTY-COMPONENTS.json`。原始构建记录含有本机路径，仅供本机核对。独立核实同次构建的程序 SHA-256 后，按[组装六个发布资产](docs/github-update.md#维护者组装六个发布资产)生成便携 ZIP、`SHA256SUMS.txt` 和四个独立升级文件。打包脚本只在本机组装并读回，不上传或发布。
 
 ### 核对本机版本与离线升级包
 
-在「客户端接入 → 版本与升级」或用 `update status` 查看本机程序摘要。取得独立可信的清单 SHA-256 后，可用 `update inspect` 预览，再用 `update stage` 将核验过的程序和许可文件暂存到新目录。使用原程序的 `update verify` 可在新目录就地复核四件文件。全程不联网、不启动候选程序、不切换客户端。见[离线升级与交接](docs/offline-update.md)。
+在「客户端接入 → 版本与升级」选择所需操作。
+
+- **本机核对**　点「核对当前程序」或用 `update status` 查看版本和程序摘要，无需联网。
+- **在线升级**　点「检查 GitHub 更新」才联网查询。若有更高版本，填写全新目录的绝对路径，点「预览下载」，核对来源、摘要与目录后确认下载。仅暂存并读回四个升级文件。见 [GitHub 在线升级](docs/github-update.md)。
+- **离线升级**　使用独立核实的 `update.json` 摘要，通过 `update inspect` 预览、`update stage` 暂存。原程序可用 `update verify` 复核仅含四个升级文件的目录。见[离线升级与交接](docs/offline-update.md)。
+
+暂存不会运行新程序或改动客户端。等任务结束，保留原程序和配置备份，确认新程序自检通过后再切换。需要切回时恢复原程序路径并重载客户端。
 
 ## 读取已打开的工程
 

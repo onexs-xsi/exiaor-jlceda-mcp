@@ -2,6 +2,8 @@
 
 Windows x64 MSVC 版本可在中控台的「客户端接入 → 版本与升级」中核对当前程序。终端也可通过当前程序的完整路径运行 `update status`，查看版本、构建提交标记、桌面功能和可执行文件的 SHA-256。提交标记可能为 `unknown`。可在对应 MCP 客户端读取 `server.info`，核对它实际启动的服务。
 
+本页适用于**已经取得本地更新文件**的情况。使用项目 GitHub 发布页的 ZIP，或需要在线检查、预览和下载时，请参见[获取便携包和在线更新](github-update.md)。在线下载的四件文件也可直接用本页的 `update verify` 离线复核。
+
 ## 准备输入
 
 将同一正式构建的四个文件放在同一个本地普通目录。当前程序、升级包和暂存目录都应位于本地磁盘。即使网络共享已映射为盘符，也不能用来核验或暂存。不要运行待核验的程序。
@@ -10,7 +12,50 @@ Windows x64 MSVC 版本可在中控台的「客户端接入 → 版本与升级�
 - `exiaor-jlceda-mcp.exe` 是待暂存的程序。
 - `THIRD-PARTY-NOTICES.txt` 和 `THIRD-PARTY-COMPONENTS.json` 随程序保留。
 
-从独立可信的公告或经审核的构建记录取得 **update.json 本身的 SHA-256**。只从来路不明的包内计算出的摘要不能证明发布者身份。没有可信依据时请停止。此功能不会联网、查找最新版、自动下载或执行候选程序。
+从独立可信的公告或经审核的构建记录取得 **update.json 本身的 SHA-256**。只从来路不明的包内计算出的摘要不能证明发布者身份。没有可信依据时请停止。本页的 `status`、`inspect`、`stage`、`verify` 均在本机完成。已核实来源的便携目录可作为 `inspect` 的输入，额外的帮助文件不会被复制；`verify` 专门用于只含四个更新文件的新目录。
+
+## 更新前备份
+
+先在每个实际使用该服务的客户端中确认其程序绝对路径，保留旧程序及随附声明所在目录。等待当前任务结束，核对尚未确定结果的写入。若准备调整客户端配置，先备份**将要修改的那一份配置**。如果客户端有未保存的配置编辑，请先处理完再复制。
+
+下面的 PowerShell 7 示例为一个客户端制作备份，可对其他需要切换的客户端分别执行。选择本机上仅自己能访问的普通目录；配置文件可能包含其他服务的凭据。备份目录请与原程序、候选包、四文件暂存目录分开。
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$oldExe = Get-Item -LiteralPath (Read-Host '该客户端当前所用 exe 的绝对路径')
+$config = Get-Item -LiteralPath (Read-Host '该客户端当前配置文件的绝对路径')
+$backupParent = Get-Item -LiteralPath (Read-Host '用于备份的已有本机私有目录')
+$backup = Join-Path $backupParent.FullName ('jlceda-before-update-' + [guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path $backup -ErrorAction Stop
+$programBackup = Join-Path $backup 'program'
+$null = New-Item -ItemType Directory -Path $programBackup -ErrorAction Stop
+$exeCopy = Join-Path $programBackup $oldExe.Name
+[IO.File]::Copy($oldExe.FullName, $exeCopy, $false)
+$oldDigest = (Get-FileHash -LiteralPath $oldExe.FullName -Algorithm SHA256).Hash
+if ((Get-FileHash -LiteralPath $exeCopy -Algorithm SHA256).Hash -cne $oldDigest) {
+    throw '当前程序备份回读不符，暂停切换'
+}
+foreach ($name in @('THIRD-PARTY-NOTICES.txt', 'THIRD-PARTY-COMPONENTS.json', 'update.json')) {
+    $file = Join-Path $oldExe.DirectoryName $name
+    if (Test-Path -LiteralPath $file -PathType Leaf) {
+        [IO.File]::Copy($file, (Join-Path $programBackup $name), $false)
+    }
+}
+$configCopy = Join-Path $backup 'client-config.backup'
+[IO.File]::Copy($config.FullName, $configCopy, $false)
+if ((Get-FileHash -LiteralPath $config.FullName).Hash -cne (Get-FileHash -LiteralPath $configCopy).Hash) {
+    throw '配置备份回读不符，暂停切换'
+}
+$previous = [ordered]@{
+    command = $oldExe.FullName
+    program_sha256 = $oldDigest.ToLowerInvariant()
+    config_path = $config.FullName
+}
+[IO.File]::WriteAllText((Join-Path $backup 'previous.json'), ($previous | ConvertTo-Json))
+$backup
+```
+
+回退时可以从 `previous.json` 找回原程序路径并核对其摘要。保留配置副本供逐项比对；更新期间其他服务也改过配置时，只恢复本服务的路径。
 
 ## 先预览，另行确认
 
@@ -51,7 +96,11 @@ if ($LASTEXITCODE -ne 0) { throw '升级包预览失败，请停止' }
 
 ```powershell
 $plan = Read-Host '已核对的完整计划 ID'
-& $currentExe update stage @package --expect-plan $plan
+$stageJson = & $currentExe update stage @package --expect-plan $plan
+if ($LASTEXITCODE -ne 0) { throw '暂存未完成，请核查目标目录并继续使用原程序' }
+$stage = $stageJson | ConvertFrom-Json -ErrorAction Stop
+if ($stage.staged -ne $true -or $stage.verified_files -ne 4) { throw '未取得完整暂存回执' }
+$stage | Select-Object staged,verified_files,staged_manifest,activated,client_changed
 ```
 
 只接受高于当前程序的三段数字版本。程序摘要须不同，平台和桌面功能须一致。预览会核对清单结构、本项目标识、文件长度与摘要、Windows x64 可执行文件头和交付声明的构建信息。它不能保证新程序运行正常，也不判断远程版本或其他进程是否空闲。
@@ -79,7 +128,7 @@ if ($LASTEXITCODE -ne 0) { throw '新目录不完整或核对失败，请继续�
 便携目录交接无需源码树。如果另行决定切换，请在确认上面的复核结果之后操作。
 
 1. 等待任务结束，核清未决写入，保留旧目录、客户端配置备份和该服务的原始程序路径。
-2. 获准运行新程序后，用新目录内程序的完整路径执行 `check`。对照原清单记录的版本和构建标记。启动中控台时也选新目录的程序。「核对当前程序」只能核对本次中控台进程。
+2. 获准运行新程序后，用新目录内程序的完整路径执行 `check` 和 `update status`。核对程序报告的版本、构建标记与 SHA-256。启动中控台时也选新目录的程序。「核对当前程序」核对的是本次中控台进程。
 3. 依次核对[各客户端的服务配置](ai-setup.md)。同名服务已指向旧程序时，在保留参数、权限和其他服务的前提下，只将目标服务的 `command` 改成新程序绝对路径。避免重复添加同名服务。
 4. 重新加载该客户端，在该客户端内调用 `server.info`，比对新版本和构建标记。仍在运行的其他客户端以及旧中控台不会随之切换。
 5. 若核对失败，停止使用候选程序，恢复该服务原来的程序路径，重载后再次检查 `server.info`。若已有其他配置变更，请逐项核对，避免直接覆盖整个配置文件。
@@ -96,3 +145,5 @@ python -B packaging/update_manifest.py $folder --revision $revision --program-sh
 ```
 
 脚本只新建并回读 `update.json`，打印清单摘要。提交和来源的审核由维护者负责，生成清单不会发布任何文件。
+
+如果需要交付完整 GitHub Release，请使用[六个发布资产的组装命令](github-update.md#维护者组装六个发布资产)。应从同一构建组装便携 ZIP、四件更新文件与校验和，并核对发布标签对应的提交。

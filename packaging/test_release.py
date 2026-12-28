@@ -1,0 +1,128 @@
+"""Offline synthetic checks for the portable release assembler."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import tempfile
+import tomllib
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import release
+import update_manifest as update
+
+
+class PortableReleaseTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name)
+        self.docs = self.base / "checkout"
+        self.notices = self.base / "notices"
+        self.notices.mkdir()
+        app = tomllib.loads((release.ROOT / "Cargo.toml").read_text("utf-8"))["package"]
+        self.version = app["version"]
+        self.revision = "a2" * 20
+        self.program = self.base / "application.exe"
+        data = bytearray(128)
+        data[:2] = b"MZ"
+        data[60:64] = (64).to_bytes(4, "little")
+        data[64:70] = b"PE\0\0\x64\x86"
+        data[88:90] = b"\x0b\x02"
+        self.program.write_bytes(data)
+        self.digest = hashlib.sha256(data).hexdigest()
+        self.inventory = {"format_version": 1, "target": update.TARGET,
+                          "application": {"name": app["name"], "version": self.version, "desktop": True},
+                          "components": [{"name": "example"}]}
+        self.write_inventory()
+        (self.notices / update.NOTICES).write_text(
+            f"{app['name']} {self.version}  /  {update.TARGET}\n", encoding="utf-8")
+        for name in set(release.GUIDES.values()):
+            path = self.docs / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(f"使用说明 {name}\n".encode())
+        (self.docs / "docs" / "private-draft.md").write_bytes(b"unlisted")
+        (self.notices / "local-build.log").write_bytes(b"unlisted")
+
+    def write_inventory(self):
+        (self.notices / update.INVENTORY).write_text(json.dumps(self.inventory), encoding="utf-8")
+
+    def assemble(self, name="result", digest=None):
+        folder = self.base / name
+        with patch.object(release, "ROOT", self.docs):
+            archive = release.assemble(self.program, self.notices, self.revision, digest or self.digest, folder)
+        return folder, archive
+
+    def test_flat_downloads_and_single_root_zip_match_and_are_reproducible(self):
+        folder, archive = self.assemble()
+        prefix = f"exiaor-jlceda-mcp-{self.version}-windows-x64"
+        self.assertEqual(archive, prefix + ".zip")
+        names = set(release.BASE) | {archive}
+        self.assertEqual({p.name for p in folder.iterdir()}, names | {"SHA256SUMS.txt"})
+        sums = (folder / "SHA256SUMS.txt").read_bytes()
+        self.assertNotIn(b"\r", sums)
+        expected = {hashlib.sha256((folder / n).read_bytes()).hexdigest() + "  " + n for n in names}
+        self.assertEqual(set(sums.decode("ascii").splitlines()), expected)
+        self.assertEqual(len(sums.splitlines()), 5)
+        manifest = json.loads((folder / "update.json").read_bytes())
+        self.assertIs(manifest["desktop"], True)
+        self.assertEqual(manifest["revision"], self.revision)
+        self.assertEqual(manifest["repository"], release.REPOSITORY)
+        self.assertEqual(manifest["program"]["sha256"], self.digest)
+        with zipfile.ZipFile(folder / archive) as z:
+            keys = {prefix + "/" + n for n in (*release.BASE, *release.GUIDES)}
+            self.assertEqual(set(z.namelist()), keys)
+            self.assertEqual(len(z.infolist()), len(keys))
+            self.assertTrue(all(i.date_time == release.STAMP for i in z.infolist()))
+            for name in release.BASE:
+                self.assertEqual(z.read(prefix + "/" + name), (folder / name).read_bytes())
+            self.assertEqual(z.read(prefix + "/eprj-roundtrip.ps1"), z.read(prefix + "/" + release.EXAMPLE))
+            self.assertEqual(len([n for n in keys if n.startswith(prefix + "/docs/")]), 36)
+            self.assertIn(prefix + "/docs/github-update.md", keys)
+            self.assertFalse(any("private-draft" in n or "local-build" in n for n in keys))
+        os.utime(self.docs / "QUICKSTART.zh-CN.md", (1680000000, 1680000000))
+        other, _ = self.assemble("another")
+        for name in names | {"SHA256SUMS.txt"}:
+            self.assertEqual((folder / name).read_bytes(), (other / name).read_bytes())
+
+    def test_destination_is_exclusive_and_failed_inputs_leave_no_output(self):
+        kept = self.base / "result"
+        kept.mkdir()
+        with self.assertRaises(ValueError):
+            self.assemble()
+        (kept / "keep").write_bytes(b"original")
+        with self.assertRaises(ValueError):
+            self.assemble()
+        self.assertEqual((kept / "keep").read_bytes(), b"original")
+        with self.assertRaises(ValueError):
+            self.assemble("bad-hash", "f" * 64)
+        self.inventory["application"]["desktop"] = False
+        self.write_inventory()
+        with self.assertRaises(ValueError):
+            self.assemble("console-free")
+        self.inventory["application"]["desktop"] = True
+        self.write_inventory()
+        (self.docs / "docs/github-update.md").unlink()
+        with self.assertRaises(OSError):
+            self.assemble("missing-guide")
+        for name in ["bad-hash", "console-free", "missing-guide"]:
+            self.assertFalse((self.base / name).exists())
+        self.assertFalse(list(self.base.glob(".release-*")))
+
+    def test_zip_changed_after_member_verification_is_not_published(self):
+        pack = release.pack
+
+        def tampered(stage, prefix, flat):
+            name, facts = pack(stage, prefix, flat)
+            with (stage / name).open("r+b") as stream:
+                stream.write(b"XX")
+            return name, facts
+
+        with patch.object(release, "pack", tampered), self.assertRaises(ValueError):
+            self.assemble()
+        self.assertFalse((self.base / "result").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
