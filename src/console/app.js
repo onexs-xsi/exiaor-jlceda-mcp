@@ -230,7 +230,7 @@
     const entry=nav.find(x=>x[0]===id);
     if (!entry||dialog.open) return;
     if ([...pending.values()].some(p=>['write','support_clear','support_send','update_stage','update_download',
-        'desktop_switch','plugin_pair','plugin_allow','plugin_disconnect'].includes(p.op))) {window.consoleBusy();return;}
+        'desktop_switch','plugin_pair','plugin_allow','plugin_cancel','plugin_disconnect'].includes(p.op))) {window.consoleBusy();return;}
     ++requestId;
     screen=id;
     $('nav [aria-current]')?.removeAttribute('aria-current');
@@ -473,8 +473,8 @@
     const shortcuts=!cli()?[
       ['plug','桌面连接','配对与读取授权','',()=>go('desktop')],
       ...(ready?[
-        ['search','器件检索','查位号、引脚与网络','blue',()=>go('project',{tab:'search'})],
-        ['activity','完整性评估','位号与封装字段','purple',()=>go('project',{tab:'assess'})]
+        ['search','快照检索','器件、图元与网络','blue',()=>go('project',{tab:'search'})],
+        ['activity','完整性评估','位号、封装和数据覆盖','purple',()=>go('project',{tab:'assess'})]
       ]:[]),
       ['folder','文件工程','独立处理 .eprj3','amber',()=>go('files')]
     ]:[

@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
-const {createDom,named,settle} = require('./test_dom.cjs');
+const {createDom,named,settle,one} = require('./test_dom.cjs');
 const {ledger} = require('./tasks.js');
 const {prepare} = require('./tools.js');
 
@@ -12,6 +12,10 @@ const cli = {mode:'cli', generation:0, phase:'cli', owner:false};
 const idle = {mode:'plugin', generation:1, phase:'idle', owner:false};
 const snapshot = {...idle,phase:'ready',owner:true,snapshot_id:'sample',captured_at:1000,
   component_count:1,project:{name:'Example',id:'P'}, document:{id:'D',name:'Power',kind:'schematic'}};
+const sheet={...snapshot.document,captured_at:1000,component_count:1,component_check:'stable',unavailable:[]};
+const board={id:'B',name:'Layout',kind:'pcb',captured_at:1100,component_count:2,component_check:'unverified',unavailable:['via']};
+const single={...snapshot,documents:[sheet],approved_id:'sample'};
+const multi={...single,snapshot_id:'both',approved_id:'both',document:board,documents:[sheet,board]};
 function fixture() {
   const {root,window} = createDom(source,'desktop_mode.js');
   const f = {root,state:cli,calls:[],answers:[],toasts:[]};
@@ -42,18 +46,19 @@ function fixture() {
       f.calls.push(JSON.parse(JSON.stringify([op,args,confirmed])));
       if(op==='desktop_switch') return f.state=idle;
       if(op==='plugin_pair') {
-        f.state={...idle,owner:true,phase:'pairing',expires_at:300};
+        f.state={...idle,owner:true,phase:'pairing',expires_at:300,documents:f.state.documents,approved_id:f.state.approved_id};
         return {...f.state,code:'one-time-code'};
       }
-      if(op==='plugin_allow') return f.state=snapshot;
+      if(op==='plugin_allow') return f.state=f.state.documents?.length?multi:single;
+      if(op==='plugin_cancel') return f.state=f.state.documents?.length?single:idle;
       if(op==='plugin_disconnect') return f.state=idle;
-      if(op==='read') return f.result;
+      if(op==='read') return typeof f.result==='function'?f.result(args):f.result;
       throw Error(op);
     },
   });
   return {...f,api,show:async state=>{f.state=state;await api.refresh();},
-    review:async result=>{
-      f.result=result;root.replaceChildren();api.renderReview(root,{}, {tab:'assess'});await settle();
+    review:async (result,tab='assess')=>{
+      f.result=result;root.replaceChildren();api.renderReview(root,{}, {tab});await settle();
     }};
 }
 
@@ -113,4 +118,64 @@ test('task history keeps no plugin payload and drops old CLI results without cle
   store.invalidateDesktop();
   assert.ok(store.result(2));
   assert.equal(store.result(3),null);
+});
+
+test('append binds to the active grant, cancel keeps it and authorization replaces it',async()=>{
+  const f=fixture();
+  await f.show(single);
+  await named(f.root,'追加图纸').fire();
+  assert.match(f.root.textContent,/先前授权仍有效/);
+  f.answers.push(true);
+  await named(f.root,'取消配对').fire();
+  assert.equal(f.api.state().snapshot_id,'sample');
+  await named(f.root,'追加图纸').fire();
+  await f.show({...single,phase:'pending',document:board,snapshot_id:'both'});
+  assert.match(f.root.textContent,/Power/);
+  assert.match(f.root.textContent,/Layout/);
+  f.answers.push(true);
+  await named(f.root,'授权追加本张').fire();
+  assert.deepEqual(f.calls,[
+    ['plugin_pair',{generation:1,append_to:'sample'},true],['plugin_cancel',{generation:1},true],
+    ['plugin_pair',{generation:1,append_to:'sample'},true],['plugin_allow',{snapshot_id:'both'},true]]);
+  assert.match(f.root.textContent,/2 张图纸/);
+  await f.show({...multi,problem:'这张图纸已授权。'});
+  assert.match(f.root.textContent,/这张图纸已授权/);
+  await f.show({...multi,documents:Array.from({length:8},(_,i)=>({...sheet,id:'D'+i})),snapshot_id:'full'});
+  assert.ok(named(f.root,'追加图纸').disabled);
+});
+
+test('document and field filters bind subsequent pages to the approved selection',async()=>{
+  const f=fixture();
+  await f.show(multi);
+  await f.review(({args})=>({...multi,documents:[board],limitations:[],total:16,offset:args.offset,
+    next_offset:args.offset?null:15,items:[{target:'object',object_kind:'via',document_id:'B',id:'v'+args.offset,net:'GND',layer:null}]}),'search');
+  const pick=async(label,value)=>{
+    const node=one(f.root,n=>n.attributes.get('aria-label')===label,label);
+    node.value=value;await node.fire('change');
+  };
+  await pick('图纸范围','B');await pick('检索字段','net');
+  const exact=one(f.root,n=>n.type==='checkbox');exact.checked=true;await exact.fire('change');
+  const query=one(f.root,n=>n.type==='search');query.value='GND';await query.fire('input');
+  await one(f.root,n=>n.localName==='form').fire('submit');
+  assert.match(f.root.textContent,/过孔/);
+  await named(f.root,'下一页').fire();
+  assert.match(f.root.textContent,/v15/);
+  assert.deepEqual(f.calls.map(row=>row[1].args),[0,15].map(offset=>({
+    offset,limit:15,snapshot_id:'both',document_id:'B',query:'GND',field:'net',exact:true
+  })));
+});
+
+test('comparison waits for one PCB, uses all sheets, and refuses rows from a different board',async()=>{
+  const f=fixture();
+  const other={...board,id:'B2'};
+  await f.show({...multi,documents:[sheet,board,other]});
+  await f.review({...multi,summary:{matched:0,review:1,unknown_designators:0},items:[
+    {designator:'R1',status:'pcb_only',message:'此项不应显示。',pcb:[{document_id:'B2'}],schematic:[]}
+  ],limitations:[],total:1,offset:0},'compare');
+  assert.equal(f.calls.length,0);
+  const select=one(f.root,n=>n.attributes.get('aria-label')==='对照 PCB');
+  select.value='B';await select.fire('change');
+  assert.deepEqual(f.calls[0][1],{id:'plugin.compare',args:{pcb_id:'B',snapshot_id:'both',offset:0,limit:15}});
+  assert.doesNotMatch(f.root.textContent,/此项不应显示/);
+  assert.match(f.root.textContent,/快照或工程身份已改变/);
 });
