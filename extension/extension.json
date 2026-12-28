@@ -1,9 +1,9 @@
 {
   "name": "jlceda-mcp-reader",
   "uuid": "648f675fed0949c4bf3cf6bc3417d2c6",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "displayName": "JLCEDA MCP · 单页只读采集",
-  "description": "手动提交当前原理图页或 PCB 的器件快照，用于本机检索与评估。",
+  "description": "手动提交当前原理图页或 PCB 的器件和图元快照，用于本机只读检索与评估。",
   "publisher": "onexs",
   "engines": { "eda": "^3.2.0" },
   "categories": ["Schematic", "PCB"],
