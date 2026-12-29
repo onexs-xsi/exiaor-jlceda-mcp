@@ -125,6 +125,19 @@ test('V3 schematic project reads each page independently, strips private fields,
   assert.match(x.notices[0], /已发送.*核对接收结果/);
 });
 
+test('long project IDs wrap only in the V3 confirmation, never in the submitted identity', async () => {
+  const x = harness();
+  const id = '1234567890abcdef'.repeat(4);
+  x.tab.parentProjectUuid = id;
+  x.eda.dmt_Project.getCurrentProjectInfo = () => ({uuid:id, name:'示例'});
+  x.eda.dmt_Schematic.getCurrentSchematicInfo = () => ({uuid:'sch', parentProjectUuid:id});
+  await x.open();
+  assert.ok(!x.prompt.includes(id));
+  assert.ok(x.prompt.replaceAll('\n', '').includes(id));
+  await x.confirm(true);
+  assert.equal(x.posts[1].body.snapshots[0].project.id, id);
+});
+
 test('schematic pins can be provided by primitive ID without an instance getter', async () => {
   const x = harness();
   delete x.rows[0].getAllPins;

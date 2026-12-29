@@ -49,8 +49,11 @@ var edaEsbuildExportName = (() => {
     return value;
   }
   function label(value) {
-    return JSON.stringify(value).replace(/[<>&\u202a-\u202e\u2066-\u2069]/g,
+    const quoted = JSON.stringify(value).replace(/[<>&\u202a-\u202e\u2066-\u2069]/g,
       ch => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
+    // The V3 confirmation dialog is narrow and does not wrap long IDs.
+    // Wrap the displayed text only, leaving identity checks and payload untouched.
+    return quoted.replace(/(.{28})(?=.)/gu, '$1\n');
   }
 
   async function current() {
