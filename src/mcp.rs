@@ -12,16 +12,36 @@ use rmcp::{
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+#[cfg(all(windows, feature = "desktop"))]
+use crate::console::shutdown;
+
 use crate::{
     NAME, VERSION,
     catalog::{Access, CATALOG, Capability, Channel, lookup},
 };
 
 pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(all(windows, feature = "desktop"))]
+    let stop = shutdown::Stop::register().map(std::sync::Arc::new);
     let server = Server {
         mcp_stdio: true,
+        #[cfg(all(windows, feature = "desktop"))]
+        stop: stop.clone(),
         ..Server::default()
     };
+    #[cfg(all(windows, feature = "desktop"))]
+    if let Some(stop) = stop {
+        let transport = (shutdown::input()?, tokio::io::stdout());
+        // Include clients which started the process but have not initialized it.
+        return tokio::select! {
+            result = async {
+                let service = server.serve(transport).await?;
+                service.waiting().await?;
+                Ok(())
+            } => result,
+            () = stop.wait() => Ok(()),
+        };
+    }
     let service = server.serve(rmcp::transport::stdio()).await?;
     service.waiting().await?;
     Ok(())
@@ -36,6 +56,8 @@ struct Recent {
 
 #[derive(Default)]
 pub(crate) struct Server {
+    #[cfg(all(windows, feature = "desktop"))]
+    stop: Option<std::sync::Arc<shutdown::Stop>>,
     // Only static catalog identifiers for this connection, never requests or results.
     recent: Mutex<Vec<Recent>>,
     // Scope revision tags to this connection, even for identical lists.
@@ -463,6 +485,8 @@ impl ServerHandler for Server {
         request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        #[cfg(all(windows, feature = "desktop"))]
+        let _active = self.stop.as_ref().map(|stop| stop.enter());
         let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
         let guidance = match call.name() {
             "eda_find" => {

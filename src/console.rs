@@ -3,6 +3,7 @@
 mod bridge;
 mod picker;
 mod queue;
+pub(crate) mod shutdown;
 
 use std::{io::IsTerminal, path::PathBuf, process::ExitCode};
 
@@ -299,9 +300,18 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
             },
             // Lanes may finish out of order. Only a worker reply retires
             // its own running request, even on errors or during shutdown.
-            Event::UserEvent(EventMessage::Response(result))
-                if result["seq"].as_u64().is_some_and(|seq| queue.finish(seq)) =>
-            {
+            Event::UserEvent(EventMessage::Response(result)) => {
+                let Some(seq) = result["seq"].as_u64() else {
+                    return;
+                };
+                let exit = queue.exiting(seq) && result["ok"] == true;
+                if !queue.finish(seq) {
+                    return;
+                }
+                if exit {
+                    *flow = ControlFlow::Exit;
+                    return;
+                }
                 if !closing {
                     let _ = web.evaluate_script(&deliver("receiveMcp", &result));
                 }

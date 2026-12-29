@@ -1,6 +1,21 @@
 use super::*;
 
 #[tokio::test]
+async fn update_exit_is_local_confirmed_and_never_takes_a_target() {
+    let server = Server::default();
+    let raw = |op, args, confirmed| {
+        json!({"seq":1,"op":op,"args":args,"confirmed":confirmed}).to_string()
+    };
+    let denied = dispatch(&server, &raw("update_exit", json!({}), false)).await;
+    assert_eq!(denied["error"]["code"], "confirmation_required");
+    for op in ["update_exit", "update_processes"] {
+        let target = raw(op, json!({"pid":1}), op == "update_exit");
+        assert_eq!(dispatch(&server, &target).await["ok"], false);
+        assert!(crate::catalog::lookup(op).is_none());
+    }
+}
+
+#[tokio::test]
 async fn plugin_session_is_exclusive_and_requires_approval() {
     use std::{
         io::{Read, Write},

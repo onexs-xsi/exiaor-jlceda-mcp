@@ -193,6 +193,14 @@ async fn invoke(
             }
             CallToolResult::structured(local.desktop.request(&op, args, confirmed)?)
         }
+        "update_processes" if !confirmed && args == json!({}) => {
+            CallToolResult::structured(super::shutdown::status()?)
+        }
+        "update_exit" if !confirmed => return Err(UNCONFIRMED),
+        "update_exit" if args == json!({}) => {
+            super::shutdown::release()?;
+            CallToolResult::structured(json!({"exiting":true}))
+        }
         "update_status" if !confirmed && args == json!({}) => {
             CallToolResult::structured(crate::update::status()?)
         }

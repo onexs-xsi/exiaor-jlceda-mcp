@@ -172,6 +172,20 @@ nav .glyph { width:19px; height:19px; }
 .setup .setup-instructions summary { font-size:.88rem; cursor:pointer; color:var(--accent-dark); }
 .setup .setup-instructions pre { background:var(--canvas); color:var(--ink); font-family:inherit; font-size:.88rem; line-height:1.7; }
 .setup .tag { margin:4px; font: .85rem var(--mono); }
+.version-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.version-grid .panel { align-self:stretch; }
+.version-grid .panel:last-child { grid-column:1/-1; }
+.version-grid .setup-actions { align-items:center; }
+.version-grid .setup-actions .tip { margin:0; }
+.version-grid .tip:empty { display:none; }
+.version-grid .setup-instructions:last-child { margin-bottom:0; }
+.version-build { display:flex; align-items:baseline; flex-wrap:wrap; gap:6px 14px; font-size:.86rem; }
+.version-build strong { font-size:1.65rem; font-weight:650; color:var(--accent-dark); }
+.version-path { display:flex; align-items:center; gap:12px; margin-top:16px; padding:11px 13px; background:var(--canvas); border-radius:8px; }
+.version-path code { font-size:.84rem; overflow-wrap:anywhere; user-select:all; }
+.version-path button { flex:none; margin-left:auto; }
+.version-usage { font-weight:550; }
+.version-notice:not(:empty) { color:#884507; background:#fff2db; padding:10px 13px; border-radius:9px; font-size:.87rem; margin:12px 0; overflow-wrap:anywhere; }
 dialog { max-width: min(600px,91vw); width:100%; border:1px solid var(--line); border-radius:18px; box-shadow:0 20px 70px #15333640; color:var(--ink); padding:0; }
 dialog::backdrop { background:#09272d6b; }
 .dialog-inner { padding:25px; }
@@ -179,6 +193,14 @@ dialog::backdrop { background:#09272d6b; }
 .toasts { display:grid; justify-items:center; position:fixed; bottom:30px; left:50%; transform:translateX(-50%); width:min(90vw,550px); pointer-events:none; z-index:50; }
 .toast { background:#152d32; color:white; border-radius:10px; box-shadow:0 4px 20px #15333624; padding:12px 18px; max-width:100%; overflow-wrap:anywhere; margin-top:6px; font-size:.92rem; }
 .toast.error { background:#932e33; }
+@media(max-height:730px) {
+  aside { padding-block:15px 10px; }
+  .brand { padding-bottom:13px; }
+  nav { gap:3px; }
+  .nav-group { margin-block:10px 3px; }
+  nav button { padding-block:clamp(6px,calc(4vh - 15px),10px); }
+  .local { padding-top:12px; }
+}
 @media (max-width:1180px) {
   #shell:not(.compact) { grid-template-columns:182px minmax(0,1fr); }
   aside { padding-inline:10px; }

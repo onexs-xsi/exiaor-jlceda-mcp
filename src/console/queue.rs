@@ -98,8 +98,8 @@ impl Class {
         match packet["op"].as_str() {
             Some(
                 "write" | "support_clear" | "support_send" | "update_stage" | "update_download"
-                | "desktop_switch" | "plugin_pair" | "plugin_allow" | "plugin_cancel"
-                | "plugin_disconnect",
+                | "update_exit" | "desktop_switch" | "plugin_pair" | "plugin_allow"
+                | "plugin_cancel" | "plugin_disconnect",
             ) => Self::Write,
             Some("find" | "schema") => Self::Independent,
             Some("read") => {
@@ -150,12 +150,17 @@ struct Waiting {
 
 #[derive(Default)]
 pub(super) struct Queue {
+    exit: Option<u64>,
     waiting: VecDeque<Waiting>,
     serial: Option<(u64, Class)>,
     independent: Option<u64>,
 }
 
 impl Queue {
+    pub(super) fn exiting(&self, seq: u64) -> bool {
+        self.exit == Some(seq)
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.waiting.is_empty() && self.serial.is_none() && self.independent.is_none()
     }
@@ -183,6 +188,16 @@ impl Queue {
                 0,
                 "duplicate_seq",
                 "This sequence already has an outstanding request.",
+            ));
+        }
+        // An exit must never wait behind a write or admit another job while
+        // the serial worker is checking for other instances.
+        let exiting = request.envelope["op"] == "update_exit";
+        if self.exit.is_some() || (exiting && !self.is_empty()) {
+            return Err(unsent(
+                request.seq,
+                "update_busy",
+                "请等当前任务完成后重试。",
             ));
         }
         if matches!(request.envelope["op"].as_str(), Some("read" | "write"))
@@ -221,6 +236,9 @@ impl Queue {
             ));
         }
         let seq = request.seq;
+        if exiting {
+            self.exit = Some(seq);
+        }
         self.waiting.push_back(Waiting { class, request });
         Ok(seq)
     }
@@ -281,6 +299,7 @@ impl Queue {
             true
         } else if self.serial.is_some_and(|(id, _)| id == seq) {
             self.serial = None;
+            self.exit = None;
             true
         } else {
             false
@@ -407,6 +426,26 @@ mod tests {
     }
 
     #[test]
+    fn update_exit_requires_idle_lanes_and_blocks_other_requests_until_retired() {
+        let mut q = Queue::default();
+        let exit = json!({"seq":3,"op":"update_exit","args":{},"confirmed":true}).to_string();
+        for (seq, op, id) in [(1, "read", "server.info"), (2, "write", "file.export")] {
+            q.submit(&packet(seq, op, id)).unwrap();
+            assert_eq!(q.submit(&exit).unwrap_err()["error"]["code"], "update_busy");
+            take_ready(&mut q);
+            assert_eq!(q.submit(&exit).unwrap_err()["error"]["code"], "update_busy");
+            assert!(q.finish(seq));
+        }
+        q.submit(&exit).unwrap();
+        assert_eq!(take_ready(&mut q), [(Lane::Serial, 3)]);
+        assert!(q.exiting(3) && !q.exiting(4) && q.has_write());
+        let read = packet(4, "read", "server.info");
+        assert_eq!(q.submit(&read).unwrap_err()["error"]["code"], "update_busy");
+        assert!(q.finish(3) && !q.exiting(3));
+        q.submit(&read).unwrap();
+    }
+
+    #[test]
     fn only_explicit_independent_reads_pass_and_writes_always_form_a_barrier() {
         for cap in catalog::CATALOG.iter() {
             let request = Prepared::parse(&packet(1, "read", cap.id)).unwrap();
@@ -449,6 +488,8 @@ mod tests {
             ("support_clear", "", Class::Write),
             ("support_send", "", Class::Write),
             ("update_stage", "", Class::Write),
+            ("update_exit", "", Class::Write),
+            ("update_processes", "", Class::Serial),
             ("update_download", "", Class::Write),
             ("update_check", "", Class::Serial),
             ("update_prepare", "", Class::Serial),

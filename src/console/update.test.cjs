@@ -7,16 +7,23 @@ const code=readFileSync(require.resolve('./update.js'),'utf8');
 
 async function open(approve,pendingStage,patch={}){
   const {window,root}=createDom(code,'update.js');
-  const calls=[],messages=[];
+  const calls=[],messages=[],copied=[];
   const element=(tag,css,text)=>{
     const n=new root.constructor(tag);n.className=css;if(text)n.textContent=text;return n;
   };
   const button=(label,action)=>{
     const b=element('button','',label);b.addEventListener('click',action);return b;
   };
+  const panel=(title,action)=>{
+    const p=element('section','',title);
+    if(action)p.append(action);
+    return p;
+  };
   const info={name:'exiaor-jlceda-mcp',version:'1.0.0',desktop:true,revision:'unknown'};
   const call=async(op,args,confirmed)=>{
     calls.push({op,args,confirmed});
+    if(op==='update_processes')return patch.processes?.()??{path:'current.exe',servers:0,blockers:[]};
+    if(op==='update_exit')return patch.exit();
     if(['update_check','update_prepare','update_download'].includes(op))return patch.online(op,args);
     if(op==='update_status')return {...info,sha256:'b'.repeat(64)};
     if(op==='read')return {...info,...patch.server};
@@ -40,16 +47,17 @@ async function open(approve,pendingStage,patch={}){
     return {...preview,staged:true,verified_files:4,staged_manifest:packageArgs.dest+'\\update.json',...patch.stage};
   };
   let identity=null;
-  window.renderUpdate(root,()=>identity,{element,button,call,confirm:async(...args)=>
+  window.renderUpdate(root,()=>identity,{element,button,panel,call,copyText:text=>copied.push(text),confirm:async(...args)=>
     typeof approve==='function'?approve(...args):approve,notify:(...m)=>messages.push(m)});
-  assert.equal(calls.length,0);
-  // The setup page can open before the initial hello completes.
-  identity={name:info.name,version:info.version,revision:info.revision};
+  // The version page can open before the initial hello completes.
+  identity=info;
+  await settle();
+  assert.deepEqual(calls.splice(0).map(c=>c.op),['update_processes']);
   const fields=findAll(root,n=>n.localName==='input' && n.id!=='update-download-dest');
   [fields[0].value,fields[1].value,fields[2].value]=['update.json','A'.repeat(64),'next'];
   const stage=named(root,'暂存到新目录');
   assert.ok(stage.disabled);
-  if(patch.fresh)return {root,calls,fields,stage,messages};
+  if(patch.fresh)return {root,calls,fields,stage,messages,copied};
   await named(root,'预览升级').fire();
   assert.equal(calls[0].args.sha256,'a'.repeat(64));
   assert.equal(stage.disabled,false);
@@ -57,6 +65,35 @@ async function open(approve,pendingStage,patch={}){
   assert.match(root.textContent,/未运行候选程序，尚未核实程序自报版本/);
   return {root,calls,fields,stage,messages};
 }
+
+test('manual update identifies blockers and only requests exit after confirmation',async()=>{
+  let approve=false,blockers=[37],failure='update_busy';
+  const current={path:'current.exe',servers:2};
+  const {root,calls,copied}=await open((title,text)=>{
+    assert.match(text,/current\.exe/);
+    return approve;
+  },null,{fresh:true,processes:()=>({...current,blockers}),exit:()=>{if(failure)throw {code:failure};}});
+  const exit=named(root,'退出并释放文件');
+  assert.ok(exit.disabled);
+  assert.match(root.textContent,/v1\.0\.0.*2 个后台 MCP 服务.*PID 37/);
+  await named(root,'复制路径').fire();
+  assert.deepEqual(copied,['current.exe']);
+  blockers=[];
+  await named(root,'刷新占用').fire();
+  await exit.fire();
+  assert.deepEqual(calls.map(c=>c.op),['update_processes']);
+  approve=true;
+  await exit.fire();
+  assert.match(root.textContent,/任务结束后重试/);
+  assert.ok(!root.inert && !exit.disabled);
+  failure=null;
+  await exit.fire();
+  assert.ok(root.inert && exit.disabled);
+  const last=calls.at(-1);
+  assert.equal(last.op,'update_exit');
+  assert.equal(last.confirmed,true);
+  assert.deepEqual(Object.keys(last.args),[]);
+});
 
 test('local update staging requires the exact visible review and explicit confirmation',async()=>{
   const declined=await open(false);

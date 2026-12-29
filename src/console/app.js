@@ -25,6 +25,8 @@
     refresh:'M20 5v5h-5M4 19v-5h5M4 10a8 8 0 0 1 15-2l1 2M4 14l1 2a8 8 0 0 0 15-2',
     help:'M12 18v-1M9 9a3 3 0 1 1 5 2.3c-1.5 1.2-2 1.4-2 2.7M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 1 1 19 0',
     activity:'M2 12h5l3-8 4 16 3-8h5',
+    package:'M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5',
+    power:'M12 2v10M6.5 5.5a9 9 0 1 0 11 0',
     lock:'M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3M12 14v3',
     list:'M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1'
   };
@@ -200,7 +202,7 @@
     ['home','工作概览','home','工作区'],['project','桌面工程','computer'],['map','图面查看','diagram'],['files','文件工程','folder'],
     ['tools','工具目录','tools','工具与记录'],['records','操作记录','clock'],
     ['desktop','桌面连接','mode','设置'],['setup','客户端接入','plug'],
-    ['support','诊断与反馈','activity']
+    ['support','诊断与反馈','activity'],['version','版本管理','package']
   ];
   const workspace=$('#content');
   const cli=()=>desktop.state().mode==='cli';
@@ -221,7 +223,7 @@
       if (!workspace.firstElementChild) return;
       status();
       if (screen==='setup') showDetails();
-      if (['files','setup','support'].includes(screen) ||
+      if (['files','setup','support','version'].includes(screen) ||
           (screen==='tools' && $('.toolspace[data-channel="file"]'))) return;
       if (dialog.open) dialog.close('no');
       go(screen);
@@ -231,9 +233,9 @@
     if (id==='map' && !cli()) id='project';
     const entry=nav.find(x=>x[0]===id);
     if (!entry||dialog.open) return;
-    if ([...pending.values()].some(p=>['write','support_clear','support_send','update_stage','update_download',
+    if ([...pending.values()].some(p=>['write','support_clear','support_send','update_stage','update_download','update_exit',
         'desktop_switch','plugin_pair','plugin_allow','plugin_cancel','plugin_disconnect'].includes(p.op))) {window.consoleBusy();return;}
-    if(screen==='support' && id==='support') return;
+    if(screen===id && ['support','version'].includes(id)) return;
     disposeSupport?.();
     disposeSupport=undefined;
     ++requestId;
@@ -245,7 +247,7 @@
     workspace.replaceChildren(page);
     $('#surface').scrollTop=0;
     workspace.focus({preventScroll:true});
-    const render={home,setup,desktop:desktop.renderSettings,project:cli()?window.renderProject:desktop.renderReview,
+    const render={home,setup,version,desktop:desktop.renderSettings,project:cli()?window.renderProject:desktop.renderReview,
                   map:window.renderMap,files:window.renderFiles,
                   tools:window.renderTools,records:window.renderRecords,support:window.renderSupport}[id];
     const dispose=render(page,ui,initial);
@@ -547,7 +549,6 @@
     const items=panel('接入本机客户端');
     window.renderSetupClient(items,info,{element,button,copyText});
     const block=panel('本机自检');
-    block.dataset.selfCheck='';
     if (probe) {
       block.append(element('p','tip','已核对 MCP 握手、四个入口、版本和提交标记。测试进程已正常退出。'));
       for (const id of probe.entries) block.append(element('span','tag',id));
@@ -557,21 +558,9 @@
     else if (info?.cli_path) block.append(element('p','tip','桌面 CLI · '+info.cli_path));
     else block.append(element('p','tip','非默认安装目录可设置进程环境变量 EXIAOR_JLCEDA_CLI，指向可信的客户端可执行文件。'));
     if (stamp) block.append(element('p','tip','最近自检 · '+stamp));
-    const previous=box.querySelector('[data-self-check]');
-    if (previous) {
-      // Keep the update form and any pending staging receipt mounted.
-      box.firstElementChild.replaceWith(items);
-      previous.replaceWith(block);
-    } else {
-      const aside=element('div','home-column'),health=element('div');
-      health.dataset.health='';aside.append(health,block);
-      if (window.renderUpdate) {
-        const updates=panel('版本与升级');
-        window.renderUpdate(updates,()=>info,{element,button,call,confirm,notify});
-        aside.append(updates);
-      }
-      box.append(items,aside);
-    }
+    const aside=element('div','home-column'),health=element('div');
+    health.dataset.health='';aside.append(health,block);
+    box.replaceChildren(items,aside);
     status();
   }
   function setup(root) {
@@ -579,6 +568,10 @@
       button('诊断与反馈',()=>go('support'),'activity')));
     const box=element('div','setup');box.dataset.setup='';
     root.append(box);showDetails();
+  }
+  function version(root) {
+    root.append(titlebar('版本管理','查看当前程序和文件占用，手动更新前请先退出。'));
+    window.renderUpdate(root,()=>info,{element,button,panel,copyText,call,confirm,notify});
   }
   // Poll only local state, never the editor. Avoid joining the worker queue
   // while it is busy with a tool, a confirmation, or shutdown.

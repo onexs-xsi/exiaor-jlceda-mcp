@@ -1,6 +1,9 @@
 (() => {
   'use strict';
   const issues={
+    update_busy:'中控台还有任务，请等任务结束后重试。',
+    update_blocked:'仍有进程占用程序。请等待任务结束或暂停客户端自动重连，再刷新占用。',
+    update_process_error:'无法检查当前程序的占用情况，请刷新重试。',
     update_changed:'预览已失效，请重新核验本次升级。',
     update_network:'无法从 GitHub 获取完整数据，请检查网络后手动重试。',
     update_remote_invalid:'GitHub 发布信息与升级清单不符，无法确认软件包。',
@@ -64,29 +67,106 @@
   }
   const stagedPath=(r,dest)=>typeof r.staged_manifest==='string' &&
     r.staged_manifest.replaceAll('/','\\')===dest.replaceAll('/','\\').replace(/\\+$/,'')+'\\update.json';
-  window.renderUpdate=(panel,currentInfo,{element,button,call,confirm,notify})=>{
-    const status=element('p','tip'),details=element('details','setup-instructions');
-    const summary=element('summary','','离线升级包 · 预览、暂存与复核');
-    const feedback=element('p','tip'),review=element('pre','setup-deployment-text');
-    feedback.setAttribute('role','status');
+  function installed(root,grid,currentInfo,{element,button,panel,call,copyText,confirm}){
+    const status=element('p','tip update-identity');
+    status.setAttribute('role','status');
     const read=button('核对当前程序',async()=>{
       if (read.disabled) return;
       read.disabled=true;
+      sync();
       try {
         const data=await call('update_status');
         const server=await call('read',{id:'server.info',args:{}});
         const info=currentInfo();
         if (!digest(data?.sha256) || !info?.name || data.desktop!==true || server?.desktop!==true ||
             !['name','version','revision'].every(k=>data[k]===info[k] && server[k]===info[k]))throw Error();
-        status.textContent='当前中控台 server.info · '+server.version+' · '+server.revision+' · 含中控台\nSHA-256 '+data.sha256;
+        status.textContent='当前中控台 server.info · '+server.version+' · 核对一致\nSHA-256 '+data.sha256;
       } catch {status.textContent='无法核实中控台进程，请重新检查本机程序和 server.info。';}
-      finally {read.disabled=false;}
-    },null,'btn');
-    const initial=currentInfo();
-    status.textContent=initial?.version?'本机 '+initial.version+' · '+initial.revision:'可核对当前中控台进程的版本与摘要。';
-    status.setAttribute('class','tip update-identity');
+      finally {read.disabled=false;sync();}
+    },'check','text-button');
+    const local=panel('当前版本',read),identity=element('div','version-build');
+    const path=element('code'),location=element('div','version-path');
+    const copy=button('复制路径',()=>copyText(path.textContent,path,'程序路径'),'copy','text-button');
+    location.append(path,copy);
+    local.append(identity,location,status);
+    function display(program){
+      const info=currentInfo();
+      identity.replaceChildren(element('strong','',info?.version?'v'+info.version:'—'),
+        element('span','muted mono',info?.revision && info.revision!=='unknown'?'Windows · '+info.revision:'Windows'));
+      const file=program||info?.executable;
+      path.textContent=file||'未获取程序路径';
+      copy.disabled=!file;
+    }
+    display();
+
+    const usage=element('p','version-usage'),notice=element('p','version-notice');
+    usage.setAttribute('role','status');
+    notice.setAttribute('role','alert');
+    const refresh=button('刷新占用',()=>check(),'refresh','text-button');
+    const manual=panel('手动更新',refresh);
+    const exit=button('退出并释放文件',async()=>{
+      if(exit.disabled || !root.isConnected)return;
+      const ok=await confirm('退出并释放文件？',[
+        '将关闭此中控台，并请求使用同一程序的空闲 MCP 服务退出。相关 MCP 连接和本窗口的插件配对会断开。',
+        path.textContent,
+        '不会关闭 EDA 或客户端。若客户端自动重连，请先停用对应服务再替换文件。'
+      ].join('\n\n'));
+      if(!ok || exit.disabled || !root.isConnected)return;
+      root.inert=true;
+      exit.disabled=refresh.disabled=true;
+      usage.textContent='正在等待后台服务退出…';
+      notice.textContent='';
+      try {
+        await call('update_exit',{},true);
+      } catch(e) {
+        root.inert=false;
+        refresh.disabled=false;
+        await check(issues[e?.code]||'无法退出，请检查占用情况后重试。');
+      }
+    },'power','btn primary');
+    manual.append(usage,element('p','tip','下方按钮会一并退出中控台和空闲的 MCP 服务。直接关窗会保留后台服务。'),notice,exit);
+    grid.append(local,manual);
+    let busy=false,blocked=true;
+    function sync(){exit.disabled=busy||blocked||read.disabled;}
+    async function check(reason=''){
+      if(refresh.disabled)return;
+      refresh.disabled=blocked=true;
+      sync();
+      usage.textContent='正在检查文件占用…';
+      notice.textContent=reason;
+      try {
+        const data=await call('update_processes');
+        if(!root.isConnected)return;
+        const {path:program,servers,blockers}=data;
+        if(typeof program!=='string'||!program||!Number.isSafeInteger(servers)||servers<0||
+            !Array.isArray(blockers)||!blockers.every(pid=>Number.isSafeInteger(pid)&&pid>0))throw Error();
+        display(program);
+        usage.textContent='当前中控台 · '+servers+' 个后台 MCP 服务';
+        blocked=blockers.length>0;
+        if(blocked)notice.textContent='另有进程占用程序（PID '+blockers.join('、')+'）。请先关闭对应窗口或等待命令结束，再刷新占用。';
+      } catch {
+        usage.textContent='';
+        notice.textContent=issues.update_process_error;
+      } finally {
+        refresh.disabled=false;
+        sync();
+      }
+    }
+    check();
+    return active=>{busy=active;sync();};
+  }
+  window.renderUpdate=(root,currentInfo,ui)=>{
+    const {element,button,call,confirm,notify}=ui;
+    const grid=element('div','setup version-grid'),panel=ui.panel('获取更新');
+    root.append(grid);
+    const lockExit=installed(root,grid,currentInfo,ui);
+    grid.append(panel);
+    const details=element('details','setup-instructions');
+    const summary=element('summary','','离线升级包 · 预览、暂存与复核');
+    const feedback=element('p','tip'),review=element('pre','setup-deployment-text');
+    feedback.setAttribute('role','status');
     const actions=element('div','setup-actions'),online=element('div');
-    panel.append(status,element('p','tip','本机核对不联网。检查更新会访问 GitHub 正式发布信息和清单，下载需另行确认。'),actions,online,details);
+    panel.append(actions,online,details);
     details.append(summary,
       element('p','tip','使用当前可信旧程序核验更高版本，先从独立可信渠道取得 update.json 的 SHA-256。'),
       element('p','tip','暂存后或回执丢失时，填入暂存目录的 update.json 和原可信摘要，点“只读复核整包”。目录只应含程序、清单、许可和成分清单四个文件。'));
@@ -107,6 +187,7 @@
       stagedManifest='';fill.hidden=true;
     }
     function lock(active){
+      lockExit(active);
       busy=active;inspect.disabled=active;verify.disabled=active;fill.disabled=active;
       for(const input of Object.values(inputs)) input.disabled=active;
       stage.disabled=active||!plan;
@@ -245,7 +326,7 @@
       }catch(e){
         headline.textContent=issues[e?.code]??'无法核对当前程序与正式发布信息，请重新检查。';
       }finally{lock(false);}
-    },null,'btn');
+    },'refresh','btn');
     function matchRelease(r,request,staged){
       const evidence=releaseEvidence(r,currentInfo(),'download_update',staged);
       if(evidence.state!=='newer' || evidence.key!==release?.key ||
@@ -316,7 +397,7 @@
       element('p','tip','用新目录的 exiaor-jlceda-mcp.exe 执行 check。通过后再将客户端 command 改为新程序绝对路径，保留 serve 参数，重载后核对 server.info。'),
       element('p','tip','需回退时，关闭新进程，恢复配置备份或旧程序路径，再重启客户端。'));
     reset();
-    actions.append(read,find);
+    actions.append(find,element('span','tip','检查更新会访问 GitHub 发布信息和清单，下载需另行确认。'));
     online.append(headline,proof,form,message,next);
   };
 })();
