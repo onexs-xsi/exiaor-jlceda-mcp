@@ -2,14 +2,14 @@
 var edaEsbuildExportName = (() => {
   'use strict';
 
-  const title = 'JLCEDA MCP · 工程只读采集';
+  const title = 'JLCEDA MCP · 本机连接';
   const invalidTarget = '无法核对当前工程和活动图纸。请选择已打开的原理图页或 PCB。';
-  const changed = '采集目标已变化。本次未提交，请重新核对工程和图纸。';
-  const tooLarge = '图纸超过单张数据容量，未提交截断数据。';
-  const unsupported = '此客户端缺少必要的只读接口，请核对 V3 桌面版本和扩展权限。';
+  const changed = '读取目标已变化。请重新核对工程和图纸。';
+  const tooLarge = '图纸超过单张数据容量，已停止读取。';
+  const unsupported = '未能完成本机读取。请检查当前图纸和扩展权限。';
   const pairFailed = '配对未通过。请检查中控台、配对码与扩展外部交互权限。';
-  const uncertain = '没有收到本机中控台的有效回执。请先核对接收状态，本次不会重试。';
-  const renew = '如需再次采集，请在中控台结束本次配对并重新生成配对码。';
+  const uncertain = '未能确认本机读取结果。请先查看中控台状态，本次不会重试。';
+  const renew = '如需重新读取，请在中控台结束本次配对并重新生成配对码。';
   let generation = 0;
 
   // Only show our own messages. A host exception may include a request body.
@@ -19,7 +19,13 @@ var edaEsbuildExportName = (() => {
   }
   function tell(message) {
     const ui = eda.sys_Dialog?.showInformationMessage ? eda.sys_Dialog : eda.sys_MessageBox;
-    ui.showInformationMessage(message, title);
+    if (ui?.showInformationMessage) ui.showInformationMessage(message, title);
+    else eda.sys_Message?.showToastMessage?.(message);
+  }
+  function dialog(method, ...args) {
+    const ui = eda.sys_Dialog?.[method] ? eda.sys_Dialog : eda.sys_MessageBox;
+    requireThat(typeof ui?.[method] === 'function', '当前编辑器缺少对话框接口 ' + method + '。');
+    return ui[method](...args);
   }
   function report(error, paired = false) {
     const message = error instanceof Notice ? error.message : unsupported;
@@ -41,7 +47,7 @@ var edaEsbuildExportName = (() => {
   }
   function identifier(value) {
     requireThat(text(value, 256) && value.trim() === value && !/[\t\n\r]/.test(value),
-      '工程、图纸或图元的标识为空、超长或含无效字符，未提交快照。');
+      '工程、图纸或图元的标识为空、超长或含无效字符，已停止读取。');
     return value;
   }
   function required(value) {
@@ -57,22 +63,22 @@ var edaEsbuildExportName = (() => {
   }
 
   async function current() {
-    const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo();
-    const project = await eda.dmt_Project.getCurrentProjectInfo();
+    const doc = await hostRead('dmt_SelectControl', 'getCurrentDocumentInfo');
+    const project = await hostRead('dmt_Project', 'getCurrentProjectInfo');
     const id = identifier(project?.uuid);
     requireThat(doc && (!doc.parentProjectUuid || doc.parentProjectUuid === id), invalidTarget);
     let item, kind;
     if (doc.documentType === 1) {
       kind = 'schematic';
-      item = await eda.dmt_Schematic.getCurrentSchematicPageInfo();
+      item = await hostRead('dmt_Schematic', 'getCurrentSchematicPageInfo');
       if (!doc.parentProjectUuid) {
-        const sch = await eda.dmt_Schematic.getCurrentSchematicInfo();
+        const sch = await hostRead('dmt_Schematic', 'getCurrentSchematicInfo');
         requireThat(sch?.parentProjectUuid === id && required(sch.uuid) === item?.parentSchematicUuid, invalidTarget);
       }
     } else {
       requireThat(doc.documentType === 3, invalidTarget);
       kind = 'pcb';
-      item = await eda.dmt_Pcb.getCurrentPcbInfo();
+      item = await hostRead('dmt_Pcb', 'getCurrentPcbInfo');
       requireThat(item?.parentProjectUuid === id, invalidTarget);
     }
     requireThat(item && identifier(item.uuid) === doc.uuid, invalidTarget);
@@ -254,7 +260,7 @@ var edaEsbuildExportName = (() => {
     await guard();
     const parts = await scan(pcb ? eda.pcb_PrimitiveComponent : eda.sch_PrimitiveComponent,
       pcb ? [] : ['part', false], 'part', pcb, 10000, guard);
-    requireThat(parts, unsupported);
+    requireThat(parts, '无法读取当前' + (pcb ? ' PCB' : '原理图页') + '的器件列表。请检查器件读取接口。');
 
     const groups = pcb ? [
       ['line', () => eda.pcb_PrimitiveLine],
@@ -297,15 +303,17 @@ var edaEsbuildExportName = (() => {
 
   async function post(url, body, failure) {
     try {
+      requireThat(typeof eda.sys_ClientUrl?.request === 'function',
+        '无法连接本机中控台。请检查扩展的外部交互权限及 sys_ClientUrl.request 接口。');
       const response = await eda.sys_ClientUrl.request(url, 'POST', body, {
         headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
         redirect: 'error',
         credentials: 'omit'
       });
       requireThat(response && !response.redirected && response.url === url,
-        failure === uncertain ? uncertain : '配对响应地址缺失或发生跳转，请核对 V3 版本与中控台。');
+        failure === uncertain ? uncertain : '配对响应地址缺失或发生跳转，请核对本机中控台。');
       if (failure === uncertain && response.status === 400) {
-        throw new Notice('中控台拒绝了本次快照，请核对配对时效及扩展版本。');
+        throw new Notice('中控台拒绝了本次读取，请核对配对时效及扩展是否匹配。');
       }
       requireThat(response.status === 200, failure === uncertain ? uncertain :
         '中控台未接受配对请求，请重新生成一次性配对码。');
@@ -328,7 +336,7 @@ var edaEsbuildExportName = (() => {
     const fallback = Date.now() + 300000;
     const result = await post(base + '/pair', JSON.stringify({ prefix: code.slice(0, 16) }), pairFailed);
     requireThat(result?.proof === code.slice(16), '配对回执不匹配，未读取工程，请核对本机中控台。');
-    requireThat(result.scope === 'project', '此中控台不支持工程快照，请更新中控台后重新配对。');
+    requireThat(result.scope === 'project', '此中控台不支持整工程读取，请更新中控台后重新配对。');
     // The code is consumed even if the user declines the next dialog.
     return review(serial, base, code, result.expires_at, fallback).catch(error => report(error, true));
   }
@@ -338,7 +346,7 @@ var edaEsbuildExportName = (() => {
     const expires = expiresAt === undefined ? fallback : Math.min(expiresAt * 1000, fallback);
     function check() {
       requireThat(serial === generation, '本次请求已失效。');
-      requireThat(Date.now() + 1000 < expires, '配对码已到期或即将到期，未提交快照。');
+      requireThat(Date.now() + 1000 < expires, '配对码已到期或即将到期，已停止读取。');
     }
     check();
     const target = await current();
@@ -349,17 +357,17 @@ var edaEsbuildExportName = (() => {
       '工程 ' + label(target.project.name) + ' · ' + label(target.project.id),
       '从 ' + label(target.document.name) + ' · ' + label(target.document.id) + ' 开始。',
       '读取整个工程的 ' + sheets + ' 张原理图页、' + (plan.documents.length - sheets) + ' 张 PCB。',
-      '采集器件、封装、引脚号、焊盘、导线、网络标识、端口和标签，以及直线、圆弧、过孔和铺铜的标识、可用网络和图层。',
+      '包括器件、封装、引脚号、焊盘、导线、网络标识、端口和标签，以及直线、圆弧、过孔和铺铜的标识、可用网络和图层。',
       '将依次打开图纸，最后恢复原活动页，保留新打开的标签。期间请勿切换或修改图纸。',
-      '仅提交至本机中控台供检索与评估。不会编辑或保存工程。'
+      '结果仅传给本机中控台。允许后，本机客户端才能查询。扩展不修改或保存工程。'
     ].join('\n');
     let answered = false;
-    async function submit() {
+    async function readProject() {
       check();
       const snapshots = await captureProject(target, plan, check);
       requireThat(snapshots.length === plan.documents.length, changed);
       const body = JSON.stringify({ code, snapshots });
-      requireThat(new Blob([body]).size <= 64 * 1024 * 1024, '工程请求超过 64 MiB，未提交截断数据。');
+      requireThat(new Blob([body]).size <= 64 * 1024 * 1024, '读取结果超过 64 MiB，已停止本次操作。');
       await verifyActive(target, check);
       const receipt = await post(base + '/snapshot', body, uncertain);
       requireThat(receipt?.ok === true, uncertain);
@@ -368,28 +376,25 @@ var edaEsbuildExportName = (() => {
       if (snapshots.some(s => s.components.some(row => !row.pins))) notes.push('部分引脚或焊盘信息未知');
       if (snapshots.some(s => s.unavailable.length)) notes.push('部分图元类别不可用');
       const total = key => snapshots.reduce((sum, s) => sum + s[key].length, 0);
-      tell('已发送工程内 ' + snapshots.length + ' 张图纸的 ' + total('components') + ' 个器件和 '
+      tell('本机已读取 ' + snapshots.length + ' 张图纸的 ' + total('components') + ' 个器件和 '
         + total('objects') + ' 个其他图元。' + (notes.length ? notes.join('，') + '。' : '')
-        + '请前往中控台核对接收结果与授权范围。');
+        + '请在中控台核对图纸，并决定是否允许本机客户端查询。');
     }
-    eda.sys_Dialog.showConfirmationMessage(prompt, title, '读取并提交工程', '取消', ok => {
+    dialog('showConfirmationMessage', prompt, title, '在本机读取', '取消', ok => {
       if (answered) return;
       answered = true;
-      if (ok === true) return submit().catch(error => report(error, true));
-      tell('已取消，未提交快照。' + renew);
+      if (ok === true) return readProject().catch(error => report(error, true));
+      tell('已取消，未读取图纸内容。' + renew);
     });
   }
 
-  function submitProject() {
+  function connectionSettings() {
     const serial = ++generation;
     try {
-      const env = eda.sys_Environment;
-      requireThat(env.isClient() && env.isJLCEDAProEdition() && /^v?3\./i.test(env.getEditorCurrentVersion()),
-        '请在嘉立创 EDA 专业版 V3 桌面客户端使用此扩展。');
       let entered = false;
-      eda.sys_Dialog.showInputDialog(
-        '粘贴「桌面连接」中刚生成的配对码', '仅使用你自己的本机中控台显示的配对码。',
-        title, 'password', '', {}, input => {
+      dialog('showInputDialog',
+        '输入本机中控台「桌面连接」中的配对码', '配对后先核对工程和图纸范围，确认后才读取图纸内容。',
+        'JLCEDA MCP · 连接设置', 'password', '', {}, input => {
           if (entered) return;
           entered = true;
           return prepare(input, serial).catch(report);
@@ -400,5 +405,5 @@ var edaEsbuildExportName = (() => {
     }
   }
 
-  return { activate() {}, submitProject };
+  return { activate() {}, connectionSettings };
 })();

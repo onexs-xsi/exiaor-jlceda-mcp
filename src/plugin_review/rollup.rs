@@ -341,7 +341,7 @@ impl Compare {
             json!({"matched":matched,"review":review,"unknown_designators":unknown});
         note(
             &mut result,
-            "只对照已授权的原理图和选定 PCB，不确认板归属、装配状态或版本同步。各图接收时间可能不同，单侧出现不能认定缺件。每侧最多展示 4 个来源。",
+            "只对照已授权的原理图和选定 PCB，不确认板归属、装配状态或版本同步。各图读取时间可能不同，单侧出现不能认定缺件。每侧最多展示 4 个来源。",
         );
         note(
             &mut result,

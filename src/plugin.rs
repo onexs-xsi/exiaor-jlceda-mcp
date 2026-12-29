@@ -8,7 +8,7 @@ mod mapping;
 
 const UNAVAILABLE: Problem = Problem {
     code: "snapshot_unavailable",
-    message: "No authorized snapshot in this Windows session. Check Desktop Connection in the owning console.",
+    message: "No project is available for local read-only access. Check Desktop Connection in the console used for pairing.",
 };
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -168,7 +168,7 @@ mod console {
                     s.phase = Phase::Received(summary, Publication::Pending(bytes));
                 }
                 Err(TryRecvError::Disconnected) => {
-                    self.problem = Some("本次配对已结束，未收到有效工程快照。请重新生成配对码。");
+                    self.problem = Some("本次配对已结束，未能读取工程信息。请重新生成配对码。");
                     self.session = None;
                 }
                 Err(TryRecvError::Empty) => (),

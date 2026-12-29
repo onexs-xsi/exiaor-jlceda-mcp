@@ -96,7 +96,7 @@ pub(super) fn describe(pages: &[Page], captured_at: u64, id: &str) -> Value {
         }
     }
     let mut limitations = vec![
-        "仅覆盖已授权且符合筛选条件的图纸快照。各图纸采集时间可能不同，未核实后续修改。",
+        "仅覆盖已授权且符合筛选条件的图纸。各图纸读取时间可能不同，后续修改不会自动同步。",
         "网络数为已取得的不同非空名称数。不能据同名推断跨页连通，也不能据缺失网络名判定断路。",
         "位号重复按单张图纸统计。未区分器件分部、虚拟器件和装配排除项。封装字段非空不代表匹配正确。",
     ];
@@ -107,10 +107,10 @@ pub(super) fn describe(pages: &[Page], captured_at: u64, id: &str) -> Value {
         limitations.push("PCB 引脚行表示焊盘。图元数据不能代替布线连通性检查或设计规则检查。");
     }
     if unverified != 0 {
-        limitations.push("部分图纸未核实采集前后的器件 ID 集合。已复核也只能说明 ID 集合一致。");
+        limitations.push("部分图纸未核实读取前后的器件 ID 集合。已复核也只能说明 ID 集合一致。");
     }
     if missing_primitives != 0 {
-        limitations.push("部分图纸没有图元清单。对应类别未采集，不能按图元数量为零判断。");
+        limitations.push("部分图纸没有图元清单。未读取相关类别，不能据此认定图元数量为零。");
     }
     let single = (pages.len() == 1).then(|| &pages[0]);
     json!({

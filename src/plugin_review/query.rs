@@ -220,7 +220,7 @@ fn assess_inventory(page: &Page, rows: &mut Rows<'_>) {
     {
         rows.sourced(page,||json!({
             "id":data.document.id, "target":"document", "level":"unknown",
-            "issue":"component_check_unverified","message":"未能复核采集前后的器件 ID 集合，数量与位号仅供参考。"
+            "issue":"component_check_unverified","message":"未能复核读取前后的器件 ID 集合，数量与位号仅供参考。"
         }));
     }
     for kind in data.unavailable.iter().flatten() {

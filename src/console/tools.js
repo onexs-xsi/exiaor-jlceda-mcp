@@ -11,8 +11,8 @@
 
   // 文字只用于展示。执行入口、参数结构和操作类型以服务返回为准。
   const titles = {
-    'plugin.overview':'只读快照概况','plugin.search':'检索快照器件与图元','plugin.assess':'评估快照字段完整性',
-    'plugin.bom':'按图汇总快照器件','plugin.nets':'按图汇总网络名称','plugin.compare':'跨图核对位号与封装',
+    'plugin.overview':'只读工程概况','plugin.search':'检索工程器件与图元','plugin.assess':'评估工程字段完整性',
+    'plugin.bom':'按图汇总器件','plugin.nets':'按图汇总网络名称','plugin.compare':'跨图核对位号与封装',
     'pcb.route_bundle':'总线路径试排',
     'pcb.route_pair':'核对双线长度与间距', 'pcb.route_group':'多网络路径试排', 'pcb.route_pads':'按焊盘生成走线草稿', 'pcb.route':'核对手动布线路径', 'pcb.placement':'核对摆件清单',
     'pcb.arrange':'对齐、等距或矩阵摆件',
@@ -150,7 +150,7 @@
     page_ids: '图页顺序', filters: '筛选条件', ids: '图元标识列表', zoom: '缩放至选中内容',
     project: '工程名称', project_id: '工程标识', page_id: '图页标识', pcb_id: 'PCB 标识',
     schematic_id: '原理图标识', path: '工程路径', other_path: '比较工程路径',
-    document_id: '文档标识', snapshot_id:'快照标识', record_id: '记录标识', record_type: '记录类型',
+    document_id: '文档标识', snapshot_id:'本次读取标识', record_id: '记录标识', record_type: '记录类型',
     field:'检索字段', exact:'完整匹配', include_matches:'包含匹配项',
     view: '视图', offset: '跳过条数', limit: '返回条数', query: '关键词', kind: '类型',
     request: '预览请求', plan_id: '计划标识', save: '同时保存文档', output: '输出文件',
@@ -530,7 +530,7 @@
     if (['schematic.page','pcb.inspect'].includes(id) && !Object.hasOwn(args,'include_revision') &&
         active.some(f=>f.keys.length===1&&f.key==='include_revision')) args.include_revision=true;
     const scopes = { cli: ['project', 'project_id', 'window_id','board_id', 'page_id', 'schematic_id', 'pcb_id','document_id','tab_id'], plugin:['snapshot_id'], local: ['project_id'], file: ['path'] };
-    if (info.channel==='plugin' && writing) throw new Error('插件仅能读取快照，无法执行写入。');
+    if (info.channel==='plugin' && writing) throw new Error('插件只允许读取工程信息，无法执行写入。');
     const contextKeys = scopes[info.channel].filter(k => active.some(f => f.keys.length === 1 && f.key === k));
     fillTarget(args, contextKeys, target);
     const planned = writing && object(args.request) && typeof args.plan_id === 'string';

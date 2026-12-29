@@ -1,4 +1,4 @@
-"""Package the V3 manifest, local detail page and self-contained reader."""
+"""Package the manifest, local detail page and self-contained reader."""
 
 import hashlib
 import json
@@ -14,7 +14,7 @@ def build(root):
     if not isinstance(keywords, list) or not keywords or not all(
         isinstance(word, str) and word.strip() for word in keywords
     ):
-        raise ValueError("V3 扩展详情页需要非空的 keywords 字符串数组")
+        raise ValueError("扩展详情页需要非空的 keywords 字符串数组")
     details = (root / "DETAILS.md").read_bytes()
     if not details.decode("utf-8").strip() or info["entry"] != "./dist/index":
         raise ValueError("请检查扩展详情与入口脚本")
@@ -24,7 +24,7 @@ def build(root):
     entry = (root / "reader.js").read_bytes()
     project = (root / "project.js").read_bytes()
     if entry.count(marker) != 1 or not project.strip():
-        raise ValueError("无法组装工程采集入口")
+        raise ValueError("无法组装本机连接入口")
     files = {
         "extension.json": manifest,
         "README.md": details,

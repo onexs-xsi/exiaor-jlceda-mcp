@@ -1,13 +1,13 @@
 {
   "name": "jlceda-mcp-reader",
   "uuid": "648f675fed0949c4bf3cf6bc3417d2c6",
-  "version": "0.3.0",
-  "displayName": "JLCEDA MCP · 工程只读采集",
-  "description": "一次提交当前工程所有原理图页和 PCB 的器件及图元快照，用于本机检索与评估。",
+  "version": "0.3.1",
+  "displayName": "JLCEDA MCP · 本机连接",
+  "description": "连接本机中控台。确认后只读查看当前工程的原理图和 PCB，可查找器件、查看网络和核对封装。",
   "publisher": "onexs",
-  "engines": { "eda": "^3.2.0" },
+  "engines": { "eda": "*" },
   "categories": ["Schematic", "PCB"],
-  "keywords": ["MCP", "原理图", "PCB", "只读采集"],
+  "keywords": ["MCP", "原理图", "PCB", "本机连接", "只读"],
   "homepage": "https://github.com/onexs-xsi/exiaor-jlceda-mcp",
   "entry": "./dist/index",
   "activationEvents": {},
@@ -16,18 +16,18 @@
       "id": "jlcedaMcpReaderSch",
       "title": "JLCEDA MCP",
       "menuItems": [{
-        "id": "jlcedaMcpSnapshotSch",
-        "title": "提交工程只读快照",
-        "registerFn": "submitProject"
+        "id": "jlcedaMcpSettingsSch",
+        "title": "连接设置",
+        "registerFn": "connectionSettings"
       }]
     }],
     "pcb": [{
       "id": "jlcedaMcpReaderPcb",
       "title": "JLCEDA MCP",
       "menuItems": [{
-        "id": "jlcedaMcpSnapshotPcb",
-        "title": "提交工程只读快照",
-        "registerFn": "submitProject"
+        "id": "jlcedaMcpSettingsPcb",
+        "title": "连接设置",
+        "registerFn": "connectionSettings"
       }]
     }]
   }

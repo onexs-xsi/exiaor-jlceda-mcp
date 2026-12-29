@@ -3,8 +3,8 @@
 (() => {
   'use strict';
   const phases = {
-    cli:'按需连接', idle:'尚未配对', pairing:'等待工程快照', pending:'待核对工程',
-    ready:'工程快照可读', other:'其他中控台管理中', unavailable:'状态不可用'
+    cli:'按需连接', idle:'尚未配对', pairing:'等待插件读取', pending:'待核对工程',
+    ready:'可读取工程信息', other:'其他中控台管理中', unavailable:'状态不可用'
   };
   const date = seconds => Number.isFinite(seconds)
     ? new Date(seconds * 1000).toLocaleString('zh-CN', {hour12:false}) : '时间未提供';
@@ -20,8 +20,8 @@
     plugin_inactive:'只读插件尚未启用，请在桌面连接中核对当前模式。',
     stale_snapshot:'授权范围已变化，请重新核对图纸并从第一页查询。',
     unknown_document:'所选图纸不在当前授权范围内，请刷新后重新选择。',
-    snapshot_unavailable:'快照不可用或授权已失效，请在桌面连接中重新核对。',
-    plugin_unavailable:'快照不可用或授权已失效，请在桌面连接中重新核对。'
+    snapshot_unavailable:'读取结果不可用或授权已失效，请在桌面连接中重新核对。',
+    plugin_unavailable:'读取结果不可用或授权已失效，请在桌面连接中重新核对。'
   };
   const errorText = e => Object.hasOwn(messages,e.code) ? messages[e.code] : e.message;
   const kind = doc => doc?.kind === 'pcb' ? 'PCB' : doc?.kind === 'schematic' ? '原理图' : '图纸';
@@ -131,7 +131,7 @@
       modes.setAttribute('role','group');modes.setAttribute('aria-label','桌面连接模式');
       for (const [key,name,icon,description] of [
         ['cli','官方 CLI','computer','V4 为主 · 默认模式。直接访问打开的工程，沿用原有预览、修改和保存权限。'],
-        ['plugin','只读插件','lock','V3 为主 · 默认关闭。一次配对读取当前工程的全部原理图页与 PCB，支持检索和跨图核对。']
+        ['plugin','只读插件','lock','默认关闭。配对后可在本机只读查看当前工程的全部原理图页与 PCB，支持检索和跨图核对。']
       ]) {
         const selected = mode === key;
         const badge = el('span','mini-status'+(selected?' ok':''),selected?'当前模式':'已停用');
@@ -147,12 +147,12 @@
         } else {
           const change = button('切换到'+name,()=>request(root, state, 'desktop_switch', {mode:key, generation}, [
             '停用'+(key==='plugin'?'官方 CLI':'只读插件')+'，切换到'+name+'？',
-            (key==='plugin'?'所有客户端将停止使用 CLI。由你在 V3 扩展里提交当前工程快照，核对后一次授权全部图纸。':
+            (key==='plugin'?'所有客户端将停止使用 CLI。插件仅将本次读取结果提供给本机中控台。你可以在这里核对范围，再决定是否允许本机客户端读取。':
               '切换后将按需使用 CLI。请重新核对打开的 V4 工程，只读插件不会连接。')+
             '\n\n旧的桌面目标与预览将失效。此选择将在重启后保留，文件工程不受影响。'
           ]),'arrow');
           change.disabled = !['cli','idle'].includes(phase);
-          if (change.disabled) change.title='请先在管理快照的中控台断开。';
+          if (change.disabled) change.title='请先在发起配对的中控台断开。';
           card.append(actions(change));
         }
         modes.append(card);
@@ -169,7 +169,7 @@
         root.append(box);return;
       }
       const list = docs(state);
-      const box = panel({idle:'接收 V3 工程快照',pairing:'在目标工程中配对',
+      const box = panel({idle:'连接本机只读插件',pairing:'在目标工程中配对',
         pending:'核对工程 · '+state.project?.name, ready:'已授权 · '+state.project?.name,
         other:'连接由另一中控台管理'}[phase]);
       // Keep the code and consent controls above the mode cards on compact displays.
@@ -180,26 +180,26 @@
         box.append(warning);
       }
       const stop = () => button('断开并清除',()=>request(root,state,'plugin_disconnect',{generation},[
-        '断开只读插件？','停止配对并清除全部快照与授权。已交给其他客户端的结果无法收回。CLI 将继续停用。'
+        '断开只读插件？','中控台将清除本次读取结果并撤销授权。其他客户端已取得的结果无法收回。CLI 将继续停用。'
       ]),'close');
       const cancel = () => button(phase==='pairing'?'取消配对':'拒绝并清除',
         ()=>request(root,state,'plugin_cancel',{generation},[
-          phase==='pairing'?'取消本次配对？':'拒绝共享本次工程快照？',
+          phase==='pairing'?'取消本次配对？':'拒绝本机客户端读取并清除本次结果？',
           '本次配对码将失效，尚未授权的数据将被清除。'
         ]),'close');
       if (phase === 'idle') {
-        box.append(hint('在 V3「高级 → 扩展管理器」导入工程只读扩展，确认信任后允许外部交互。打开目标工程的原理图或 PCB。'),
-          hint('一次提交全部原理图页和 PCB。收到快照后，请核对工程和图纸范围，再授权本机客户端读取。'),
+        box.append(hint('在 EDA 的「高级 → 扩展管理器」导入只读插件，确认信任后允许外部交互。打开目标工程的原理图或 PCB。'),
+          hint('插件仅读取当前工程的原理图页和 PCB，结果仅提供给本机中控台。本机 MCP 客户端和终端需经你允许后才能读取。'),
           actions(button('生成配对码',()=>request(root,state,'plugin_pair',{generation}),'plug','btn primary')));
       } else if (phase === 'other' || !owner) {
         box.append(hint('请前往发起配对的中控台核对目标、管理授权或断开。断开后才能切换到 CLI。'));
       } else if (phase === 'pairing') {
-        box.append(hint('在 V3 选择「JLCEDA MCP → 提交工程只读快照」，输入配对码并核对工程。请勿将配对码发给 AI 或他人。'));
+        box.append(hint('在 EDA 选择「JLCEDA MCP → 连接设置」，输入配对码，核对工程后选择「在本机读取」。请勿将配对码交给 AI 或他人。'));
         if (code) {
           const key = el('code','desktop-code',code);
           box.append(actions(key, button('复制配对码',()=>copyText(key.textContent,key,'配对码'),'copy')));
         } else box.append(hint('配对码已隐藏。请取消本次配对后重新生成。'));
-        box.append(hint('配对截止时间 · '+date(state.expires_at)+'。收到工程快照后自动显示核对信息。'),actions(cancel()));
+        box.append(hint('配对截止时间 · '+date(state.expires_at)+'。读取完成后，这里会显示工程和图纸清单。'),actions(cancel()));
       } else {
         const issues=list.filter(d=>d.component_check!=='stable' || !Array.isArray(d.unavailable) || d.unavailable.length);
         box.append(line('工程 ID',state.project.id,'mono'),
@@ -208,15 +208,15 @@
           sources(list,'查看图纸与来源'));
         if (issues.length) box.append(hint(issues.length+' 张图纸有未核实的器件集合或未取得的图元类别，请展开查看范围。'));
         if (phase === 'ready') {
-          box.append(hint('工程快照不会随编辑器更新。重新采集或更换工程前，请先断开并清除。'),
+          box.append(hint('本次读取结果不会随编辑器更新。如需重新读取或更换工程，请先断开并清除。'),
             actions(button('检索与评估',()=>go('project'),'search','btn primary'),stop()));
         } else {
-          box.append(hint('工程快照尚未共享。仅在信任本机同一用户下的 MCP 客户端和终端时授权。'),
-            actions(button('授权读取工程快照',()=>request(root,state,'plugin_allow',{snapshot_id:state.snapshot_id},[
-              '允许本机客户端读取整份工程快照？',
+          box.append(hint('本机客户端尚不能读取。请核对图纸范围，仅在信任当前用户下的 MCP 客户端和终端时允许读取。'),
+            actions(button('允许本机客户端读取',()=>request(root,state,'plugin_allow',{snapshot_id:state.snapshot_id},[
+              '允许本机客户端读取这些图纸的信息？',
               '工程　'+quoted(state.project.name)+'\n工程 ID　'+quoted(state.project.id)+
               '\n范围　'+scopeLine(list)+'\n接收时间　'+date(state.captured_at)+
-              '\n\n同一用户的 MCP 客户端和终端将可读取以上所有图纸快照。插件无法修改设计。'
+              '\n\n本机同一用户下的 MCP 客户端和终端将可读取以上全部图纸的本次结果。插件无法修改设计。'
             ]),'lock','btn primary'),cancel()));
         }
       }
@@ -224,16 +224,16 @@
     function hero(head, badge) {
       const {phase, project, mode} = current;
       const ready = phase === 'ready';
-      badge.append(glyph('lock'),el('span','',mode?'V3 只读插件 · '+phases[phase]:phases[phase]));
+      badge.append(glyph('lock'),el('span','',mode?'只读插件 · '+phases[phase]:phases[phase]));
       head.append(badge,el('h2','',ready?project.name:mode?'只读评估工程':'请核对桌面连接'),
         el('p','',ready?scopeLine(docs(current)):
-          mode?'在桌面连接中配对并授权 V3 工程快照。':'当前无法读取模式，文件工程可独立使用。'),
+          mode?'在「桌面连接」中配对插件，核对工程后允许本机客户端读取。':'当前无法读取模式，文件工程可独立使用。'),
         actions(...ready?[button('检索与评估',()=>go('project'),'search','btn primary')]:[],
           button('桌面连接',settings,'plug',ready?'btn ghost':'btn primary')));
     }
     function renderReview(root, ui, initial = {}) {
       const state = current;
-      root.append(titlebar('桌面工程',state.mode?'V3 只读插件 · 工程快照包含采集时的原理图和 PCB，编辑器后续变更不会同步。':'当前无法确认桌面模式。',
+      root.append(titlebar('桌面工程',state.mode?'只读插件 · 仅显示本次读取的原理图和 PCB 信息，编辑器后续变更不会同步。':'当前无法确认桌面模式。',
         button('桌面连接',settings,'plug')));
       if (state.phase !== 'ready') {
         const box = panel(phases[state.phase]);
@@ -250,7 +250,7 @@
       const tabs = el('div','review-tabs'), host = el('div','review-host');
       host.setAttribute('aria-live','polite');
       root.append(meta,tabs,host);
-      const labels = {overview:'图纸概况',search:'快照检索',assess:'完整性评估',bom:'器件汇总',nets:'网络汇总',compare:'跨图核对'};
+      const labels = {overview:'图纸概况',search:'工程检索',assess:'完整性评估',bom:'器件汇总',nets:'网络汇总',compare:'跨图核对'};
       const icons = {overview:'list',search:'search',assess:'activity',bom:'chip',nets:'diagram',compare:'layers'};
       const fields = {all:'全部字段',id:'对象 ID',designator:'位号',name:'器件名',value:'规格',footprint:'封装',
         pin:'引脚号或焊盘号',net:'网络名',kind:'图元类别',layer:'层编号'};
@@ -299,10 +299,10 @@
           hint('“空值”表示读取到空字段。“未知”表示未取得字段，两者均不能直接判定为设计缺陷。'));
         if (c.primitive_coverage && Object.keys(c.primitive_coverage).length) {
           const groups=el('details','review-meta');
-          groups.append(el('summary','','按类别查看图元采集范围'));
+          groups.append(el('summary','','按类别查看图元读取范围'));
           for (const [id,coverage] of Object.entries(c.primitive_coverage)) {
-            groups.append(line(category(id),coverage.available+' 张已采集 · '+coverage.unavailable+' 张未取得 · '+
-              coverage.not_collected+' 张未采集'));
+            groups.append(line(category(id),coverage.available+' 张已读取 · '+coverage.unavailable+' 张未取得 · '+
+              coverage.not_collected+' 张未读取'));
           }
           section.append(groups);
         }
@@ -348,7 +348,7 @@
         const box=panel((tab==='assess'?'需复核或信息不足':tab==='search'?'检索结果':labels[tab])+' · '+data.total+' 项');
         if (tab==='compare') {
           const s=data.summary;
-          box.append(hint('匹配 '+s.matched+' · 待复核 '+s.review+' · 位号缺失或未知 '+s.unknown_designators+'。只比较已授权的图纸，未采集的器件不参与核对。'));
+          box.append(hint('匹配 '+s.matched+' · 待复核 '+s.review+' · 位号缺失或未知 '+s.unknown_designators+'。只比较已授权的图纸，未读取的器件不参与核对。'));
         }
         if (!data.items.length) box.append(hint(tab==='assess'?'在已获取的数据范围内没有符合条件的疑点。':
           tab==='compare'?'当前筛选下无结果。可尝试包含匹配项或清除关键词。':'当前范围没有匹配项。请检查图纸与筛选条件。'));
@@ -387,8 +387,8 @@
         const comparing=tab==='compare', searchable=Object.hasOwn(terms,tab);
         if (comparing && (!boards.length || !sheets.length)) {
           const note=panel('需要原理图和 PCB');
-          note.append(hint('这份工程快照缺少原理图或 PCB。跨图核对会使用工程内所有原理图和一张选定的 PCB。'),
-            actions(button('管理工程快照',settings,'layers')));
+          note.append(hint('本次读取的图纸缺少原理图或 PCB。跨图核对会使用工程内所有原理图和一张选定的 PCB。'),
+            actions(button('管理本机连接',settings,'layers')));
           host.append(note);return;
         }
         const filters=el('form','review-search'), output=el('div','review-output');
@@ -400,7 +400,7 @@
         const note={
           overview:'统计范围限于所选图纸。图元清单和器件 ID 复核是两项独立证据。',
           search:'按字段检索，忽略大小写。完整位号或器件 ID 可展开引脚。图元类别可输入 wire、netflag、netport、netlabel、line、arc、via 或 pour。',
-          assess:'仅检查已采集到的数据。缺少字段、图元未采集和明确空值需要分别复核。',
+          assess:'仅检查本次读取的内容。缺少字段、未读取图元和明确空值需要分别复核。',
           bom:'每张图纸按名称、规格和封装分组，最多列举 8 个位号。按位号筛选会列出所在组。器件数不能直接用作采购数量。',
           nets:'每张图纸按完整网络名分组，名称区分大小写。仅统计已取得的同名对象，无法确认电气连通。',
           compare:'核对全部 '+sheets.length+' 张已授权原理图与所选 PCB 的位号及封装。默认仅列出差异和待核对项，每侧最多展示 4 个对象。'
@@ -420,7 +420,7 @@
             if (!args.query) {output.replaceChildren(hint('请输入检索关键词。'));return;}
             args.field=fieldName;args.exact=exact;
           }
-          output.replaceChildren(hint('正在读取快照…'));
+          output.replaceChildren(hint('正在查询本机读取结果…'));
           try {
             const data=await call('read',{id:'plugin.'+tab,args});
             if (!live() || n!==ticket) return;
@@ -429,7 +429,7 @@
                 !Array.isArray(data.documents) || data.documents.length!==scopeIds.size ||
                 new Set(data.documents.map(d=>d.id)).size!==scopeIds.size || data.documents.some(d=>!scopeIds.has(d.id)) ||
                 data.items?.some(row=>comparing?[...row.schematic,...row.pcb].some(ref=>!scopeIds.has(ref.document_id)):!scopeIds.has(row.document_id))) {
-              throw new Error('快照或工程身份已改变，请返回桌面连接重新核对。');
+              throw new Error('读取结果或工程身份已改变，请返回桌面连接重新核对。');
             }
             output.replaceChildren();
             if (tab!=='overview') output.append(results(data,tab,load));

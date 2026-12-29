@@ -78,7 +78,7 @@ fn prepare(upload: Upload, captured_at: u64) -> Result<(Summary, Vec<u8>), Probl
     if bytes.len() > mapping::MAX {
         return Err(Problem {
             code: "snapshot_limit",
-            message: "工程快照超过 64 MiB，未接收任何图纸。",
+            message: "本次工程信息超过 64 MiB，读取已停止，未保留部分图纸。",
         });
     }
     let mut summary = Summary {

@@ -144,7 +144,7 @@ def stage_extension(source, stage):
     read_into(root / "reader.js", 4 << 20, script)
     read_into(root / "project.js", 4 << 20, project)
     marker = b"  // @project-reader"
-    update.check(script.getvalue().count(marker) == 1 and project.getvalue().strip(), "工程采集入口不完整")
+    update.check(script.getvalue().count(marker) == 1 and project.getvalue().strip(), "本机连接入口不完整")
     entry = script.getvalue().replace(marker, project.getvalue())
     expected = {
         "extension.json": read_into(root / "extension.json", 4 << 20, data),
@@ -158,7 +158,7 @@ def stage_extension(source, stage):
     keywords = manifest.get("keywords")
     update.check(isinstance(keywords, list) and keywords and
                  all(isinstance(word, str) and word.strip() for word in keywords),
-                 "V3 扩展详情所需的 keywords 必须是非空字符串数组")
+                 "扩展详情所需的 keywords 必须是非空字符串数组")
     name = f"jlceda-mcp-reader_v{version}.eext"
     update.check(source.name == name, "扩展附件名称与版本不匹配")
     with (stage / name).open("xb") as stream:
@@ -229,7 +229,7 @@ def main():
     parser.add_argument("--revision", required=True)
     parser.add_argument("--program-sha256", required=True)
     parser.add_argument("--out", required=True, type=Path)
-    parser.add_argument("--extension", required=True, type=Path, help="随 ZIP 和独立附件提供的 V3 只读 .eext")
+    parser.add_argument("--extension", required=True, type=Path, help="随 ZIP 和独立附件提供的只读插件 .eext")
     args = parser.parse_args()
     try:
         name = assemble(args.program, args.notices_dir, args.revision, args.program_sha256, args.out, args.extension)

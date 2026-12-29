@@ -30,7 +30,7 @@ pub enum Channel {
     Local,
     /// User-opened JLCEDA Pro window via the official CLI.
     Cli,
-    /// Authorized V3 drawing snapshots. Read-only, never a live editor.
+    /// Read-only drawing data authorized in the local console.
     Plugin,
     /// A selected local .eprj3 folder project. Independent of the editor.
     File,
@@ -132,8 +132,8 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::plugin_review::Overview>(
             "plugin.overview",
             Channel::Plugin,
-            "Describe the approved V3 project snapshot, all schematic pages and PCBs, document IDs, shared receipt time (Unix seconds), field and primitive coverage. Read-only, no live refresh. Optionally select one document_id.",
-            "plugin 插件 只读 桌面 V3 原理图 PCB 工程 图纸 当前工程 工程概况 页 信息 快照 覆盖 字段 统计 overview project document snapshot summary info components",
+            "Describe project data approved in the local console. Covers all schematic pages and PCBs, document IDs, time received by the console (Unix seconds), field and primitive coverage. Read-only, no live refresh. Optionally select one document_id.",
+            "plugin 插件 只读 桌面 本机 原理图 PCB 工程 图纸 当前工程 工程概况 页 信息 读取 覆盖 字段 统计 overview project document summary info components",
             &[
                 "snapshot_id",
                 "captured_at",
@@ -148,8 +148,8 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::plugin_review::Search>(
             "plugin.search",
             Channel::Plugin,
-            "Search approved V3 drawings by ID, reference, name, value, footprint, pin, net, primitive kind or layer number. Supports exact or substring field matches and a document_id filter. Only observed data, no connectivity inference. Pass snapshot_id on subsequent pages.",
-            "plugin 插件 只读 桌面 V3 原理图 PCB 检索 搜索 查询 查找 器件 元件 电阻 位号 封装 网络 焊盘 引脚 型号 参数 属性 图纸 快照 连接 走线 铜皮 铺铜 圆弧 过孔 导线 网络标识 标签 端口 图元标识 图元 图层 精确 net designator pin pad component footprint find layer via wire",
+            "Search drawings approved in the local console by ID, reference, name, value, footprint, pin, net, primitive kind or layer number. Supports exact or substring field matches and a document_id filter. Only observed data, no connectivity inference. Pass snapshot_id on subsequent pages.",
+            "plugin 插件 只读 桌面 本机 原理图 PCB 检索 搜索 查询 查找 器件 元件 电阻 位号 封装 网络 焊盘 引脚 型号 参数 属性 图纸 连接 走线 铜皮 铺铜 圆弧 过孔 导线 网络标识 标签 端口 图元标识 图元 图层 精确 net designator pin pad component footprint find layer via wire",
             &[
                 "snapshot_id",
                 "captured_at",
@@ -168,8 +168,8 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::plugin_review::Assess>(
             "plugin.assess",
             Channel::Plugin,
-            "Review V3 field availability, repeated designators within a drawing, missing footprint information and collection limits. Returns evidence per drawing. Does not run DRC, edit designs or assess production readiness. Pass snapshot_id on subsequent pages.",
-            "plugin 插件 只读 桌面 V3 原理图 PCB 评估 检查 分析 审核 审查 质量 风险 完整性 缺失 空值 重复 封装 位号 图纸 快照 评审 复核 review check missing duplicate footprint designator",
+            "Review field availability, repeated designators within a drawing, missing footprint information and read limits in the approved drawings. Returns evidence per drawing. Does not run DRC, edit designs or assess production readiness. Pass snapshot_id on subsequent pages.",
+            "plugin 插件 只读 桌面 本机 原理图 PCB 评估 检查 分析 审核 审查 质量 风险 完整性 缺失 空值 重复 封装 位号 图纸 评审 复核 review check missing duplicate footprint designator",
             &[
                 "snapshot_id",
                 "captured_at",
@@ -188,8 +188,8 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::plugin_review::rollup::Bom>(
             "plugin.bom",
             Channel::Plugin,
-            "Group observed V3 components by name, value and footprint within each drawing. Optional query matches a field or designator, returning the entire group and up to 8 reference samples. Counts are records, without assembly exclusions or multi-part merging. Pass snapshot_id on subsequent pages.",
-            "plugin 插件 只读 桌面 V3 原理图 PCB 器件 元件 物料 清单 用料 统计 汇总 数量 分组 位号 封装 查询 表 bom parts list components count group",
+            "Group components in the approved drawings by name, value and footprint within each drawing. Optional query matches a field or designator, returning the entire group and up to 8 reference samples. Counts are records, without assembly exclusions or multi-part merging. Pass snapshot_id on subsequent pages.",
+            "plugin 插件 只读 桌面 本机 原理图 PCB 器件 元件 物料 清单 用料 统计 汇总 数量 分组 位号 封装 查询 表 bom parts list components count group",
             &[
                 "snapshot_id",
                 "captured_at",
@@ -208,8 +208,8 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::plugin_review::rollup::Nets>(
             "plugin.nets",
             Channel::Plugin,
-            "List explicit V3 network names per drawing with pin or pad counts, primitive counts by kind and up to 6 terminal examples. Names are case-sensitive for grouping. Missing names are excluded. Does not infer physical connectivity. Pass snapshot_id on subsequent pages.",
-            "plugin 插件 只读 桌面 V3 原理图 PCB 网络 网名 引脚 焊盘 归属 统计 汇总 检索 连接 证据 线路 走线 过孔 图元 导线 列表 查询 nets net network signal pins pads summary",
+            "List explicit network names per approved drawing with pin or pad counts, primitive counts by kind and up to 6 terminal examples. Names are case-sensitive for grouping. Missing names are excluded. Does not infer physical connectivity. Pass snapshot_id on subsequent pages.",
+            "plugin 插件 只读 桌面 本机 原理图 PCB 网络 网名 引脚 焊盘 归属 统计 汇总 检索 连接 证据 线路 走线 过孔 图元 导线 列表 查询 nets net network signal pins pads summary",
             &[
                 "snapshot_id",
                 "captured_at",
@@ -229,7 +229,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
             "plugin.compare",
             Channel::Plugin,
             "Compare approved schematic sheets with one approved PCB by designator and footprint text. Select pcb_id when several boards are available. Shows review items by default and up to 4 sources per side. Does not establish board association or perform ECO. Pass snapshot_id on subsequent pages.",
-            "plugin 插件 只读 桌面 V3 原理图 PCB 核对 跨图 图纸 对比 比较 差异 比对 一致性 评估 复核 缺件 重复 位号 器件 封装 和 与 到 及 的 compare difference diff schematic board footprint designator",
+            "plugin 插件 只读 桌面 本机 原理图 PCB 核对 跨图 图纸 对比 比较 差异 比对 一致性 评估 复核 缺件 重复 位号 器件 封装 和 与 到 及 的 compare difference diff schematic board footprint designator",
             &[
                 "snapshot_id",
                 "captured_at",

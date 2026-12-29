@@ -1,4 +1,4 @@
-"""Validate the standalone V3 reader without opening the editor."""
+"""Validate the standalone reader without opening the editor."""
 
 import json
 from pathlib import Path
@@ -25,6 +25,8 @@ class ReaderPackage(unittest.TestCase):
             self.assertEqual(sorted(z.namelist()), ["README.md", "dist/index.js", "extension.json"])
             info = json.loads(z.read("extension.json"))
             self.assertEqual(info["name"], "jlceda-mcp-reader")
+            self.assertEqual(info["engines"]["eda"], "*")
+            self.assertNotIn(b"sys_Environment", z.read("dist/index.js"))
             self.assertEqual(path.name, f"{info['name']}_v{info['version']}.eext")
             self.assertTrue(info["keywords"])
             self.assertIsInstance(info["keywords"], list)

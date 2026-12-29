@@ -1,8 +1,15 @@
   // Packaged inside the reader's private scope. Only document management and
   // the active canvas are used. Do not close tabs or save opened documents.
-  const inventoryError = '无法取得同一工程的完整原理图页和 PCB 清单，未提交快照。';
-  const focusError = '无法确认目标图纸已经打开并激活，未提交快照。';
-  const restoreError = '未能确认原活动标签已恢复，未提交快照。请核对当前窗口。';
+  const inventoryError = '无法取得同一工程的完整原理图页和 PCB 清单，已停止读取。';
+  const focusError = '无法确认目标图纸已经打开并激活，已停止读取。';
+  const restoreError = '未能确认原活动标签已恢复。请核对当前窗口。';
+
+  function hostRead(service, method) {
+    const api = eda[service];
+    requireThat(typeof api?.[method] === 'function',
+      '当前编辑器缺少读取接口 ' + service + '.' + method + '。');
+    return api[method]();
+  }
 
   function sameDrawing(a, b) {
     return a.id === b.id && a.kind === b.kind && a.name === b.name;
@@ -19,9 +26,9 @@
   async function planProject(target, check) {
     await verifyActive(target, check);
     const [schematics, pages, pcbs] = await Promise.all([
-      eda.dmt_Schematic.getAllSchematicsInfo(),
-      eda.dmt_Schematic.getAllSchematicPagesInfo(),
-      eda.dmt_Pcb.getAllPcbsInfo()
+      hostRead('dmt_Schematic', 'getAllSchematicsInfo'),
+      hostRead('dmt_Schematic', 'getAllSchematicPagesInfo'),
+      hostRead('dmt_Pcb', 'getAllPcbsInfo')
     ]);
     requireThat([schematics, pages, pcbs].every(Array.isArray), inventoryError);
     const project = target.project.id;
@@ -109,7 +116,7 @@
     const desk = eda.dmt_EditorControl;
     const others = start.documents.filter(doc => doc.id !== target.document.id);
     requireThat(!others.length || (typeof desk?.openDocument === 'function'
-      && typeof desk.activateDocument === 'function'), focusError);
+      && typeof desk.activateDocument === 'function'), '读取多张图纸需要编辑器提供打开和激活文档的接口。');
     const snapshots = [];
     let bytes = 0, active = target, previous;
     try {
@@ -133,7 +140,7 @@
         const snapshot = await capture(active, check);
         await verifyActive(active, check);
         bytes += new Blob([JSON.stringify(snapshot)]).size;
-        requireThat(bytes <= 64 * 1024 * 1024, '工程快照超过 64 MiB，未提交截断数据。');
+        requireThat(bytes <= 64 * 1024 * 1024, '读取结果超过 64 MiB，已停止本次操作。');
         snapshots.push(snapshot);
       }
     } finally {

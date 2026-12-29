@@ -78,6 +78,7 @@ test('one pairing code and one grant cover the entire project without persisting
   await f.show(idle);
   await named(f.root,'生成配对码').fire();
   assert.match(f.root.textContent,/one-time-code/);
+  assert.match(f.root.textContent,/JLCEDA MCP → 连接设置.*在本机读取/);
   await named(f.root,'复制配对码').fire();
   assert.deepEqual(f.copies,['one-time-code']);
   assert.equal(f.api.state().code,undefined);
@@ -89,8 +90,9 @@ test('one pairing code and one grant cover the entire project without persisting
   assert.match(f.root.textContent,/器件 3 · 图元 7/);
   assert.match(f.root.textContent,/1 张图纸有未核实/);
   f.answers.push(true,true);
-  await named(f.root,'授权读取工程快照').fire();
+  await named(f.root,'允许本机客户端读取').fire();
   assert.match(f.prompts[0],/2 张图纸 · 1 张原理图 · 1 张 PCB/);
+  assert.match(f.prompts[0],/本机同一用户下的 MCP 客户端和终端/);
   assert.ok(named(f.root,'检索与评估'));
   assert.doesNotMatch(f.root.textContent,/追加图纸/);
   await named(f.root,'断开并清除').fire();
@@ -99,14 +101,14 @@ test('one pairing code and one grant cover the entire project without persisting
   assert.equal(f.api.state().phase,'idle');
   assert.doesNotMatch(f.root.textContent,/Power/);
   await f.show({...idle,phase:'other'});
-  assert.doesNotMatch(f.root.textContent,/断开并清除|授权读取工程快照/);
+  assert.doesNotMatch(f.root.textContent,/断开并清除|允许本机客户端读取/);
 });
 
 test('a review cannot display a replacement snapshot or make a desktop write',async()=>{
   const f=fixture();
   await f.show(snapshot);
   await f.review({...snapshot,snapshot_id:'replaced'});
-  assert.match(f.root.textContent,/快照或工程身份已改变/);
+  assert.match(f.root.textContent,/读取结果或工程身份已改变/);
   assert.deepEqual(f.calls[0].slice(0,2),['read',{id:'plugin.assess',args:{snapshot_id:'sample',offset:0,limit:15}}]);
   const info={id:'plugin.search',tool:'eda_read',channel:'plugin',
     inputSchema:{type:'object',properties:{snapshot_id:{type:'string'}}}};
@@ -134,7 +136,7 @@ test('large projects have no eight-page cap and refusal clears the entire pendin
   await f.show({...multi,phase:'pending',documents:[...sheets,board]});
   assert.match(f.root.textContent,/13 张图纸 · 12 张原理图 · 1 张 PCB/);
   f.answers.push(false,true);
-  await named(f.root,'授权读取工程快照').fire();
+  await named(f.root,'允许本机客户端读取').fire();
   assert.equal(f.calls.length,0);
   await named(f.root,'拒绝并清除').fire();
   assert.deepEqual(f.calls,[['plugin_cancel',{generation:1},true]]);
@@ -148,7 +150,7 @@ test('a missing or repeated document identity cannot be authorized',async()=>{
     await f.show(idle);
     await f.show({...multi,phase:'pending',documents});
     assert.equal(f.api.state().phase,'unavailable');
-    assert.doesNotMatch(f.root.textContent,/授权读取工程快照/);
+    assert.doesNotMatch(f.root.textContent,/允许本机客户端读取/);
   }
 });
 
@@ -161,6 +163,7 @@ test('document and field filters bind subsequent pages to the approved selection
     const node=one(f.root,n=>n.attributes.get('aria-label')===label,label);
     node.value=value;await node.fire('change');
   };
+  assert.ok(named(f.root,'工程检索'));
   await pick('图纸范围','B');await pick('检索字段','net');
   const exact=one(f.root,n=>n.type==='checkbox');exact.checked=true;await exact.fire('change');
   const query=one(f.root,n=>n.type==='search');query.value='GND';await query.fire('input');
@@ -185,5 +188,5 @@ test('comparison waits for one PCB, uses all sheets, and refuses rows from a dif
   select.value='B';await select.fire('change');
   assert.deepEqual(f.calls[0][1],{id:'plugin.compare',args:{pcb_id:'B',snapshot_id:'both',offset:0,limit:15}});
   assert.doesNotMatch(f.root.textContent,/此项不应显示/);
-  assert.match(f.root.textContent,/快照或工程身份已改变/);
+  assert.match(f.root.textContent,/读取结果或工程身份已改变/);
 });

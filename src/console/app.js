@@ -479,7 +479,7 @@
     const shortcuts=!cli()?[
       ['plug','桌面连接','配对与读取授权','',()=>go('desktop')],
       ...(ready?[
-        ['search','快照检索','器件、图元与网络','blue',()=>go('project',{tab:'search'})],
+        ['search','工程检索','器件、图元与网络','blue',()=>go('project',{tab:'search'})],
         ['activity','完整性评估','位号、封装和数据覆盖','purple',()=>go('project',{tab:'assess'})]
       ]:[]),
       ['folder','文件工程','独立处理 .eprj3','amber',()=>go('files')]

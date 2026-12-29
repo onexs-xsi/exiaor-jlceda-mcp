@@ -30,8 +30,8 @@ function harness(pcb = false) {
       getEditorCurrentVersion: (...args) => { assert.equal(args.length, 0); return x.version; }
     },
     sys_Dialog: {
-      showInputDialog: (...args) => { x.input = args.at(-1); },
-      showConfirmationMessage: (prompt, ...args) => { x.prompt = prompt; x.confirm = args.at(-1); },
+      showInputDialog: (...args) => { x.title = args[2]; x.input = args.at(-1); },
+      showConfirmationMessage: (prompt, ...args) => { x.prompt = prompt; x.action = args[1]; x.confirm = args.at(-1); },
       showInformationMessage: value => x.notices.push(value)
     },
     sys_ClientUrl: {
@@ -72,7 +72,7 @@ function harness(pcb = false) {
   script.runInContext(context);
   x.entry = context.edaEsbuildExportName;
   x.open = async (input = '50191-' + code) => {
-    x.entry.submitProject();
+    x.entry.connectionSettings();
     if (x.input) await x.input(input);
   };
   return x;
@@ -81,12 +81,17 @@ function harness(pcb = false) {
 test('registration stays silent, only the two manual menu items invoke capture', () => {
   const x = harness();
   x.entry.activate();
-  assert.deepEqual(Object.keys(x.entry), ['activate','submitProject']);
+  assert.deepEqual(Object.keys(x.entry), ['activate','connectionSettings']);
+  assert.equal(manifest.engines.eda, '*');
   assert.deepEqual(Object.keys(manifest.headerMenus), ['sch','pcb']);
   for (const menu of Object.values(manifest.headerMenus)) {
-    assert.equal(menu[0].menuItems[0].registerFn, 'submitProject');
+    assert.equal(menu[0].menuItems[0].registerFn, 'connectionSettings');
+    assert.equal(menu[0].menuItems[0].title, '连接设置');
   }
   assert.equal(x.input, undefined);
+  x.entry.connectionSettings();
+  assert.equal(x.title, 'JLCEDA MCP · 连接设置');
+  assert.equal(typeof x.input, 'function');
   assert.equal(x.identities + x.reads + x.posts.length, 0);
 });
 
@@ -122,7 +127,7 @@ test('V3 schematic project reads each page independently, strips private fields,
       {id:'p2', footprint:''}, {id:'p3'}, {id:'p4', footprint:'uuid:ref'}
     ]
   }]});
-  assert.match(x.notices[0], /已发送.*核对接收结果/);
+  assert.match(x.notices[0], /本机已读取.*中控台核对图纸/);
 });
 
 test('long project IDs wrap only in the V3 confirmation, never in the submitted identity', async () => {
@@ -174,11 +179,35 @@ test('V3 PCB resolves a value label and its standard footprint field without sen
   assert.doesNotMatch(JSON.stringify(row), /Private|omit/);
 });
 
-test('wrong version, invalid input, failed proof or redirect never reaches the project', async () => {
-  const v4 = harness();
-  v4.version = '4.1.140';
-  await v4.open();
-  assert.equal(v4.posts.length, 0);
+test('connection uses available APIs independently of version, edition and environment flags', async () => {
+  for (const version of ['2.9.1', 'V3.2.212', '4.1.140', '', undefined]) {
+    const x = harness();
+    x.version = version;
+    x.eda.sys_Environment.isClient = () => false;
+    x.eda.sys_Environment.isJLCEDAProEdition = () => false;
+    if (version === undefined) delete x.eda.sys_Environment;
+    await x.open();
+    assert.equal(x.action, '在本机读取');
+    assert.match(x.prompt, /仅传给本机中控台/);
+    assert.equal(x.reads, 0);
+    await x.confirm(true);
+    assert.equal(x.posts.length, 2);
+  }
+});
+
+test('missing interfaces identify the actual operation without reading components', async () => {
+  for (const [service, method] of [['sys_Dialog','showInputDialog'], ['sys_ClientUrl','request'],
+    ['dmt_Pcb','getAllPcbsInfo'], ['dmt_Project','getCurrentProjectInfo']]) {
+    const x = harness();
+    delete x.eda[service][method];
+    await x.open();
+    assert.ok(x.notices[0].includes(method));
+    assert.equal(x.reads, 0);
+    assert.equal(x.confirm, undefined);
+  }
+});
+
+test('invalid input, failed proof or redirect never reaches the project', async () => {
   for (const input of ['80-'+code, '70000-'+code, '50191-'+code+'/path', 'https://example.invalid']) {
     const x = harness();
     await x.open(input);
@@ -481,5 +510,5 @@ test('an explicit rejection suggests a new code without silently retrying', asyn
   await x.confirm(true);
   assert.equal(x.posts.length, 2);
   assert.match(x.notices[0], /拒绝.*重新生成/);
-  assert.doesNotMatch(x.notices[0], /已发送|没有收到/);
+  assert.doesNotMatch(x.notices[0], /本机已读取|未能确认/);
 });

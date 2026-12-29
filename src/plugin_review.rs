@@ -361,7 +361,7 @@ fn select(
     if expected.is_some_and(|wanted| wanted != id) {
         return Err(Problem {
             code: "stale_snapshot",
-            message: "The approved snapshot changed. Check plugin.overview and restart at offset 0.",
+            message: "The approved project data changed. Check plugin.overview and restart at offset 0.",
         });
     }
     let project = &pages.first().ok_or(INVALID)?.data.project;
@@ -378,7 +378,7 @@ fn select(
         if pages.is_empty() {
             return Err(Problem {
                 code: "unknown_document",
-                message: "Use an exact document_id from plugin.overview for this snapshot.",
+                message: "Use an exact document_id from plugin.overview for this set of drawings.",
             });
         }
     }
