@@ -1,46 +1,35 @@
-//! The editor can only deliver a bounded snapshot. No outbound editor RPC.
-use crate::{catalog::Problem, plugin_review::Snapshot};
+//! Live read-only extension connection. Authorization does not issue EDA requests.
+use crate::catalog::{Outcome, Problem};
+use serde_json::Value;
 
 #[cfg(all(windows, feature = "desktop"))]
-mod intake;
+mod bridge;
+#[cfg(all(windows, feature = "desktop"))]
+mod http;
 #[cfg(windows)]
 mod mapping;
-
-const UNAVAILABLE: Problem = Problem {
-    code: "snapshot_unavailable",
-    message: "No project is available for local read-only access. Check Desktop Connection in the console used for pairing.",
-};
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Page {
-    pub data: Snapshot,
-    pub captured_at: u64,
-}
+#[cfg(windows)]
+mod rpc;
 
 #[cfg(windows)]
-fn validate_project(pages: &[Page], captured_at: u64) -> Result<(), Problem> {
-    let project = &pages.first().ok_or(UNAVAILABLE)?.data.project;
-    let mut documents = std::collections::HashSet::with_capacity(pages.len());
-    for page in pages {
-        let data = &page.data;
-        if page.captured_at != captured_at
-            || data.project.id != project.id
-            || data.project.name != project.name
-            || !documents.insert(&data.document.id)
-        {
-            return Err(UNAVAILABLE);
-        }
-        data.validate()?;
-    }
-    Ok(())
-}
+const MAX: usize = 64 * 1024 * 1024;
+const UNAVAILABLE: Problem = Problem {
+    code: "plugin_unavailable",
+    message: "Connect the read-only extension and grant access in the desktop console first.",
+};
 
-pub(crate) fn snapshot() -> Result<(Vec<Page>, u64, String), Problem> {
+pub(crate) fn request(_payload: Value, _expected_session: Option<&str>) -> Outcome {
     #[cfg(windows)]
     {
         let guard = crate::desktop::acquire(crate::catalog::Channel::Plugin)?;
-        mapping::read(&crate::desktop::root()?, guard.selected.generation)
+        let dir = crate::desktop::root()?;
+        let generation = guard.selected.generation;
+        let (port, key) = mapping::read(&dir, generation)?;
+        let result = rpc::call(port, &key, _payload, _expected_session)?;
+        if mapping::read(&dir, generation)? != (port, key) {
+            return Err(UNAVAILABLE);
+        }
+        Ok(result)
     }
     #[cfg(not(windows))]
     Err(UNAVAILABLE)
@@ -68,7 +57,7 @@ pub(crate) use console::Console;
 mod console {
     use super::{
         Problem,
-        intake::{ReceiverTask, Summary},
+        bridge::{Bridge, Status},
         mapping,
     };
     use crate::{
@@ -77,28 +66,21 @@ mod console {
     };
     use serde::{Deserialize, de::DeserializeOwned};
     use serde_json::{Value, json};
-    use std::{fs::File, os::windows::io::OwnedHandle, path::PathBuf, sync::mpsc::TryRecvError};
+    use std::{fs::File, path::PathBuf};
     const INVALID: Problem = Problem {
         code: "invalid_args",
         message: "Refresh the desktop connection and confirm the selected action.",
     };
 
-    enum Publication {
-        Pending(Vec<u8>),
-        Approved { _handle: OwnedHandle },
-    }
-    enum Phase {
-        Pairing(ReceiverTask),
-        Received(Summary, Publication),
-    }
     struct Session {
-        phase: Phase,
+        bridge: Bridge,
         dir: PathBuf,
         _owner: File,
         mode: desktop::Guard,
     }
     impl Drop for Session {
         fn drop(&mut self) {
+            self.bridge.close();
             mapping::clear(&self.dir);
         }
     }
@@ -124,54 +106,19 @@ mod console {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Allow {
-        snapshot_id: String,
+        session_id: String,
     }
     fn parse<T: DeserializeOwned>(v: Value) -> Result<T, Problem> {
         serde_json::from_value(v).map_err(|_| INVALID)
     }
 
-    impl Session {
-        fn approve(&mut self, expected: &str) -> Result<(), Problem> {
-            let Phase::Received(summary, publication) = &mut self.phase else {
-                return Err(CHANGED);
-            };
-            let Publication::Pending(bytes) = publication else {
-                return Err(CHANGED);
-            };
-            if summary.id != expected {
-                return Err(CHANGED);
-            }
-            // Publish the exact validated batch once, then keep only its summary
-            // and the mapping handle in the console.
-            let handle = mapping::publish(
-                &self.dir,
-                self.mode.selected.generation,
-                summary.captured_at,
-                &summary.id,
-                bytes,
-            )?;
-            *publication = Publication::Approved { _handle: handle };
-            Ok(())
-        }
-    }
-
     impl Console {
         fn refresh(&mut self) {
-            let Some(s) = self.session.as_mut() else {
-                return;
-            };
-            let Phase::Pairing(task) = &s.phase else {
-                return;
-            };
-            match task.result.try_recv() {
-                Ok((summary, bytes)) => {
-                    s.phase = Phase::Received(summary, Publication::Pending(bytes));
-                }
-                Err(TryRecvError::Disconnected) => {
-                    self.problem = Some("本次配对已结束，未能读取工程信息。请重新生成配对码。");
-                    self.session = None;
-                }
-                Err(TryRecvError::Empty) => (),
+            if let Some(session) = &self.session
+                && let Status::Closed(reason) = session.bridge.status()
+            {
+                self.problem = reason;
+                self.session = None;
             }
         }
 
@@ -181,27 +128,25 @@ mod console {
             let dir = desktop::root()?;
             let (unresolved, review_id) = desktop::pending(&dir, sel)?;
             let mut out = json!({"mode":sel.mode,"generation":sel.generation,"owner":self.session.is_some(),
-                "unresolved":unresolved,"review_id":review_id, "problem":self.problem,"documents":[]});
+                "unresolved":unresolved,"review_id":review_id, "problem":self.problem});
             let phase = if sel.mode == Mode::Cli {
                 "cli"
             } else if let Some(s) = &self.session {
-                match &s.phase {
-                    Phase::Pairing(task) => {
-                        out["expires_at"] = json!(task.expires_at);
+                match s.bridge.status() {
+                    Status::Pairing => {
+                        out["expires_at"] = json!(s.bridge.expires_at);
                         "pairing"
                     }
-                    Phase::Received(batch, publication) => {
-                        out["project"] = json!(batch.project);
-                        out["documents"] = json!(batch.documents);
-                        out["snapshot_id"] = json!(batch.id);
-                        out["captured_at"] = json!(batch.captured_at);
-                        out["component_count"] = json!(batch.component_count);
-                        out["object_count"] = json!(batch.object_count);
-                        match publication {
-                            Publication::Pending(_) => "pending",
-                            Publication::Approved { .. } => "ready",
-                        }
+                    Status::Connected {
+                        project,
+                        id,
+                        approved,
+                    } => {
+                        out["project"] = json!(project);
+                        out["session_id"] = json!(id);
+                        if approved { "ready" } else { "pending" }
                     }
+                    Status::Closed(_) => return Err(CHANGED),
                 }
             } else {
                 match desktop::lock(&dir, "owner.lock", false) {
@@ -244,10 +189,10 @@ mod console {
                     }
                     let owner = desktop::lock(&dir, "owner.lock", false)?;
                     mapping::clear(&dir);
-                    let task = ReceiverTask::start()?;
-                    let code = task.code.clone();
+                    let bridge = Bridge::start()?;
+                    let code = bridge.code.clone();
                     self.session = Some(Session {
-                        phase: Phase::Pairing(task),
+                        bridge,
                         dir,
                         _owner: owner,
                         mode,
@@ -260,7 +205,8 @@ mod console {
                 "plugin_allow" => {
                     let allow: Allow = parse(args)?;
                     let s = self.session.as_mut().ok_or(CHANGED)?;
-                    s.approve(&allow.snapshot_id)?;
+                    s.bridge
+                        .approve(&dir, s.mode.selected.generation, &allow.session_id)?;
                 }
                 "plugin_cancel" | "plugin_disconnect" => {
                     let v: Version = parse(args)?;
@@ -269,7 +215,7 @@ mod console {
                         return Err(CHANGED);
                     }
                     if op == "plugin_cancel"
-                        && matches!(s.phase, Phase::Received(_, Publication::Approved { .. }))
+                        && matches!(s.bridge.status(), Status::Connected { approved: true, .. })
                     {
                         return Err(CHANGED);
                     }

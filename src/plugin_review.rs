@@ -1,4 +1,4 @@
-//! Review admitted document snapshots. No operation here contacts the editor.
+//! Live read-only queries to the paired EDA project.
 mod coverage;
 mod query;
 pub(crate) mod rollup;
@@ -14,42 +14,35 @@ use serde_json::{Value, json};
 use crate::{
     catalog::{Action, Outcome, Problem},
     paging::Paging,
-    plugin::Page,
 };
 
 const INVALID: Problem = Problem {
-    code: "invalid_snapshot",
-    message: "Expected protocol 1, one document and bounded components and primitives with unique IDs.",
+    code: "invalid_plugin_reply",
+    message: "The plugin returned inconsistent project, drawing or object data.",
 };
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Snapshot {
-    protocol: u8,
-    pub(crate) project: Project,
-    pub(crate) document: Document,
-    pub(crate) components: Vec<Component>,
+struct Page {
+    project: Project,
+    document: Document,
+    components: Vec<Component>,
     #[serde(
         default,
         deserialize_with = "supplied",
         skip_serializing_if = "Option::is_none"
     )]
-    pub(crate) objects: Option<Vec<Object>>,
+    objects: Option<Vec<Object>>,
     #[serde(
         default,
         deserialize_with = "supplied",
         skip_serializing_if = "Option::is_none"
     )]
-    pub(crate) unavailable: Option<Vec<ObjectKind>>,
-    #[serde(
-        default,
-        deserialize_with = "supplied",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub(crate) component_check: Option<ComponentCheck>,
+    unavailable: Option<Vec<ObjectKind>>,
+    component_check: ComponentCheck,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Project {
     pub(crate) id: String,
@@ -58,14 +51,13 @@ pub(crate) struct Project {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Document {
-    pub(crate) id: String,
-    pub(crate) name: String,
-    pub(crate) kind: DocumentKind,
+struct Document {
+    id: String,
+    name: String,
+    kind: DocumentKind,
 }
 
-// A missing primitive section denotes a legacy snapshot. Null is not an
-// explicit inventory and must not be interpreted as an empty scan.
+// An omitted category was not requested. Null must not appear to be a successful empty read.
 fn supplied<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<Option<T>, D::Error> {
@@ -74,22 +66,22 @@ fn supplied<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Object {
-    pub(crate) id: String,
-    pub(crate) kind: ObjectKind,
+struct Object {
+    id: String,
+    kind: ObjectKind,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) net: Option<String>,
+    net: Option<String>,
     #[serde(
         default,
         deserialize_with = "supplied",
         skip_serializing_if = "Option::is_none"
     )]
-    pub(crate) layer: Option<u16>,
+    layer: Option<u16>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum ObjectKind {
+enum ObjectKind {
     Wire,
     Netflag,
     Netport,
@@ -102,14 +94,14 @@ pub(crate) enum ObjectKind {
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum ComponentCheck {
+enum ComponentCheck {
     Stable,
     Unverified,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum DocumentKind {
+enum DocumentKind {
     Schematic,
     Pcb,
 }
@@ -126,7 +118,7 @@ impl DocumentKind {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Component {
+struct Component {
     id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     designator: Option<String>,
@@ -159,23 +151,14 @@ fn identifier(s: &str) -> bool {
     !s.is_empty() && s.trim() == s && s.len() <= 256 && !s.chars().any(char::is_control)
 }
 
-impl Snapshot {
-    pub(crate) fn validate(&self) -> Result<(), Problem> {
-        if self.protocol != 1
-            || !identifier(&self.project.id)
-            || !identifier(&self.document.id)
-            || [&self.project.name, &self.document.name]
-                .iter()
-                .any(|s| s.trim().is_empty() || !label(s))
-            || self.components.len() > 10_000
-        {
+impl Page {
+    fn validate(&self) -> Result<(), Problem> {
+        if !self.project.valid() || !self.document.valid() {
             return Err(INVALID);
         }
         let mut ids = HashSet::new();
-        let mut remaining = 100_000_usize;
         for component in &self.components {
             let pins = component.pins.as_deref().unwrap_or_default();
-            remaining = remaining.checked_sub(pins.len()).ok_or(INVALID)?;
             if !identifier(&component.id)
                 || !ids.insert(&component.id)
                 || [
@@ -200,8 +183,7 @@ impl Snapshot {
             (None, None) => (),
             (Some(objects), Some(missing)) => {
                 let kinds = self.document.kind.primitives();
-                if objects.len() > 50_000
-                    || missing.len() > kinds.len()
+                if missing.len() > kinds.len()
                     || missing.iter().any(|k| !kinds.contains(k))
                     || missing.iter().collect::<HashSet<_>>().len() != missing.len()
                     || objects.iter().any(|o| {
@@ -226,19 +208,167 @@ impl Snapshot {
     }
 }
 
+// The extension is contacted only inside a requested action. Nothing returned
+// by the editor is retained between calls, including during pagination.
+async fn request(payload: Value, expected_session: Option<&str>) -> Outcome {
+    if expected_session.is_some_and(|id| !identifier(id)) {
+        return Err(Problem {
+            code: "invalid_args",
+            message: "Use a session_id returned by the current plugin connection.",
+        });
+    }
+    let session = expected_session.map(str::to_owned);
+    #[cfg(test)]
+    let test_dir = crate::desktop::TEST_DIR.try_with(Clone::clone).ok();
+    tokio::task::spawn_blocking(move || {
+        let send = || crate::plugin::request(payload, session.as_deref());
+        #[cfg(test)]
+        if let Some(dir) = test_dir {
+            return crate::desktop::TEST_DIR.sync_scope(dir, send);
+        }
+        send()
+    })
+    .await
+    .map_err(|_| Problem {
+        code: "plugin_read_failed",
+        message: "The plugin request did not finish.",
+    })?
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProjectInfo {
+    /// Require this exact live connection.
+    session_id: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Documents {
+    /// Require this exact live connection.
+    session_id: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectReply {
+    project: Project,
+    session_id: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct DirectoryReply {
+    project: Project,
+    session_id: String,
+    documents: Vec<Document>,
+    active_document_id: Option<String>,
+}
+
+impl Project {
+    pub(crate) fn valid(&self) -> bool {
+        identifier(&self.id) && !self.name.trim().is_empty() && label(&self.name)
+    }
+}
+
+impl Document {
+    fn valid(&self) -> bool {
+        identifier(&self.id) && !self.name.trim().is_empty() && label(&self.name)
+    }
+}
+
+impl Action for ProjectInfo {
+    async fn run(self) -> Outcome {
+        let data = request(json!({"op":"project"}), self.session_id.as_deref()).await?;
+        let reply: ProjectReply = serde_json::from_value(data).map_err(|_| INVALID)?;
+        if !reply.project.valid() || !identifier(&reply.session_id) {
+            return Err(INVALID);
+        }
+        Ok(json!(reply))
+    }
+}
+
+impl Action for Documents {
+    async fn run(self) -> Outcome {
+        let data = request(json!({"op":"documents"}), self.session_id.as_deref()).await?;
+        directory(data)
+    }
+}
+
+fn directory(data: Value) -> Outcome {
+    let reply: DirectoryReply = serde_json::from_value(data).map_err(|_| INVALID)?;
+    let mut ids = HashSet::new();
+    if !reply.project.valid()
+        || !identifier(&reply.session_id)
+        || reply
+            .documents
+            .iter()
+            .any(|d| !d.valid() || !ids.insert(&d.id))
+        || reply
+            .active_document_id
+            .as_ref()
+            .is_some_and(|id| !ids.contains(id))
+    {
+        return Err(INVALID);
+    }
+    Ok(json!(reply))
+}
+
+#[derive(Clone, Copy, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Scope {
+    Active,
+    Project,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct Target {
+    /// Active drawing by default. Use project to read all sheets and PCBs. Omit when supplying document_id.
+    scope: Option<Scope>,
+    /// Exact ID from plugin.documents. Reads this drawing only. Omit scope when using this option.
+    document_id: Option<String>,
+    /// Require this exact live connection.
+    session_id: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct Continuation {
+    /// Required when offset > 0. Repeat the previous revision and filters. Each page rereads EDA and checks the result.
+    #[schemars(length(min = 64, max = 64))]
+    revision: Option<String>,
+}
+
+impl Continuation {
+    fn check(&self, paging: &Paging) -> Result<Option<&str>, Problem> {
+        paging.check()?;
+        if paging.offset > 0 && self.revision.is_none()
+            || self.revision.as_deref().is_some_and(|s| {
+                s.len() != 64
+                    || !s
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            })
+        {
+            return Err(Problem {
+                code: "invalid_args",
+                message: "Supply the revision returned for these filters before advancing the offset.",
+            });
+        }
+        Ok(self.revision.as_deref())
+    }
+}
+
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Overview {
-    /// Exact document ID from documents. Omit to include all approved drawings.
-    document_id: Option<String>,
-    /// If present, require this exact approved collection.
-    snapshot_id: Option<String>,
+    #[serde(flatten)]
+    target: Target,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Search {
-    /// Search a case-insensitive substring. Exact designator or component ID matches also list observed pins.
+    /// Case-insensitive substring. Whole designator or component ID matches also list observed pins or pads.
     #[schemars(length(min = 1, max = 256))]
     query: String,
     /// Restrict matches to one field. Kind means primitive type, pin means pin or pad number.
@@ -247,17 +377,17 @@ pub(crate) struct Search {
     /// Require a whole field match, ignoring case and outer whitespace.
     #[serde(default)]
     exact: bool,
-    /// Exact document ID from documents. Omit to search all approved drawings.
-    document_id: Option<String>,
-    /// Required for offset > 0. Repeat the same filters and the returned snapshot_id on subsequent pages.
-    snapshot_id: Option<String>,
+    #[serde(flatten)]
+    target: Target,
+    #[serde(flatten)]
+    continuation: Continuation,
     #[serde(flatten)]
     paging: Paging,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
-enum Field {
+pub(crate) enum Field {
     #[default]
     All,
     Id,
@@ -276,113 +406,175 @@ enum Field {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Assess {
-    /// Exact document ID from documents. Omit to check each approved drawing separately.
-    document_id: Option<String>,
-    /// Required for offset > 0. Repeat the same filters and the returned snapshot_id on subsequent pages.
-    snapshot_id: Option<String>,
+    #[serde(flatten)]
+    target: Target,
+    #[serde(flatten)]
+    continuation: Continuation,
     #[serde(flatten)]
     paging: Paging,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Op {
+    Overview,
+    Search,
+    Assess,
+    Bom,
+    Nets,
+    Compare,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Reply {
+    session_id: String,
+    project: Project,
+    pages: Vec<Page>,
+}
+
+#[derive(Debug)]
+struct Reading {
+    op: Op,
+    scope: &'static str,
+    session_id: String,
+    revision: String,
+    pages: Vec<Page>,
+}
+
+struct Request {
+    op: Op,
+    scope: &'static str,
+    payload: Value,
+    session_id: Option<String>,
+    // Group filters are applied after complete groups have been built locally.
+    filter: Value,
+}
+
+impl Target {
+    fn command(&self, op: Op) -> Result<Request, Problem> {
+        let scope = match (self.scope, self.document_id.as_deref()) {
+            (None | Some(Scope::Active), None) => "active",
+            (Some(Scope::Project), None) => "project",
+            (None, Some(id)) if identifier(id) => "document",
+            _ => {
+                return Err(Problem {
+                    code: "invalid_args",
+                    message: "Use scope active or project, or supply only an exact document_id from plugin.documents.",
+                });
+            }
+        };
+        let mut payload = json!({"op":op,"scope":scope});
+        if let Some(id) = &self.document_id {
+            payload["document_id"] = json!(id);
+        }
+        Ok(Request {
+            op,
+            scope,
+            payload,
+            session_id: self.session_id.clone(),
+            filter: Value::Null,
+        })
+    }
+}
+
+impl Request {
+    async fn read(self, expected: Option<&str>) -> Result<Reading, Problem> {
+        let data = request(self.payload.clone(), self.session_id.as_deref()).await?;
+        self.decode(data, expected)
+    }
+
+    fn decode(self, data: Value, expected: Option<&str>) -> Result<Reading, Problem> {
+        let reply: Reply = serde_json::from_value(data).map_err(|_| INVALID)?;
+        let mut seen = HashSet::new();
+        if !identifier(&reply.session_id)
+            || !reply.project.valid()
+            || reply.pages.is_empty()
+            || self.scope != "project" && reply.pages.len() != 1
+        {
+            return Err(INVALID);
+        }
+        for page in &reply.pages {
+            page.validate()?;
+            if page.project != reply.project
+                || !seen.insert(&page.document.id)
+                || self.payload["document_id"]
+                    .as_str()
+                    .is_some_and(|id| id != page.document.id)
+            {
+                return Err(INVALID);
+            }
+        }
+        // Include the ordering as well as the operation, filters, connection
+        // and data. Paging never splices together two different row sequences.
+        let bytes =
+            serde_json::to_vec(&(self.payload, self.filter, &reply)).map_err(|_| INVALID)?;
+        let revision = crate::outputs::sha256(&bytes);
+        if expected.is_some_and(|id| id != revision) {
+            return Err(Problem {
+                code: "stale_revision",
+                message: "The connection, query or live data changed. Restart at offset 0 without revision.",
+            });
+        }
+        Ok(Reading {
+            op: self.op,
+            scope: self.scope,
+            session_id: reply.session_id,
+            revision,
+            pages: reply.pages,
+        })
+    }
+}
+
 impl Action for Overview {
     async fn run(self) -> Outcome {
-        let (pages, captured_at, id) = load(
-            &Paging {
-                offset: 0,
-                limit: 1,
-            },
-            self.snapshot_id.as_deref(),
-            self.document_id.as_deref(),
-        )?;
-        Ok(describe(&pages, captured_at, &id))
+        let read = self.target.command(Op::Overview)?.read(None).await?;
+        Ok(describe(&read))
+    }
+}
+
+impl Search {
+    fn command(&self) -> Result<Request, Problem> {
+        let mut req = self.target.command(Op::Search)?;
+        req.payload["query"] = json!(needle(Some(&self.query))?);
+        req.payload["field"] = json!(self.field);
+        req.payload["exact"] = json!(self.exact);
+        Ok(req)
     }
 }
 
 impl Action for Search {
     async fn run(self) -> Outcome {
-        if self.query.trim().is_empty()
-            || self.query.chars().count() > 256
-            || self.query.chars().any(char::is_control)
-        {
-            return Err(Problem {
-                code: "invalid_args",
-                message: "Use a nonblank query of at most 256 characters without control characters.",
-            });
-        }
-        let (pages, captured_at, id) = load(
-            &self.paging,
-            self.snapshot_id.as_deref(),
-            self.document_id.as_deref(),
-        )?;
-        Ok(query::render(
-            &pages,
-            captured_at,
-            &id,
-            &self.paging,
-            Some(&self),
-        ))
+        let read = self
+            .command()?
+            .read(self.continuation.check(&self.paging)?)
+            .await?;
+        Ok(query::render(&read, &self.paging, Some(&self)))
     }
 }
 
 impl Action for Assess {
     async fn run(self) -> Outcome {
-        let (pages, captured_at, id) = load(
-            &self.paging,
-            self.snapshot_id.as_deref(),
-            self.document_id.as_deref(),
-        )?;
-        Ok(query::render(&pages, captured_at, &id, &self.paging, None))
+        let read = self
+            .target
+            .command(Op::Assess)?
+            .read(self.continuation.check(&self.paging)?)
+            .await?;
+        Ok(query::render(&read, &self.paging, None))
     }
 }
 
-fn load(
-    paging: &Paging,
-    expected: Option<&str>,
-    document_id: Option<&str>,
-) -> Result<(Vec<Page>, u64, String), Problem> {
-    paging.check()?;
-    if paging.offset > 0 && expected.is_none() {
+fn needle(query: Option<&str>) -> Result<String, Problem> {
+    let Some(s) = query else {
+        return Ok(String::new());
+    };
+    if s.trim().is_empty() || s.chars().count() > 256 || s.chars().any(char::is_control) {
         return Err(Problem {
             code: "invalid_args",
-            message: "Provide the snapshot_id from the first page before advancing the offset.",
+            message: "Use a nonblank filter of at most 256 characters without control characters.",
         });
     }
-    let (pages, captured_at, id) = crate::plugin::snapshot()?;
-    let selected = select(pages, &id, expected, document_id)?;
-    Ok((selected, captured_at, id))
-}
-
-fn select(
-    mut pages: Vec<Page>,
-    id: &str,
-    expected: Option<&str>,
-    document_id: Option<&str>,
-) -> Result<Vec<Page>, Problem> {
-    if expected.is_some_and(|wanted| wanted != id) {
-        return Err(Problem {
-            code: "stale_snapshot",
-            message: "The approved project data changed. Check plugin.overview and restart at offset 0.",
-        });
-    }
-    let project = &pages.first().ok_or(INVALID)?.data.project;
-    let mut seen = HashSet::new();
-    if pages.iter().any(|p| {
-        p.data.project.id != project.id
-            || p.data.project.name != project.name
-            || !seen.insert(&p.data.document.id)
-    }) {
-        return Err(INVALID);
-    }
-    if let Some(wanted) = document_id {
-        pages.retain(|p| p.data.document.id == wanted);
-        if pages.is_empty() {
-            return Err(Problem {
-                code: "unknown_document",
-                message: "Use an exact document_id from plugin.overview for this set of drawings.",
-            });
-        }
-    }
-    Ok(pages)
+    Ok(s.trim().to_lowercase())
 }
 
 use coverage::describe;
@@ -434,9 +626,8 @@ impl<'a> Rows<'a> {
     fn sourced(&mut self, page: &Page, row: impl FnOnce() -> Value) {
         self.push(|| {
             let mut value = row();
-            value["document_id"] = json!(page.data.document.id);
-            value["document_name"] = json!(page.data.document.name);
-            value["captured_at"] = json!(page.captured_at);
+            value["document_id"] = json!(page.document.id);
+            value["document_name"] = json!(page.document.name);
             value
         });
     }

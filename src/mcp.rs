@@ -273,8 +273,8 @@ impl Server {
                 && !crate::plugin::available(active.selected.generation)
             {
                 return failure(
-                    "snapshot_unavailable",
-                    "Authorize a drawing snapshot in the desktop console first.",
+                    "plugin_unavailable",
+                    "Connect the read-only extension and grant access in the desktop console first.",
                 );
             }
         }
@@ -384,7 +384,7 @@ impl Server {
             if cap.channel == Channel::Plugin && access == Access::Write {
                 return failure(
                     "plugin_read_only",
-                    "Plugin snapshots only support eda_read.",
+                    "The live plugin bridge only supports eda_read.",
                 );
             }
             match crate::desktop::acquire(cap.channel) {

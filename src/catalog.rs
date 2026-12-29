@@ -30,7 +30,7 @@ pub enum Channel {
     Local,
     /// User-opened JLCEDA Pro window via the official CLI.
     Cli,
-    /// Read-only drawing data authorized in the local console.
+    /// Live read-only requests to the paired EDA project.
     Plugin,
     /// A selected local .eprj3 folder project. Independent of the editor.
     File,
@@ -129,14 +129,28 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
             "server service mcp local version name revision build commit desktop console 服务 本机 版本 服务版本 构建 源码提交 中控台",
             &["name", "version", "revision", "desktop"],
         ),
+        entry::<crate::plugin_review::ProjectInfo>(
+            "plugin.project",
+            Channel::Plugin,
+            "Read the paired EDA project ID and name only. Does not list drawings or read their contents. Use session_id to require the same connection on later calls.",
+            "plugin 插件 只读 桌面 本机 当前 读取 查看 工程 项目 名称 信息 标识 project identity name id uuid info project_id project_uuid",
+            &["session_id", "project"],
+        ),
+        entry::<crate::plugin_review::Documents>(
+            "plugin.documents",
+            Channel::Plugin,
+            "List schematic sheets and PCBs in the paired EDA project with ID, name and kind, plus the active document ID when available. Does not read drawing contents. Use IDs with document_id or pcb_id.",
+            "plugin 插件 只读 桌面 本机 当前 活动 读取 查看 列出 工程 项目 原理图 PCB 图纸 文档 图页 页 目录 列表 标识 信息 document documents schematic page pcb list directory id uuid document_id pcb_id",
+            &["session_id", "project", "documents", "active_document_id"],
+        ),
         entry::<crate::plugin_review::Overview>(
             "plugin.overview",
             Channel::Plugin,
-            "Describe project data approved in the local console. Covers all schematic pages and PCBs, document IDs, time received by the console (Unix seconds), field and primitive coverage. Read-only, no live refresh. Optionally select one document_id.",
-            "plugin 插件 只读 桌面 本机 原理图 PCB 工程 图纸 当前工程 工程概况 页 信息 读取 覆盖 字段 统计 overview project document summary info components",
+            "Read current component, pin or pad, network and primitive coverage in the paired EDA project. Defaults to the active drawing. Use document_id for one drawing or scope=project for all sheets and PCBs. Other drawings may open and become active temporarily.",
+            "plugin 插件 只读 桌面 本机 原理图 PCB 工程 图纸 工程概况 概览 页 信息 读取 覆盖 字段 统计 overview summary components",
             &[
-                "snapshot_id",
-                "captured_at",
+                "session_id",
+                "revision",
                 "scope",
                 "project",
                 "document",
@@ -148,11 +162,11 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::plugin_review::Search>(
             "plugin.search",
             Channel::Plugin,
-            "Search drawings approved in the local console by ID, reference, name, value, footprint, pin, net, primitive kind or layer number. Supports exact or substring field matches and a document_id filter. Only observed data, no connectivity inference. Pass snapshot_id on subsequent pages.",
+            "Search live component, pin, pad and primitive fields in the active drawing, a document_id or scope=project. Exact or substring matches include their drawing ID. Coverage counts matched records only. Other drawings may open and become active temporarily. Repeat filters and revision to page.",
             "plugin 插件 只读 桌面 本机 原理图 PCB 检索 搜索 查询 查找 器件 元件 电阻 位号 封装 网络 焊盘 引脚 型号 参数 属性 图纸 连接 走线 铜皮 铺铜 圆弧 过孔 导线 网络标识 标签 端口 图元标识 图元 图层 精确 net designator pin pad component footprint find layer via wire",
             &[
-                "snapshot_id",
-                "captured_at",
+                "session_id",
+                "revision",
                 "scope",
                 "project",
                 "document",
@@ -168,11 +182,11 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::plugin_review::Assess>(
             "plugin.assess",
             Channel::Plugin,
-            "Review field availability, repeated designators within a drawing, missing footprint information and read limits in the approved drawings. Returns evidence per drawing. Does not run DRC, edit designs or assess production readiness. Pass snapshot_id on subsequent pages.",
+            "Check designator and footprint fields, repeated designators per drawing, empty net labels and unavailable data in the active drawing, a document_id or scope=project. No DRC or edits. Other drawings may open and become active temporarily. Repeat filters and revision to page.",
             "plugin 插件 只读 桌面 本机 原理图 PCB 评估 检查 分析 审核 审查 质量 风险 完整性 缺失 空值 重复 封装 位号 图纸 评审 复核 review check missing duplicate footprint designator",
             &[
-                "snapshot_id",
-                "captured_at",
+                "session_id",
+                "revision",
                 "scope",
                 "project",
                 "document",
@@ -188,11 +202,11 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::plugin_review::rollup::Bom>(
             "plugin.bom",
             Channel::Plugin,
-            "Group components in the approved drawings by name, value and footprint within each drawing. Optional query matches a field or designator, returning the entire group and up to 8 reference samples. Counts are records, without assembly exclusions or multi-part merging. Pass snapshot_id on subsequent pages.",
+            "Read components in the active drawing, a document_id or scope=project. Group by name, value and footprint per drawing. A matching designator selects its whole group. Up to eight reference examples. No assembly exclusions or multi-part merging. Other drawings may open and become active temporarily. Repeat filters and revision to page.",
             "plugin 插件 只读 桌面 本机 原理图 PCB 器件 元件 物料 清单 用料 统计 汇总 数量 分组 位号 封装 查询 表 bom parts list components count group",
             &[
-                "snapshot_id",
-                "captured_at",
+                "session_id",
+                "revision",
                 "scope",
                 "project",
                 "document",
@@ -208,11 +222,11 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::plugin_review::rollup::Nets>(
             "plugin.nets",
             Channel::Plugin,
-            "List explicit network names per approved drawing with pin or pad counts, primitive counts by kind and up to 6 terminal examples. Names are case-sensitive for grouping. Missing names are excluded. Does not infer physical connectivity. Pass snapshot_id on subsequent pages.",
+            "Read named nets in the active drawing, a document_id or scope=project. Count pins or pads and primitives per drawing and case-sensitive net name, with up to six terminal examples. No connectivity inference. Other drawings may open and become active temporarily. Repeat filters and revision to page.",
             "plugin 插件 只读 桌面 本机 原理图 PCB 网络 网名 引脚 焊盘 归属 统计 汇总 检索 连接 证据 线路 走线 过孔 图元 导线 列表 查询 nets net network signal pins pads summary",
             &[
-                "snapshot_id",
-                "captured_at",
+                "session_id",
+                "revision",
                 "scope",
                 "project",
                 "document",
@@ -228,11 +242,11 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::plugin_review::rollup::Compare>(
             "plugin.compare",
             Channel::Plugin,
-            "Compare approved schematic sheets with one approved PCB by designator and footprint text. Select pcb_id when several boards are available. Shows review items by default and up to 4 sources per side. Does not establish board association or perform ECO. Pass snapshot_id on subsequent pages.",
+            "Read all schematic sheets and one PCB in the paired project. Compare designators and footprint text. Supply pcb_id for multiple boards. Shows review items by default and up to four sources per side. No board association check or ECO. Other drawings may open and become active temporarily. Repeat filters and revision to page.",
             "plugin 插件 只读 桌面 本机 原理图 PCB 核对 跨图 图纸 对比 比较 差异 比对 一致性 评估 复核 缺件 重复 位号 器件 封装 和 与 到 及 的 compare difference diff schematic board footprint designator",
             &[
-                "snapshot_id",
-                "captured_at",
+                "session_id",
+                "revision",
                 "scope",
                 "project",
                 "document",
@@ -2492,7 +2506,7 @@ impl Capability {
     pub fn matches(&self, query: &str) -> bool {
         if self.channel == Channel::Plugin {
             // Accept complete phrases such as 检索器件 or 封装完整性评估.
-            // A stray noun in an edit request must not select a snapshot tool.
+            // A stray noun in an edit request must not select a read-only tool.
             let words = self.keywords.to_ascii_lowercase();
             return query.split_whitespace().all(|term| {
                 if term == self.id {
@@ -2565,7 +2579,7 @@ mod tests {
     }
 
     #[test]
-    fn document_identity_queries_target_the_project_inventory() {
+    fn document_identity_queries_target_the_project_inventory_in_each_mode() {
         for query in [
             "PCB ID",
             "PCB UUID",
@@ -2580,10 +2594,28 @@ mod tests {
         ] {
             let hits: Vec<_> = CATALOG
                 .iter()
-                .filter(|cap| cap.matches(&query.to_lowercase()))
+                .filter(|cap| cap.channel != Channel::Plugin && cap.matches(&query.to_lowercase()))
                 .map(|cap| cap.id)
                 .collect();
             assert_eq!(hits, ["project.documents"], "{query}");
+        }
+        for query in [
+            "原理图 ID",
+            "图纸目录",
+            "工程文档目录",
+            "pcb_id",
+            "document uuid",
+            "page ID",
+        ] {
+            let hits: Vec<_> = CATALOG
+                .iter()
+                .filter(|cap| cap.channel == Channel::Plugin && cap.matches(&query.to_lowercase()))
+                .map(|cap| cap.id)
+                .collect();
+            assert_eq!(hits, ["plugin.documents"], "{query}");
+        }
+        for query in ["当前工程名称", "project_id", "project_uuid", "project id"] {
+            assert!(lookup("plugin.project").unwrap().matches(query));
         }
         let docs = lookup("project.documents").unwrap();
         for query in ["project id", "device id", "footprint uuid"] {

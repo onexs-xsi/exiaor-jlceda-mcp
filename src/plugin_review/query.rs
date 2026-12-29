@@ -1,14 +1,9 @@
-//! Bounded evidence rows for the approved selection.
+//! Bounded evidence rows for the current EDA query.
 use super::*;
 
-pub(super) fn render(
-    pages: &[Page],
-    captured_at: u64,
-    id: &str,
-    paging: &Paging,
-    search: Option<&Search>,
-) -> Value {
-    let mut result = describe(pages, captured_at, id);
+pub(super) fn render(read: &Reading, paging: &Paging, search: Option<&Search>) -> Value {
+    let mut result = describe(read);
+    let pages = &read.pages;
     let mut rows = Rows::new(paging);
     if let Some(search) = search {
         let filter = Filter {
@@ -17,17 +12,17 @@ pub(super) fn render(
             exact: search.exact,
         };
         for page in pages {
-            for c in &page.data.components {
+            for c in &page.components {
                 c.search(page, &filter, &mut rows);
             }
-            for o in page.data.objects.iter().flatten() {
+            for o in page.objects.iter().flatten() {
                 o.search(page, &filter, &mut rows);
             }
         }
     } else {
         for page in pages {
-            let counts = coverage::designator_counts(&page.data);
-            for c in &page.data.components {
+            let counts = coverage::designator_counts(page);
+            for c in &page.components {
                 c.assess(page, &counts, &mut rows);
             }
             assess_inventory(page, &mut rows);
@@ -214,24 +209,21 @@ impl Component {
 }
 
 fn assess_inventory(page: &Page, rows: &mut Rows<'_>) {
-    let data = &page.data;
-    if data.component_check != Some(ComponentCheck::Stable)
-        && (data.component_check.is_some() || data.objects.is_some())
-    {
+    if page.component_check != ComponentCheck::Stable {
         rows.sourced(page,||json!({
-            "id":data.document.id, "target":"document", "level":"unknown",
+            "id":page.document.id, "target":"document", "level":"unknown",
             "issue":"component_check_unverified","message":"未能复核读取前后的器件 ID 集合，数量与位号仅供参考。"
         }));
     }
-    for kind in data.unavailable.iter().flatten() {
+    for kind in page.unavailable.iter().flatten() {
         rows.sourced(page, || {
             json!({
-                "id":data.document.id, "target":"document", "object_kind":kind, "level":"unknown",
+                "id":page.document.id, "target":"document", "object_kind":kind, "level":"unknown",
                 "issue":"object_kind_unavailable","message":"这一类图元无法完整读取，数量未知。"
             })
         });
     }
-    for o in data.objects.iter().flatten() {
+    for o in page.objects.iter().flatten() {
         if matches!(
             o.kind,
             ObjectKind::Netlabel | ObjectKind::Netflag | ObjectKind::Netport

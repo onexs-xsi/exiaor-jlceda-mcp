@@ -2,7 +2,10 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const vm = require('node:vm');
-const source = new vm.Script(readFileSync(require.resolve('./project.js'), 'utf8'));
+const source = name => readFileSync(require.resolve(name), 'utf8');
+const script = new vm.Script(source('./reader.js')
+  .replace('  // @project-reader', () => source('./project.js'))
+  .replace('return { activate() {}, deactivate, connectionSettings };', 'return { query };'));
 
 function fixture(first = 'P1', count = 2) {
   const project = { id: 'demo', name: 'Demo' };
@@ -11,28 +14,42 @@ function fixture(first = 'P1', count = 2) {
   }));
   const schematics = [{ uuid: 'sch', parentProjectUuid: project.id, page: pages.slice() }];
   const pcbs = [{ uuid: 'B', name: 'Main', parentProjectUuid: project.id }];
-  const x = { active: first, pages, schematics, pcbs, reads: [], opened: [], activated: [] };
+  const x = { active: first, loading: false, pages, schematics, pcbs, reads: [], opened: [], activated: [] };
   const tab = id => 'tab-' + id;
-  const current = () => {
+  const info = () => {
     if (x.loading) {
       x.loading = false;
       throw new Error('not yet loaded');
     }
-    const item = [...pages, ...pcbs].find(d => d.uuid === x.active);
-    return { project, tab: tab(x.active), document: {
-      id: x.active, name: item.name, kind: pcbs.includes(item) ? 'pcb' : 'schematic'
-    } };
+    return [...pages, ...pcbs].find(item => item.uuid === x.active);
   };
-  const target = current();
+  function components(kind) {
+    if (kind && kind !== 'part') return [];
+    assert.equal(x.loading, false);
+    x.reads.push(x.active);
+    x.during?.(x.active);
+    return [{
+      getState_PrimitiveId: () => 'part',
+      getState_Designator: () => 'R7',
+      getState_Footprint: () => '0603',
+      getState_Name: () => { x.names++; return 'R'; },
+      getAllPins: () => { x.pins++; return []; }
+    }];
+  }
+  x.names = x.pins = 0;
   const eda = {
+    sch_PrimitiveComponent: {getAll: components},
+    pcb_PrimitiveComponent: {getAll: components},
     dmt_Schematic: {
       getAllSchematicsInfo: () => schematics,
-      getAllSchematicPagesInfo: () => pages
+      getAllSchematicPagesInfo: () => pages,
+      getCurrentSchematicPageInfo: info
     },
-    dmt_Pcb: { getAllPcbsInfo: () => pcbs },
-    dmt_Project: { getCurrentProjectInfo: () => ({ uuid: project.id }) },
+    dmt_Pcb: { getAllPcbsInfo: () => pcbs, getCurrentPcbInfo: info },
+    dmt_Project: { getCurrentProjectInfo: () => ({ uuid: x.foreign ? 'other' : project.id, name:project.name }) },
     dmt_SelectControl: { getCurrentDocumentInfo: () => ({
-      tabId: tab(x.active), uuid: x.active, parentProjectUuid: project.id
+      tabId: tab(x.active), uuid: x.active, parentProjectUuid: project.id,
+      documentType: x.active === 'home' ? 0 : x.active.startsWith('B') ? 3 : 1
     }) },
     dmt_EditorControl: {
       openDocument(id) {
@@ -50,39 +67,62 @@ function fixture(first = 'P1', count = 2) {
       }
     }
   };
-  const valid = value => { assert.ok(value); return value; };
-  const context = vm.createContext({
-    eda, current, Blob, Notice: Error, changed: 'changed', identifier: valid, required: valid,
-    requireThat(condition, message) { if (!condition) throw new Error(message); },
-    setTimeout: fn => fn(),
-    capture(active) {
-      assert.equal(x.loading, false);
-      assert.equal(active.document.id, x.active);
-      x.reads.push(x.active);
-      x.during?.(x.active);
-      return { project, document: active.document };
-    }
-  });
-  x.loading = false;
-  source.runInContext(context);
+  const context = vm.createContext({eda, Blob, setTimeout: fn => fn()});
+  script.runInContext(context);
   const check = () => { if (x.expired) throw new Error('expired'); };
-  x.plan = () => context.planProject(target, check);
-  x.run = plan => context.captureProject(target, plan, check);
+  x.switches = 0;
+  function beforeSwitch() {
+    if (++x.switches === x.denySwitch) throw new Error('cancelled');
+  }
+  x.run = (request = {op:'bom',scope:'project'}) => context.edaEsbuildExportName.query(project, request, check, beforeSwitch);
   return x;
 }
 
-test('a PCB entry includes every sheet and PCB once, including identically named sheets beyond eight', async () => {
+test('directory does not open any drawing, explicit project scope reads each sheet and PCB once', async () => {
   const x = fixture('B', 9);
   x.pcbs.push({ uuid: 'B2', name: 'Main', parentProjectUuid: 'demo' });
   x.background = true;
-  const plan = await x.plan();
+  const plan = await x.run({op:'documents'});
   assert.equal(plan.documents.length, 11);
   assert.deepEqual(x.opened, []);
   assert.deepEqual(x.reads, []);
-  const result = await x.run(plan);
-  assert.deepEqual(Array.from(result, s => s.document.id), ['B', ...x.pages.map(p => p.uuid), 'B2']);
+  const result = await x.run();
+  assert.deepEqual(Array.from(result.pages, s => s.document.id), ['B', ...x.pages.map(p => p.uuid), 'B2']);
   assert.equal(x.active, 'B');
   assert.equal(x.activated.at(-1), 'tab-B');
+});
+
+test('one requested document never opens or reads its siblings', async () => {
+  for (const first of ['P1', 'B', 'home']) {
+    const x = fixture(first);
+    await x.run({op:'bom',scope:'document',document_id:'P2'});
+    assert.deepEqual(x.opened, ['P2']);
+    assert.deepEqual(x.reads, ['P2']);
+    assert.equal(x.active, first);
+    assert.equal(x.activated.at(-1), 'tab-' + first);
+  }
+  const y = fixture();
+  await y.run({op:'bom',scope:'document',document_id:'P1'});
+  assert.deepEqual(y.opened, []);
+  assert.deepEqual(y.reads, ['P1']);
+  await assert.rejects(y.run({op:'bom',scope:'document',document_id:'other'}), {code:'unknown_document'});
+  assert.deepEqual(y.opened, []);
+});
+
+test('comparison opens the selected board and schematics only, without retrieving names or pins', async () => {
+  const x = fixture('B');
+  x.pcbs.push({uuid:'B2',name:'Main',parentProjectUuid:'demo'});
+  await assert.rejects(x.run({op:'compare',scope:'project'}), {code:'comparison_scope'});
+  await assert.rejects(x.run({op:'compare',scope:'project',pcb_id:'P2'}), {code:'unknown_document'});
+  assert.deepEqual(x.reads, []);
+  const result = await x.run({op:'compare',scope:'project',pcb_id:'B2'});
+  assert.deepEqual(x.reads, ['P1','P2','B2']);
+  assert.equal(x.active, 'B');
+  assert.equal(x.names + x.pins, 0);
+  for (const page of result.pages) {
+    assert.equal('objects' in page, false);
+    assert.deepEqual(Object.keys(page.components[0]), ['id','designator','footprint']);
+  }
 });
 
 test('ambiguous, missing and foreign documents prevent a partial plan', async () => {
@@ -96,32 +136,35 @@ test('ambiguous, missing and foreign documents prevent a partial plan', async ()
   ]) {
     const x = fixture();
     tamper(x);
-    await assert.rejects(x.plan(), /清单/);
+    await assert.rejects(x.run(), /清单/);
     assert.deepEqual(x.reads, []);
   }
 });
 
-test('tree changes before or during collection invalidate the entire result', async () => {
+test('switching to a different project stops all further canvas access', async () => {
   const x = fixture();
-  const plan = await x.plan();
-  x.pcbs[0].name = 'new';
-  await assert.rejects(x.run(plan), /changed/);
-  assert.deepEqual(x.reads, []);
-  x.during = id => { if (id === 'B') x.pages[1].name = 'new name'; };
-  await assert.rejects(x.run(await x.plan()), /changed/);
-  assert.equal(x.active, 'P1');
+  x.during = id => { if (id === 'P2') x.foreign = true; };
+  await assert.rejects(x.run(), {code:'project_changed'});
+  assert.deepEqual(x.reads, ['P1','P2']);
+  assert.deepEqual(x.opened, ['P2']);
+  assert.deepEqual(x.activated, []);
 });
 
-test('failed open, expired pairing or failed collection restore the original canvas without returning any pages', async () => {
-  for (const failure of ['open', 'expiry', 'collection']) {
+test('an expired job does not switch another tab', async () => {
+  const x = fixture();
+  x.during = id => { if (id === 'P2') x.expired = true; };
+  await assert.rejects(x.run(), /expired/);
+  assert.deepEqual(x.reads, ['P1','P2']);
+  assert.deepEqual(x.opened, ['P2']);
+  assert.deepEqual(x.activated, []);
+});
+
+test('open or read failure restores the starting canvas and rejects partial results', async () => {
+  for (const failure of ['open', 'read']) {
     const x = fixture();
     if (failure === 'open') x.failOpen = 'B';
-    x.during = id => {
-      if (id !== 'P2') return;
-      if (failure === 'expiry') x.expired = true;
-      if (failure === 'collection') throw new Error('collection');
-    };
-    await assert.rejects(x.run(await x.plan()), /激活|expired|collection/);
+    x.during = id => { if (failure === 'read' && id === 'P2') throw new Error('read'); };
+    await assert.rejects(x.run(), /激活|read/);
     assert.deepEqual(x.reads, ['P1', 'P2']);
     assert.equal(x.active, 'P1');
   }
@@ -130,11 +173,22 @@ test('failed open, expired pairing or failed collection restore the original can
 test('restoration must succeed, and never redirects focus from a user-selected third tab', async () => {
   const x = fixture();
   x.failActivate = 'tab-P1';
-  await assert.rejects(x.run(await x.plan()), /恢复/);
+  await assert.rejects(x.run(), /恢复/);
   const y = fixture();
   y.during = id => { if (id === 'P2') y.active = 'B'; };
-  await assert.rejects(y.run(await y.plan()), /恢复/);
+  await assert.rejects(y.run(), /恢复/);
   assert.equal(y.active, 'B');
   assert.deepEqual(y.activated, []);
   assert.deepEqual(y.reads, ['P1', 'P2']);
+});
+
+test('revocation stops before switching pages and leaves restoration available', async () => {
+  for (const step of [1, 2]) {
+    const x = fixture();
+    x.denySwitch = step;
+    await assert.rejects(x.run(), /cancelled/);
+    assert.deepEqual(x.opened, step === 1 ? [] : ['P2']);
+    assert.deepEqual(x.reads, step === 1 ? ['P1'] : ['P1','P2']);
+    assert.equal(x.active, 'P1');
+  }
 });

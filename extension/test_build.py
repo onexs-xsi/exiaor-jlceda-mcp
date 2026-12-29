@@ -34,7 +34,9 @@ class ReaderPackage(unittest.TestCase):
             entry = (self.root / "reader.js").read_bytes()
             project = (self.root / "project.js").read_bytes()
             self.assertEqual(z.read("dist/index.js"), entry.replace(b"  // @project-reader", project))
-            self.assertIn(b"async function captureProject(", z.read("dist/index.js"))
+            self.assertIn(b"async function query(", z.read("dist/index.js"))
+            for path in (b"/pair", b"/connect", b"/poll", b"/continue", b"/reply", b"/disconnect"):
+                self.assertIn(path, z.read("dist/index.js"))
 
     def test_missing_or_malformed_keywords_stop_before_packaging(self):
         info = json.loads(self.manifest.read_bytes())

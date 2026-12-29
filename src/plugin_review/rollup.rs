@@ -1,9 +1,11 @@
 //! Group only observed fields. Document IDs stay part of every aggregation key.
-use super::{Component, DocumentKind, ObjectKind, Rows, describe, load};
+use super::{
+    Component, Continuation, DocumentKind, ObjectKind, Op, Page, Reading, Rows, Scope, Target,
+    describe, identifier, needle,
+};
 use crate::{
     catalog::{Action, Outcome, Problem},
     paging::Paging,
-    plugin::Page,
 };
 use rmcp::schemars;
 use serde::Deserialize;
@@ -13,14 +15,14 @@ use std::collections::BTreeMap;
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Filter {
-    /// Exact ID of one approved drawing. Otherwise group separately within each drawing.
-    document_id: Option<String>,
+    #[serde(flatten)]
+    target: Target,
     /// Case-insensitive substring of the net name (nets) or name, value, footprint or designator (bom).
     /// A designator selects the entire group, including its other members.
     #[schemars(length(min = 1, max = 256))]
     query: Option<String>,
-    /// Bind to an approval. Required with offset > 0. Keep filters unchanged between pages.
-    snapshot_id: Option<String>,
+    #[serde(flatten)]
+    continuation: Continuation,
     #[serde(flatten)]
     paging: Paging,
 }
@@ -36,7 +38,9 @@ pub(crate) struct Nets(Filter);
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Compare {
-    /// Compare all approved schematic sheets with this approved PCB ID. Required for multiple PCBs.
+    /// Require this exact live connection.
+    session_id: Option<String>,
+    /// Compare all schematic sheets with this PCB ID from plugin.documents. Required for multiple PCBs.
     pcb_id: Option<String>,
     /// Case-insensitive designator substring.
     #[schemars(length(min = 1, max = 256))]
@@ -44,23 +48,10 @@ pub(crate) struct Compare {
     /// Show pairs with matching footprint text as well as review items. Counts include both.
     #[serde(default)]
     include_matches: bool,
-    /// Bind to an approval. Required with offset > 0. Keep filters unchanged between pages.
-    snapshot_id: Option<String>,
+    #[serde(flatten)]
+    continuation: Continuation,
     #[serde(flatten)]
     paging: Paging,
-}
-
-fn needle(query: Option<&str>) -> Result<String, Problem> {
-    let Some(s) = query else {
-        return Ok(String::new());
-    };
-    if s.trim().is_empty() || s.chars().count() > 256 || s.chars().any(char::is_control) {
-        return Err(Problem {
-            code: "invalid_args",
-            message: "Use a nonblank filter of at most 256 characters without control characters.",
-        });
-    }
-    Ok(s.trim().to_lowercase())
 }
 
 fn note(out: &mut Value, text: &str) {
@@ -70,16 +61,19 @@ fn note(out: &mut Value, text: &str) {
 }
 
 impl Filter {
-    fn groups(&self, collect: fn(&Page, &str, &mut Rows<'_>), caveat: &str) -> Outcome {
+    async fn groups(
+        &self,
+        op: Op,
+        collect: fn(&Page, &str, &mut Rows<'_>),
+        caveat: &str,
+    ) -> Outcome {
         let term = needle(self.query.as_deref())?;
-        let (pages, at, id) = load(
-            &self.paging,
-            self.snapshot_id.as_deref(),
-            self.document_id.as_deref(),
-        )?;
-        let mut result = describe(&pages, at, &id);
+        let mut req = self.target.command(op)?;
+        req.filter = json!(term);
+        let read = req.read(self.continuation.check(&self.paging)?).await?;
+        let mut result = describe(&read);
         let mut rows = Rows::new(&self.paging);
-        for page in &pages {
+        for page in &read.pages {
             collect(page, &term, &mut rows);
         }
         rows.finish(&mut result);
@@ -90,12 +84,12 @@ impl Filter {
 
 impl Action for Bom {
     async fn run(self) -> Outcome {
-        self.0.groups(bom, "同一张图内按名称、数值、封装文本分组，计数为器件记录数。未合并多分部或排除不装配项，不可直接作采购数量。位号最多示例 8 个。")
+        self.0.groups(Op::Bom, bom, "同一张图内按名称、数值、封装文本分组，计数为器件记录数。未合并多分部或排除不装配项，不可直接作采购数量。位号最多示例 8 个。").await
     }
 }
 impl Action for Nets {
     async fn run(self) -> Outcome {
-        self.0.groups(nets, "逐图按实际返回的非空网络名分组，区分大小写。引脚或焊盘最多示例 6 个。图元归属不证明电气连通、线长、短路或开路。")
+        self.0.groups(Op::Nets, nets, "逐图按实际返回的非空网络名分组，区分大小写。引脚或焊盘最多示例 6 个。图元归属不证明电气连通、线长、短路或开路。").await
     }
 }
 
@@ -109,7 +103,7 @@ struct Parts<'a> {
 
 fn bom(page: &Page, term: &str, rows: &mut Rows<'_>) {
     let mut groups = BTreeMap::new();
-    for c in &page.data.components {
+    for c in &page.components {
         let fields = [
             c.name.as_deref(),
             c.value.as_deref(),
@@ -148,7 +142,7 @@ fn bom(page: &Page, term: &str, rows: &mut Rows<'_>) {
     for (([name, value, footprint], fallback), g) in groups {
         if g.hit {
             rows.push(|| {
-                json!({"document_id":page.data.document.id, "name":name,"value":value,
+                json!({"document_id":page.document.id, "name":name,"value":value,
                 "footprint":footprint,"count":g.count, "designators":g.designators,
                 "unknown_designators":g.unknown, "ungrouped_id":fallback})
             });
@@ -170,7 +164,7 @@ fn nonblank(s: &Option<String>) -> Option<&str> {
 
 fn nets(page: &Page, term: &str, rows: &mut Rows<'_>) {
     let mut groups = BTreeMap::new();
-    for c in &page.data.components {
+    for c in &page.components {
         let reference = c
             .designator
             .as_deref()
@@ -188,7 +182,7 @@ fn nets(page: &Page, term: &str, rows: &mut Rows<'_>) {
             }
         }
     }
-    for object in page.data.objects.iter().flatten() {
+    for object in page.objects.iter().flatten() {
         let Some(name) = nonblank(&object.net) else {
             continue;
         };
@@ -199,7 +193,7 @@ fn nets(page: &Page, term: &str, rows: &mut Rows<'_>) {
     for (net, g) in groups {
         if term.is_empty() || net.to_lowercase().contains(term) {
             rows.push(|| {
-                json!({"document_id":page.data.document.id,"net":net,
+                json!({"document_id":page.document.id,"net":net,
                 "pins":g.pins,"objects":g.objects,"kinds":g.kinds,
                 "samples":g.samples.iter().map(|(r,p)|format!("{r}.{p}")).collect::<Vec<_>>()})
             });
@@ -230,7 +224,7 @@ impl Pair<'_> {
         let Some((_, b)) = self.pcb.first() else {
             return (
                 "schematic_only",
-                "只在已授权原理图中观察到，需确认是否应上板。",
+                "只在本次读取的原理图中观察到，需确认是否应上板。",
             );
         };
         match (
@@ -265,51 +259,63 @@ fn examples(entries: &[(&str, &Component)]) -> Vec<Value> {
 
 impl Action for Compare {
     async fn run(self) -> Outcome {
-        let (pages, at, id) = load(&self.paging, self.snapshot_id.as_deref(), None)?;
-        self.compare(pages, at, &id)
+        let term = needle(self.query.as_deref())?;
+        let mut req = Target {
+            scope: Some(Scope::Project),
+            document_id: None,
+            session_id: self.session_id.clone(),
+        }
+        .command(Op::Compare)?;
+        if let Some(id) = &self.pcb_id {
+            if !identifier(id) {
+                return Err(Problem {
+                    code: "invalid_args",
+                    message: "Use a PCB ID from plugin.documents.",
+                });
+            }
+            req.payload["pcb_id"] = json!(id);
+        }
+        req.filter = json!([term, self.include_matches]);
+        let read = req.read(self.continuation.check(&self.paging)?).await?;
+        self.compare(&read, &term)
     }
 }
 
 impl Compare {
-    fn compare(&self, mut pages: Vec<Page>, at: u64, id: &str) -> Outcome {
-        let term = needle(self.query.as_deref())?;
-        pages.retain(|p| {
-            p.data.document.kind == DocumentKind::Schematic
-                || self
-                    .pcb_id
-                    .as_ref()
-                    .is_none_or(|target| target == &p.data.document.id)
-        });
+    fn compare(&self, read: &Reading, term: &str) -> Outcome {
+        let pages = &read.pages;
+        let mut boards = pages
+            .iter()
+            .filter(|p| p.document.kind == DocumentKind::Pcb);
         if pages.len() < 2
-            || pages
-                .iter()
-                .filter(|p| p.data.document.kind == DocumentKind::Pcb)
-                .count()
-                != 1
+            || boards
+                .next()
+                .is_none_or(|p| self.pcb_id.as_ref().is_some_and(|id| id != &p.document.id))
+            || boards.next().is_some()
         {
             return Err(Problem {
                 code: "comparison_scope",
-                message: "Approve at least one schematic and one PCB. If multiple boards are approved, supply one exact pcb_id from plugin.overview.",
+                message: "Need at least one schematic and one PCB. For multiple boards, supply one exact pcb_id from plugin.documents.",
             });
         }
-        let mut result = describe(&pages, at, id);
+        let mut result = describe(read);
         let mut unknown = 0;
         let mut pairs = BTreeMap::new();
-        for p in &pages {
-            for c in &p.data.components {
+        for p in pages {
+            for c in &p.components {
                 let Some(key) = c.key().filter(|k| !k.contains('?')) else {
                     unknown += 1;
                     continue;
                 };
-                if !key.contains(&term) {
+                if !key.contains(term) {
                     continue;
                 }
                 let pair = pairs.entry(key).or_insert_with(Pair::default);
-                let entries = match p.data.document.kind {
+                let entries = match p.document.kind {
                     DocumentKind::Pcb => &mut pair.pcb,
                     DocumentKind::Schematic => &mut pair.schematic,
                 };
-                entries.push((p.data.document.id.as_str(), c));
+                entries.push((p.document.id.as_str(), c));
             }
         }
         let mut matched = 0;
@@ -341,7 +347,7 @@ impl Compare {
             json!({"matched":matched,"review":review,"unknown_designators":unknown});
         note(
             &mut result,
-            "只对照已授权的原理图和选定 PCB，不确认板归属、装配状态或版本同步。各图读取时间可能不同，单侧出现不能认定缺件。每侧最多展示 4 个来源。",
+            "只对照本次读取的原理图和选定 PCB，不确认板归属、装配状态或版本同步。各图读取时间可能不同，单侧出现不能认定缺件。每侧最多展示 4 个来源。",
         );
         note(
             &mut result,
@@ -356,12 +362,12 @@ mod tests {
     use super::*;
 
     fn page(id: &str, kind: &str, components: Value) -> Page {
-        let p: Page = serde_json::from_value(json!({"captured_at":123,"data":{
-            "protocol":1,"project":{"id":"p","name":"Example"},
+        let p: Page = serde_json::from_value(json!({
+            "component_check":"stable","project":{"id":"p","name":"Example"},
             "document":{"id":id,"name":id,"kind":kind},"components":components
-        }}))
+        }))
         .unwrap();
-        p.data.validate().unwrap();
+        p.validate().unwrap();
         p
     }
 
@@ -376,15 +382,15 @@ mod tests {
                 {"id":"3","value":"10K","footprint":"0402"}
             ]),
         );
-        p.data.objects = Some(
+        p.objects = Some(
             serde_json::from_value(json!([
             {"id":"L","kind":"line","net":"PWM","layer":1},
             {"id":"V","kind":"via","net":"PWM"},
             {"id":"A","kind":"arc"}]))
             .unwrap(),
         );
-        p.data.unavailable = Some(vec![ObjectKind::Pour]);
-        p.data.validate().unwrap();
+        p.unavailable = Some(vec![ObjectKind::Pour]);
+        p.validate().unwrap();
         let paging = Paging {
             offset: 0,
             limit: 1,
@@ -406,7 +412,7 @@ mod tests {
     }
 
     #[test]
-    fn comparison_requires_approved_scope_and_keeps_ambiguous_refs_separate() {
+    fn comparison_requires_one_target_and_keeps_ambiguous_refs_separate() {
         let sheets = vec![
             page(
                 "s",
@@ -433,15 +439,23 @@ mod tests {
             ),
             page("alt", "pcb", json!([])),
         ];
+        let mut read = Reading {
+            op: Op::Compare,
+            scope: "project",
+            session_id: "s".into(),
+            revision: "x".repeat(64),
+            pages: sheets,
+        };
         let mut args: Compare = serde_json::from_value(json!({})).unwrap();
         assert_eq!(
-            args.compare(sheets.clone(), 123, "id").unwrap_err().code,
+            args.compare(&read, "").unwrap_err().code,
             "comparison_scope"
         );
+        read.pages.pop();
         args.pcb_id = Some("s2".into());
-        assert!(args.compare(sheets.clone(), 123, "id").is_err());
+        assert!(args.compare(&read, "").is_err());
         args.pcb_id = Some("b".into());
-        let out = args.compare(sheets, 123, "id").unwrap();
+        let out = args.compare(&read, "").unwrap();
         assert_eq!(
             out["summary"],
             json!({"matched":1,"review":5,"unknown_designators":1})
@@ -475,7 +489,8 @@ mod tests {
         for id in ["plugin.bom", "plugin.nets", "plugin.compare"] {
             let cap = crate::catalog::lookup(id).unwrap();
             assert_eq!(cap.access.tool(), "eda_read");
-            assert!(cap.schema["properties"]["snapshot_id"].is_object());
+            assert!(cap.schema["properties"]["revision"].is_object());
+            assert!(cap.schema["properties"]["session_id"].is_object());
         }
     }
 }

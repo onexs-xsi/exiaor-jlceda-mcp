@@ -46,7 +46,7 @@
         row.phase=row.op==='write' && (msg.exact_json!=null || r?.verified===false ||
           ['unknown','rejected','save_failed','partial'].includes(r?.state) || r?.ok===false || r?.error ||
           row.plan && r?.plan_id!==row.plan)?'review':'returned';
-        // Snapshot output must disappear on disconnect. Keep no second copy
+        // Live query output must disappear on disconnect. Keep no second copy
         // in the task history or in an expanded task dialog.
         if (row.id!=='editor.viewport' && !row.id.startsWith('plugin.')) {
           const raw=typeof msg.exact_json==='string'?msg.exact_json:JSON.stringify(r);

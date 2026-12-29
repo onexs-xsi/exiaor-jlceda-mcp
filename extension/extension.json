@@ -1,9 +1,9 @@
 {
   "name": "jlceda-mcp-reader",
   "uuid": "648f675fed0949c4bf3cf6bc3417d2c6",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "displayName": "JLCEDA MCP · 本机连接",
-  "description": "连接本机中控台。确认后只读查看当前工程的原理图和 PCB，可查找器件、查看网络和核对封装。",
+  "description": "连接本机中控台，让 MCP 客户端按需查询当前工程的原理图与 PCB。配对不读取图纸，查询不修改设计。",
   "publisher": "onexs",
   "engines": { "eda": "*" },
   "categories": ["Schematic", "PCB"],

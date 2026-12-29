@@ -137,10 +137,10 @@ $exeHash = Read-Host '构建记录中的 exe SHA-256（64 位小写十六进制�
 $out = Read-Host '用于本次发布的全新本机目录绝对路径'
 python -B extension/build.py
 if ($LASTEXITCODE -ne 0) { throw '扩展打包失败' }
-$reader = (Resolve-Path -LiteralPath 'extension/out/jlceda-mcp-reader_v0.3.1.eext' -ErrorAction Stop).Path
+$reader = (Resolve-Path -LiteralPath 'extension/out/jlceda-mcp-reader_v0.4.0.eext' -ErrorAction Stop).Path
 python -B packaging/release.py --extension $reader --program $exe --notices-dir $noticesDir --revision $revision --program-sha256 $exeHash --out $out
 if ($LASTEXITCODE -ne 0) { throw '发布材料组装失败' }
 Get-Content -LiteralPath (Join-Path $out 'SHA256SUMS.txt')
 ```
 
-同一个发布标签应对应上述提交。本例生成七个独立附件，分别为 `exiaor-jlceda-mcp.exe`、`THIRD-PARTY-NOTICES.txt`、`THIRD-PARTY-COMPONENTS.json`、`update.json`、`exiaor-jlceda-mcp-<版本>-windows-x64.zip`、`jlceda-mcp-reader_v0.3.1.eext` 和 `SHA256SUMS.txt`。最后一项列出前六项的 SHA-256。扩展清单须包含非空的 `keywords` 字符串数组。清单、入口脚本和包内 `README.md` 须分别与本次源码中的 `extension.json`、`reader.js` 嵌入 `project.js` 后的内容和 `DETAILS.md` 一致。组装便携包必须提供 `--extension`。插件以相同字节放入 ZIP 的 `extension/` 目录，同时保留独立下载。用户可自行选择 EDA 版本，按需手动导入插件。在线命令要求四个更新文件各自作为同名资产提供。升级清单不包含扩展。ZIP 只有一个顶级目录，内含这四个文件、随包帮助、文件示例和仅供客户端接入的 `scripts/setup-mcp.ps1`。脚本组装并回读材料后即结束。创建标签、发布页面和上传附件由维护者另行执行。已交付的版本及资产应保持原样。
+同一个发布标签应对应上述提交。本例生成七个独立附件，分别为 `exiaor-jlceda-mcp.exe`、`THIRD-PARTY-NOTICES.txt`、`THIRD-PARTY-COMPONENTS.json`、`update.json`、`exiaor-jlceda-mcp-<版本>-windows-x64.zip`、`jlceda-mcp-reader_v0.4.0.eext` 和 `SHA256SUMS.txt`。最后一项列出前六项的 SHA-256。扩展清单须包含非空的 `keywords` 字符串数组。清单、入口脚本和包内 `README.md` 须分别与本次源码中的 `extension.json`、`reader.js` 嵌入 `project.js` 后的内容和 `DETAILS.md` 一致。组装便携包必须提供 `--extension`。插件以相同字节放入 ZIP 的 `extension/` 目录，同时保留独立下载。用户可自行选择 EDA 版本，按需手动导入插件。在线命令要求四个更新文件各自作为同名资产提供。升级清单不包含扩展。ZIP 只有一个顶级目录，内含这四个文件、随包帮助、文件示例和仅供客户端接入的 `scripts/setup-mcp.ps1`。脚本组装并回读材料后即结束。创建标签、发布页面和上传附件由维护者另行执行。已交付的版本及资产应保持原样。

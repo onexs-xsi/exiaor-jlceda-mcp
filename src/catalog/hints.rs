@@ -1034,7 +1034,8 @@ mod tests {
         let query = query.to_lowercase();
         CATALOG
             .iter()
-            .filter(|cap| cap.matches(&query))
+            // These fixtures run with the default desktop mode (CLI).
+            .filter(|cap| cap.channel != Channel::Plugin && cap.matches(&query))
             .map(|cap| cap.id)
             .collect()
     }

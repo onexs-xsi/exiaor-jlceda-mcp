@@ -7,6 +7,18 @@ const editor = { project:'Demo', project_id:'pr' };
 const page = { id:'a', schematic_id:'sch' }, pcb = { id:'board' };
 const project = { entry:'sample.eprj3', sha256:'a'.repeat(64) };
 
+test('插件续页沿用当前连接、图纸范围、检索条件和查询摘要',()=>{
+  const request={document_id:'D',field:'net',query:'GND',limit:1};
+  const value={project:{id:'P'},documents:[{id:'D',kind:'schematic'}],scope:'document',
+    session_id:'s',revision:'c'.repeat(64),offset:0,next_offset:1,total:2,items:[{document_id:'D'}]};
+  const next=(changes={})=>boundReadPage('plugin.search',{...request,...changes},value);
+  assert.deepEqual(next(),{...request,session_id:'s',revision:value.revision,offset:1});
+  for (const changes of [{document_id:'B'},{scope:'project'},{session_id:'other'},{revision:'d'.repeat(64)},{window_id:'W'}])
+    assert.equal(next(changes),null);
+  value.items[0].document_id='B';
+  assert.equal(next(),null);
+});
+
 test('清单与要求续页保留条件，绑定上次读取的目标摘要',()=>{
   const a={path:'/input',manifest_path:'/receipt.json',manifest_sha256:'b'.repeat(64),limit:1};
   const v={actual_sha256:project.sha256,manifest_sha256:a.manifest_sha256,view:'differences',

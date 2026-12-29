@@ -1,6 +1,5 @@
-//! Windows page-file backed snapshot. No project data is serialized to a
-//! project directory, port, registry key, or persistent state file.
-use super::{Page, Problem, UNAVAILABLE};
+//! Only a loopback port and an ephemeral client credential live in this Windows section.
+use super::{Problem, UNAVAILABLE};
 #[cfg(feature = "desktop")]
 use crate::desktop::{self, IO};
 use crate::state::storage;
@@ -16,11 +15,7 @@ use windows_sys::Win32::{Foundation::*, System::Memory::*};
 #[serde(deny_unknown_fields)]
 struct Descriptor {
     generation: u64,
-    captured_at: u64,
-    id: String,
     name: String,
-    length: usize,
-    sha256: String,
 }
 
 fn name(s: &str) -> Result<Vec<u16>, Problem> {
@@ -32,20 +27,19 @@ fn name(s: &str) -> Result<Vec<u16>, Problem> {
         .collect())
 }
 
-pub(super) const MAX: usize = 64 * 1024 * 1024;
-const RECORD: &str = "snapshot.json";
+const RECORD: &str = "bridge.json";
+const SIZE: usize = 34;
 
 #[cfg(feature = "desktop")]
 pub(super) fn publish(
     dir: &Path,
     generation: u64,
-    at: u64,
-    id: &str,
-    bytes: &[u8],
+    port: u16,
+    key: &str,
 ) -> Result<OwnedHandle, Problem> {
-    if bytes.is_empty() || bytes.len() > MAX {
-        return Err(IO);
-    }
+    let mut bytes = [0; SIZE];
+    bytes[..2].copy_from_slice(&port.to_be_bytes());
+    bytes[2..].copy_from_slice(key.as_bytes());
     let nonce = super::token()?;
     let wide = name(&nonce)?;
     // SAFETY: local page-file mapping of a checked non-zero size. No handle
@@ -77,11 +71,7 @@ pub(super) fn publish(
     };
     let d = Descriptor {
         generation,
-        captured_at: at,
-        id: id.to_owned(),
         name: nonce,
-        length: bytes.len(),
-        sha256: crate::outputs::sha256(bytes),
     };
     desktop::store(dir, RECORD, &serde_json::to_vec(&d).map_err(|_| IO)?)?;
     Ok(handle)
@@ -91,12 +81,7 @@ fn descriptor(dir: &Path, generation: u64) -> Result<Descriptor, Problem> {
     let d: Descriptor =
         serde_json::from_slice(&storage::read(&dir.join(RECORD), 1024)?.ok_or(UNAVAILABLE)?)
             .map_err(|_| UNAVAILABLE)?;
-    if d.generation != generation
-        || d.length == 0
-        || d.length > MAX
-        || d.id.len() != 32
-        || !d.id.bytes().all(|b| b.is_ascii_hexdigit())
-    {
+    if d.generation != generation {
         return Err(UNAVAILABLE);
     }
     Ok(d)
@@ -117,10 +102,10 @@ pub(super) fn available(dir: &Path, generation: u64) -> bool {
     }
 }
 
-pub(super) fn read(dir: &Path, generation: u64) -> Result<(Vec<Page>, u64, String), Problem> {
+pub(super) fn read(dir: &Path, generation: u64) -> Result<(u16, [u8; 32]), Problem> {
     let d = descriptor(dir, generation)?;
     let wide = name(&d.name)?;
-    let mut bytes = vec![0u8; d.length];
+    let mut bytes = [0u8; SIZE];
     // SAFETY: request exactly the checked size and make an owned copy while
     // the read-only view is mapped. Never deserialize from shared memory.
     unsafe {
@@ -136,15 +121,10 @@ pub(super) fn read(dir: &Path, generation: u64) -> Result<(Vec<Page>, u64, Strin
         ptr::copy_nonoverlapping(view.Value.cast(), bytes.as_mut_ptr(), bytes.len());
         UnmapViewOfFile(view);
     }
-    if crate::outputs::sha256(&bytes) != d.sha256 {
-        return Err(UNAVAILABLE);
-    }
-    let pages: Vec<Page> = serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE)?;
-    super::validate_project(&pages, d.captured_at)?;
-    if descriptor(dir, generation)?.id != d.id {
-        return Err(UNAVAILABLE);
-    }
-    Ok((pages, d.captured_at, d.id))
+    Ok((
+        u16::from_be_bytes([bytes[0], bytes[1]]),
+        bytes[2..].try_into().unwrap(),
+    ))
 }
 
 #[cfg(feature = "desktop")]

@@ -4,6 +4,11 @@
   // Each entry lists the default view first. A missing view list means the
   // capability has no view argument. DRC has its own batch protocol.
   const queries = {
+    'plugin.search':[null,'scope document_id query field exact'],
+    'plugin.assess':[null,'scope document_id'],
+    'plugin.bom':[null,'scope document_id query'],
+    'plugin.nets':[null,'scope document_id query'],
+    'plugin.compare':[null,'pcb_id query include_matches'],
     'editor.tabs': [null,'expected_revision'],
     'editor.map':['summary objects canvas','document_id tab_id family layer net query bounds expected_snapshot'],
     'editor.selection':[null,'document_id tab_id previous_ids wait_ms expected_selection'],
@@ -141,6 +146,31 @@
     return {...a,window_id:e.window_id,page:page+1};
   }
 
+  // Live results are scoped by the connection and the actual request. An
+  // earlier, optional directory lookup cannot prove what is active now.
+  function pluginReadMatches(id, args, result) {
+    const docs=result?.documents;
+    if (!text(result?.session_id) || !optional(args.session_id,result.session_id) ||
+        !text(result.project?.id) || !Array.isArray(docs) ||
+        docs.some(d=>!text(d?.id) || !['schematic','pcb'].includes(d.kind))) return false;
+    const ids=new Map(docs.map(d=>[d.id,d.kind]));
+    if (ids.size!==docs.length) return false;
+    if (id==='plugin.documents') return result.active_document_id==null || ids.has(result.active_document_id);
+    if (!docs.length || !hash(result.revision) || !optional(args.revision,result.revision) ||
+        args.offset>0 && !args.revision || id!=='plugin.overview' && !Array.isArray(result.items)) return false;
+    if (id==='plugin.compare') {
+      const boards=docs.filter(d=>d.kind==='pcb');
+      return result.scope==='project' && docs.length>1 && boards.length===1 && optional(args.pcb_id,boards[0].id) &&
+        result.items.every(row=>['schematic','pcb'].every(kind=>Array.isArray(row?.[kind]) &&
+          row[kind].every(ref=>ids.get(ref?.document_id)===kind)));
+    }
+    const scope=args.document_id==null ? (args.scope??'active') : 'document';
+    return result.scope===scope && ['active','document','project'].includes(scope) &&
+      (scope!=='document' || args.scope==null && same(args.document_id,docs[0].id)) &&
+      (scope==='project' || docs.length===1) &&
+      (id==='plugin.overview' || result.items.every(row=>ids.has(row?.document_id)));
+  }
+
   function boundReadPage(id, args, result) {
     if (id==='review.drc_compare') return globalThis.drcArchive?.next(result,args)??null;
     if (typeof id !== 'string' || !Object.hasOwn(queries, id) || !object(args) || !object(result) ||
@@ -159,7 +189,8 @@
     const page = id.startsWith('schematic.') || id==='parts.instance', pcb = id.startsWith('pcb.');
     const docKey = page ? 'page_id' : pcb ? 'pcb_id' : null;
     const keys = ['limit', 'offset', ...filters.split(' ')];
-    if (file) keys.push('path');
+    if (id.startsWith('plugin.')) keys.push('session_id','revision');
+    else if (file) keys.push('path');
     else if (!local) keys.push('project', 'project_id','window_id');
     if (docKey) keys.push(docKey);
     if (views) {
@@ -171,6 +202,8 @@
     if (!Object.keys(args).every(k => keys.includes(k)) || !items.every(r => rowMatches(id,args,result,r))) return null;
 
     const following = { ...args, offset:next };
+    if (id.startsWith('plugin.')) return pluginReadMatches(id,args,result)
+      ? {...following,session_id:result.session_id,revision:result.revision} : null;
     if (id==='file.verify') {
       if (!text(args.path) || !text(args.manifest_path) || !hash(args.manifest_sha256) ||
           args.manifest_sha256!==result.manifest_sha256 || !hash(result.actual_sha256) ||
@@ -284,5 +317,5 @@
   }
 
   if (typeof window === 'undefined') module.exports = { boundReadPage, assemblySources };
-  else Object.assign(window,{boundReadPage,assemblySources});
+  else Object.assign(window,{boundReadPage,assemblySources,pluginReadMatches});
 })();

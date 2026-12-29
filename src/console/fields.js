@@ -24,6 +24,26 @@
     'file.board_batch_apply':'file.board_batch_preview',
     'file.batch_apply':'file.batch_preview'
   };
+  const liveReads='plugin.overview plugin.search plugin.assess plugin.bom plugin.nets';
+  add('plugin.project plugin.documents plugin.compare '+liveReads,{
+    session_id:['插件连接标识','使用已授权的连接。可填入 plugin.project 返回的 session_id，防止误用重新配对的工程。']
+  });
+  add(liveReads,{
+    scope:['图纸范围','留空默认读取当前活动图纸。project 查询整个工程，可能临时切页。指定图纸时请留空。'],
+    document_id:['指定图纸','填入 plugin.documents 返回的原理图页或 PCB 标识。与 scope 二选一。查询其他图纸可能临时切页。']
+  });
+  add('plugin.search plugin.assess plugin.bom plugin.nets plugin.compare',{
+    revision:['查询摘要','翻页时原样带回上次结果的 revision，并保持图纸和条件不变。重新查询时留空。'],
+    offset:['起始位置','从头查询时留空。续页请使用上次结果的 next_offset。']
+  });
+  add('plugin.compare',{
+    pcb_id:['对照 PCB','填入 plugin.documents 返回的 PCB 标识。工程有多张 PCB 时必须指定一张。'],
+    include_matches:['包含匹配项','默认仅列差异和需要核对的位号。']
+  });
+  add('plugin.search',{
+    field:['检索字段','默认搜索全部支持的字段。可限定为位号、引脚号、网络名等。'],
+    exact:['完整匹配','只匹配整个字段，忽略大小写。']
+  });
   const pageTools = 'parts.instance schematic.page schematic.netlist schematic.drc schematic.audit schematic.interfaces schematic.substitution schematic.index';
   const boardTools = 'pcb.inspect pcb.drc pcb.audit pcb.assembly_compare';
   const fileTools = 'file.inspect file.records file.diff file.library file.compare_library file.review file.connections file.board file.verify file.requirements';

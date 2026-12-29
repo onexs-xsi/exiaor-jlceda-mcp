@@ -151,7 +151,7 @@
       documents?.items?.find(x=>x?.kind==='schematic' && x.id===documents.active?.parent_id)?.parent_id||''),
     schematic_id:documents?.active?.kind==='page'?documents.active.parent_id:'',
     pcb_id:documents?.active?.kind==='pcb'?documents.active.id:'', path:selectedPath,
-    snapshot_id:desktop.state().phase==='ready'?desktop.state().snapshot_id:''
+    session_id:desktop.state().phase==='ready'?desktop.state().session_id:''
   });
   function disconnect(){ ++requestId; documents=null;window.ecoWorkflow?.reset(); }
   async function connect(project,projectId,windowId) {
@@ -208,8 +208,8 @@
   const cli=()=>desktop.state().mode==='cli';
   const desktop=window.createDesktopMode({call,confirm,notify,go,copyText,element,button,glyph,line,titlebar,panel,
     changed(previous,next) {
-      // A different console can switch modes or release its snapshot. Never
-      // reuse a document selection, edit preview or snapshot result across it.
+      // A different console may change the desktop mode or end a session.
+      // Do not keep a selection, preview or read result across connections.
       if (next.mode==='cli' && previous.mode==='cli' && previous.generation===next.generation && screen!=='desktop') return;
       if (previous.generation!==next.generation || previous.mode!==next.mode) {
         disconnect();
@@ -254,7 +254,8 @@
     if(id==='support')disposeSupport=dispose;
   }
   const ui={call,preflight,icon,notify,confirm,go,pickFile,pickInput,pickOutput,copyText,context,connect,disconnect,
-    syncDirectory,invalidateDirectory,setFile,desktop:desktop.state,documents:()=>Array.isArray(documents?.items)?documents:null};
+    syncDirectory,invalidateDirectory,setFile,desktop:desktop.state,pluginError:desktop.errorText,
+    documents:()=>Array.isArray(documents?.items)?documents:null};
   function mount() {
     for (const [id,title,name,group] of nav) {
       if (group) $('nav').append(element('div','nav-group',group));
@@ -586,7 +587,7 @@
     window.addEventListener('focus',syncMode);
     const watch=async()=>{
       await syncMode();
-      setTimeout(watch,desktop.state().phase==='pairing'?1200:4500);
+      setTimeout(watch,['pairing','pending','ready'].includes(desktop.state().phase)?1200:4500);
     };
     setTimeout(watch,1200);
   });
