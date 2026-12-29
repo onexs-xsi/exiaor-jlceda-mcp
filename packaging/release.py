@@ -33,7 +33,7 @@ project-placement-check schematic-index schematic-workflows terminal-batch
 """.split()
 EXAMPLE = "examples/eprj-roundtrip.ps1"
 GUIDES = {name: name for name in (
-    "README.md", "QUICKSTART.zh-CN.md", "scripts/setup-mcp.ps1", EXAMPLE,
+    "README.md", "QUICKSTART.zh-CN.md", "extension/README.md", "scripts/setup-mcp.ps1", EXAMPLE,
     *(f"docs/{name}.md" for name in DOCS),
 )}
 GUIDES["eprj-roundtrip.ps1"] = EXAMPLE
@@ -134,7 +134,32 @@ def publish(stage, out):
         raise
 
 
-def assemble(program, notices_dir, revision, program_sha256, out):
+def stage_extension(source, stage):
+    """Bind the optional attachment to the reviewed manifest and reader source."""
+    root = ROOT / "extension"
+    files = {"extension.json": root / "extension.json", "dist/index.js": root / "reader.js"}
+    expected = {name: read_into(path, 4 << 20) for name, path in files.items()}
+    manifest = json.loads(files["extension.json"].read_bytes(), object_pairs_hook=update.unique)
+    version = manifest["version"]
+    update.check(manifest["name"] == "jlceda-mcp-reader" and manifest["entry"] == "./dist/index" and
+                 re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version), "只读扩展清单不匹配")
+    name = f"jlceda-mcp-reader_v{version}.eext"
+    update.check(source.name == name, "扩展附件名称与版本不匹配")
+    with (stage / name).open("xb") as stream:
+        facts = read_into(source, 8 << 20, stream)
+    with zipfile.ZipFile(stage / name) as archive:
+        update.check(sorted(archive.namelist()) == sorted(files), "扩展条目缺失、重复或多余")
+        for item in archive.infolist():
+            size, digest = expected[item.filename]
+            update.check(item.file_size == size and stat.S_ISREG(item.external_attr >> 16)
+                         and item.compress_type == zipfile.ZIP_DEFLATED and not item.flag_bits & 1,
+                         "扩展条目格式不符")
+            with archive.open(item) as stream:
+                update.check(transfer(stream, size) == digest, "扩展内容与本次源码不匹配")
+    return name, facts
+
+
+def assemble(program, notices_dir, revision, program_sha256, out, extension=None):
     checked_path(program)
     directory(program.parent)
     directory(notices_dir)
@@ -166,6 +191,9 @@ def assemble(program, notices_dir, revision, program_sha256, out):
         prefix = f"{manifest['name']}-{manifest['version']}-windows-x64"
         archive, archive_facts = pack(stage, prefix, flat)
         flat[archive] = archive_facts
+        if extension is not None:
+            name, facts = stage_extension(extension, stage)
+            flat[name] = facts
         # Standard sha256sum format, with LF on every platform.
         sums = "".join(f"{sha}  {name}\n" for name, (_, sha) in flat.items()).encode("ascii")
         with (stage / "SHA256SUMS.txt").open("xb") as stream:
@@ -186,14 +214,15 @@ def main():
     parser.add_argument("--revision", required=True)
     parser.add_argument("--program-sha256", required=True)
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--extension", type=Path, help="同次源码构建的 V3 只读 .eext 独立附件")
     args = parser.parse_args()
     try:
-        name = assemble(args.program, args.notices_dir, args.revision, args.program_sha256, args.out)
+        name = assemble(args.program, args.notices_dir, args.revision, args.program_sha256, args.out, args.extension)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError,
             zipfile.BadZipFile, zipfile.LargeZipFile) as error:
         print(f"发布文件组装失败。{error}", file=sys.stderr)
         return 1
-    print(f"已核对六个发布资产。{name}")
+    print(f"已核对 {7 if args.extension else 6} 个发布资产。{name}")
     return 0
 
 

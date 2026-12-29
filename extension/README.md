@@ -2,7 +2,17 @@
 
 面向嘉立创 EDA 专业版 V3 桌面客户端的预览扩展。菜单触发一次采集，只向本机中控台提交当前图纸的器件和图元快照。扩展没有编辑、保存或执行外部指令的入口，也不会定时取数。使用官方 CLI 或文件工程时无需安装。
 
-## 构建
+## 安装包与校验
+
+使用 v0.1.14 时，在[对应发布页](https://github.com/onexs-xsi/exiaor-jlceda-mcp/releases/tag/v0.1.14)下载 `jlceda-mcp-reader_v0.2.0.eext` 和 `SHA256SUMS.txt`。扩展单独提供，便携 ZIP 和在线升级均不自动安装。用 PowerShell 核对下载文件的 SHA-256，与校验清单中唯一的同名条目逐位比对。不一致时停止导入。
+
+```powershell
+Get-FileHash -LiteralPath '.\jlceda-mcp-reader_v0.2.0.eext' -Algorithm SHA256
+```
+
+下载扩展后可直接跳到「手动采集」。本扩展仅做过模拟验证，请先确认目标 V3 客户端支持所需接口。
+
+## 从源码构建
 
 在仓库根目录使用 Python 3.9 或更高版本。打包只用标准库，输出位置为 `extension/out/jlceda-mcp-reader_v0.2.0.eext`。模拟测试需 Node.js 18 或更高版本。
 

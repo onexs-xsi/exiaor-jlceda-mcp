@@ -48,10 +48,10 @@ class PortableReleaseTest(unittest.TestCase):
     def write_inventory(self):
         (self.notices / update.INVENTORY).write_text(json.dumps(self.inventory), encoding="utf-8")
 
-    def assemble(self, name="result", digest=None):
+    def assemble(self, name="result", digest=None, extension=None):
         folder = self.base / name
         with patch.object(release, "ROOT", self.docs):
-            archive = release.assemble(self.program, self.notices, self.revision, digest or self.digest, folder)
+            archive = release.assemble(self.program, self.notices, self.revision, digest or self.digest, folder, extension)
         return folder, archive
 
     def test_flat_downloads_and_single_root_zip_match_and_are_reproducible(self):
@@ -80,11 +80,36 @@ class PortableReleaseTest(unittest.TestCase):
             self.assertEqual(z.read(prefix + "/eprj-roundtrip.ps1"), z.read(prefix + "/" + release.EXAMPLE))
             self.assertEqual(len([n for n in keys if n.startswith(prefix + "/docs/")]), 36)
             self.assertIn(prefix + "/docs/github-update.md", keys)
+            self.assertIn(prefix + "/extension/README.md", keys)
             self.assertFalse(any("private-draft" in n or "local-build" in n for n in keys))
         os.utime(self.docs / "QUICKSTART.zh-CN.md", (1680000000, 1680000000))
         other, _ = self.assemble("another")
         for name in names | {"SHA256SUMS.txt"}:
             self.assertEqual((folder / name).read_bytes(), (other / name).read_bytes())
+
+    def test_optional_reader_is_separate_and_bound_to_source(self):
+        ext = self.docs / "extension"
+        manifest = {"name": "jlceda-mcp-reader", "version": "0.2.0", "entry": "./dist/index"}
+        (ext / "extension.json").write_text(json.dumps(manifest), encoding="utf-8")
+        (ext / "reader.js").write_bytes(b"// reader")
+        package = self.base / "jlceda-mcp-reader_v0.2.0.eext"
+        with zipfile.ZipFile(package, "w", compression=zipfile.ZIP_DEFLATED) as z:
+            for name, source in [("extension.json", "extension.json"), ("dist/index.js", "reader.js")]:
+                item = zipfile.ZipInfo(name)
+                item.external_attr = 0o100644 << 16
+                z.writestr(item, (ext / source).read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
+        out, archive = self.assemble(extension=package)
+        self.assertEqual((out / package.name).read_bytes(), package.read_bytes())
+        lines = (out / "SHA256SUMS.txt").read_text("ascii").splitlines()
+        self.assertEqual(len(lines), 6)
+        self.assertIn(hashlib.sha256(package.read_bytes()).hexdigest() + "  " + package.name, lines)
+        with zipfile.ZipFile(out / archive) as z:
+            self.assertFalse(any(n.endswith(".eext") for n in z.namelist()))
+        self.assertNotIn(package.name, (out / "update.json").read_text("utf-8"))
+        (ext / "reader.js").write_bytes(b"// edited")
+        with self.assertRaises(ValueError):
+            self.assemble("stale", extension=package)
+        self.assertFalse((self.base / "stale").exists())
 
     def test_destination_is_exclusive_and_failed_inputs_leave_no_output(self):
         kept = self.base / "result"

@@ -5,11 +5,11 @@
 ## 首次使用或需要完整帮助时下载 ZIP
 
 1. 在发布页核对仓库为 `onexs-xsi/exiaor-jlceda-mcp`，选择明确的数字版本标签。把该版本的 `exiaor-jlceda-mcp-<版本>-windows-x64.zip` 和 `SHA256SUMS.txt` 下载到同一个目录。GitHub 自动生成的源码压缩包只含源码。
-2. 下面用 `0.1.13` 示范命名。请换成实际选定的版本。在 PowerShell 7 执行以下命令，先匹配清单中的**唯一同名条目**并核对 ZIP 全文件 SHA-256。
+2. 下面用 `0.1.14` 示范命名。请换成实际选定的版本。在 PowerShell 7 执行以下命令，先匹配清单中的**唯一同名条目**并核对 ZIP 全文件 SHA-256。
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-$version = '0.1.13'
+$version = '0.1.14'
 $base = "exiaor-jlceda-mcp-$version-windows-x64"
 $downloads = Get-Item -LiteralPath (Read-Host '两个下载文件所在的本机目录')
 $zip = Join-Path $downloads.FullName "$base.zip"
@@ -125,7 +125,7 @@ $verified.candidate | Select-Object version,revision,program
 
 一次成功的 `check` 或 `prepare` 各发出 3 个 API GET，一次完整的 `download` 发出 8 个。资产 CDN 的跳转请求另计。程序使用 HTTPS 与 SHA-256 核对内容，发布包没有独立数字签名。下载及核验均不会替换当前 exe、修改客户端、启动候选或自动降级。`update_unpublished` 表示尚无可用的 latest 发布。`update_rate_limited` 或 `update_network` 时可稍后重试。`update_release_changed` 或 `update_changed` 表示原发布或计划已经不匹配，需重新检查、预览。`update_incomplete` 表示新目录未能完整核验。保留现场，继续使用原程序。
 
-## 维护者组装六个发布资产
+## 维护者组装发布资产
 
 在已核实提交的仓库根目录使用 Python 3.11+。先从同一次 Windows x64 桌面版构建记录独立核对提交和 exe SHA-256，并生成该构建的许可与成分清单。打包工具使用构建材料中的三段数字版本，要求 `desktop=true`，不运行待发布程序读取其自报版本。构建与许可材料步骤见[分发材料](../README.md#windows-x64-分发材料)。
 
@@ -134,10 +134,13 @@ $exe = Read-Host '同次构建的 exe 本机绝对路径'
 $noticesDir = Read-Host 'notices.py 生成目录的本机绝对路径'
 $revision = Read-Host '同次构建的完整提交（40 位小写十六进制）'
 $exeHash = Read-Host '构建记录中的 exe SHA-256（64 位小写十六进制）'
-$out = Read-Host '用于六个资产的全新本机目录绝对路径'
-python -B packaging/release.py --program $exe --notices-dir $noticesDir --revision $revision --program-sha256 $exeHash --out $out
+$out = Read-Host '用于本次发布的全新本机目录绝对路径'
+python -B extension/build.py
+if ($LASTEXITCODE -ne 0) { throw '扩展打包失败' }
+$reader = (Resolve-Path -LiteralPath 'extension/out/jlceda-mcp-reader_v0.2.0.eext' -ErrorAction Stop).Path
+python -B packaging/release.py --extension $reader --program $exe --notices-dir $noticesDir --revision $revision --program-sha256 $exeHash --out $out
 if ($LASTEXITCODE -ne 0) { throw '发布材料组装失败' }
 Get-Content -LiteralPath (Join-Path $out 'SHA256SUMS.txt')
 ```
 
-同一个发布标签应对应上述提交。六个平铺附件是 `exiaor-jlceda-mcp.exe`、`THIRD-PARTY-NOTICES.txt`、`THIRD-PARTY-COMPONENTS.json`、`update.json`、`exiaor-jlceda-mcp-<版本>-windows-x64.zip` 和 `SHA256SUMS.txt`。最后一项列出前五项的 SHA-256。在线命令要求四个更新文件各自作为同名资产提供。ZIP 只有一个顶级目录，内含这四个文件、随包帮助、文件示例和仅供客户端接入的 `scripts/setup-mcp.ps1`。脚本组装并回读材料后即结束。创建标签、发布页面和上传附件由维护者另行执行。已交付的版本及资产应保持原样。
+同一个发布标签应对应上述提交。本例生成七个独立附件，分别为 `exiaor-jlceda-mcp.exe`、`THIRD-PARTY-NOTICES.txt`、`THIRD-PARTY-COMPONENTS.json`、`update.json`、`exiaor-jlceda-mcp-<版本>-windows-x64.zip`、`jlceda-mcp-reader_v0.2.0.eext` 和 `SHA256SUMS.txt`。最后一项列出前六项的 SHA-256。扩展的清单及入口脚本须与本次源码一致。只交付主程序时可跳过扩展构建并省略 `--extension` 参数。在线命令要求四个更新文件各自作为同名资产提供。升级清单不包含扩展。ZIP 只有一个顶级目录，内含这四个文件、随包帮助、文件示例和仅供客户端接入的 `scripts/setup-mcp.ps1`。脚本组装并回读材料后即结束。创建标签、发布页面和上传附件由维护者另行执行。已交付的版本及资产应保持原样。

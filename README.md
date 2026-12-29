@@ -28,7 +28,7 @@
 
 桌面连接同一时间只用一种模式。默认使用 **V4 官方 CLI**，在线和离线工程都在已打开的 EDA 窗口里完成操作。需要查看 V3 设计时，在「设置 → 桌面连接」切换到**只读插件**，逐张提交并授权同一工程的图纸快照，可对照已授权的原理图与一张选定的 PCB。最多 8 张图纸，合计 16 MiB。未配对、断开或接口不可用时不会自动改走 CLI。文件工程始终独立。
 
-只读插件属于当前源码预览功能。已发布的 v0.1.13 便携包没有这个入口。请从同一提交构建中控台和扩展，更新接入的 MCP 可执行程序并退出旧进程。旧版本进程不会读取新设置。V3 实机兼容范围尚未确认。
+从 v0.1.14 开始，可在[同一版本发布页](https://github.com/onexs-xsi/exiaor-jlceda-mcp/releases/tag/v0.1.14)单独下载 V3 只读扩展 `jlceda-mcp-reader_v0.2.0.eext`。请核对校验和，按[配对说明](extension/README.md)手动导入。更新后请退出旧进程，确认中控台和 MCP 客户端使用同一版本。V3 只做过模拟验证，实机兼容范围尚未确认。
 
 ## 打开 Windows 中控台
 
@@ -90,7 +90,7 @@ if ($LASTEXITCODE) { throw '生成依赖声明失败' }
 python -B packaging/test_notices.py
 ```
 
-`$work\notices` 包含本次构建的 `THIRD-PARTY-NOTICES.txt` 和 `THIRD-PARTY-COMPONENTS.json`。原始构建记录含有本机路径，仅供本机核对。独立核实同次构建的程序 SHA-256 后，按[组装六个发布资产](docs/github-update.md#维护者组装六个发布资产)生成便携 ZIP、`SHA256SUMS.txt` 和四个独立升级文件。打包脚本只在本机组装并读回，不上传或发布。
+`$work\notices` 包含本次构建的 `THIRD-PARTY-NOTICES.txt` 和 `THIRD-PARTY-COMPONENTS.json`。原始构建记录含有本机路径，仅供本机核对。独立核实同次构建的程序 SHA-256 后，按[组装发布资产](docs/github-update.md#维护者组装发布资产)生成便携 ZIP、`SHA256SUMS.txt`、四个独立升级文件和可选的 V3 扩展附件。打包脚本只在本机组装并读回，不上传或发布。
 
 ### 核对本机版本与离线升级包
 

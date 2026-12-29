@@ -146,4 +146,4 @@ python -B packaging/update_manifest.py $folder --revision $revision --program-sh
 
 脚本只新建并回读 `update.json`，打印清单摘要。提交和来源的审核由维护者负责，生成清单不会发布任何文件。
 
-如果需要交付完整 GitHub Release，请使用[六个发布资产的组装命令](github-update.md#维护者组装六个发布资产)。应从同一构建组装便携 ZIP、四件更新文件与校验和，并核对发布标签对应的提交。
+如果需要交付完整 GitHub Release，请使用[发布资产组装命令](github-update.md#维护者组装发布资产)。应从同一构建组装便携 ZIP、四件更新文件与校验和，并核对发布标签对应的提交。
