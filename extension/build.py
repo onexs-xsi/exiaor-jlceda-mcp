@@ -20,10 +20,15 @@ def build(root):
         raise ValueError("请检查扩展详情与入口脚本")
     output = root / "out" / f"{info['name']}_v{info['version']}.eext"
     output.parent.mkdir(exist_ok=True)
+    marker = b"  // @project-reader"
+    entry = (root / "reader.js").read_bytes()
+    project = (root / "project.js").read_bytes()
+    if entry.count(marker) != 1 or not project.strip():
+        raise ValueError("无法组装工程采集入口")
     files = {
         "extension.json": manifest,
         "README.md": details,
-        "dist/index.js": (root / "reader.js").read_bytes(),
+        "dist/index.js": entry.replace(marker, project),
     }
     with zipfile.ZipFile(output, "w") as archive:
         for name, content in files.items():

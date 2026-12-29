@@ -32,7 +32,7 @@ fn name(s: &str) -> Result<Vec<u16>, Problem> {
         .collect())
 }
 
-pub(super) const MAX: usize = 16 * 1024 * 1024;
+pub(super) const MAX: usize = 64 * 1024 * 1024;
 const RECORD: &str = "snapshot.json";
 
 #[cfg(feature = "desktop")]
@@ -41,9 +41,8 @@ pub(super) fn publish(
     generation: u64,
     at: u64,
     id: &str,
-    data: &[&Page],
+    bytes: &[u8],
 ) -> Result<OwnedHandle, Problem> {
-    let bytes = serde_json::to_vec(data).map_err(|_| IO)?;
     if bytes.is_empty() || bytes.len() > MAX {
         return Err(IO);
     }
@@ -82,7 +81,7 @@ pub(super) fn publish(
         id: id.to_owned(),
         name: nonce,
         length: bytes.len(),
-        sha256: crate::outputs::sha256(&bytes),
+        sha256: crate::outputs::sha256(bytes),
     };
     desktop::store(dir, RECORD, &serde_json::to_vec(&d).map_err(|_| IO)?)?;
     Ok(handle)
@@ -141,16 +140,9 @@ pub(super) fn read(dir: &Path, generation: u64) -> Result<(Vec<Page>, u64, Strin
         return Err(UNAVAILABLE);
     }
     let pages: Vec<Page> = serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE)?;
-    if pages
-        .last()
-        .is_none_or(|page| page.captured_at != d.captured_at)
-        || descriptor(dir, generation)?.id != d.id
-    {
+    super::validate_project(&pages, d.captured_at)?;
+    if descriptor(dir, generation)?.id != d.id {
         return Err(UNAVAILABLE);
-    }
-    for (i, page) in pages.iter().enumerate() {
-        page.data.validate()?;
-        super::check_append(&pages[..i], &page.data)?;
     }
     Ok((pages, d.captured_at, d.id))
 }

@@ -2,10 +2,10 @@
 var edaEsbuildExportName = (() => {
   'use strict';
 
-  const title = 'JLCEDA MCP · 单页只读采集';
+  const title = 'JLCEDA MCP · 工程只读采集';
   const invalidTarget = '无法核对当前工程和活动图纸。请选择已打开的原理图页或 PCB。';
   const changed = '采集目标已变化。本次未提交，请重新核对工程和图纸。';
-  const tooLarge = '当前页超过单次快照范围，未提交截断数据。';
+  const tooLarge = '图纸超过单张数据容量，未提交截断数据。';
   const unsupported = '此客户端缺少必要的只读接口，请核对 V3 桌面版本和扩展权限。';
   const pairFailed = '配对未通过。请检查中控台、配对码与扩展外部交互权限。';
   const uncertain = '没有收到本机中控台的有效回执。请先核对接收状态，本次不会重试。';
@@ -80,9 +80,12 @@ var edaEsbuildExportName = (() => {
     };
   }
 
-  function footprintName(ref) {
+  function footprintName(ref, property) {
     if (typeof ref === 'string') return text(ref);
     if (text(ref?.name)?.trim()) return ref.name;
+    // V3.2.212 PCB references can contain only a UUID, with the actual
+    // footprint text returned separately in the standard Footprint field.
+    if (text(property)?.trim()) return property;
     if (text(ref?.uuid)?.trim()) return text('uuid:' + ref.uuid);
     return text(ref?.name);
   }
@@ -128,16 +131,17 @@ var edaEsbuildExportName = (() => {
   }
 
   async function component(part, pcb, id) {
-    const value = optional(() => {
-      const props = part.getState_OtherProperty?.();
-      return props?.Value ?? props?.value ?? props?.['值'];
-    });
+    const props = optional(() => part.getState_OtherProperty?.());
+    const raw = optional(() => props?.Value ?? props?.value ?? props?.['值']);
+    const value = Number.isFinite(raw) ? String(raw) : text(raw);
+    const name = optional(() => text(part.getState_Name?.()));
     return {
       id,
       designator: optional(() => text(part.getState_Designator?.())),
-      name: optional(() => text(part.getState_Name?.())),
-      value: Number.isFinite(value) ? String(value) : text(value),
-      footprint: optional(() => footprintName(part.getState_Footprint?.())),
+      name: name === '={Value}' && value !== undefined ? value : name,
+      value,
+      footprint: footprintName(optional(() => part.getState_Footprint?.()),
+        pcb ? optional(() => props?.Footprint) : undefined),
       pins: await available(() => terminals(part, pcb, id))
     };
   }
@@ -286,6 +290,8 @@ var edaEsbuildExportName = (() => {
     };
   }
 
+  // @project-reader
+
   async function post(url, body, failure) {
     try {
       const response = await eda.sys_ClientUrl.request(url, 'POST', body, {
@@ -293,11 +299,13 @@ var edaEsbuildExportName = (() => {
         redirect: 'error',
         credentials: 'omit'
       });
-      requireThat(!response.redirected && response.url === url, failure);
+      requireThat(response && !response.redirected && response.url === url,
+        failure === uncertain ? uncertain : '配对响应地址缺失或发生跳转，请核对 V3 版本与中控台。');
       if (failure === uncertain && response.status === 400) {
         throw new Notice('中控台拒绝了本次快照，请核对配对时效及扩展版本。');
       }
-      requireThat(response.status === 200, failure);
+      requireThat(response.status === 200, failure === uncertain ? uncertain :
+        '中控台未接受配对请求，请重新生成一次性配对码。');
       const data = await response.text();
       requireThat(data.length <= 128, failure);
       return JSON.parse(data);
@@ -316,7 +324,8 @@ var edaEsbuildExportName = (() => {
     const code = match[2];
     const fallback = Date.now() + 300000;
     const result = await post(base + '/pair', JSON.stringify({ prefix: code.slice(0, 16) }), pairFailed);
-    requireThat(result?.proof === code.slice(16), pairFailed);
+    requireThat(result?.proof === code.slice(16), '配对回执不匹配，未读取工程，请核对本机中控台。');
+    requireThat(result.scope === 'project', '此中控台不支持工程快照，请更新中控台后重新配对。');
     // The code is consumed even if the user declines the next dialog.
     return review(serial, base, code, result.expires_at, fallback).catch(error => report(error, true));
   }
@@ -331,36 +340,36 @@ var edaEsbuildExportName = (() => {
     check();
     const target = await current();
     check();
-    const { project, document } = target;
-    const scope = document.kind === 'pcb' ? 'PCB' : '原理图页';
+    const plan = await planProject(target, check);
+    const sheets = plan.documents.filter(d => d.kind === 'schematic').length;
     const prompt = [
-      '工程 ' + label(project.name) + ' · ' + label(project.id),
-      scope + ' ' + label(document.name) + ' · ' + label(document.id),
-      document.kind === 'pcb'
-        ? '仅读取此 PCB 的器件、封装、焊盘，以及直线、圆弧、过孔和铺铜的标识、可用网络与图层。'
-        : '仅读取此页的器件、封装、引脚号，以及导线、网络标识、端口和标签的标识与可用网络名。',
-      '提交至本机中控台供检索与评估。缺失字段与无法取得的图元类别会标为未知。',
-      '采集期间请勿切换或修改图纸。'
+      '工程 ' + label(target.project.name) + ' · ' + label(target.project.id),
+      '从 ' + label(target.document.name) + ' · ' + label(target.document.id) + ' 开始。',
+      '读取整个工程的 ' + sheets + ' 张原理图页、' + (plan.documents.length - sheets) + ' 张 PCB。',
+      '采集器件、封装、引脚号、焊盘、导线、网络标识、端口和标签，以及直线、圆弧、过孔和铺铜的标识、可用网络和图层。',
+      '将依次打开图纸，最后恢复原活动页，保留新打开的标签。期间请勿切换或修改图纸。',
+      '仅提交至本机中控台供检索与评估。不会编辑或保存工程。'
     ].join('\n');
     let answered = false;
     async function submit() {
       check();
-      requireThat(JSON.stringify(await current()) === JSON.stringify(target), changed);
-      const snapshot = await capture(target, check);
-      const body = JSON.stringify({ code, snapshot });
-      requireThat(new Blob([body]).size <= 4194304, tooLarge);
-      requireThat(JSON.stringify(await current()) === JSON.stringify(target), changed);
-      check();
+      const snapshots = await captureProject(target, plan, check);
+      requireThat(snapshots.length === plan.documents.length, changed);
+      const body = JSON.stringify({ code, snapshots });
+      requireThat(new Blob([body]).size <= 64 * 1024 * 1024, '工程请求超过 64 MiB，未提交截断数据。');
+      await verifyActive(target, check);
       const receipt = await post(base + '/snapshot', body, uncertain);
       requireThat(receipt?.ok === true, uncertain);
       const notes = [];
-      if (snapshot.component_check !== 'stable') notes.push('器件集合未能复核');
-      if (snapshot.components.some(row => !row.pins)) notes.push('部分引脚或焊盘信息未知');
-      if (snapshot.unavailable.length) notes.push(snapshot.unavailable.length + ' 类图元不可用');
-      tell('已发送当前页的 ' + snapshot.components.length + ' 个器件和 ' + snapshot.objects.length
-        + ' 个其他图元。' + (notes.length ? notes.join('，') + '。' : '') + '请前往中控台核对接收结果与授权范围。');
+      if (snapshots.some(s => s.component_check !== 'stable')) notes.push('部分器件集合未能复核');
+      if (snapshots.some(s => s.components.some(row => !row.pins))) notes.push('部分引脚或焊盘信息未知');
+      if (snapshots.some(s => s.unavailable.length)) notes.push('部分图元类别不可用');
+      const total = key => snapshots.reduce((sum, s) => sum + s[key].length, 0);
+      tell('已发送工程内 ' + snapshots.length + ' 张图纸的 ' + total('components') + ' 个器件和 '
+        + total('objects') + ' 个其他图元。' + (notes.length ? notes.join('，') + '。' : '')
+        + '请前往中控台核对接收结果与授权范围。');
     }
-    eda.sys_Dialog.showConfirmationMessage(prompt, title, '读取并提交一次', '取消', ok => {
+    eda.sys_Dialog.showConfirmationMessage(prompt, title, '读取并提交工程', '取消', ok => {
       if (answered) return;
       answered = true;
       if (ok === true) return submit().catch(error => report(error, true));
@@ -368,7 +377,7 @@ var edaEsbuildExportName = (() => {
     });
   }
 
-  function capturePage() {
+  function submitProject() {
     const serial = ++generation;
     try {
       const env = eda.sys_Environment;
@@ -388,5 +397,5 @@ var edaEsbuildExportName = (() => {
     }
   }
 
-  return { activate() {}, capturePage };
+  return { activate() {}, submitProject };
 })();

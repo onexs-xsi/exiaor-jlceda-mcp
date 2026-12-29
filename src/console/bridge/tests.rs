@@ -9,12 +9,30 @@ async fn plugin_session_is_exclusive_and_requires_approval() {
         time::Duration,
     };
     fn post(port: u16, path: &str, body: Value) -> String {
+        send(port, path, body, false)
+    }
+    fn send(port: u16, path: &str, body: Value, chunked: bool) -> String {
         let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
         socket
             .set_read_timeout(Some(Duration::from_secs(4)))
             .unwrap();
         let data = body.to_string();
-        write!(socket,"POST /{path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: text/plain;charset=UTF-8\r\nContent-Length: {}\r\n\r\n{data}",data.len()).unwrap();
+        let mut frame = format!("POST /{path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: text/plain;charset=UTF-8\r\n").into_bytes();
+        if chunked {
+            frame.extend_from_slice(b"Transfer-Encoding: chunked\r\n\r\n");
+            // Deliberately split a Chinese character across two transfer chunks.
+            let cut = data.find('图').map_or(2, |at| at + 1);
+            let (a, b) = data.as_bytes().split_at(cut);
+            for block in [a, b] {
+                write!(frame, "{:x}\r\n", block.len()).unwrap();
+                frame.extend_from_slice(block);
+                frame.extend_from_slice(b"\r\n");
+            }
+            frame.extend_from_slice(b"0\r\n\r\n");
+        } else {
+            write!(frame, "Content-Length: {}\r\n\r\n{data}", data.len()).unwrap();
+        }
+        socket.write_all(&frame).unwrap();
         let mut response = String::new();
         socket.read_to_string(&mut response).unwrap();
         response
@@ -39,7 +57,7 @@ async fn plugin_session_is_exclusive_and_requires_approval() {
         let result = call(&server, &mut app, "read", read, false).await;
         assert_eq!(result["data"]["snapshot_id"], id);
         assert_eq!(result["data"]["items"][0]["designator"], "U7");
-        assert_eq!(result["data"]["documents"].as_array().unwrap().len(), 2);
+        assert_eq!(result["data"]["documents"].as_array().unwrap().len(), 10);
         assert_eq!(result["data"]["total"], 2);
         return;
     }
@@ -115,19 +133,86 @@ async fn plugin_session_is_exclusive_and_requires_approval() {
             call(&server, &mut another, "desktop_switch", back.clone(), true).await["error"]["code"],
             "desktop_busy"
         );
+        let mut options = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        options
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+        write!(options,"OPTIONS /pair HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccess-Control-Request-Method: POST\r\nAccess-Control-Request-Headers: content-type\r\n\r\n").unwrap();
+        let mut headers = String::new();
+        options.read_to_string(&mut headers).unwrap();
+        assert!(headers.contains("204 No Content"));
         assert!(post(port, "pair", json!({"prefix":"wrong"})).contains("400 Bad Request"));
-        assert!(post(port, "pair", json!({"prefix":&code[..16]})).contains(&code[16..]));
-        let mut body = json!({"code":code,"snapshot":{"protocol":1,"project":{"id":"demo","name":"Local sample"},
+        let proof = post(port, "pair", json!({"prefix":&code[..16]}));
+        assert!(proof.contains(&code[16..]));
+        assert!(proof.contains(r#""scope":"project""#));
+        let board = json!({"protocol":1,"project":{"id":"demo","name":"Local sample"},
             "document":{"id":"board","name":"Main","kind":"pcb"},
-            "components":[{"id":"object-7","designator":"U7","footprint":"","pins":[{"number":"1","net":"SDA"}]}]}});
-        body["command"] = json!("edit");
-        assert!(post(port, "snapshot", body.clone()).contains("400 Bad Request"));
-        body.as_object_mut().unwrap().remove("command");
+            "components":[{"id":"object-7","designator":"U7","footprint":"","pins":[{"number":"1","net":"SDA"}]}],
+            "component_check":"stable","objects":[],"unavailable":[]});
+        let sheet = json!({"protocol":1,"project":{"id":"demo","name":"Local sample"},
+            "document":{"id":"sheet","name":"Sheet","kind":"schematic"},
+            "components":[{"id":"u","designator":"U7","footprint":"QFP"}],
+            "component_check":"stable","objects":[{"id":"w","kind":"wire","net":"SDA"}],
+            "unavailable":["netport"]});
+        // Invalid batches must never expose a valid prefix of the collection.
+        let mut foreign = sheet.clone();
+        foreign["project"]["id"] = json!("unrelated");
+        let mut renamed = sheet.clone();
+        renamed["project"]["name"] = json!("unrelated");
+        let mut invalid = sheet.clone();
+        invalid["components"][0]["id"] = json!("");
+        for denied in [
+            json!({"code":code,"snapshots":[]}),
+            json!({"code":code,"snapshots":[board,foreign]}),
+            json!({"code":code,"snapshots":[board,renamed]}),
+            json!({"code":code,"snapshots":[board,board]}),
+            json!({"code":code,"snapshots":[board,invalid]}),
+            json!({"code":code,"snapshots":[board],"command":"edit"}),
+        ] {
+            assert!(post(port, "snapshot", denied).contains("400 Bad Request"));
+        }
+        let body = json!({"code":code,"snapshots":[board,sheet]});
         assert!(post(port, "snapshot", body).contains("200 OK"));
         let state = call(&server, &mut app, "desktop_status", json!({}), false).await;
         assert_eq!(state["data"]["phase"], "pending");
+        assert_eq!(state["data"]["documents"].as_array().unwrap().len(), 2);
+        let discarded = state["data"]["snapshot_id"].as_str().unwrap();
+        let rejected = call(&server, &mut app, "plugin_cancel", version.clone(), true).await;
+        assert_eq!(rejected["data"]["phase"], "idle");
+        assert!(!dir.join("snapshot.json").exists());
+
+        let started = call(&server, &mut app, "plugin_pair", version.clone(), true).await;
+        let (port, code) = started["data"]["code"]
+            .as_str()
+            .unwrap()
+            .split_once('-')
+            .unwrap();
+        let port = port.parse().unwrap();
+        assert!(send(port, "pair", json!({"prefix":&code[..16]}), true).contains(&code[16..]));
+        // A single pairing and approval covers more than eight drawings.
+        let mut snapshots = vec![board, sheet];
+        for i in 0..8 {
+            snapshots.push(json!({"protocol":1,"project":{"id":"demo","name":"Local sample"},
+                "document":{"id":format!("extra-{i}"),"name":format!("图纸 {i}"),"kind":"schematic"},
+                "components":[],"component_check":"stable","objects":[],"unavailable":[]}));
+        }
+        let body = json!({"code":code,"snapshots":snapshots});
+        assert!(send(port, "snapshot", body, true).contains("200 OK"));
+        let state = call(&server, &mut app, "desktop_status", json!({}), false).await;
+        assert_eq!(state["data"]["phase"], "pending");
+        assert_eq!(state["data"]["documents"].as_array().unwrap().len(), 10);
+        assert_eq!(state["data"]["documents"][2]["name"], "图纸 0");
+        assert_eq!(state["data"]["component_count"], 2);
+        assert_eq!(state["data"]["object_count"], 1);
+        assert_eq!(
+            state["data"]["documents"][1]["unavailable"],
+            json!(["netport"])
+        );
         assert!(state["data"].get("code").is_none());
+        assert!(!dir.join("snapshot.json").exists());
+        assert!(!state.to_string().contains("object-7"));
         let id = state["data"]["snapshot_id"].as_str().unwrap();
+        assert_ne!(id, discarded);
         assert_eq!(
             call(&server, &mut another, "find", find.clone(), false).await["data"]["total"],
             0
@@ -141,7 +226,7 @@ async fn plugin_session_is_exclusive_and_requires_approval() {
                 &server,
                 &mut app,
                 "plugin_allow",
-                json!({"snapshot_id":"wrong"}),
+                json!({"snapshot_id":discarded}),
                 true
             )
             .await["ok"],
@@ -171,80 +256,24 @@ async fn plugin_session_is_exclusive_and_requires_approval() {
         )
         .await;
         assert_eq!(assess["data"]["items"][0]["issue"], "empty_footprint");
-        // A second admission is explicit. Until it is approved, even a reader
-        // with access to the current set sees only the original board.
-        let pair_more = json!({"generation":1,"append_to":id});
-        let started = call(&server, &mut app, "plugin_pair", pair_more.clone(), true).await;
-        assert_eq!(started["data"]["phase"], "pairing");
-        assert_eq!(started["data"]["approved_id"], id);
-        let stop = call(&server, &mut app, "plugin_cancel", version.clone(), true).await;
-        assert_eq!(stop["data"]["snapshot_id"], id);
-        for (project, document) in [
-            ("unrelated", "sheet"),
-            ("demo", "board"),
-            ("demo", "discard"),
-            ("demo", "sheet"),
-        ] {
-            let started = call(&server, &mut app, "plugin_pair", pair_more.clone(), true).await;
-            let (port, code) = started["data"]["code"]
-                .as_str()
-                .unwrap()
-                .split_once('-')
-                .unwrap();
-            let port = port.parse().unwrap();
-            assert!(post(port, "pair", json!({"prefix":&code[..16]})).contains(&code[16..]));
-            let next = json!({"code":code,"snapshot":{"protocol":1,
-                "project":{"id":project,"name":"Local sample"},
-                "document":{"id":document,"name":"Sheet","kind":"schematic"},
-                "components":[{"id":"u","designator":"U7","footprint":"QFP"}],
-                "component_check":"stable","objects":[{"id":"w","kind":"wire","net":"SDA"}],
-                "unavailable":["netport"]}});
-            assert!(post(port, "snapshot", next).contains("200 OK"));
-            let state = call(&server, &mut app, "desktop_status", json!({}), false).await;
-            assert_eq!(state["data"]["documents"].as_array().unwrap().len(), 1);
-            assert_eq!(state["data"]["approved_id"], id);
-            let prior = call(&server, &mut another, "read", overview.clone(), false).await;
-            assert_eq!(prior["data"]["snapshot_id"], id);
-            assert_eq!(prior["data"]["document"]["id"], "board");
-            if project != "demo" || document == "board" {
-                assert_eq!(state["data"]["phase"], "ready");
-                assert!(state["data"]["problem"].is_string());
-                continue;
-            }
-            assert_eq!(state["data"]["phase"], "pending");
-            assert_eq!(state["data"]["object_count"], 1);
-            if document == "discard" {
-                let kept = call(&server, &mut app, "plugin_cancel", version.clone(), true).await;
-                assert_eq!(kept["data"]["snapshot_id"], id);
-                continue;
-            }
-            let approved = call(
-                &server,
-                &mut app,
-                "plugin_allow",
-                json!({"snapshot_id":state["data"]["snapshot_id"]}),
-                true,
-            )
-            .await;
-            assert_eq!(approved["data"]["phase"], "ready");
-            assert_eq!(approved["data"]["documents"].as_array().unwrap().len(), 2);
-            assert_ne!(approved["data"]["snapshot_id"], id);
-        }
         let stale = call(
             &server,
             &mut another,
             "read",
-            json!({"id":"plugin.search","args":{"query":"SDA","snapshot_id":id,"offset":1}}),
+            json!({"id":"plugin.search","args":{"query":"SDA","snapshot_id":discarded,"offset":1}}),
             false,
         )
         .await;
         assert_eq!(stale["error"]["code"], "stale_snapshot");
-        assert_eq!(
-            call(&server, &mut app, "plugin_pair", pair_more, true).await["ok"],
-            false
-        );
+        for op in ["plugin_pair", "plugin_cancel"] {
+            assert_eq!(
+                call(&server, &mut app, op, version.clone(), true).await["ok"],
+                false
+            );
+        }
         let grant = call(&server, &mut another, "read", overview.clone(), false).await;
-        let id = grant["data"]["snapshot_id"].as_str().unwrap();
+        assert_eq!(grant["data"]["snapshot_id"], id);
+        assert_eq!(grant["data"]["documents"].as_array().unwrap().len(), 10);
         for (action, args, total) in [
             ("plugin.bom", json!({"query":"U7"}), 2),
             (

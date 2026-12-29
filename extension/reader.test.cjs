@@ -4,7 +4,8 @@ const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
 const vm = require('node:vm');
 const manifest = require('./extension.json');
-const script = new vm.Script(readFileSync(require.resolve('./reader.js'), 'utf8'));
+const source = name => readFileSync(require.resolve(name), 'utf8');
+const script = new vm.Script(source('./reader.js').replace('  // @project-reader', () => source('./project.js')));
 const code = 'a1'.repeat(8) + 'f3'.repeat(8);
 const base = 'http://127.0.0.1:50191';
 
@@ -12,7 +13,7 @@ function harness(pcb = false) {
   const x = {
     posts: [], notices: [], reads: 0, identities: 0,
     tab: {uuid:'page', tabId:'tab', documentType:pcb ? 3 : 1, parentProjectUuid:'project'},
-    version:'3.2.91', proof:code.slice(16), now:1800000000000,
+    version:'3.2.91', proof:code.slice(16), scope:'project', now:1800000000000,
     rows: [{
       getState_PrimitiveId: () => 'part',
       getState_Name: () => '电阻',
@@ -40,7 +41,7 @@ function harness(pcb = false) {
         if (!pair && x.reject) throw new Error(data);
         return {
           status:pair ? 200 : x.status ?? 200, url:x.redirect ? 'https://example.invalid/' : url, redirected:x.redirect,
-          text: async () => JSON.stringify(pair ? {proof:x.proof, expires_at:x.expires} : {ok:true})
+          text: async () => JSON.stringify(pair ? {proof:x.proof, scope:x.scope, expires_at:x.expires} : {ok:true})
         };
       }
     },
@@ -50,10 +51,12 @@ function harness(pcb = false) {
       return {uuid:'project', friendlyName:'示例', data:[{private:'omit'}]};
     }},
     dmt_Schematic: {
+      getAllSchematicsInfo: () => pcb ? [] : [eda.dmt_Schematic.getCurrentSchematicInfo()],
+      getAllSchematicPagesInfo: () => pcb ? [] : [eda.dmt_Schematic.getCurrentSchematicPageInfo()],
       getCurrentSchematicPageInfo: () => ({uuid:'page', name:'电源', parentSchematicUuid:'sch'}),
       getCurrentSchematicInfo: () => ({uuid:'sch', parentProjectUuid:'project'})
     },
-    dmt_Pcb: {getCurrentPcbInfo: () => ({uuid:'page', name:'主板', parentProjectUuid:'project'})},
+    dmt_Pcb: {getAllPcbsInfo: () => pcb ? [eda.dmt_Pcb.getCurrentPcbInfo()] : [], getCurrentPcbInfo: () => ({uuid:'page', name:'主板', parentProjectUuid:'project'})},
     [pcb ? 'pcb_PrimitiveComponent' : 'sch_PrimitiveComponent']: {
       getAll: (...args) => {
         if (!pcb && args[0] !== 'part') return undefined;
@@ -69,7 +72,7 @@ function harness(pcb = false) {
   script.runInContext(context);
   x.entry = context.edaEsbuildExportName;
   x.open = async (input = '50191-' + code) => {
-    x.entry.capturePage();
+    x.entry.submitProject();
     if (x.input) await x.input(input);
   };
   return x;
@@ -78,16 +81,16 @@ function harness(pcb = false) {
 test('registration stays silent, only the two manual menu items invoke capture', () => {
   const x = harness();
   x.entry.activate();
-  assert.deepEqual(Object.keys(x.entry), ['activate','capturePage']);
+  assert.deepEqual(Object.keys(x.entry), ['activate','submitProject']);
   assert.deepEqual(Object.keys(manifest.headerMenus), ['sch','pcb']);
   for (const menu of Object.values(manifest.headerMenus)) {
-    assert.equal(menu[0].menuItems[0].registerFn, 'capturePage');
+    assert.equal(menu[0].menuItems[0].registerFn, 'submitProject');
   }
   assert.equal(x.input, undefined);
   assert.equal(x.identities + x.reads + x.posts.length, 0);
 });
 
-test('V3 schematic is page-scoped, strips private fields, preserves absent and blank values', async () => {
+test('V3 schematic project reads each page independently, strips private fields, preserves absent and blank values', async () => {
   const x = harness();
   delete x.tab.parentProjectUuid;
   x.rows.push(
@@ -111,14 +114,14 @@ test('V3 schematic is page-scoped, strips private fields, preserves absent and b
     assert.equal(p.options.redirect, 'error');
     assert.equal(p.options.credentials, 'omit');
   }
-  assert.deepEqual(x.posts[1].body, {code, snapshot:{
+  assert.deepEqual(x.posts[1].body, {code, snapshots:[{
     protocol:1, project:{name:'示例', id:'project'}, document:{name:'电源', id:'page', kind:'schematic'},
     component_check:'unverified', objects:[], unavailable:['wire','netflag','netport','netlabel'],
     components:[
       {id:'part', designator:'R7', name:'电阻', value:'10k', footprint:'0603', pins:[{number:'01'}]},
       {id:'p2', footprint:''}, {id:'p3'}, {id:'p4', footprint:'uuid:ref'}
     ]
-  }});
+  }]});
   assert.match(x.notices[0], /已发送.*核对接收结果/);
 });
 
@@ -131,16 +134,31 @@ test('schematic pins can be provided by primitive ID without an instance getter'
   };
   await x.open();
   await x.confirm(true);
-  assert.deepEqual(x.posts[1].body.snapshot.components[0].pins, [{number:'A1'}]);
+  assert.deepEqual(x.posts[1].body.snapshots[0].components[0].pins, [{number:'A1'}]);
 });
 
-test('PCB uses the actual pad number and net and never opens other documents', async () => {
+test('PCB uses the actual pad number and net in a PCB-only project', async () => {
   const x = harness(true);
   await x.open();
   await x.confirm(true);
   assert.deepEqual(x.args, []);
-  assert.equal(x.posts[1].body.snapshot.document.kind, 'pcb');
-  assert.deepEqual(x.posts[1].body.snapshot.components[0].pins, [{number:'2', net:'VOUT'}]);
+  assert.equal(x.posts[1].body.snapshots[0].document.kind, 'pcb');
+  assert.deepEqual(x.posts[1].body.snapshots[0].components[0].pins, [{number:'2', net:'VOUT'}]);
+});
+
+test('V3 PCB resolves a value label and its standard footprint field without sending other properties', async () => {
+  const x = harness(true);
+  Object.assign(x.rows[0], {
+    getState_Name: () => '={Value}',
+    getState_Footprint: () => ({uuid:'package'}),
+    getState_OtherProperty: () => ({Value:'10K', Footprint:'R0603', Private:'omit'})
+  });
+  await x.open();
+  await x.confirm(true);
+  const [row] = x.posts[1].body.snapshots[0].components;
+  assert.equal(row.name, '10K');
+  assert.equal(row.footprint, 'R0603');
+  assert.doesNotMatch(JSON.stringify(row), /Private|omit/);
 });
 
 test('wrong version, invalid input, failed proof or redirect never reaches the project', async () => {
@@ -153,7 +171,7 @@ test('wrong version, invalid input, failed proof or redirect never reaches the p
     await x.open(input);
     assert.equal(x.posts.length, 0);
   }
-  for (const changes of [{proof:'incorrect'}, {redirect:true}]) {
+  for (const changes of [{proof:'incorrect'}, {scope:undefined}, {redirect:true}]) {
     const x = Object.assign(harness(), changes);
     await x.open();
     assert.equal(x.identities, 0);
@@ -226,7 +244,7 @@ test('ID enumeration reads bounded batches and rechecks membership independently
   assert.deepEqual(batches.flat(), ids);
   assert.deepEqual(filters.filter(([kind]) => kind === 'part'), [['part',false],['part',false]]);
   assert.equal(filters.every(args => args[1] === false), true);
-  const snapshot = x.posts[1].body.snapshot;
+  const snapshot = x.posts[1].body.snapshots[0];
   assert.equal(snapshot.component_check, 'stable');
   assert.equal(snapshot.components.length, ids.length);
   assert.deepEqual(snapshot.unavailable, ['wire']);
@@ -269,7 +287,7 @@ test('a failed final enumeration is reported as unverified, and a bad pin does n
   await x.open();
   await x.confirm(true);
   assert.equal(calls, 2);
-  const snapshot = x.posts[1].body.snapshot;
+  const snapshot = x.posts[1].body.snapshots[0];
   assert.equal(snapshot.component_check, 'unverified');
   assert.deepEqual(snapshot.components, [
     {id:'part', designator:'R7', value:'10k'},
@@ -295,7 +313,7 @@ test('PCB pad lookup by primitive ID preserves observed net and rejects unrelate
   await x.open();
   await x.confirm(true);
   assert.deepEqual(queries, ['part','unknown']);
-  const rows = x.posts[1].body.snapshot.components;
+  const rows = x.posts[1].body.snapshots[0].components;
   assert.deepEqual(rows[0].pins, [{number:'A2', net:'GND'}, {number:'B2'}]);
   assert.deepEqual(rows[1], {id:'unknown'});
 });
@@ -320,7 +338,7 @@ test('schematic metadata uses the current page and actual net fields only', asyn
   assert.match(x.prompt, /导线、网络标识、端口和标签/);
   await x.confirm(true);
   assert.deepEqual(filters, [['part',false],['netflag',false],['netport',false],['netlabel',false]]);
-  const snapshot = x.posts[1].body.snapshot;
+  const snapshot = x.posts[1].body.snapshots[0];
   assert.deepEqual(snapshot.objects, [
     {kind:'wire', id:'w1', net:'EN'},
     {kind:'netflag', id:'netflag-1', net:'GND'},
@@ -346,7 +364,7 @@ test('PCB metadata never reads geometry, infers net names, or sends unsupported 
   await x.open();
   assert.match(x.prompt, /直线、圆弧、过孔和铺铜/);
   await x.confirm(true);
-  const snapshot = x.posts[1].body.snapshot;
+  const snapshot = x.posts[1].body.snapshots[0];
   assert.deepEqual(snapshot.objects, [
     {kind:'line', id:'Line-1', net:'GND', layer:1},
     {kind:'arc', id:'Arc-1', layer:3},
@@ -363,14 +381,14 @@ test('optional collections fail as a group, cross-kind duplicates are not sent, 
   x.eda.pcb_PrimitiveVia = {getAll: () => []};
   await x.open();
   await x.confirm(true);
-  assert.deepEqual(x.posts[1].body.snapshot.unavailable, ['line','arc','pour']);
-  assert.deepEqual(x.posts[1].body.snapshot.objects, []);
+  assert.deepEqual(x.posts[1].body.snapshots[0].unavailable, ['line','arc','pour']);
+  assert.deepEqual(x.posts[1].body.snapshots[0].objects, []);
   const y = harness();
   y.eda.sch_PrimitiveWire = {getAllPrimitiveId: () => Array(50001).fill('wire')};
   await y.open();
   await y.confirm(true);
   assert.equal(y.posts.length, 1);
-  assert.match(y.notices[0], /超过单次快照/);
+  assert.match(y.notices[0], /超过单张数据容量/);
 });
 
 test('UTF-8 limits omit unusable optional fields and stop before posting invalid IDs', async () => {
@@ -388,8 +406,8 @@ test('UTF-8 limits omit unusable optional fields and stop before posting invalid
   }]};
   await x.open();
   await x.confirm(true);
-  assert.deepEqual(x.posts[1].body.snapshot.components, [{id:'part',name:boundary}]);
-  assert.deepEqual(x.posts[1].body.snapshot.objects, [{id:'😀'.repeat(64), kind:'wire'}]);
+  assert.deepEqual(x.posts[1].body.snapshots[0].components, [{id:'part',name:boundary}]);
+  assert.deepEqual(x.posts[1].body.snapshots[0].objects, [{id:'😀'.repeat(64), kind:'wire'}]);
 
   for (const id of [' R', 'c\n1', '😀'.repeat(64) + '1']) {
     const y = harness();
@@ -418,7 +436,7 @@ test('empty ID placeholders require independent confirmation before reporting em
     else delete y.schematic.getAll;
     await y.open();
     await y.confirm(true);
-    const snapshot = y.posts[1].body.snapshot;
+    const snapshot = y.posts[1].body.snapshots[0];
     assert.equal(snapshot.component_check, canProbe ? 'stable' : 'unverified');
     assert.deepEqual(snapshot.unavailable, canProbe ? ['wire'] : ['wire','netflag','netport','netlabel']);
     assert.deepEqual(snapshot.components, []);

@@ -521,6 +521,14 @@
         range.selectNodeContents(source);
         selection.removeAllRanges();selection.addRange(range);
         if (selection.toString()===value) {
+          // A WebView without navigator.clipboard can still copy a selection
+          // during the user's button click. Preserve it for manual copy on failure.
+          if (typeof document.execCommand === 'function' && document.execCommand('copy')) {
+            selection.removeAllRanges();
+            if (onCopied) onCopied();
+            else notify(label+'已复制。');
+            return;
+          }
           notify('剪贴板不可用，已选中'+label+'，请按 Ctrl+C 复制。');
           return;
         }

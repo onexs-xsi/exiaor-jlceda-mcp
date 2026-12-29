@@ -19,30 +19,19 @@ pub(crate) struct Page {
 }
 
 #[cfg(windows)]
-const MAX_PAGES: usize = 8;
-
-#[cfg(windows)]
-fn check_append(pages: &[Page], data: &Snapshot) -> Result<(), Problem> {
-    if pages.len() >= MAX_PAGES {
-        return Err(Problem {
-            code: "snapshot_limit",
-            message: "已授权 8 张图纸。如需更换范围，请先断开再重新采集。",
-        });
-    }
-    if let Some(first) = pages.first()
-        && (first.data.project.id != data.project.id
-            || first.data.project.name != data.project.name)
-    {
-        return Err(Problem {
-            code: "project_mismatch",
-            message: "工程标识或名称不一致，已拒绝追加。原有授权保持不变。",
-        });
-    }
-    if pages.iter().any(|p| p.data.document.id == data.document.id) {
-        return Err(Problem {
-            code: "duplicate_document",
-            message: "此图纸已授权，未覆盖现有快照。如需更新，请先断开再重新采集。",
-        });
+fn validate_project(pages: &[Page], captured_at: u64) -> Result<(), Problem> {
+    let project = &pages.first().ok_or(UNAVAILABLE)?.data.project;
+    let mut documents = std::collections::HashSet::with_capacity(pages.len());
+    for page in pages {
+        let data = &page.data;
+        if page.captured_at != captured_at
+            || data.project.id != project.id
+            || data.project.name != project.name
+            || !documents.insert(&data.document.id)
+        {
+            return Err(UNAVAILABLE);
+        }
+        data.validate()?;
     }
     Ok(())
 }
@@ -77,7 +66,11 @@ pub(crate) use console::Console;
 
 #[cfg(all(windows, feature = "desktop"))]
 mod console {
-    use super::{Page, Problem, check_append, intake::ReceiverTask, mapping, token};
+    use super::{
+        Problem,
+        intake::{ReceiverTask, Summary},
+        mapping,
+    };
     use crate::{
         catalog::{Channel, Outcome},
         desktop::{self, BUSY, CHANGED, Mode},
@@ -90,30 +83,23 @@ mod console {
         message: "Refresh the desktop connection and confirm the selected action.",
     };
 
-    struct Received {
-        page: Page,
-        id: String,
-        length: usize,
+    enum Publication {
+        Pending(Vec<u8>),
+        Approved { _handle: OwnedHandle },
     }
-    struct Grant {
-        id: String,
-        _handle: OwnedHandle,
-        pages: Vec<Page>,
-        length: usize,
+    enum Phase {
+        Pairing(ReceiverTask),
+        Received(Summary, Publication),
     }
     struct Session {
-        intake: Option<ReceiverTask>,
-        pending: Option<Received>,
-        grant: Option<Grant>,
+        phase: Phase,
         dir: PathBuf,
         _owner: File,
         mode: desktop::Guard,
     }
     impl Drop for Session {
         fn drop(&mut self) {
-            self.intake.take();
             mapping::clear(&self.dir);
-            self.grant.take();
         }
     }
 
@@ -137,12 +123,6 @@ mod console {
     }
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Pair {
-        generation: u64,
-        append_to: Option<String>,
-    }
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
     struct Allow {
         snapshot_id: String,
     }
@@ -150,67 +130,27 @@ mod console {
         serde_json::from_value(v).map_err(|_| INVALID)
     }
 
-    fn summary(page: &Page) -> Value {
-        let data = &page.data;
-        json!({"id":data.document.id,"name":data.document.name,"kind":data.document.kind,
-            "captured_at":page.captured_at, "component_count":data.components.len(),
-            "object_count":data.objects.as_ref().map(Vec::len),
-            "component_check":data.component_check, "unavailable":data.unavailable})
-    }
-
     impl Session {
-        fn receive(&mut self, page: Page) -> Result<(), Problem> {
-            let mut length = serde_json::to_vec(&page).map_err(|_| desktop::IO)?.len();
-            if let Some(g) = &self.grant {
-                check_append(&g.pages, &page.data)?;
-                length += g.length + 1; // comma
-            } else {
-                length += 2; // brackets
-            }
-            if length > mapping::MAX {
-                return Err(Problem {
-                    code: "snapshot_limit",
-                    message: "追加后快照超过 16 MiB，已拒绝本次采集。请缩小授权范围。",
-                });
-            }
-            self.pending = Some(Received {
-                page,
-                id: token()?,
-                length,
-            });
-            Ok(())
-        }
-
         fn approve(&mut self, expected: &str) -> Result<(), Problem> {
-            let r = self
-                .pending
-                .as_ref()
-                .filter(|r| r.id == expected)
-                .ok_or(CHANGED)?;
-            let pages: Vec<_> = self
-                .grant
-                .iter()
-                .flat_map(|g| &g.pages)
-                .chain([&r.page])
-                .collect();
-            // Keep the previous mapping readable until the replacement descriptor
-            // is committed. A failed publication leaves both consent states intact.
+            let Phase::Received(summary, publication) = &mut self.phase else {
+                return Err(CHANGED);
+            };
+            let Publication::Pending(bytes) = publication else {
+                return Err(CHANGED);
+            };
+            if summary.id != expected {
+                return Err(CHANGED);
+            }
+            // Publish the exact validated batch once, then keep only its summary
+            // and the mapping handle in the console.
             let handle = mapping::publish(
                 &self.dir,
                 self.mode.selected.generation,
-                r.page.captured_at,
-                &r.id,
-                &pages,
+                summary.captured_at,
+                &summary.id,
+                bytes,
             )?;
-            let r = self.pending.take().ok_or(CHANGED)?;
-            let mut pages = self.grant.take().map(|g| g.pages).unwrap_or_default();
-            pages.push(r.page);
-            self.grant = Some(Grant {
-                id: r.id,
-                _handle: handle,
-                pages,
-                length: r.length,
-            });
+            *publication = Publication::Approved { _handle: handle };
             Ok(())
         }
     }
@@ -220,23 +160,18 @@ mod console {
             let Some(s) = self.session.as_mut() else {
                 return;
             };
-            let Some(task) = s.intake.as_ref() else {
+            let Phase::Pairing(task) = &s.phase else {
                 return;
             };
-            let result = match task.result.try_recv() {
-                Ok((data, captured_at)) => s.receive(Page { data, captured_at }),
-                Err(TryRecvError::Disconnected) => Err(Problem {
-                    code: "pairing_stopped",
-                    message: "本次配对已结束，未收到有效快照。请重新生成配对码。",
-                }),
-                Err(TryRecvError::Empty) => return,
-            };
-            s.intake.take();
-            if let Err(e) = result {
-                self.problem = Some(e.message);
-                if s.grant.is_none() {
+            match task.result.try_recv() {
+                Ok((summary, bytes)) => {
+                    s.phase = Phase::Received(summary, Publication::Pending(bytes));
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.problem = Some("本次配对已结束，未收到有效工程快照。请重新生成配对码。");
                     self.session = None;
                 }
+                Err(TryRecvError::Empty) => (),
             }
         }
 
@@ -246,39 +181,27 @@ mod console {
             let dir = desktop::root()?;
             let (unresolved, review_id) = desktop::pending(&dir, sel)?;
             let mut out = json!({"mode":sel.mode,"generation":sel.generation,"owner":self.session.is_some(),
-                "unresolved":unresolved,"review_id":review_id, "problem":self.problem,"documents":[],"approved_id":null});
+                "unresolved":unresolved,"review_id":review_id, "problem":self.problem,"documents":[]});
             let phase = if sel.mode == Mode::Cli {
                 "cli"
             } else if let Some(s) = &self.session {
-                if let Some(g) = &s.grant {
-                    out["documents"] = json!(g.pages.iter().map(summary).collect::<Vec<_>>());
-                    out["approved_id"] = json!(g.id);
-                    out["project"] = json!(g.pages[0].data.project);
-                }
-                if let Some(task) = &s.intake {
-                    out["expires_at"] = json!(task.expires_at);
-                    "pairing"
-                } else {
-                    let (page, id, phase) = if let Some(r) = &s.pending {
-                        (&r.page, &r.id, "pending")
-                    } else {
-                        let g = s.grant.as_ref().ok_or(CHANGED)?;
-                        (g.pages.last().ok_or(CHANGED)?, &g.id, "ready")
-                    };
-                    out["project"] = json!(page.data.project);
-                    out["document"] = json!(page.data.document);
-                    out["snapshot_id"] = json!(id);
-                    let fields = summary(page);
-                    for key in [
-                        "component_count",
-                        "captured_at",
-                        "object_count",
-                        "component_check",
-                        "unavailable",
-                    ] {
-                        out[key] = fields[key].clone();
+                match &s.phase {
+                    Phase::Pairing(task) => {
+                        out["expires_at"] = json!(task.expires_at);
+                        "pairing"
                     }
-                    phase
+                    Phase::Received(batch, publication) => {
+                        out["project"] = json!(batch.project);
+                        out["documents"] = json!(batch.documents);
+                        out["snapshot_id"] = json!(batch.id);
+                        out["captured_at"] = json!(batch.captured_at);
+                        out["component_count"] = json!(batch.component_count);
+                        out["object_count"] = json!(batch.object_count);
+                        match publication {
+                            Publication::Pending(_) => "pending",
+                            Publication::Approved { .. } => "ready",
+                        }
+                    }
                 }
             } else {
                 match desktop::lock(&dir, "owner.lock", false) {
@@ -311,45 +234,24 @@ mod console {
                     self.problem = None;
                 }
                 "plugin_pair" => {
-                    let v: Pair = parse(args)?;
-                    let code;
-                    if let Some(id) = v.append_to {
-                        let s = self.session.as_mut().ok_or(CHANGED)?;
-                        let g = s.grant.as_ref().ok_or(CHANGED)?;
-                        if v.generation != s.mode.selected.generation
-                            || g.id != id
-                            || s.intake.is_some()
-                            || s.pending.is_some()
-                        {
-                            return Err(CHANGED);
-                        }
-                        if g.pages.len() >= super::MAX_PAGES {
-                            return Err(Problem {
-                                code: "snapshot_limit",
-                                message: "已授权 8 张图纸。如需更换范围，请先断开再重新采集。",
-                            });
-                        }
-                        let task = ReceiverTask::start()?;
-                        code = task.code.clone();
-                        s.intake = Some(task);
-                    } else {
-                        let mode = desktop::acquire(Channel::Plugin)?;
-                        if mode.selected.generation != v.generation {
-                            return Err(CHANGED);
-                        }
-                        let owner = desktop::lock(&dir, "owner.lock", false)?;
-                        mapping::clear(&dir);
-                        let task = ReceiverTask::start()?;
-                        code = task.code.clone();
-                        self.session = Some(Session {
-                            intake: Some(task),
-                            pending: None,
-                            grant: None,
-                            dir,
-                            _owner: owner,
-                            mode,
-                        });
+                    let v: Version = parse(args)?;
+                    if self.session.is_some() {
+                        return Err(BUSY);
                     }
+                    let mode = desktop::acquire(Channel::Plugin)?;
+                    if mode.selected.generation != v.generation {
+                        return Err(CHANGED);
+                    }
+                    let owner = desktop::lock(&dir, "owner.lock", false)?;
+                    mapping::clear(&dir);
+                    let task = ReceiverTask::start()?;
+                    let code = task.code.clone();
+                    self.session = Some(Session {
+                        phase: Phase::Pairing(task),
+                        dir,
+                        _owner: owner,
+                        mode,
+                    });
                     self.problem = None;
                     let mut out = self.status()?;
                     out["code"] = json!(code);
@@ -366,16 +268,12 @@ mod console {
                     if s.mode.selected.generation != v.generation {
                         return Err(CHANGED);
                     }
-                    if op == "plugin_cancel" {
-                        if s.intake.is_none() && s.pending.is_none() {
-                            return Err(CHANGED);
-                        }
-                        s.intake.take();
-                        s.pending.take();
+                    if op == "plugin_cancel"
+                        && matches!(s.phase, Phase::Received(_, Publication::Approved { .. }))
+                    {
+                        return Err(CHANGED);
                     }
-                    if op == "plugin_disconnect" || s.grant.is_none() {
-                        self.session = None;
-                    }
+                    self.session = None;
                     self.problem = None;
                 }
                 _ => return Err(INVALID),

@@ -139,9 +139,15 @@ def stage_extension(source, stage):
     """Bind the optional attachment to the reviewed manifest, entry and details."""
     root = ROOT / "extension"
     data = io.BytesIO()
+    script, project = io.BytesIO(), io.BytesIO()
+    read_into(root / "reader.js", 4 << 20, script)
+    read_into(root / "project.js", 4 << 20, project)
+    marker = b"  // @project-reader"
+    update.check(script.getvalue().count(marker) == 1 and project.getvalue().strip(), "工程采集入口不完整")
+    entry = script.getvalue().replace(marker, project.getvalue())
     expected = {
         "extension.json": read_into(root / "extension.json", 4 << 20, data),
-        "dist/index.js": read_into(root / "reader.js", 4 << 20),
+        "dist/index.js": (len(entry), hashlib.sha256(entry).hexdigest()),
         "README.md": read_into(root / "DETAILS.md", 4 << 20),
     }
     manifest = json.loads(data.getvalue(), object_pairs_hook=update.unique)

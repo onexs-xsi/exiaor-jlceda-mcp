@@ -89,12 +89,14 @@ class PortableReleaseTest(unittest.TestCase):
 
     def reader_package(self, *, include_readme=True, **fields):
         ext = self.docs / "extension"
-        manifest = {"name": "jlceda-mcp-reader", "version": "0.2.1", "entry": "./dist/index", **fields}
+        manifest = {"name": "jlceda-mcp-reader", "version": "0.3.0", "entry": "./dist/index", **fields}
         (ext / "extension.json").write_text(json.dumps(manifest), encoding="utf-8")
-        (ext / "reader.js").write_bytes(b"// reader")
+        (ext / "reader.js").write_bytes(b"// reader\n  // @project-reader")
+        (ext / "project.js").write_bytes(b"// project")
+        (ext / "bundle.js").write_bytes(b"// reader\n// project")
         (ext / "DETAILS.md").write_bytes("# 只读采集\n".encode())
-        package = self.base / "jlceda-mcp-reader_v0.2.1.eext"
-        files = {"extension.json": "extension.json", "dist/index.js": "reader.js"}
+        package = self.base / "jlceda-mcp-reader_v0.3.0.eext"
+        files = {"extension.json": "extension.json", "dist/index.js": "bundle.js"}
         if include_readme:
             files["README.md"] = "DETAILS.md"
         with zipfile.ZipFile(package, "w", compression=zipfile.ZIP_DEFLATED) as z:
@@ -115,7 +117,7 @@ class PortableReleaseTest(unittest.TestCase):
         with zipfile.ZipFile(out / archive) as z:
             self.assertFalse(any(n.endswith(".eext") for n in z.namelist()))
         self.assertNotIn(package.name, (out / "update.json").read_text("utf-8"))
-        (ext / "reader.js").write_bytes(b"// edited")
+        (ext / "project.js").write_bytes(b"// edited")
         with self.assertRaises(ValueError):
             self.assemble("stale", extension=package)
         self.assertFalse((self.base / "stale").exists())

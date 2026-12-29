@@ -15,7 +15,7 @@ class ReaderPackage(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        for name in ("extension.json", "reader.js", "DETAILS.md"):
+        for name in ("extension.json", "reader.js", "project.js", "DETAILS.md"):
             shutil.copyfile(Path(__file__).with_name(name), self.root / name)
         self.manifest = self.root / "extension.json"
 
@@ -29,7 +29,10 @@ class ReaderPackage(unittest.TestCase):
             self.assertTrue(info["keywords"])
             self.assertIsInstance(info["keywords"], list)
             self.assertEqual(z.read("README.md"), (self.root / "DETAILS.md").read_bytes())
-            self.assertEqual(z.read("dist/index.js"), (self.root / "reader.js").read_bytes())
+            entry = (self.root / "reader.js").read_bytes()
+            project = (self.root / "project.js").read_bytes()
+            self.assertEqual(z.read("dist/index.js"), entry.replace(b"  // @project-reader", project))
+            self.assertIn(b"async function captureProject(", z.read("dist/index.js"))
 
     def test_missing_or_malformed_keywords_stop_before_packaging(self):
         info = json.loads(self.manifest.read_bytes())

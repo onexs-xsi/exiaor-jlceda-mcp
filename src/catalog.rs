@@ -132,7 +132,7 @@ pub static CATALOG: LazyLock<Vec<Capability>> = LazyLock::new(|| {
         entry::<crate::plugin_review::Overview>(
             "plugin.overview",
             Channel::Plugin,
-            "Describe the approved V3 drawings, project, document IDs, individual receipt times (Unix seconds), field and primitive coverage. Read-only snapshots, no live refresh. Optionally select one document_id.",
+            "Describe the approved V3 project snapshot, all schematic pages and PCBs, document IDs, shared receipt time (Unix seconds), field and primitive coverage. Read-only, no live refresh. Optionally select one document_id.",
             "plugin 插件 只读 桌面 V3 原理图 PCB 工程 图纸 当前工程 工程概况 页 信息 快照 覆盖 字段 统计 overview project document snapshot summary info components",
             &[
                 "snapshot_id",
