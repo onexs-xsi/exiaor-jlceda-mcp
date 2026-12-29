@@ -87,17 +87,26 @@ class PortableReleaseTest(unittest.TestCase):
         for name in names | {"SHA256SUMS.txt"}:
             self.assertEqual((folder / name).read_bytes(), (other / name).read_bytes())
 
-    def test_optional_reader_is_separate_and_bound_to_source(self):
+    def reader_package(self, *, include_readme=True, **fields):
         ext = self.docs / "extension"
-        manifest = {"name": "jlceda-mcp-reader", "version": "0.2.0", "entry": "./dist/index"}
+        manifest = {"name": "jlceda-mcp-reader", "version": "0.2.1", "entry": "./dist/index", **fields}
         (ext / "extension.json").write_text(json.dumps(manifest), encoding="utf-8")
         (ext / "reader.js").write_bytes(b"// reader")
-        package = self.base / "jlceda-mcp-reader_v0.2.0.eext"
+        (ext / "DETAILS.md").write_bytes("# 只读采集\n".encode())
+        package = self.base / "jlceda-mcp-reader_v0.2.1.eext"
+        files = {"extension.json": "extension.json", "dist/index.js": "reader.js"}
+        if include_readme:
+            files["README.md"] = "DETAILS.md"
         with zipfile.ZipFile(package, "w", compression=zipfile.ZIP_DEFLATED) as z:
-            for name, source in [("extension.json", "extension.json"), ("dist/index.js", "reader.js")]:
+            for name, source in files.items():
                 item = zipfile.ZipInfo(name)
                 item.external_attr = 0o100644 << 16
                 z.writestr(item, (ext / source).read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
+        return package
+
+    def test_optional_reader_is_separate_and_bound_to_source(self):
+        ext = self.docs / "extension"
+        package = self.reader_package(keywords=["原理图", "PCB"])
         out, archive = self.assemble(extension=package)
         self.assertEqual((out / package.name).read_bytes(), package.read_bytes())
         lines = (out / "SHA256SUMS.txt").read_text("ascii").splitlines()
@@ -110,6 +119,25 @@ class PortableReleaseTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.assemble("stale", extension=package)
         self.assertFalse((self.base / "stale").exists())
+
+    def test_reader_requires_nonempty_keyword_strings(self):
+        for fields in [{}, {"keywords": None}, {"keywords": "PCB"}, {"keywords": []},
+                       {"keywords": ["PCB", " "]}, {"keywords": ["PCB", 1]}]:
+            with self.subTest(fields=fields):
+                package = self.reader_package(**fields)
+                with self.assertRaisesRegex(ValueError, "keywords"):
+                    self.assemble(extension=package)
+                self.assertFalse((self.base / "result").exists())
+
+    def test_reader_requires_current_details_as_root_readme(self):
+        package = self.reader_package(keywords=["PCB"], include_readme=False)
+        with self.assertRaisesRegex(ValueError, "扩展条目缺失"):
+            self.assemble(extension=package)
+        package = self.reader_package(keywords=["PCB"])
+        (self.docs / "extension" / "DETAILS.md").write_bytes(b"# Modified\n")
+        with self.assertRaises(ValueError):
+            self.assemble(extension=package)
+        self.assertFalse((self.base / "result").exists())
 
     def test_destination_is_exclusive_and_failed_inputs_leave_no_output(self):
         kept = self.base / "result"

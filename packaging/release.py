@@ -6,6 +6,7 @@ is for client setup. This packager never runs the program or the scripts.
 """
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path, PureWindowsPath
@@ -135,20 +136,28 @@ def publish(stage, out):
 
 
 def stage_extension(source, stage):
-    """Bind the optional attachment to the reviewed manifest and reader source."""
+    """Bind the optional attachment to the reviewed manifest, entry and details."""
     root = ROOT / "extension"
-    files = {"extension.json": root / "extension.json", "dist/index.js": root / "reader.js"}
-    expected = {name: read_into(path, 4 << 20) for name, path in files.items()}
-    manifest = json.loads(files["extension.json"].read_bytes(), object_pairs_hook=update.unique)
+    data = io.BytesIO()
+    expected = {
+        "extension.json": read_into(root / "extension.json", 4 << 20, data),
+        "dist/index.js": read_into(root / "reader.js", 4 << 20),
+        "README.md": read_into(root / "DETAILS.md", 4 << 20),
+    }
+    manifest = json.loads(data.getvalue(), object_pairs_hook=update.unique)
     version = manifest["version"]
     update.check(manifest["name"] == "jlceda-mcp-reader" and manifest["entry"] == "./dist/index" and
                  re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version), "只读扩展清单不匹配")
+    keywords = manifest.get("keywords")
+    update.check(isinstance(keywords, list) and keywords and
+                 all(isinstance(word, str) and word.strip() for word in keywords),
+                 "V3 扩展详情所需的 keywords 必须是非空字符串数组")
     name = f"jlceda-mcp-reader_v{version}.eext"
     update.check(source.name == name, "扩展附件名称与版本不匹配")
     with (stage / name).open("xb") as stream:
         facts = read_into(source, 8 << 20, stream)
     with zipfile.ZipFile(stage / name) as archive:
-        update.check(sorted(archive.namelist()) == sorted(files), "扩展条目缺失、重复或多余")
+        update.check(sorted(archive.namelist()) == sorted(expected), "扩展条目缺失、重复或多余")
         for item in archive.infolist():
             size, digest = expected[item.filename]
             update.check(item.file_size == size and stat.S_ISREG(item.external_attr >> 16)

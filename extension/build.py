@@ -1,4 +1,4 @@
-"""Package only the manifest and the self-contained JLCEDA extension entry."""
+"""Package the V3 manifest, local detail page and self-contained reader."""
 
 import hashlib
 import json
@@ -6,14 +6,23 @@ from pathlib import Path
 import zipfile
 
 
-def main():
-    root = Path(__file__).resolve().parent
+def build(root):
     manifest = (root / "extension.json").read_bytes()
     info = json.loads(manifest)
+    # V3.2.212 maps this array when an installed extension is selected.
+    keywords = info.get("keywords")
+    if not isinstance(keywords, list) or not keywords or not all(
+        isinstance(word, str) and word.strip() for word in keywords
+    ):
+        raise ValueError("V3 扩展详情页需要非空的 keywords 字符串数组")
+    details = (root / "DETAILS.md").read_bytes()
+    if not details.decode("utf-8").strip() or info["entry"] != "./dist/index":
+        raise ValueError("请检查扩展详情与入口脚本")
     output = root / "out" / f"{info['name']}_v{info['version']}.eext"
     output.parent.mkdir(exist_ok=True)
     files = {
         "extension.json": manifest,
+        "README.md": details,
         "dist/index.js": (root / "reader.js").read_bytes(),
     }
     with zipfile.ZipFile(output, "w") as archive:
@@ -23,8 +32,13 @@ def main():
             entry.external_attr = 0o100644 << 16
             archive.writestr(entry, content, compress_type=zipfile.ZIP_DEFLATED)
     with zipfile.ZipFile(output) as archive:
-        if archive.testzip() or archive.read(info["entry"].removeprefix("./") + ".js") != files["dist/index.js"]:
+        if archive.namelist() != list(files) or any(archive.read(k) != v for k, v in files.items()):
             raise ValueError("Invalid extension package")
+    return output
+
+
+def main():
+    output = build(Path(__file__).resolve().parent)
     print(f"{output}\nSHA256 {hashlib.sha256(output.read_bytes()).hexdigest()}")
 
 

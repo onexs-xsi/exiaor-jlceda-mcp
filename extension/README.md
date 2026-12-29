@@ -4,20 +4,27 @@
 
 ## 安装包与校验
 
-使用 v0.1.14 时，在[对应发布页](https://github.com/onexs-xsi/exiaor-jlceda-mcp/releases/tag/v0.1.14)下载 `jlceda-mcp-reader_v0.2.0.eext` 和 `SHA256SUMS.txt`。扩展单独提供，便携 ZIP 和在线升级均不自动安装。用 PowerShell 核对下载文件的 SHA-256，与校验清单中唯一的同名条目逐位比对。不一致时停止导入。
+主程序 v0.1.14 发布页附带的扩展 v0.2.0 缺少 `keywords` 数组。在 V3.2.212 的「已安装」列表选中它时，扩展管理器会关闭，编辑器仍能使用。请按下方步骤从当前源码构建 `jlceda-mcp-reader_v0.2.1.eext`。便携 ZIP 和在线升级均不自动安装扩展。
+
+**已装旧版时**，直接选择「高级 → 扩展管理器 → 导入」，选取修复包即可更新。无需先点击或卸载旧条目。若当前窗口已无法打开管理器，在顶部菜单文字上右击，选择「新开编辑器窗口」，从新窗口导入，原窗口可以保留。
+
+导入后在「已安装」中选择「JLCEDA MCP · 单页只读采集」，确认版本为 v0.2.1 并查看「详情」和「配置」。检查这两页无需勾选「允许外部交互」。
+
+如果把自建包复制到另一台电脑，可在两端的文件所在目录运行以下命令，比对 SHA-256。收到发布附件时请与该版本校验清单中唯一的同名条目核对。不一致时停止导入。
 
 ```powershell
-Get-FileHash -LiteralPath '.\jlceda-mcp-reader_v0.2.0.eext' -Algorithm SHA256
+Get-FileHash -LiteralPath '.\jlceda-mcp-reader_v0.2.1.eext' -Algorithm SHA256
 ```
 
-下载扩展后可直接跳到「手动采集」。本扩展仅做过模拟验证，请先确认目标 V3 客户端支持所需接口。
+新安装时也从「高级 → 扩展管理器 → 导入」选择修复包。仅在需要采集时继续下方「手动采集」步骤。
 
 ## 从源码构建
 
-在仓库根目录使用 Python 3.9 或更高版本。打包只用标准库，输出位置为 `extension/out/jlceda-mcp-reader_v0.2.0.eext`。模拟测试需 Node.js 18 或更高版本。
+在仓库根目录使用 Python 3.9 或更高版本。打包只用标准库，输出位置为 `extension/out/jlceda-mcp-reader_v0.2.1.eext`。模拟测试需 Node.js 18 或更高版本。
 
 ```sh
 python -B extension/build.py
+python -B -m unittest discover -s extension -p test_build.py
 node --test extension/reader.test.cjs
 ```
 
@@ -84,4 +91,4 @@ $set.documents
 
 扩展按[官方菜单与清单规范](https://prodocs.lceda.cn/cn/api/guide/extension-json.html)声明 V3 引擎范围。使用[输入对话框](https://prodocs.lceda.cn/cn/api/reference/pro-api.sys_dialog.showinputdialog.html)和[外部请求接口](https://prodocs.lceda.cn/cn/api/reference/pro-api.sys_clienturl.request.html)，只请求 `127.0.0.1` 上配对码指定的端口。先向 `/pair` 验证接收方，再向 `/snapshot` 发送一次快照。
 
-清单中的引擎范围不代表所有小版本均已验证。当前仅做模拟验证。具体 V3 构建的菜单、输入对话框、外部交互权限、请求选项透传、响应地址和可读字段须以实机为准。扩展要求请求拒绝重定向并检查响应地址。必要接口缺失、地址无法核实或目标变化时停止，不改走 CLI。
+清单中的引擎范围不代表所有小版本均已验证。在 Windows 11 虚拟机的 V3.2.212 客户端验证了扩展更新、全新导入、选中条目、详情和配置页。配对和图纸采集仅做过模拟验证。具体 V3 构建的菜单、输入对话框、外部交互权限、请求选项透传、响应地址和可读字段须以实机为准。扩展要求请求拒绝重定向并检查响应地址。必要接口缺失、地址无法核实或目标变化时停止，不改走 CLI。
