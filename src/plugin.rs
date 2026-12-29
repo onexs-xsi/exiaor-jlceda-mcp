@@ -133,7 +133,12 @@ mod console {
                 "cli"
             } else if let Some(s) = &self.session {
                 match s.bridge.status() {
-                    Status::Pairing => {
+                    Status::Pairing { update_reader } => {
+                        if update_reader {
+                            out["problem"] = json!(
+                                "扩展与中控台不匹配。请在 EDA 扩展管理器中重新导入本次更新附带的 .eext 文件，再配对。"
+                            );
+                        }
                         out["expires_at"] = json!(s.bridge.expires_at);
                         "pairing"
                     }

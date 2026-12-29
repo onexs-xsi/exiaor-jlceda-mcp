@@ -121,7 +121,7 @@ impl Component {
             json!({
                 "target":target,"id":self.id, "designator":self.designator, "name":self.name,
                 "value":self.value, "footprint":self.footprint, "matched":matched,
-                "pin_count":self.pins.as_ref().map(Vec::len)
+                "pin_count":self.pin_count.or_else(|| self.pins.as_ref().map(Vec::len))
             })
         };
         if !matched.is_empty() {

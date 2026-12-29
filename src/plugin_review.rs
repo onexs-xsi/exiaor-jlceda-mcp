@@ -128,6 +128,9 @@ struct Component {
     value: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     footprint: Option<String>,
+    // Only set when a terminal search omitted non-matching pins.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pin_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pins: Option<Vec<Pin>>,
 }
@@ -161,6 +164,9 @@ impl Page {
             let pins = component.pins.as_deref().unwrap_or_default();
             if !identifier(&component.id)
                 || !ids.insert(&component.id)
+                || component
+                    .pin_count
+                    .is_some_and(|n| pins.is_empty() || n <= pins.len())
                 || [
                     &component.designator,
                     &component.name,
@@ -494,9 +500,12 @@ impl Request {
         {
             return Err(INVALID);
         }
+        let filtered_pins =
+            self.op == Op::Search && matches!(self.payload["field"].as_str(), Some("pin" | "net"));
         for page in &reply.pages {
             page.validate()?;
             if page.project != reply.project
+                || (!filtered_pins && page.components.iter().any(|c| c.pin_count.is_some()))
                 || !seen.insert(&page.document.id)
                 || self.payload["document_id"]
                     .as_str()

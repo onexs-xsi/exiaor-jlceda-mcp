@@ -2,6 +2,8 @@
 
 首次使用可手动下载便携 ZIP，它包含程序、许可、中文帮助、客户端接入脚本和[可选的本机连接扩展](../extension/README.md)。已有支持在线更新的 Windows x64 MSVC 桌面版时，可用**原先可信的程序**把更新所需的四个文件下载到新目录，核验后自行决定何时切换。两个流程都保留旧程序。产品按预览版提供，是否已有可下载资产以[本项目发布页](https://github.com/onexs-xsi/exiaor-jlceda-mcp/releases)为准。
 
+**使用只读插件的用户**　主程序在线更新不会替换 EDA 中的扩展。升级到实时连接时，请从同一发布页下载 `.eext`，或使用便携 ZIP 的 `extension/` 目录中的同名文件，在 EDA 扩展管理器重新导入后配对。使用官方 CLI 或文件工程时无需安装插件。
+
 ## 首次使用或需要完整帮助时下载 ZIP
 
 1. 在发布页核对仓库为 `onexs-xsi/exiaor-jlceda-mcp`，选择明确的数字版本标签。把该版本的 `exiaor-jlceda-mcp-<版本>-windows-x64.zip` 和 `SHA256SUMS.txt` 下载到同一个目录。GitHub 自动生成的源码压缩包只含源码。

@@ -27,7 +27,9 @@ const HEARTBEAT: Duration = Duration::from_secs(20);
 const WAIT: Duration = Duration::from_millis(950);
 
 pub(super) enum Status {
-    Pairing,
+    Pairing {
+        update_reader: bool,
+    },
     Connected {
         project: Project,
         id: String,
@@ -50,9 +52,15 @@ struct Job {
     deadline: Instant,
 }
 
+enum Handshake {
+    Waiting,
+    Incompatible,
+    Verified,
+}
+
 struct State {
     code: String,
-    verified: bool,
+    handshake: Handshake,
     until: Instant,
     client: Option<Client>,
     job: Option<Job>,
@@ -110,7 +118,7 @@ impl Bridge {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 code: code.clone(),
-                verified: false,
+                handshake: Handshake::Waiting,
                 until: Instant::now() + LIFE,
                 client: None,
                 job: None,
@@ -184,7 +192,9 @@ impl Bridge {
                 id: c.id.clone(),
                 approved: c.access.is_some(),
             },
-            None => Status::Pairing,
+            None => Status::Pairing {
+                update_reader: matches!(state.handshake, Handshake::Incompatible),
+            },
         }
     }
 
@@ -197,7 +207,7 @@ impl Bridge {
 #[serde(deny_unknown_fields)]
 struct Pair {
     prefix: String,
-    scope: String,
+    scope: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -321,13 +331,20 @@ impl Shared {
         match path {
             "/pair" if state.client.is_none() => {
                 let pair: Pair = serde_json::from_slice(body).ok()?;
-                if pair.scope != "live" || pair.prefix != state.code[..16] {
+                if pair.prefix != state.code[..16] {
                     return None;
                 }
-                state.verified = true;
+                if pair.scope.as_deref() != Some("live") {
+                    // An outdated extension cannot receive the proof or read a project.
+                    state.handshake = Handshake::Incompatible;
+                    return None;
+                }
+                state.handshake = Handshake::Verified;
                 Some(json!({"proof":&state.code[16..],"scope":"live"}))
             }
-            "/connect" if state.verified && state.client.is_none() => {
+            "/connect"
+                if matches!(state.handshake, Handshake::Verified) && state.client.is_none() =>
+            {
                 let connect: Connect = serde_json::from_slice(body).ok()?;
                 if connect.code != state.code || !connect.project.valid() {
                     return None;

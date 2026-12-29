@@ -145,6 +145,13 @@ fn exact_component_includes_pin_evidence_and_revision_prevents_mixed_pages() {
     let nets = search(json!({"query":"3v3"}), &[sample(input)]).unwrap();
     assert_eq!(nets["items"][0]["matched"], json!(["pin.net"]));
     assert_eq!(nets["items"][0]["pin"]["number"], "1");
+
+    let mut hit = data();
+    hit["components"][0]["pin_count"] = json!(5);
+    let pages = [sample(hit)];
+    let pins = search(json!({"field":"pin","query":"1"}), &pages).unwrap();
+    assert_eq!(pins["items"][0]["pin_count"], 5);
+    assert_eq!(search(json!({"query":"R7"}), &pages).unwrap_err(), INVALID);
 }
 
 #[test]

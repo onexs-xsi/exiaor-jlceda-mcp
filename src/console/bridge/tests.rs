@@ -159,7 +159,25 @@ async fn plugin_session_is_exclusive_and_requires_approval() {
             serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap()
         };
         // An older, eager reader must not obtain a valid proof.
-        assert!(post(port, "pair", json!({"prefix":&code[..16]})).contains("400 Bad Request"));
+        let rejected = post(port, "pair", json!({"prefix":&code[..16]}));
+        assert!(rejected.contains("400 Bad Request") && !rejected.contains(&code[16..]));
+        let warning = call(&server, &mut app, "desktop_status", json!({}), false).await;
+        assert_eq!(warning["data"]["phase"], "pairing");
+        assert!(
+            warning["data"]["problem"]
+                .as_str()
+                .unwrap()
+                .contains(".eext")
+        );
+        assert!(warning["data"].get("project").is_none());
+        assert!(
+            post(
+                port,
+                "connect",
+                json!({"code":code,"project":{"id":"demo","name":"demo"}})
+            )
+            .contains("400 Bad Request")
+        );
         let proof = decode(post(
             port,
             "pair",
@@ -177,6 +195,7 @@ async fn plugin_session_is_exclusive_and_requires_approval() {
         let status = call(&server, &mut app, "desktop_status", json!({}), false).await;
         let id = status["data"]["session_id"].as_str().unwrap();
         assert_eq!(status["data"]["phase"], "pending");
+        assert!(status["data"]["problem"].is_null());
         assert!(status["data"].get("documents").is_none());
         assert!(!dir.join("bridge.json").exists());
         assert_eq!(

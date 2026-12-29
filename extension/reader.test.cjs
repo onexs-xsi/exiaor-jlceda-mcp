@@ -49,7 +49,7 @@ function harness(pcb = false) {
           result = {ok:true, job};
         }
         return {
-          status:route === '/pair' ? 200 : x.status ?? 200,
+          status:route === '/pair' ? x.pairStatus ?? 200 : x.status ?? 200,
           url:x.redirect ? 'https://example.invalid/' : url, redirected:x.redirect,
           text: async () => JSON.stringify(result)
         };
@@ -341,6 +341,16 @@ test('cancel, stale dialogs and an older console do not establish a session', as
   await y.open();
   assert.equal(y.identities, 0);
   assert.match(y.notices[0], /更新本机中控台/);
+});
+
+test('a console rejecting the live handshake suggests checking the paired release without editor access', async () => {
+  const x = harness();
+  x.pairStatus = 400;
+  await x.open();
+  assert.match(x.notices[0], /配对码.*同一发布包/);
+  assert.equal(x.identities + x.reads + x.tabReads, 0);
+  assert.equal(x.posts.length, 1);
+  assert.equal(x.prompt, undefined);
 });
 
 test('uncertain delivery never retries or exposes host errors, contents or pairing details', async () => {
@@ -674,6 +684,13 @@ test('search for names, values, footprints, pins, nets, kinds and layers filters
   assert.deepEqual(net.components, []);
   assert.equal(net.objects[0].id, 'line-1');
   assert.deepEqual((await find('all','2')).components[0].pins, [{number:'2', net:'VOUT'}]);
+  x.rows[0].getState_Pads = () => [{padNumber:1, net:'VCC'}, {padNumber:2, net:'VOUT'}];
+  for (const [field, query] of [['pin','2'], ['net','vout']]) {
+    const part = (await find(field, query)).components[0];
+    assert.equal(part.pin_count, 2);
+    assert.deepEqual(part.pins, [{number:'2', net:'VOUT'}]);
+  }
+  assert.equal((await find('designator','R7')).components[0].pins.length, 2);
 });
 
 test('a changed tab during processing discards the result', async () => {

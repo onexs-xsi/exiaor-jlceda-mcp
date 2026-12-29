@@ -214,7 +214,13 @@ var edaEsbuildExportName = (() => {
       if (byPin || byNet || withPins) {
         row.pins = await available(() => terminals(part, pcb, id));
       }
-      if (!match && !row.pins?.some(pin => (byPin && matches(pin.number)) || (byNet && matches(pin.net)))) {
+      const hit = pin => (byPin && matches(pin.number)) || (byNet && matches(pin.net));
+      if ((field === 'pin' || field === 'net') && row.pins) {
+        const selected = row.pins.filter(hit);
+        if (!selected.length) return undefined;
+        if (selected.length < row.pins.length) row.pin_count = row.pins.length;
+        row.pins = selected;
+      } else if (!match && !row.pins?.some(hit)) {
         return undefined;
       }
     } else if (op === 'overview' || op === 'nets') {
@@ -404,7 +410,11 @@ var edaEsbuildExportName = (() => {
         redirect: 'error',
         credentials: 'omit'
       });
-      requireThat(response && !response.redirected && response.url === url && response.status === 200, failure);
+      requireThat(response && !response.redirected && response.url === url, failure);
+      if (route === '/pair' && response.status === 400) {
+        throw new Notice('配对未通过。请核对配对码，并确认中控台和扩展来自同一发布包。');
+      }
+      requireThat(response.status === 200, failure);
       const data = await response.text();
       requireThat(data.length <= 16384, failure);
       return JSON.parse(data);
