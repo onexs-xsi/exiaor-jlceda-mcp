@@ -86,9 +86,10 @@ def read_into(path, limit, destination=None):
     return size, digest
 
 
-def pack(stage, prefix, flat):
+def pack(stage, prefix, flat, reader):
     sources = {name: (stage / name, LIMITS[name]) for name in BASE}
     sources.update({name: (ROOT / source, 4 << 20) for name, source in GUIDES.items()})
+    sources["extension/" + reader] = (stage / reader, 8 << 20)
     name = prefix + ".zip"
     expected = {}
     with zipfile.ZipFile(stage / name, "x", allowZip64=False) as archive:
@@ -101,8 +102,8 @@ def pack(stage, prefix, flat):
             entry.external_attr = (stat.S_IFREG | 0o644) << 16
             with archive.open(entry, "w") as dest:
                 facts = read_into(path, limit, dest)
-            if member in flat:
-                update.check(facts == flat[member], "更新文件在加入 ZIP 时发生变化")
+            if path.parent == stage:
+                update.check(facts == flat[path.name], "发布附件在加入 ZIP 时发生变化")
             expected[key] = facts
     archive_facts = read_into(stage / name, 512 << 20)
     with zipfile.ZipFile(stage / name) as archive:
@@ -136,7 +137,7 @@ def publish(stage, out):
 
 
 def stage_extension(source, stage):
-    """Bind the optional attachment to the reviewed manifest, entry and details."""
+    """Bind the bundled reader to the reviewed manifest, entry and details."""
     root = ROOT / "extension"
     data = io.BytesIO()
     script, project = io.BytesIO(), io.BytesIO()
@@ -174,7 +175,7 @@ def stage_extension(source, stage):
     return name, facts
 
 
-def assemble(program, notices_dir, revision, program_sha256, out, extension=None):
+def assemble(program, notices_dir, revision, program_sha256, out, extension):
     checked_path(program)
     directory(program.parent)
     directory(notices_dir)
@@ -204,11 +205,10 @@ def assemble(program, notices_dir, revision, program_sha256, out, extension=None
             update.check(manifest[key] == {"bytes": size, "sha256": sha}, "清单与发布文件不一致")
         flat["update.json"] = (facts["bytes"], digest)
         prefix = f"{manifest['name']}-{manifest['version']}-windows-x64"
-        archive, archive_facts = pack(stage, prefix, flat)
+        reader, reader_facts = stage_extension(extension, stage)
+        flat[reader] = reader_facts
+        archive, archive_facts = pack(stage, prefix, flat, reader)
         flat[archive] = archive_facts
-        if extension is not None:
-            name, facts = stage_extension(extension, stage)
-            flat[name] = facts
         # Standard sha256sum format, with LF on every platform.
         sums = "".join(f"{sha}  {name}\n" for name, (_, sha) in flat.items()).encode("ascii")
         with (stage / "SHA256SUMS.txt").open("xb") as stream:
@@ -229,7 +229,7 @@ def main():
     parser.add_argument("--revision", required=True)
     parser.add_argument("--program-sha256", required=True)
     parser.add_argument("--out", required=True, type=Path)
-    parser.add_argument("--extension", type=Path, help="同次源码构建的 V3 只读 .eext 独立附件")
+    parser.add_argument("--extension", required=True, type=Path, help="随 ZIP 和独立附件提供的 V3 只读 .eext")
     args = parser.parse_args()
     try:
         name = assemble(args.program, args.notices_dir, args.revision, args.program_sha256, args.out, args.extension)
@@ -237,7 +237,7 @@ def main():
             zipfile.BadZipFile, zipfile.LargeZipFile) as error:
         print(f"发布文件组装失败。{error}", file=sys.stderr)
         return 1
-    print(f"已核对 {7 if args.extension else 6} 个发布资产。{name}")
+    print(f"已核对 7 个发布资产。{name}")
     return 0
 
 

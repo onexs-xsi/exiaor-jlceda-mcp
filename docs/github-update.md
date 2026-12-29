@@ -1,15 +1,15 @@
 # 从 GitHub 获取 Windows x64 便携包或更新
 
-首次使用可手动下载便携 ZIP，它包含程序、许可、中文帮助和客户端接入脚本。已有支持在线更新的 Windows x64 MSVC 桌面版时，可用**原先可信的程序**把更新所需的四个文件下载到新目录，核验后自行决定何时切换。两个流程都保留旧程序。产品按预览版提供，是否已有可下载资产以[本项目发布页](https://github.com/onexs-xsi/exiaor-jlceda-mcp/releases)为准。
+首次使用可手动下载便携 ZIP，它包含程序、许可、中文帮助、客户端接入脚本和[可选的 V3 只读插件](../extension/README.md)。已有支持在线更新的 Windows x64 MSVC 桌面版时，可用**原先可信的程序**把更新所需的四个文件下载到新目录，核验后自行决定何时切换。两个流程都保留旧程序。产品按预览版提供，是否已有可下载资产以[本项目发布页](https://github.com/onexs-xsi/exiaor-jlceda-mcp/releases)为准。
 
 ## 首次使用或需要完整帮助时下载 ZIP
 
 1. 在发布页核对仓库为 `onexs-xsi/exiaor-jlceda-mcp`，选择明确的数字版本标签。把该版本的 `exiaor-jlceda-mcp-<版本>-windows-x64.zip` 和 `SHA256SUMS.txt` 下载到同一个目录。GitHub 自动生成的源码压缩包只含源码。
-2. 下面用 `0.1.14` 示范命名。请换成实际选定的版本。在 PowerShell 7 执行以下命令，先匹配清单中的**唯一同名条目**并核对 ZIP 全文件 SHA-256。
+2. 下面用 `0.1.15` 示范命名。请换成实际选定的版本。在 PowerShell 7 执行以下命令，先匹配清单中的**唯一同名条目**并核对 ZIP 全文件 SHA-256。
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-$version = '0.1.14'
+$version = '0.1.15'
 $base = "exiaor-jlceda-mcp-$version-windows-x64"
 $downloads = Get-Item -LiteralPath (Read-Host '两个下载文件所在的本机目录')
 $zip = Join-Path $downloads.FullName "$base.zip"
@@ -143,4 +143,4 @@ if ($LASTEXITCODE -ne 0) { throw '发布材料组装失败' }
 Get-Content -LiteralPath (Join-Path $out 'SHA256SUMS.txt')
 ```
 
-同一个发布标签应对应上述提交。本例生成七个独立附件，分别为 `exiaor-jlceda-mcp.exe`、`THIRD-PARTY-NOTICES.txt`、`THIRD-PARTY-COMPONENTS.json`、`update.json`、`exiaor-jlceda-mcp-<版本>-windows-x64.zip`、`jlceda-mcp-reader_v0.3.0.eext` 和 `SHA256SUMS.txt`。最后一项列出前六项的 SHA-256。扩展清单须包含非空的 `keywords` 字符串数组。清单、入口脚本和包内 `README.md` 须分别与本次源码中的 `extension.json`、`reader.js` 嵌入 `project.js` 后的内容和 `DETAILS.md` 一致。只交付主程序时可跳过扩展构建并省略 `--extension` 参数。在线命令要求四个更新文件各自作为同名资产提供。升级清单不包含扩展。ZIP 只有一个顶级目录，内含这四个文件、随包帮助、文件示例和仅供客户端接入的 `scripts/setup-mcp.ps1`。脚本组装并回读材料后即结束。创建标签、发布页面和上传附件由维护者另行执行。已交付的版本及资产应保持原样。
+同一个发布标签应对应上述提交。本例生成七个独立附件，分别为 `exiaor-jlceda-mcp.exe`、`THIRD-PARTY-NOTICES.txt`、`THIRD-PARTY-COMPONENTS.json`、`update.json`、`exiaor-jlceda-mcp-<版本>-windows-x64.zip`、`jlceda-mcp-reader_v0.3.0.eext` 和 `SHA256SUMS.txt`。最后一项列出前六项的 SHA-256。扩展清单须包含非空的 `keywords` 字符串数组。清单、入口脚本和包内 `README.md` 须分别与本次源码中的 `extension.json`、`reader.js` 嵌入 `project.js` 后的内容和 `DETAILS.md` 一致。组装便携包必须提供 `--extension`。插件以相同字节放入 ZIP 的 `extension/` 目录，同时保留独立下载。仅在 V3 中按需手动导入。在线命令要求四个更新文件各自作为同名资产提供。升级清单不包含扩展。ZIP 只有一个顶级目录，内含这四个文件、随包帮助、文件示例和仅供客户端接入的 `scripts/setup-mcp.ps1`。脚本组装并回读材料后即结束。创建标签、发布页面和上传附件由维护者另行执行。已交付的版本及资产应保持原样。

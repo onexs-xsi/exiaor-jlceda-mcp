@@ -28,7 +28,7 @@
 
 桌面连接同一时间只用一种模式。默认使用 **V4 官方 CLI**，在线和离线工程都在已打开的 EDA 窗口里完成操作。查看 V3 设计时，在「设置 → 桌面连接」切换到**只读插件**。一次配对采集当前工程全部原理图页和 PCB，核对清单后整批授权。支持按图纸筛选，也能对照所有原理图与选定的 PCB。未配对、断开或接口不可用时不会自动改走 CLI。文件工程始终独立。
 
-工程采集需要同时使用当前源码构建的中控台和[工程只读扩展 v0.3.0](extension/README.md)。v0.1.14 发布页的中控台与扩展不支持整批授权。升级时请退出旧进程，确认中控台和 MCP 客户端指向同一个新程序。
+从 v0.1.15 起，Windows x64 便携 ZIP 已包含[工程只读扩展 v0.3.0](extension/README.md)。使用 V3 时，在扩展管理器手动导入解压目录下的 `extension/jlceda-mcp-reader_v0.3.0.eext`。使用 V4 CLI 或文件工程时无需安装。升级时请退出旧进程，确认中控台和 MCP 客户端指向同一个新程序。
 
 ## 打开 Windows 中控台
 
@@ -90,7 +90,7 @@ if ($LASTEXITCODE) { throw '生成依赖声明失败' }
 python -B packaging/test_notices.py
 ```
 
-`$work\notices` 包含本次构建的 `THIRD-PARTY-NOTICES.txt` 和 `THIRD-PARTY-COMPONENTS.json`。原始构建记录含有本机路径，仅供本机核对。独立核实同次构建的程序 SHA-256 后，按[组装发布资产](docs/github-update.md#维护者组装发布资产)生成便携 ZIP、`SHA256SUMS.txt`、四个独立升级文件和可选的 V3 扩展附件。打包脚本只在本机组装并读回，不上传或发布。
+`$work\notices` 包含本次构建的 `THIRD-PARTY-NOTICES.txt` 和 `THIRD-PARTY-COMPONENTS.json`。原始构建记录含有本机路径，仅供本机核对。独立核实同次构建的程序 SHA-256 后，按[组装发布资产](docs/github-update.md#维护者组装发布资产)生成便携 ZIP、`SHA256SUMS.txt`、四个独立升级文件和与 ZIP 内文件一致的 V3 扩展附件。打包脚本只在本机组装并读回，不上传或发布。
 
 ### 核对本机版本与离线升级包
 

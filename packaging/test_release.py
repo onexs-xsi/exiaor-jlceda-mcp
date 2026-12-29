@@ -44,6 +44,7 @@ class PortableReleaseTest(unittest.TestCase):
             path.write_bytes(f"使用说明 {name}\n".encode())
         (self.docs / "docs" / "private-draft.md").write_bytes(b"unlisted")
         (self.notices / "local-build.log").write_bytes(b"unlisted")
+        self.reader = self.reader_package(keywords=["原理图", "PCB"])
 
     def write_inventory(self):
         (self.notices / update.INVENTORY).write_text(json.dumps(self.inventory), encoding="utf-8")
@@ -51,20 +52,21 @@ class PortableReleaseTest(unittest.TestCase):
     def assemble(self, name="result", digest=None, extension=None):
         folder = self.base / name
         with patch.object(release, "ROOT", self.docs):
-            archive = release.assemble(self.program, self.notices, self.revision, digest or self.digest, folder, extension)
+            archive = release.assemble(self.program, self.notices, self.revision, digest or self.digest,
+                                       folder, extension or self.reader)
         return folder, archive
 
     def test_flat_downloads_and_single_root_zip_match_and_are_reproducible(self):
         folder, archive = self.assemble()
         prefix = f"exiaor-jlceda-mcp-{self.version}-windows-x64"
         self.assertEqual(archive, prefix + ".zip")
-        names = set(release.BASE) | {archive}
+        names = set(release.BASE) | {archive, self.reader.name}
         self.assertEqual({p.name for p in folder.iterdir()}, names | {"SHA256SUMS.txt"})
         sums = (folder / "SHA256SUMS.txt").read_bytes()
         self.assertNotIn(b"\r", sums)
         expected = {hashlib.sha256((folder / n).read_bytes()).hexdigest() + "  " + n for n in names}
         self.assertEqual(set(sums.decode("ascii").splitlines()), expected)
-        self.assertEqual(len(sums.splitlines()), 5)
+        self.assertEqual(len(sums.splitlines()), 6)
         manifest = json.loads((folder / "update.json").read_bytes())
         self.assertIs(manifest["desktop"], True)
         self.assertEqual(manifest["revision"], self.revision)
@@ -72,6 +74,7 @@ class PortableReleaseTest(unittest.TestCase):
         self.assertEqual(manifest["program"]["sha256"], self.digest)
         with zipfile.ZipFile(folder / archive) as z:
             keys = {prefix + "/" + n for n in (*release.BASE, *release.GUIDES)}
+            keys.add(prefix + "/extension/" + self.reader.name)
             self.assertEqual(set(z.namelist()), keys)
             self.assertEqual(len(z.infolist()), len(keys))
             self.assertTrue(all(i.date_time == release.STAMP for i in z.infolist()))
@@ -106,16 +109,18 @@ class PortableReleaseTest(unittest.TestCase):
                 z.writestr(item, (ext / source).read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
         return package
 
-    def test_optional_reader_is_separate_and_bound_to_source(self):
+    def test_bundled_reader_matches_attachment_and_source(self):
         ext = self.docs / "extension"
-        package = self.reader_package(keywords=["原理图", "PCB"])
+        package = self.reader
         out, archive = self.assemble(extension=package)
         self.assertEqual((out / package.name).read_bytes(), package.read_bytes())
         lines = (out / "SHA256SUMS.txt").read_text("ascii").splitlines()
         self.assertEqual(len(lines), 6)
         self.assertIn(hashlib.sha256(package.read_bytes()).hexdigest() + "  " + package.name, lines)
         with zipfile.ZipFile(out / archive) as z:
-            self.assertFalse(any(n.endswith(".eext") for n in z.namelist()))
+            entry = Path(archive).stem + "/extension/" + package.name
+            self.assertEqual([n for n in z.namelist() if n.endswith(".eext")], [entry])
+            self.assertEqual(z.read(entry), (out / package.name).read_bytes())
         self.assertNotIn(package.name, (out / "update.json").read_text("utf-8"))
         (ext / "project.js").write_bytes(b"// edited")
         with self.assertRaises(ValueError):
@@ -168,8 +173,8 @@ class PortableReleaseTest(unittest.TestCase):
     def test_zip_changed_after_member_verification_is_not_published(self):
         pack = release.pack
 
-        def tampered(stage, prefix, flat):
-            name, facts = pack(stage, prefix, flat)
+        def tampered(stage, prefix, flat, reader):
+            name, facts = pack(stage, prefix, flat, reader)
             with (stage / name).open("r+b") as stream:
                 stream.write(b"XX")
             return name, facts
